@@ -76,6 +76,10 @@ async function review(captureMode = false, producer = null) {
   if (history.value.length >= 100) { error.value = 'busy'; await announce(); return }
   const life = lifetime, epoch = ++reviewEpoch
   pending.value = true; error.value = ''; notice.value = ''
+  if (version === 5) {
+    // An uncertain review must leave no older Start selection. Attempted runs remain in history.
+    plan.value = null; binding.value = null; attempted.value = false
+  }
   try {
     const ready = await nativeReadyPreparation(props.ready, props.displayGraphId)
     if (life !== lifetime || epoch !== reviewEpoch) return

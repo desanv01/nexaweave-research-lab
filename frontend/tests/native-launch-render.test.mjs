@@ -534,12 +534,18 @@ test('mounted bounded paired READY offers V1 and explicit V5 capture and continu
   const oneActor = clone(p)
   oneActor.actors.pop()
   oneActor.plan_sha256 = digest(pick(oneActor, planFields))
+  let rejectCaptureReview
+  let refuseOrdinaryReview = false
   const m = mount({ ready: ready(), methods: {
     plan: async (payload, preparation) => {
       calls.push(['plan', payload])
       assert.deepEqual(preparation, p)
-      const value = planned(payload, preparation)
+      const value = plans.get(payload.launch_id) ?? planned(payload, preparation)
       plans.set(payload.launch_id, value)
+      if (payload.checkpoint?.mode === 'capture' && !rejectCaptureReview) {
+        await new Promise((_resolve, reject) => { rejectCaptureReview = reject })
+      }
+      if (payload.schema_version === 1 && refuseOrdinaryReview) throw { code: 'transport_failure' }
       return value
     },
     start: async selector => {
@@ -573,12 +579,21 @@ test('mounted bounded paired READY offers V1 and explicit V5 capture and continu
     await click('review')
     assert.equal(calls[0][1].schema_version, 1)
     assert.equal(Object.hasOwn(calls[0][1], 'checkpoint'), false)
+    assert.equal(button('start').disabled, false)
     await click('review-capture')
-    const capture = calls[1][1]
+    assert.equal(typeof rejectCaptureReview, 'function')
+    assert.equal(button('start'), null)
+    rejectCaptureReview({ code: 'transport_failure' })
+    await settle()
+    assert.equal(button('start'), null)
+    assert.ok(m.root.querySelector('.feedback').textContent.includes(nativeLaunchCopy.en.errors.transport_failure))
+    await click('review-capture')
+    assert.deepEqual(calls[2][1], calls[1][1])
+    const capture = calls[2][1]
     assert.equal(capture.schema_version, 5)
     assert.deepEqual(capture.checkpoint, { mode: 'capture' })
     assert.equal(plans.get(capture.launch_id).request.schema_version, 1)
-    assert.deepEqual(calls.map(([method]) => method), ['plan', 'plan'])
+    assert.deepEqual(calls.map(([method]) => method), ['plan', 'plan', 'plan'])
     await click('start')
     assert.equal(button('review-continuation'), null)
     await refresh(capture.launch_id)
@@ -586,21 +601,35 @@ test('mounted bounded paired READY offers V1 and explicit V5 capture and continu
     assert.equal(button('inspect'), null)
     assert.equal(button('review-continuation').textContent, nativeLaunchCopy.en.reviewPairedContinuation)
     await click('review-continuation')
-    const continuation = calls[4][1]
+    assert.equal(m.root.querySelector('#native-refresh-' + capture.launch_id).closest('article').dataset.record, 'durable')
+    const continuation = calls[5][1]
     assert.equal(continuation.schema_version, 5)
     assert.notEqual(continuation.launch_id, capture.launch_id)
     assert.deepEqual(continuation.preparation, capture.preparation)
     assert.deepEqual(continuation.checkpoint, { mode: 'continue', source_run_id: capture.launch_id, checkpoint_sha256: hash })
     assert.equal(plans.get(continuation.launch_id).request.schema_version, 5)
-    assert.deepEqual(calls.map(([method]) => method), ['plan', 'plan', 'start', 'status', 'plan'])
+    assert.deepEqual(calls.map(([method]) => method), ['plan', 'plan', 'plan', 'start', 'status', 'plan'])
     await click('start')
     assert.equal(button('start').disabled, true)
     await refresh(continuation.launch_id)
-    assert.deepEqual(calls[5][1], calls[6][1])
+    assert.deepEqual(calls[6][1], calls[7][1])
     assert.ok(m.root.querySelector('[data-record="plan"] .receipt').textContent.includes('b'.repeat(64)))
     assert.equal(button('inspect'), null)
     assert.equal(button('use-report'), null)
     assert.equal(button('review-fork'), null)
+    await click('review-capture')
+    assert.equal(calls.at(-1)[1].schema_version, 5)
+    assert.equal(button('start').disabled, false)
+    refuseOrdinaryReview = true
+    await click('review')
+    const failedOrdinaryReview = calls.at(-1)[1]
+    assert.equal(failedOrdinaryReview.schema_version, 1)
+    assert.equal(button('start'), null)
+    assert.ok(m.root.querySelector('#native-refresh-' + continuation.launch_id))
+    refuseOrdinaryReview = false
+    await click('review')
+    assert.deepEqual(calls.at(-1)[1], failedOrdinaryReview)
+    assert.equal(button('start').disabled, false)
   } finally { m.cleanup() }
 })
 
