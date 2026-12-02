@@ -507,6 +507,45 @@ def test_cancel_during_dispatch_gate_prevents_claim_and_native_launch(
         _close(host)
 
 
+def test_paired_checkpoint_preflight_enforces_the_prepared_round_horizon(tmp_path):
+    from app.services.native_paired_checkpoint_bundle import prepared_digest
+    from nexaweave_execution.native_owned_binding import NativeOwnedSessionFactory
+    from nexaweave_execution.native_paired_checkpoint_binding import NativePairedCheckpointFactory
+    from nexaweave_execution.native_run_contracts import NativeRunRequest
+
+    tmp_path = tmp_path.resolve()
+    root = prepared(tmp_path)
+    config_path = root / "simulation_config.json"
+    config = json.loads(config_path.read_bytes())
+    config["time_config"].update(total_simulation_hours=2, minutes_per_round=60)
+    config_path.write_bytes(json.dumps(config).encode("utf-8"))
+
+    def forbidden_model():
+        pytest.fail("checkpoint preflight invoked a model")
+
+    project = uuid4()
+    request = NativeRunRequest.from_wire(dict(
+        schema_version=1, principal="owner", project_id=project, project_revision=1,
+        simulation_id="sim-fixture", run_id=uuid4(), artifact_sha256=prepared_digest(root),
+        runtime_sha256="b" * 64, platforms=["twitter", "reddit"], seed=7, max_rounds=2,
+    ))
+    owned = NativeOwnedSessionFactory(
+        str(root), "graph-fixture", "sim-fixture", "owner", str(project), 1,
+        request.platforms, 7, 2, request.runtime_sha256, forbidden_model,
+    )
+    checkpoint, output = tmp_path / "checkpoint", tmp_path / "output"
+    factory = NativePairedCheckpointFactory(
+        owned, request, str(checkpoint), str(output), {"project_id": str(project)},
+    )
+    factory.validate(request)
+
+    too_long = replace(request, max_rounds=3)
+    rejected = replace(factory, prepared=replace(owned, max_rounds=3), request=too_long)
+    with pytest.raises(ValueError, match="round limit exceeds the prepared clock"):
+        rejected.validate(too_long)
+    assert not checkpoint.exists() and not output.exists()
+
+
 def test_reddit_continuation_requires_exact_settled_producer_before_driver_or_artifacts(tmp_path, monkeypatch):
     from datetime import datetime, timedelta
     from app.services.native_prepared_host import NativePreparedHost
