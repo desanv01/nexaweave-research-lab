@@ -8,6 +8,7 @@ import stat
 import sys
 
 from .portable_ready_bundle import export_ready_bundle, inspect_ready_bundle
+from .portable_ready_material import export_ready_material, inspect_ready_material
 from .research_bundle import (BundleError, MAX_ARTIFACT_BYTES, canonical, decode,
                               export_bundle, inspect_bundle)
 from .validation import HEX, InvalidProject, principal_id, uuid_value
@@ -34,16 +35,19 @@ def parse_request(raw):
         if type(data) is not dict:
             raise ValueError()
         operation = data.get("operation")
-        if operation in ("inspect", "inspect_ready"):
+        if operation in ("inspect", "inspect_ready", "inspect_ready_material"):
             if set(data) not in ({"operation", "input"}, {"operation", "input", "expected_sha256"}):
                 raise ValueError()
             _path(data["input"])
             if "expected_sha256" in data:
                 if type(data["expected_sha256"]) is not str or not HEX.fullmatch(data["expected_sha256"]):
                     raise ValueError()
-        elif operation == "export_ready":
-            if set(data) != {"operation", "principal", "project_id", "revision",
-                             "operation_id", "plan_sha256", "artifact_sha256", "output"}:
+        elif operation in ("export_ready", "export_ready_material"):
+            fields = {"operation", "principal", "project_id", "revision",
+                      "operation_id", "plan_sha256", "artifact_sha256", "output"}
+            if operation == "export_ready_material":
+                fields.add("artifact_root")
+            if set(data) != fields:
                 raise ValueError()
             principal_id(data["principal"])
             for key in ("project_id", "operation_id"):
@@ -56,6 +60,8 @@ def parse_request(raw):
                 if type(data[key]) is not str or not HEX.fullmatch(data[key]):
                     raise ValueError()
             _path(data["output"])
+            if operation == "export_ready_material":
+                _path(data["artifact_root"])
         elif operation == "export":
             fields = {"operation", "principal", "project_id", "revision", "source_revisions", "output"}
             version = 1
@@ -115,24 +121,28 @@ def _unchanged(values):
             raise BundleError("invalid_path")
 
 
-def _read(path):
+def _read(path, *, limit=MAX_ARTIFACT_BYTES, single_link=False):
     ancestors = _ancestors(path)
     before = path.lstat()
     _safe(before)
-    if before.st_size > MAX_ARTIFACT_BYTES:
+    if single_link and before.st_nlink != 1:
+        raise BundleError("invalid_path")
+    if before.st_size > limit:
         raise BundleError("invalid_bundle")
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
     with os.fdopen(os.open(path, flags), "rb") as stream:
         opened = os.fstat(stream.fileno())
         _safe(opened)
-        if _identity(before) != _identity(opened):
+        if _identity(before) != _identity(opened) or (single_link and opened.st_nlink != 1):
             raise BundleError("invalid_path")
-        raw = stream.read(MAX_ARTIFACT_BYTES + 1)
+        raw = stream.read(limit + 1)
         after = os.fstat(stream.fileno())
         if (opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
             raise BundleError("invalid_path")
     final = path.lstat()
     _safe(final)
+    if single_link and final.st_nlink != 1:
+        raise BundleError("invalid_path")
     # Windows can report different ctime semantics through path lstat and
     # descriptor fstat. Compare ctime within each API, never across them.
     if (_identity(final), final.st_size, final.st_mtime_ns, final.st_ctime_ns) != (
@@ -231,6 +241,27 @@ def _export_ready(request):
         raise BundleError(code) from None
 
 
+def _export_material(request):
+    configured = os.environ.get("KNOWLEDGE_PREPARATION_ARTIFACT_ROOT")
+    if not configured:
+        raise BundleError("authority_unavailable")
+    root = _path(request["artifact_root"])
+    if root != _path(configured):
+        raise BundleError("bundle_denied")
+    if _path(request["output"]).is_relative_to(root):
+        raise BundleError("invalid_path")
+
+    def read_files(simulation_id, manifest):
+        directory = root / simulation_id
+        ancestors = _ancestors(directory / manifest[0]["name"])
+        blobs = {pin["name"]: _read(directory / pin["name"], limit=pin["size"], single_link=True)
+                 for pin in manifest}
+        _unchanged(ancestors)
+        return blobs
+
+    return export_ready_material(lambda: _export_ready(request), read_files)
+
+
 def main(*, stdin=None, stdout=None):
     stdin = sys.stdin.buffer if stdin is None else stdin
     binary = stdout is None
@@ -238,12 +269,17 @@ def main(*, stdin=None, stdout=None):
     try:
         request = parse_request(stdin.read(MAX_REQUEST_BYTES + 1))
         operation = request["operation"]
-        if operation in ("inspect", "inspect_ready"):
-            inspector = inspect_ready_bundle if operation == "inspect_ready" else inspect_bundle
-            result = inspector(_read(_path(request["input"])), request.get("expected_sha256"))
+        inspectors = {"inspect": inspect_bundle, "inspect_ready": inspect_ready_bundle,
+                      "inspect_ready_material": inspect_ready_material}
+        if operation in inspectors:
+            result = inspectors[operation](_read(_path(request["input"])), request.get("expected_sha256"))
         elif operation == "export_ready":
             raw = _export_ready(request)
             result = inspect_ready_bundle(raw)
+            _write_new(_path(request["output"]), raw)
+        elif operation == "export_ready_material":
+            raw = _export_material(request)
+            result = inspect_ready_material(raw)
             _write_new(_path(request["output"]), raw)
         else:
             project_store, source_store = _stores()

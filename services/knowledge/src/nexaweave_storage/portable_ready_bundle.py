@@ -160,13 +160,8 @@ def _source_selector(project_id, snapshot, retained):
                          for passage in passages]}
 
 
-def export_ready_bundle(preparations, projects, sources, bindings, *, principal, project_id,
-                        revision, operation_id, plan_sha256, artifact_sha256):
-    """Read a persisted owned READY receipt with exact frozen source evidence.
-
-    The caller is the trusted local operator, as with retained-source export.
-    Store readers enforce principal ownership. No preparation file is opened.
-    """
+def _ready_export_inputs(preparations, projects, sources, bindings, *, principal, project_id,
+                         revision, operation_id, plan_sha256, artifact_sha256):
     principal = principal_id(principal)
     project_id, operation_id = _uuid(project_id), _uuid(operation_id)
     _int(revision, 1, 2_147_483_647)
@@ -205,9 +200,7 @@ def export_ready_bundle(preparations, projects, sources, bindings, *, principal,
 
     sources.get_sources(principal, project_id, [item["source_revision"] for item in frozen],
                         validate_record=validate_record)
-    if (len(selected) != len(frozen) or preparations.get(principal, operation_id, plan_sha256) != row
-            or projects.get(principal, project_id) != project
-            or _current_binding(bindings, principal, graph, scope) != binding):
+    if len(selected) != len(frozen):
         raise BundleError("bundle_denied")
 
     payload = {"scope": SCOPE, "project": {
@@ -217,6 +210,32 @@ def export_ready_bundle(preparations, projects, sources, bindings, *, principal,
                         "projection_sha256": public["projection_sha256"], "state": row.state,
                         "platforms": platforms, "seed": options["seed"], "max_rounds": options["max_rounds"]},
         "sources": selected, "receipt": row.receipt}
+    return payload, (project, row, binding)
+
+
+def _recheck_ready_export(preparations, projects, bindings, payload, authority):
+    project, row, binding = authority
+    principal = project.principal
+    operation = payload["preparation"]
+    if (preparations.get(principal, operation["operation_id"], operation["plan_sha256"]) != row
+            or projects.get(principal, payload["project"]["project_id"]) != project
+            or _current_binding(bindings, principal, payload["project"]["display_graph_id"],
+                                row.frozen["public"]["scope"]) != binding):
+        raise BundleError("bundle_denied")
+
+
+def export_ready_bundle(preparations, projects, sources, bindings, *, principal, project_id,
+                        revision, operation_id, plan_sha256, artifact_sha256):
+    """Read a persisted owned READY receipt with exact frozen source evidence.
+
+    The caller is the trusted local operator, as with retained-source export.
+    Store readers enforce principal ownership. No preparation file is opened.
+    """
+    payload, authority = _ready_export_inputs(
+        preparations, projects, sources, bindings, principal=principal, project_id=project_id,
+        revision=revision, operation_id=operation_id, plan_sha256=plan_sha256, artifact_sha256=artifact_sha256,
+    )
+    _recheck_ready_export(preparations, projects, bindings, payload, authority)
     raw = canonical({"kind": KIND, "schema_version": SCHEMA_VERSION, "payload": payload,
                      "payload_sha256": hashlib.sha256(canonical(payload)).hexdigest()})
     inspect_ready_bundle(raw)
