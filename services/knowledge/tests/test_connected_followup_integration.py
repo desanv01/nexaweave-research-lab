@@ -619,6 +619,10 @@ async def test_actual_report_followup_history_and_disabled_exports(factory, tmp_
                         assert pair['truncated'] and pair['admitted_characters']==4000 and pair['answer_characters']>4000
                         stale = await asyncio.to_thread(followups.plan,{**body,'turn_id':str(uuid4())})
                     identity = dict(schema_version=1,turn_id=turn['turn_id'],plan_sha256=turn['plan_sha256'])
+                    if ordinal == 2 and not browser_mode:
+                        from followup_predecessor_budget_fixture import assert_refuses_predecessor_budget
+                        await asyncio.to_thread(assert_refuses_predecessor_budget, factory, followups,
+                                                prep.account_id, finished[0][0], identity, follow_log)
                     if browser:
                         await asyncio.to_thread(browser.perform, 'followup-start', identity)
                     else:

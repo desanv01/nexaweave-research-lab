@@ -146,6 +146,32 @@ def _record(raw):
         raise FollowupError('followup_uncertain') from None
 
 
+def _matches_budget_reservation(row, reservation, scope):
+    return (
+        reservation is not None
+        and str(reservation.account_id) == row.frozen['configuration']['account_id']
+        and reservation.operation_id == row.turn_id
+        and reservation.attempt_id == row.attempt_id
+        and reservation.fingerprint == budget_fingerprint(row.plan_sha256)
+        and reservation.scope_group_id == scope.group_id
+        and reservation.episode_id == budget_episode(scope.group_id, row.turn_id)
+        and not reservation.evidence_ids
+        and reservation.ceiling_microusd == row.frozen['identity']['ceiling_microusd']
+    )
+
+
+def _completed_budget_proof(row, receipt):
+    return FollowupBudgetReceipt.from_wire(dict(
+        kind='connected_followup_budget_v1',
+        operation_id=str(row.turn_id),
+        attempt_id=str(row.attempt_id),
+        fingerprint=budget_fingerprint(row.plan_sha256),
+        plan_sha256=row.plan_sha256,
+        followup_receipt=receipt,
+        followup_receipt_sha256=digest(receipt),
+    ))
+
+
 class FollowupStore:
     def __init__(self, connection_factory):
         if not callable(connection_factory):
@@ -258,20 +284,54 @@ class FollowupStore:
         return result
 
     def completed_rows(self, principal, report_id, report_plan_sha256):
-        """A bounded, ordered journal projection; full answers stay in artifacts."""
+        """A bounded, ordered journal projection with its exact budget bindings."""
+        from .budget import BudgetError, ReservationState, _COLUMNS, _reservation
+        from nexaweave_knowledge.contracts import KnowledgeScope
+
+        turn_fields = COLUMNS.split(',')
+        turn_columns = ','.join(f't.{name}' for name in turn_fields)
+        budget_columns = ','.join(f'r.{name}' for name in _COLUMNS.split(','))
+        turn_width = len(turn_fields)
+
         with transaction(self.connect) as conn:
             self._parent(conn, principal, report_id, report_plan_sha256)
             head = self._head(conn, principal, report_id, report_plan_sha256)
-            rows = conn.execute('SELECT ' + COLUMNS + " FROM mf_followup.turns WHERE principal=%s AND report_id=%s AND state='completed' ORDER BY ((receipt->>'ordinal')::integer)",
-                (principal, UUID(str(report_id)))).fetchall()
+            rows = conn.execute(
+                f'SELECT {turn_columns},{budget_columns},a.project_id '
+                'FROM mf_followup.turns t '
+                'LEFT JOIN mf_execution.accounts a ON a.principal=t.principal '
+                "AND a.account_id::text=(t.frozen #>> '{configuration,account_id}') "
+                'LEFT JOIN mf_execution.reservations r '
+                'ON r.account_id=a.account_id AND r.operation_id=t.turn_id '
+                "WHERE t.principal=%s AND t.report_id=%s AND t.state='completed' "
+                "ORDER BY ((t.receipt->>'ordinal')::integer) LIMIT %s",
+                (principal, UUID(str(report_id)), head[3] + 1),
+            ).fetchall()
             if len(rows) != head[3]:
                 raise FollowupError('followup_uncertain')
             previous = empty_head(str(report_id), report_plan_sha256)
             result = []
             for ordinal, raw in enumerate(rows, 1):
-                row = _record(raw)
+                row = _record(raw[:turn_width])
                 if row.receipt['ordinal'] != ordinal or row.receipt['history_head_sha256'] != previous:
                     raise FollowupError('followup_uncertain')
+                try:
+                    scope = KnowledgeScope.model_validate_json(
+                        json.dumps(row.frozen['identity']['binding']['scope'])
+                    )
+                    reservation = (
+                        _reservation(raw[turn_width:-1]) if raw[turn_width] is not None else None
+                    )
+                    if (
+                        raw[-1] != scope.project_id
+                        or not _matches_budget_reservation(row, reservation, scope)
+                        or reservation.state != ReservationState.settled
+                        or reservation.error_code is not None
+                        or reservation.receipt != _completed_budget_proof(row, row.receipt)
+                    ):
+                        raise FollowupError('followup_uncertain')
+                except (BudgetError, FollowupError, ValueError):
+                    raise FollowupError('followup_uncertain') from None
                 previous = row.published_head_sha256
                 result.append(row)
             if previous != head[2]:
@@ -464,19 +524,10 @@ class FollowupStore:
             BudgetLedger._account(conn, principal, account_id, lock=True)
             reservation = BudgetLedger._row(conn, account_id, row.turn_id)
             scope = KnowledgeScope.model_validate_json(json.dumps(identity['binding']['scope']))
-            if (reservation is None or reservation.attempt_id != row.attempt_id
-                    or reservation.fingerprint != budget_fingerprint(row.plan_sha256)
-                    or reservation.scope_group_id != scope.group_id
-                    or reservation.episode_id != budget_episode(scope.group_id,row.turn_id)
-                    or reservation.evidence_ids or reservation.ceiling_microusd != identity['ceiling_microusd']):
+            if not _matches_budget_reservation(row, reservation, scope):
                 raise FollowupError('budget_denied')
             budget_state = 'settled' if completed else ('released' if closed and not row.first_possible_request and state != 'uncertain' else 'uncertain')
-            proof = None
-            if completed:
-                proof = FollowupBudgetReceipt.from_wire(dict(kind='connected_followup_budget_v1',
-                    operation_id=str(row.turn_id),attempt_id=str(row.attempt_id),
-                    fingerprint=budget_fingerprint(row.plan_sha256),plan_sha256=row.plan_sha256,
-                    followup_receipt=receipt,followup_receipt_sha256=digest(receipt)))
+            proof = _completed_budget_proof(row, receipt) if completed else None
             conn.execute('UPDATE mf_execution.reservations SET state=%s,receipt=%s,error_code=%s,updated_at=now() WHERE account_id=%s AND operation_id=%s',
                 (budget_state,Jsonb(proof.json_value()) if proof else None,
                  'dispatch_uncertain' if budget_state=='uncertain' else None,account_id,row.turn_id))
