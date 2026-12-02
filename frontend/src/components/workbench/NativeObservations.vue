@@ -9,6 +9,7 @@ const selected = ref(null), platform = ref(''), page = ref(null), pending = ref(
 let epoch = 0
 const eventPending = ref(false), eventStatus = ref(null), eventAbsent = ref(false)
 const redditTrace = computed(() => selected.value?.launch.schema_version === 4)
+const pairedContinuation = computed(() => selected.value?.launch.schema_version === 5)
 const evidenceFiles = computed(() => {
   if (!page.value) return []
   return redditTrace.value ? [page.value.evidence.file] : page.value.manifest.files
@@ -128,7 +129,7 @@ async function readEventStatus(record) {
 </script>
 <template>
   <section class="native-observations" :lang="locale" aria-labelledby="native-observations-title" :aria-busy="pending || eventPending">
-    <h2 id="native-observations-title">{{ copy.title }}</h2><p>{{ copy.intro }}</p>
+    <h2 id="native-observations-title">{{ copy.title }}</h2><p>{{ pairedContinuation ? copy.pairedIntro : copy.intro }}</p>
     <p v-if="!selected">{{ copy.missing }}</p>
     <template v-if="selected">
       <dl class="provenance"><dt>{{ copy.run }}</dt><dd class="mono">{{ selected.launch.request.run_id }}</dd><dt>{{ copy.source }}</dt><dd>{{ selected.preparation.source.source_name }}<br><span class="mono">{{ selected.preparation.source.source_revision }}<br>{{ selected.preparation.source.source_sha256 }}</span></dd><dt>{{ copy.evidence }}</dt><dd class="mono">{{ selected.launch.receipt.evidence_sha256 }}</dd></dl>
