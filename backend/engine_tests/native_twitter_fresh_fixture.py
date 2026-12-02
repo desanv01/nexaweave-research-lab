@@ -7,7 +7,7 @@ import os
 import random
 import struct
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import sha256
 from itertools import islice
 from pathlib import Path
@@ -565,6 +565,10 @@ def _events(raw):
         wall_time = event.pop("timestamp")
         assert type(wall_time) is str and len(wall_time) <= 32
         assert datetime.fromisoformat(wall_time).tzinfo is None
+        if "recorded_at_utc" in event:
+            recorded = event.pop("recorded_at_utc")
+            assert type(recorded) is str and len(recorded) <= 32 and recorded.endswith("+00:00")
+            assert datetime.fromisoformat(recorded).utcoffset() == timedelta(0)
         events.append(event)
     return events
 
@@ -772,7 +776,9 @@ def assert_fresh_twitter_continuation(tmp_path, request, original_instance_id, t
 
     promoted = _read_bounded(restore_dir / "actions.jsonl", _LOG_LIMIT)
     assert promoted.startswith(prefix)
-    promoted_events = _events(promoted[len(prefix):])
+    promoted_tail = promoted[len(prefix):]
+    assert "recorded_at_utc" in json.loads(promoted_tail.splitlines()[1])
+    promoted_events = _events(promoted_tail)
     assert promoted_events == [event for event in reference_events if event.get("round") == 2]
     first, action, last = promoted_events
     assert first == {"round": 2, "event_type": "round_start", "simulated_hour": 1}

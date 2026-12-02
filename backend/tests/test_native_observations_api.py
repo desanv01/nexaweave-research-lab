@@ -2,7 +2,7 @@
 from copy import deepcopy
 import hashlib
 import json
-from uuid import UUID
+from uuid import UUID, uuid5
 import pytest
 from app import create_app
 from app.services.knowledge_read_facade import ReadHostSettings
@@ -211,3 +211,56 @@ def test_closed_error_envelopes(api, code, status):
     http, facade, headers, _ = api; facade.error = code
     response = http.post('/api/native-observations/page/display-1', json=payload(), headers=headers)
     assert response.status_code == status and response.json == {'success': False, 'error': {'code': code}}
+
+
+def test_protected_event_timing_opt_in_and_reply_bounds(api):
+    from app.services.native_observations_client import stage_operation_id, stage_scope
+    from nexaweave_knowledge.contracts import KnowledgeScope
+
+    http, facade, headers, _ = api
+    route = '/api/native-observations/event-status/display-1'
+    page = payload()
+    selector = dict(schema_version=4, launch_id=page['launch_id'], launch_sha256=page['launch_sha256'],
+                    platform='twitter', record_index=1, record_sha256='d' * 64)
+    scope = stage_scope(SCOPE, selector['launch_id'])
+    validated_scope = KnowledgeScope.model_validate_json(json.dumps(scope))
+    operation = stage_operation_id(selector['launch_id'], selector['record_index'])
+    fingerprint = 'e' * 64
+    receipt = dict(group_id=validated_scope.group_id,
+                   episode_id=str(validated_scope.episode_uuid(operation)),
+                   fingerprint=fingerprint,
+                   evidence_ids=[str(uuid5(operation, 'mirofish:restored-twitter-action-evidence:v1'))])
+    facade.event_status = facade.execute
+    assert http.post(route, json=selector).status_code == 401
+    assert http.post(route, json=dict(selector, expected_fingerprint=fingerprint), headers=headers).status_code == 400
+    assert not facade.calls
+
+    completion = dict(scope=scope, operation_id=str(operation), state='completed', attempt_id=str(UUID(int=10)),
+                      completion_barrier_open=True, receipt=receipt)
+    legacy = dict(selector, schema_version=2, expected_fingerprint=fingerprint)
+    facade.value = dict(legacy, **completion)
+    old_reply = http.post(route, json=legacy, headers=headers)
+    assert old_reply.status_code == 200 and old_reply.json['data'] == facade.value
+    by_record = dict(selector, schema_version=3)
+    facade.value = dict(by_record, **completion, fingerprint=fingerprint)
+    old_reply = http.post(route, json=by_record, headers=headers)
+    assert old_reply.status_code == 200 and old_reply.json['data'] == facade.value
+
+    timing = dict(status='measured', event_at='2026-11-21T00:00:00.000000+00:00',
+                  completed_at='2026-11-21T00:00:00.000001+00:00', lag_microseconds=1)
+    facade.value = dict(selector, **completion, fingerprint=fingerprint, timing=timing)
+    response = http.post(route, json=selector, headers=headers)
+    assert response.status_code == 200 and response.json['data'] == facade.value
+    facade.value['timing'] = dict(timing, lag_microseconds=True)
+    response = http.post(route, json=selector, headers=headers)
+    assert response.status_code == 502 and response.json['error']['code'] == 'invalid_reply'
+    facade.value['timing'] = dict(status='unavailable', reason='completion_time_unavailable')
+    response = http.post(route, json=selector, headers=headers)
+    assert response.status_code == 200 and response.json['data'] == facade.value
+
+    facade.value.update(state='pending', attempt_id=None, completion_barrier_open=False, receipt=None)
+    facade.value['timing'] = timing
+    assert http.post(route, json=selector, headers=headers).status_code == 502
+    facade.value['timing'] = dict(status='unavailable', reason='completion_pending')
+    response = http.post(route, json=selector, headers=headers)
+    assert response.status_code == 200 and response.json['data'] == facade.value
