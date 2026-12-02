@@ -1,12 +1,15 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { comparisonReportBytes, comparisonReportFilename, comparisonReportMedia, experimentSelection,
+import { comparisonReportBytes, comparisonReportFilename, comparisonReportMedia, experimentSelection, experimentTables,
   validateExperimentCatalog, validateExperimentComparison } from '../../api/experimentComparison.js'
 import { copyFor } from '../../i18n/workbench.js'
+import { experimentPairwiseCopyFor } from '../../i18n/experimentPairwise.js'
 const props = defineProps({ methods: { type: Object, required: true }, connected: Boolean, busy: Boolean, resetVersion: Number, cancelVersion: Number, locale: { type: String, default: 'en' } })
 const copy = computed(() => copyFor(props.locale).experiments)
 const exportCopy = computed(() => copyFor(props.locale).exports)
+const pairCopy = computed(() => experimentPairwiseCopyFor(props.locale))
 const catalog = ref(null), selected = ref([]), title = ref(''), result = ref(null), pending = ref(false), message = ref(''), error = ref('')
+const pairIndex = ref(0)
 const feedback = ref(null), resultsPanel = ref(null)
 const downloadPending = ref(false), downloadFeedback = ref('')
 const downloadButton = ref(null)
@@ -23,6 +26,30 @@ const valid = computed(() => { try { experimentSelection({ version: 1, title: ti
 const statusText = computed(() => pending.value ? copy.value.working : error.value ? copy.value[error.value] || copy.value.failed : copy.value[message.value] || copy.value.idle)
 const metricText = value => value === null ? copy.value.unavailable : String(value)
 const stateText = state => copy.value.states[state] || copy.value.unavailable
+const membersById = computed(() => new Map(result.value?.members.map(member => [member.member_id, member])))
+const pairwise = computed(() => {
+  const pair = result.value?.comparability_matrix[pairIndex.value]
+  if (!pair) return null
+  const left = membersById.value.get(pair.left_member_id)
+  const right = membersById.value.get(pair.right_member_id)
+  const platforms = left.platforms.filter(platform => right.platforms.includes(platform)).map(platform => {
+    const leftMetrics = left.recording?.platforms.includes(platform) ? left.metrics?.[platform] : null
+    const rightMetrics = right.recording?.platforms.includes(platform) ? right.metrics?.[platform] : null
+    return {
+      platform,
+      logged: pairCounts(leftMetrics?.logged_action_total, rightMetrics?.logged_action_total),
+      tables: experimentTables.map(table => ({
+        table,
+        ...pairCounts(leftMetrics?.final_table_counts?.[table], rightMetrics?.final_table_counts?.[table])
+      }))
+    }
+  })
+  return { members: [left, right], platforms }
+})
+function pairCounts(left, right) {
+  const delta = left == null || right == null ? null : right - left
+  return { left: left ?? null, right: right ?? null, delta: delta > 0 ? `+${delta}` : delta }
+}
 function revokeDownload() {
   if (cleanupTimer !== null) { clearTimeout(cleanupTimer); cleanupTimer = null }
   if (ownedUrl !== null) {
@@ -35,7 +62,7 @@ function clearDownload() {
   downloadOwner = null; downloadPending.value = false; downloadFeedback.value = ''
   revokeDownload()
 }
-function clearResult() { clearDownload(); comparisonRequest = null; result.value = null }
+function clearResult() { clearDownload(); comparisonRequest = null; result.value = null; pairIndex.value = 0 }
 function clear() { generation++; clearResult(); catalog.value = null; selected.value = []; title.value = ''; pending.value = false; message.value = ''; error.value = '' }
 watch(() => [props.connected, props.resetVersion], clear, { flush: 'sync' })
 watch([title, selected], () => { generation++; clearResult(); error.value = ''; message.value = catalog.value ? 'loaded' : ''; pending.value = false }, { deep: true, flush: 'sync' })
@@ -194,6 +221,42 @@ async function download() {
           <details v-for="(series, category) in group.metrics" :key="category"><summary>{{ copy.metricLabels[category] }}</summary><div v-for="(distribution, metric) in category === 'logged_action_total' ? { total: series } : series" :key="metric" class="distribution-card"><h5>{{ metric === 'total' ? copy.loggedTotal : metric }}</h5><dl><div v-for="(value, statistic) in distribution" :key="statistic"><dt>{{ copy.statisticLabels[statistic] }}</dt><dd>{{ metricText(value) }}</dd></div></dl></div></details>
         </article>
       </details>
+      <section v-if="pairwise" class="pairwise-report" aria-labelledby="experiment-pairwise-title">
+        <h4 id="experiment-pairwise-title">{{ pairCopy.title }}</h4>
+        <p id="experiment-pairwise-hint" class="help">{{ pairCopy.hint }}</p>
+        <label class="pairwise-picker" for="experiment-pairwise-choice">{{ pairCopy.choose }}
+          <select id="experiment-pairwise-choice" v-model="pairIndex" aria-describedby="experiment-pairwise-hint">
+            <option v-for="(pair, index) in result.comparability_matrix" :key="index" :value="index">
+              {{ pair.left_member_id }} / {{ pair.right_member_id }}
+            </option>
+          </select>
+        </label>
+        <div class="pairwise-members">
+          <dl v-for="(member, index) in pairwise.members" :key="member.member_id">
+            <dt>{{ index === 0 ? pairCopy.left : pairCopy.right }}</dt><dd><bdi>{{ member.member_label }}</bdi> · <bdi class="mono">{{ member.member_id }}</bdi></dd>
+            <dt>{{ copy.run }}</dt><dd class="mono">{{ member.run_id }}</dd>
+            <dt>{{ copy.recordingRevision }}</dt><dd class="mono">{{ metricText(member.recording?.recording_revision ?? null) }}</dd>
+          </dl>
+        </div>
+        <p v-if="!pairwise.platforms.length">{{ pairCopy.noSharedPlatform }}</p>
+        <table v-for="platform in pairwise.platforms" :key="platform.platform">
+          <caption>{{ platform.platform }}</caption>
+          <thead><tr><th scope="col">{{ copy.metrics }}</th><th scope="col">{{ pairCopy.left }}</th><th scope="col">{{ pairCopy.right }}</th><th scope="col">{{ pairCopy.delta }}</th></tr></thead>
+          <tbody>
+            <tr>
+              <th scope="row">{{ copy.loggedTotal }}</th>
+              <td>{{ metricText(platform.logged.left) }}</td><td>{{ metricText(platform.logged.right) }}</td><td>{{ metricText(platform.logged.delta) }}</td>
+            </tr>
+          </tbody>
+          <tbody>
+            <tr><th scope="rowgroup" colspan="4">{{ copy.tables }}</th></tr>
+            <tr v-for="row in platform.tables" :key="row.table">
+              <th scope="row">{{ row.table }}</th>
+              <td>{{ metricText(row.left) }}</td><td>{{ metricText(row.right) }}</td><td>{{ metricText(row.delta) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
       <details class="comparability"><summary>{{ copy.comparability }}</summary><p>{{ copy.comparabilityHint }}</p><p v-if="!result.comparability_matrix.length">{{ copy.singleMember }}</p><details v-for="pair in result.comparability_matrix" :key="pair.left_member_id + '|' + pair.right_member_id"><summary>{{ pair.left_member_id }} / {{ pair.right_member_id }}</summary><dl><div v-for="(cell, field) in pair.fields" :key="field"><dt>{{ copy.fieldLabels[field] }}</dt><dd>{{ cell.equal === null ? copy.unavailable : cell.equal ? copy.same : copy.different }}</dd></div></dl></details></details>
       <details class="result-provenance"><summary>{{ copy.resultProvenance }}</summary><dl><dt>{{ copy.cohortDigest }}</dt><dd class="mono">{{ result.cohort_manifest_digest }}</dd><dt>{{ copy.nativeDigest }}</dt><dd class="mono">{{ result.native_result_digest }}</dd><dt>{{ copy.publicDigest }}</dt><dd class="mono">{{ result.public_projection_digest }}</dd></dl><p>{{ copy.fingerprints }}</p><p>{{ copy.coverage }}</p></details>
       <footer v-if="methods.download" class="comparison-download">
@@ -228,4 +291,14 @@ async function download() {
 .action-total-comparison th span {
   display: block;
 }
+.pairwise-report { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 8px }
+.pairwise-picker { display: grid; gap: 8px; width: fit-content; max-width: 100%; font-weight: 550 }
+.pairwise-picker select { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--control-border); border-radius: 5px; min-width: 0; min-height: 44px; padding: 8px }
+.pairwise-picker select:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px }
+.pairwise-members { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 12px; margin: 12px 0 }
+.pairwise-members dl { border: 1px solid var(--border); border-radius: 6px; padding: 12px; margin: 0 }
+.pairwise-report table { width: 100%; border-collapse: collapse; text-align: start; margin-bottom: 12px }
+.pairwise-report caption { text-align: start; font-weight: 650; padding: 8px }
+.pairwise-report th, .pairwise-report td { border-bottom: 1px solid var(--border); padding: 6px 8px; text-align: start; vertical-align: top }
+.pairwise-report thead, .pairwise-report th[scope="rowgroup"] { background: var(--canvas) }
 </style>

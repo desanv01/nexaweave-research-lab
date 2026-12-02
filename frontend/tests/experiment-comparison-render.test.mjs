@@ -102,6 +102,77 @@ test('actual SFC renders inert labels, exact seeds, unavailable versus zero, com
     } finally { mounted.cleanup() }
   }
 })
+test('pairwise report binds both recordings and preserves signed counts, zero and unavailable', async () => {
+  const cat = catalog()
+  cat.members[1].state = 'completed'
+  cat.members[1].member_label = 'Second recording'
+  const rightRevision = 'b'.repeat(64)
+  let compares = 0
+  const mounted = mount({ methods: {
+    catalog: async () => cat,
+    compare: async (payload, admittedCatalog) => {
+      compares++
+      const reply = result(admittedCatalog, payload)
+      const [left, right] = reply.members
+      right.recording.recording_revision = rightRevision
+      right.metrics.twitter.logged_action_total = 3
+      right.metrics.twitter.logged_action_by_type = { create_post: 3 }
+      left.metrics.twitter.final_table_counts.post = 4
+      right.metrics.twitter.final_table_counts.follow = 0
+      reply.cancellation_intent.cancel_requested_count = 1
+      const fields = reply.comparability_matrix[0].fields
+      fields.artifact_sha256.equal = true
+      fields.runtime_versions.equal = true
+
+      const metrics = reply.distributions[0].metrics
+      Object.assign(metrics.logged_action_total, {
+        max: 3, arithmetic_mean: 1.5, median: 1.5, population_standard_deviation: 1.5
+      })
+      metrics.logged_action_by_type.create_post = { ...metrics.logged_action_total }
+      Object.assign(metrics.final_table_counts.post, {
+        max: 4, arithmetic_mean: 2, median: 2, population_standard_deviation: 2
+      })
+      metrics.final_table_counts.follow = {
+        sample_count: 1, missing_count: 1, min: 0, max: 0, arithmetic_mean: 0, median: 0,
+        population_standard_deviation: 0
+      }
+      return reply
+    }
+  } })
+  try {
+    await prepare(mounted)
+    submit(mounted.root)
+    await settle()
+    const report = mounted.root.querySelector('.pairwise-report')
+    assert.ok(report)
+    const picker = report.querySelector('select')
+    assert.equal(picker.labels[0].htmlFor, picker.id)
+    assert.deepEqual([...picker.options].map(option => option.textContent.trim()), ['m0 / m1'])
+    assert.equal(picker.selectedIndex, 0)
+    const identities = [...report.querySelectorAll('.pairwise-members dl')].map(member =>
+      [...member.querySelectorAll('dd')].slice(1).map(item => item.textContent))
+    assert.deepEqual(identities, [[cat.members[0].run_id, hash], [cat.members[1].run_id, rightRevision]])
+    assert.deepEqual([...report.querySelectorAll('caption')].map(caption => caption.textContent), ['twitter'])
+    const counts = name => {
+      const row = [...report.querySelectorAll('tbody tr')].find(item => item.querySelector('th').textContent === name)
+      return [...row.querySelectorAll('td')].map(cell => cell.textContent)
+    }
+    const { loggedTotal, unavailable } = copyFor('en').experiments
+    assert.deepEqual(counts(loggedTotal), ['0', '3', '+3'])
+    assert.deepEqual(counts('post'), ['4', '0', '-4'])
+    assert.deepEqual(counts('follow'), [unavailable, '0', unavailable])
+    mounted.props.locale = 'zh'
+    await settle()
+    assert.equal(report.querySelector('h4').textContent, '成对观察报告')
+    mounted.props.locale = 'ms'
+    await settle()
+    assert.equal(report.querySelector('h4').textContent, 'Laporan pemerhatian berpasangan')
+    assert.equal(compares, 1)
+    input(mounted.root, '#experiment-comparison-title', 'Changed')
+    await settle()
+    assert.equal(mounted.root.querySelector('.pairwise-report'), null)
+  } finally { mounted.cleanup() }
+})
 test('UTF8 invalid input stays local; selection/title edits and refresh invalidate an admitted result', async () => {
   let loads = 0, compares = 0
   const mounted = mount({ methods: { catalog: async () => { loads++; return catalog() }, compare: async (payload, cat) => { compares++; return result(cat, payload) } } })
