@@ -73,7 +73,9 @@ class NativePairedCheckpointFactory:
         }
 
     def validate(self, request):
-        from app.services.native_paired_checkpoint_bundle import load_paired_checkpoint, paired_anchors
+        from app.services.native_paired_checkpoint_bundle import (
+            load_paired_checkpoint, paired_anchors, paired_round_horizon,
+        )
         from app.services.native_recordings import _root
         from app.services.native_twitter_restore import _disjoint_native_paths, _new_native_directory
 
@@ -88,6 +90,7 @@ class NativePairedCheckpointFactory:
                 or "execution_controls" in config
                 or seed_bridge_index(config, PLATFORMS, len(validate_native_seed_plan(config))) is not None):
             raise ValueError("unsupported protected paired checkpoint profile")
+        paired_round_horizon(config, request.max_rounds)
         output = _new_native_directory(self.output_dir)
         if self.producer_record is None:
             checkpoint = _new_native_directory(self.checkpoint_dir)
