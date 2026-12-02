@@ -25,7 +25,7 @@ PREFIX = 'NEXAWEAVE_CI_RESULT '
 TIMING_PREFIX = 'NEXAWEAVE_CI_TIMING '
 OFFLINE_TESTS = (
     ('native-imports', 'check_engine_imports.py', None),
-    ('native-engine-64', 'run_engine_tests.py', None),
+    ('native-engine-64', 'run_engine_tests.py', '--hosted-windows-partitions'),
     ('read-boundary', 'run_read_boundary_tests.py', None),
     ('preparation-unit', 'run_preparation_tests.py', '--unit'),
     ('native-launch-unit', 'run_native_launch_tests.py', '--unit'),
