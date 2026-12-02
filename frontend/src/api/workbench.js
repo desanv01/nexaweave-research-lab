@@ -7,7 +7,7 @@ import { comparisonReportBytes, comparisonReportMedia, experimentSelection, vali
 import { populationOptions, validatePopulationPreview, validatePopulationExport } from './populationWorkbench.js'
 import { preparationPayload, preparationSource, preparationSources, configurationPayload, validateConfigurationResult, validatePreparationResult, PREPARATION_CODES } from './simulationPreparation.js'
 import { preparedProfilePayload, validatePreparedProfiles } from './preparedProfiles.js'
-import { completedCapture, validateRedditLaunchPlan, nativeForkPreviewPayload, nativeLaunchPayload, validateNativeForkPreviewResult, validateNativeLaunchResult, NATIVE_LAUNCH_CODES, NATIVE_ERROR_STATUS } from './nativeLaunch.js'
+import { completedCapture, validateCheckpointLaunchPlan, nativeForkPreviewPayload, nativeLaunchPayload, validateNativeForkPreviewResult, validateNativeLaunchResult, NATIVE_LAUNCH_CODES, NATIVE_ERROR_STATUS } from './nativeLaunch.js'
 import { createNativeObservationsChannel } from './nativeObservations.js'
 import { createConnectedReportsChannel } from './connectedReports.js'
 import { createConnectedFollowupsChannel } from './connectedFollowups.js'
@@ -289,10 +289,10 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
               JSON.stringify(ready) !== JSON.stringify(parent.preparation) ||
               JSON.stringify(payload) !== JSON.stringify(admittedFork.declaration)) fail('invalid_request')
           nativeContext.capture = parent.plan
-        } else if (payload.schema_version === 4 && payload.checkpoint.mode === 'continue') {
+        } else if ((payload.schema_version === 4 || payload.schema_version === 5) && payload.checkpoint.mode === 'continue') {
           nativeContext.capture = nativePlans.get(payload.checkpoint.source_run_id)?.plan
         }
-        validateRedditLaunchPlan(payload, ready, nativeContext.capture)
+        validateCheckpointLaunchPlan(payload, ready, nativeContext.capture)
       } else {
         if (!known || known.plan.schema_version !== payload.schema_version || known.plan.launch_sha256 !== payload.launch_sha256) fail('invalid_request')
         nativeContext = { preparation: known.preparation, known: known.plan }

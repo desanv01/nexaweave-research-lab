@@ -5,6 +5,7 @@ import { nativeLaunchCopyFor, nativeLaunchError } from '../../i18n/nativeLaunch.
 const props = defineProps({ methods: { type: Object, required: true }, ready: { type: Object, default: null }, displayGraphId: { type: String, default: '' }, connected: Boolean, busy: Boolean, resetVersion: { type: Number, default: 0 }, locale: { type: String, default: 'en' } })
 const emit = defineEmits(['inspect', 'report', 'cleared'])
 const copy = computed(() => nativeLaunchCopyFor(props.locale))
+const readyCheckpointVersion = computed(() => checkpointVersion(props.ready))
 const plan = ref(null), binding = ref(null), history = ref([]), pending = ref(false), attempted = ref(false), error = ref(''), notice = ref(''), feedback = ref(null)
 const panel = ref(null), unconfirmedCancels = ref(new Set())
 const cancelDenials = new Set(['invalid_request', 'not_found', 'tombstoned', 'model_calls_disabled', 'budget_denied'])
@@ -36,7 +37,7 @@ async function announce(runId) {
   else feedback.value?.focus()
 }
 function canContinue(record) {
-  return completedCapture(record.value, checkpointVersion(props.ready))
+  return completedCapture(record.value, readyCheckpointVersion.value)
     && record.value.display_graph_id === props.displayGraphId
     && record.preparation.operation_id === props.ready.operation_id
     && record.preparation.plan_sha256 === props.ready.plan_sha256
@@ -45,8 +46,17 @@ function canContinue(record) {
 }
 function checkpointLabel(launch) {
   const mode = launch.checkpoint.mode
+  if (launch.schema_version === 5) return mode === 'capture' ? copy.value.pairedCaptureMode : copy.value.pairedContinueMode
   if (launch.schema_version === 4) return mode === 'capture' ? copy.value.redditCaptureMode : copy.value.redditContinueMode
   return mode === 'capture' ? copy.value.captureMode : mode === 'fork' ? copy.value.forkMode : copy.value.continueMode
+}
+function captureReviewLabel(version) {
+  if (version === 5) return copy.value.reviewPairedCapture
+  return version === 4 ? copy.value.reviewRedditCapture : copy.value.reviewCapture
+}
+function continuationReviewLabel(version) {
+  if (version === 5) return copy.value.reviewPairedContinuation
+  return version === 4 ? copy.value.reviewRedditContinuation : copy.value.reviewContinuation
 }
 async function inspect(record, event = 'inspect') {
   if (locked.value || !observableNativeLaunch(record.value) || event === 'report' && record.value.schema_version !== 1) return
@@ -60,12 +70,16 @@ async function inspect(record, event = 'inspect') {
   finally { if (life === lifetime) { pending.value = false; await announce() } }
 }
 async function review(captureMode = false, producer = null) {
-  const version = checkpointVersion(props.ready)
+  const version = readyCheckpointVersion.value
   if (locked.value || !props.ready || captureMode && !version || producer && !canContinue(producer) ||
       version === 4 && !captureMode && !producer) return
   if (history.value.length >= 100) { error.value = 'busy'; await announce(); return }
   const life = lifetime, epoch = ++reviewEpoch
   pending.value = true; error.value = ''; notice.value = ''
+  if (version === 5) {
+    // An uncertain review must leave no older Start selection. Attempted runs remain in history.
+    plan.value = null; binding.value = null; attempted.value = false
+  }
   try {
     const ready = await nativeReadyPreparation(props.ready, props.displayGraphId)
     if (life !== lifetime || epoch !== reviewEpoch) return
@@ -91,7 +105,7 @@ async function review(captureMode = false, producer = null) {
   finally { if (life === lifetime) { pending.value = false; await announce() } }
 }
 async function reviewFork(record) {
-  if (locked.value || checkpointVersion(props.ready) !== 2 || !canContinue(record) || typeof props.methods.forkPreview !== 'function') return
+  if (locked.value || readyCheckpointVersion.value !== 2 || !canContinue(record) || typeof props.methods.forkPreview !== 'function') return
   if (history.value.length >= 100) { error.value = 'busy'; await announce(); return }
   const life = lifetime, epoch = ++reviewEpoch, known = JSON.parse(JSON.stringify(record.value))
   pending.value = true; error.value = ''; notice.value = ''
@@ -157,7 +171,10 @@ async function request(method, record) {
   <section ref="panel" class="native-launch" :lang="locale" aria-labelledby="native-launch-title">
     <h2 id="native-launch-title">{{ copy.title }}</h2><p>{{ copy.intro }}</p>
     <p v-if="!ready && !plan && !history.length">{{ copy.missing }}</p>
-    <div class="actions"><button v-if="checkpointVersion(ready) !== 4" class="review" type="button" :disabled="locked || !ready" @click="review()">{{ copy.review }}</button><button v-if="checkpointVersion(ready)" class="review-capture" type="button" :disabled="locked" @click="review(true)">{{ checkpointVersion(ready) === 4 ? copy.reviewRedditCapture : copy.reviewCapture }}</button></div>
+    <div class="actions">
+      <button v-if="readyCheckpointVersion !== 4" class="review" type="button" :disabled="locked || !ready" @click="review()">{{ copy.review }}</button>
+      <button v-if="readyCheckpointVersion" class="review-capture" type="button" :disabled="locked" @click="review(true)">{{ captureReviewLabel(readyCheckpointVersion) }}</button>
+    </div>
     <p class="limitations">{{ copy.distinction }}</p><p class="limitations">{{ copy.reservation }}</p><p class="limitations">{{ copy.reviewPolicy }}</p><p class="limitations">{{ copy.closing }}</p>
     <p ref="feedback" class="feedback" role="status" aria-live="polite" aria-atomic="true" tabindex="-1"><span v-if="pending">{{ copy.pending }}</span><span v-else-if="error">{{ nativeLaunchError(copy, error) }}</span><span v-if="notice"> {{ copy[notice] }}</span><span v-if="!pending && !error && plan"> {{ copy.states[plan.state] }}</span></p>
     <article v-for="record in records" :key="record.value.request.run_id" class="plan" :data-record="record.key">
@@ -173,7 +190,7 @@ async function request(method, record) {
       <template v-if="record.value.workflow"><dl><dt>{{ copy.workflow }}</dt><dd class="mono">{{ record.value.workflow.workflow_id }}</dd><dt>{{ copy.temporal }}</dt><dd class="mono">{{ record.value.workflow.temporal_run_id }}</dd></dl></template>
       <template v-if="record.value.receipt"><h4>{{ copy.receipt }}</h4><dl class="receipt"><dt>{{ copy.attempt }}</dt><dd class="mono">{{ record.value.receipt.attempt_id }}</dd><dt>{{ copy.instance }}</dt><dd class="mono">{{ record.value.receipt.instance_id }}</dd><dt>{{ copy.requestDigest }}</dt><dd class="mono">{{ record.value.receipt.request_fingerprint }}</dd><dt>{{ completedCapture(record.value, record.value.schema_version) ? copy.lineage : ['continue', 'fork'].includes(record.value.checkpoint?.mode) ? copy.restoredEvidence : copy.evidence }}</dt><dd class="mono">{{ record.value.receipt.evidence_sha256 }}</dd></dl></template><p v-else class="no-receipt">{{ copy.noReceipt }}</p>
       <p v-if="!record.value.authorization.model_calls_enabled || !record.value.ceiling_microusd" class="limitations">{{ copy.disabled }}</p>
-      <div class="actions"><button v-if="record.key === 'plan'" class="start primary" type="button" :disabled="!canStart" @click="request('start', record)">{{ copy.start }}</button><button :id="'native-refresh-' + record.value.request.run_id" class="refresh" type="button" :disabled="locked" :aria-describedby="unconfirmedCancels.has(record.value.request.run_id) ? 'native-cancel-unconfirmed-' + record.value.request.run_id : undefined" @click="request('status', record)">{{ copy.refresh }}</button><button class="cancel" type="button" :disabled="!canCancel(record.value)" @click="request('cancel', record)">{{ copy.cancel }}</button><button v-if="canContinue(record)" class="review-continuation" type="button" :disabled="locked" @click="review(false, record)">{{ record.value.schema_version === 4 ? copy.reviewRedditContinuation : copy.reviewContinuation }}</button><button v-if="checkpointVersion(ready) === 2 && canContinue(record) && typeof methods.forkPreview === 'function'" class="review-fork" type="button" :disabled="locked" @click="reviewFork(record)">{{ copy.reviewFork }}</button><button v-if="observableNativeLaunch(record.value)" class="inspect" type="button" :disabled="locked" @click="inspect(record)">{{ copy.inspect }}</button><button v-if="record.value.schema_version === 1 && observableNativeLaunch(record.value)" class="use-report" type="button" :disabled="locked" @click="inspect(record, 'report')">{{ copy.useReport }}</button></div>
+      <div class="actions"><button v-if="record.key === 'plan'" class="start primary" type="button" :disabled="!canStart" @click="request('start', record)">{{ copy.start }}</button><button :id="'native-refresh-' + record.value.request.run_id" class="refresh" type="button" :disabled="locked" :aria-describedby="unconfirmedCancels.has(record.value.request.run_id) ? 'native-cancel-unconfirmed-' + record.value.request.run_id : undefined" @click="request('status', record)">{{ copy.refresh }}</button><button class="cancel" type="button" :disabled="!canCancel(record.value)" @click="request('cancel', record)">{{ copy.cancel }}</button><button v-if="canContinue(record)" class="review-continuation" type="button" :disabled="locked" @click="review(false, record)">{{ continuationReviewLabel(record.value.schema_version) }}</button><button v-if="readyCheckpointVersion === 2 && canContinue(record) && typeof methods.forkPreview === 'function'" class="review-fork" type="button" :disabled="locked" @click="reviewFork(record)">{{ copy.reviewFork }}</button><button v-if="observableNativeLaunch(record.value)" class="inspect" type="button" :disabled="locked" @click="inspect(record)">{{ copy.inspect }}</button><button v-if="record.value.schema_version === 1 && observableNativeLaunch(record.value)" class="use-report" type="button" :disabled="locked" @click="inspect(record, 'report')">{{ copy.useReport }}</button></div>
     </article>
     <div class="actions"><button class="clear" type="button" @click="clear">{{ copy.clear }}</button></div>
   </section>
