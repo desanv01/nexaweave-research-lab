@@ -51,8 +51,10 @@ export function validateRedditLaunchPlan(payload, ready, capture) {
       capture.receipt.evidence_sha256 !== payload.checkpoint.checkpoint_sha256) bad('invalid_request')
 }
 export const observableNativeLaunch = launch => completed(launch) &&
-  (launch.schema_version === 1 || launch.schema_version === 2 && launch.checkpoint?.mode === 'continue'
-    && !launch.cancel_requested && launch.receipt.evidence_sha256 !== launch.checkpoint.checkpoint_sha256)
+  (launch.schema_version === 1 || (launch.schema_version === 2 ||
+    launch.schema_version === 4 && !!launch.workflow && same(launch.request.platforms, ['reddit']))
+    && launch.checkpoint?.mode === 'continue' && !launch.cancel_requested
+    && launch.receipt.evidence_sha256 !== launch.checkpoint.checkpoint_sha256)
 function checkpoint(value, launchId, version) {
   if (version === 3) {
     fields(value, 'mode source_run_id checkpoint_sha256 intervention')
