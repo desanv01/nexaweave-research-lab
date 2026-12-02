@@ -121,7 +121,7 @@ test('pairwise report binds both recordings and preserves signed counts, zero an
       right.metrics.twitter.final_table_counts.follow = 0
       reply.cancellation_intent.cancel_requested_count = 1
       const fields = reply.comparability_matrix[0].fields
-      fields.artifact_sha256.equal = true
+      fields.artifact_sha256.equal = false
       fields.runtime_versions.equal = true
 
       const metrics = reply.distributions[0].metrics
