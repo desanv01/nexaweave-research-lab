@@ -188,10 +188,15 @@ export async function validateNativeObservationsResult(value, { graph, payload, 
     const minimumLogSize = value.total_records === 0 ? 0 : 3 * value.total_records - 1 + value.records.reduce((n, r) => n + encoder.encode(r.raw_json).length - 2, 0)
     if (value.total_records === 0 && log.size !== 0 || value.total_records > 0 && log.size < minimumLogSize) fail()
     if (knownPage && (knownPage.platform !== value.platform || ascii(knownPage.manifest) !== ascii(value.manifest) || knownPage.total_records !== value.total_records || ascii(knownPage.counts) !== ascii(value.counts) || ascii(knownPage.launch.receipt) !== ascii(value.launch.receipt))) fail()
-    if (knownPage && launch.schema_version === PAIRED_VERSION &&
-        (knownPage.schema_version !== PAIRED_VERSION ||
-         ascii(nativeLaunchIdentity(knownPage.launch)) !== ascii(nativeLaunchIdentity(launch)) ||
-         ascii(knownPage.launch.workflow) !== ascii(launch.workflow))) fail()
+    if (knownPage && launch.schema_version === PAIRED_VERSION) {
+      if (knownPage.schema_version !== PAIRED_VERSION ||
+          ascii(nativeLaunchIdentity(knownPage.launch)) !== ascii(nativeLaunchIdentity(launch)) ||
+          ascii(knownPage.launch.workflow) !== ascii(launch.workflow) || !Array.isArray(knownPage.records)) fail()
+      for (const record of value.records) {
+        const prior = knownPage.records.find(item => item?.index === record.index)
+        if (prior && prior.record_sha256 !== record.record_sha256) fail()
+      }
+    }
     return value
   } catch { fail() }
 }

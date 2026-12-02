@@ -247,6 +247,24 @@ test('protected paired V5 reads the selected platform under one exact settled co
   staleWorkflow.launch.workflow.temporal_run_id = uid(19)
   await assert.rejects(validateNativeObservationsResult(twitterPage, { ...context, knownPage: staleWorkflow }), code('invalid_reply'))
   await assert.rejects(validateNativeObservationsResult(twitterPage, { ...context, knownPage: redditPage }), code('invalid_reply'))
+  const firstRequest = { ...twitter, limit: 2 }
+  const firstPage = await validateNativeObservationsResult(page(firstRequest, f), { ...context, payload: firstRequest })
+  const laterRequest = { ...firstRequest, offset: firstPage.next_offset }
+  const laterPage = page(laterRequest, f)
+  assert.deepEqual(await validateNativeObservationsResult(laterPage,
+    { ...context, payload: laterRequest, knownPage: firstPage }), laterPage)
+  const overlapRequest = { ...firstRequest, offset: 1 }
+  const overlapPage = page(overlapRequest, f)
+  const overlapContext = { ...context, payload: overlapRequest, knownPage: firstPage }
+  assert.deepEqual(await validateNativeObservationsResult(overlapPage, overlapContext), overlapPage)
+  const competingPage = clone(overlapPage)
+  const record = competingPage.records[0]
+  const previous = record.raw_json
+  record.raw_json = previous.replace('"action_type":"POST"', '"action_type":"LIKE"')
+  assert.equal(Buffer.byteLength(record.raw_json), Buffer.byteLength(previous))
+  record.record_sha256 = bytesHash(record.raw_json)
+  assert.notEqual(record.record_sha256, overlapPage.records[0].record_sha256)
+  await assert.rejects(validateNativeObservationsResult(competingPage, overlapContext), code('invalid_reply'))
   const capture = clone(launch)
   capture.checkpoint = { mode: 'capture' }
   capture.request.schema_version = 1
