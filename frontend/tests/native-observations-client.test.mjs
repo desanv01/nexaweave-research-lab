@@ -95,6 +95,114 @@ test('protected v2 page follows the completed continuation receipt and rejects c
     assert.equal(calls.length, 1)
   } finally { client.disconnect() }
 })
+function redditTraceFixture() {
+  const { launch, preparation } = fixture(true).selection
+  const opening = 'Opening', reply = 'Continuation'
+  preparation.schema_version = 2
+  preparation.sources = [clone(preparation.source)]
+  Object.assign(preparation.options, { platforms: ['reddit'], max_agents: 2, max_rounds: 1, seed: 7,
+    reddit_checkpoint: { seed_post: { poster_agent_id: 0, content: opening }, comment: reply } })
+  preparation.actors.push({ source_entity_uuid: uid(8), name: 'Private participant profile', labels: ['Person'] })
+  preparation.receipt.files.at(-1).name = 'reddit_profiles.json'
+  preparation.receipt.artifact_sha256 = digest({ schema_version: 1, files: preparation.receipt.files })
+  preparation.plan_sha256 = digest(pick(preparation, 'schema_version display_graph_id scope project_revision operation_id source sources options actors projection_sha256'))
+  launch.schema_version = 4
+  Object.assign(launch.preparation, { plan_sha256: preparation.plan_sha256, artifact_sha256: preparation.receipt.artifact_sha256 })
+  Object.assign(launch.request, { schema_version: 4, platforms: ['reddit'], seed: 7, artifact_sha256: preparation.receipt.artifact_sha256 })
+  launch.launch_sha256 = digest(pick(launch, 'schema_version display_graph_id scope preparation request limits ceiling_microusd model_label checkpoint'))
+  const requestFingerprint = digest(launch.request)
+  launch.workflow = { workflow_id: 'mf-native-v1-' + launch.request.run_id.replaceAll('-', '') + '-' + requestFingerprint,
+    temporal_run_id: uid(11), native_run_id: launch.request.run_id }
+  const file = { name: 'native.sqlite3', sha256: 'd'.repeat(64), size: 8192 }
+  Object.assign(launch.receipt, { request_fingerprint: requestFingerprint, evidence_sha256: file.sha256 })
+  const records = [
+    { index: 0, trace_id: 1, actor_id: 0, action: 'sign_up', simulated_at: '2026-01-01 00:00:00', data: {} },
+    { index: 1, trace_id: 2, actor_id: 1, action: 'sign_up', simulated_at: '2026-01-01 00:00:00', data: {} },
+    { index: 2, trace_id: 3, actor_id: 0, action: 'create_post', simulated_at: '2026-01-01 00:01:00',
+      data: { post_id: 1, content: opening } },
+    { index: 3, trace_id: 4, actor_id: 1, action: 'create_comment', simulated_at: '2026-01-01 00:02:00',
+      data: { comment_id: 1, content: reply } },
+  ]
+  const evidence = { kind: 'reddit_sqlite_trace_v1', file }
+  return { selection: { launch, preparation }, page(offset, limit) {
+    const end = Math.min(records.length, offset + limit)
+    return { schema_version: 4, launch: clone(launch), evidence: clone(evidence), platform: 'reddit',
+      offset, limit, total_records: records.length, next_offset: end < records.length ? end : null,
+      records: clone(records.slice(offset, end)) }
+  } }
+}
+
+test('protected Reddit V4 binds paged trace to the owned continuation and rejects altered wire', async () => {
+  const fixture = redditTraceFixture(), { launch } = fixture.selection
+  const request = { schema_version: 4, launch_id: launch.request.run_id, launch_sha256: launch.launch_sha256,
+    platform: 'reddit', offset: 0, limit: 3 }
+  const context = { graph: 'graph_1', payload: request, selection: fixture.selection }
+  const first = await validateNativeObservationsResult(fixture.page(0, 3), context)
+  const secondRequest = { ...request, offset: 3 }
+  const secondContext = { ...context, payload: secondRequest, knownPage: first }
+  const second = await validateNativeObservationsResult(fixture.page(3, 3), secondContext)
+  assert.deepEqual(second.records.map(row => [row.trace_id, row.actor_id, row.action]), [[4, 1, 'create_comment']])
+  const empty = await validateNativeObservationsResult(fixture.page(4, 3), { ...secondContext, payload: { ...request, offset: 4 } })
+  assert.deepEqual(empty.records, [])
+  assert.equal(empty.next_offset, null)
+  for (const patch of [{ platform: 'twitter' }, { offset: 11 }, { limit: 21 }, { schema_version: 3 }, { schema_version: 5 }]) {
+    assert.throws(() => nativeObservationsPayload({ ...request, ...patch }), code('invalid_request'))
+  }
+  for (const change of [{ workflow: null }, { cancel_requested: true }]) {
+    const selection = { ...fixture.selection, launch: { ...launch, ...change } }
+    await assert.rejects(nativeObservationSelection(selection, context.graph), code('invalid_reply'))
+  }
+  for (const mutate of [
+    page => page.evidence.file.sha256 = launch.checkpoint.checkpoint_sha256,
+    page => page.evidence.file.name = 'checkpoint.sqlite3',
+    page => page.evidence.file.size = 511,
+    page => page.evidence.file.size = 4 * 1024 * 1024 + 1,
+    page => page.evidence.file.size++,
+    page => page.records[0].trace_id--,
+    page => page.records[0].actor_id = 0,
+    page => page.records[0].action = 'create_post',
+    page => page.records[0].simulated_at = '2026-02-30 00:02:00',
+    page => page.records[0].data.content = 'Other continuation',
+    page => page.records[0].data.bio = 'Private',
+    page => page.total_records++,
+    page => page.launch.preparation.artifact_sha256 = hash,
+    page => page.launch.receipt.instance_id = uid(31),
+    page => page.launch.request.principal = 'different-owner',
+    page => page.launch.scope.graph_id = uid(32),
+    page => page.launch.workflow.temporal_run_id = uid(33),
+  ]) {
+    const forged = fixture.page(3, 3); mutate(forged)
+    await assert.rejects(validateNativeObservationsResult(forged, secondContext), code('invalid_reply'))
+  }
+  const changedOverlap = fixture.page(0, 3)
+  changedOverlap.records[0].simulated_at = '2026-01-01 00:00:01'
+  await assert.rejects(validateNativeObservationsResult(changedOverlap, { ...context, knownPage: first }), code('invalid_reply'))
+  const signupLeak = fixture.page(0, 3)
+  signupLeak.records[0].data = { bio: 'Private', username: 'private-name' }
+  await assert.rejects(validateNativeObservationsResult(signupLeak, context), code('invalid_reply'))
+
+  let calls = 0
+  const client = createWorkbenchClient({ fetchImpl: async (url, options) => {
+    if (url.includes('/data/')) return response(graph)
+    calls++
+    assert.equal(url, credentials.origin + '/api/native-observations/page/graph_1')
+    assert.equal(options.headers.Authorization, 'Bearer ' + credentials.token)
+    assert.deepEqual(JSON.parse(options.body), request)
+    if (calls === 1) return response(fixture.page(0, 3))
+    const raw = JSON.stringify({ success: true, data: fixture.page(0, 3) }).replace('"trace_id":1', '"trace_id":1e0')
+    return new Response(raw, { headers: { 'Content-Type': 'application/json' } })
+  } })
+  await client.connect(credentials)
+  try {
+    assert.deepEqual(await client.nativeObservationsPage(request, fixture.selection), first)
+    await assert.rejects(client.nativeObservationsPage(request, fixture.selection), code('invalid_reply'))
+    await assert.rejects(client.nativeObservationsEventStatus({ schema_version: 3, launch_id: request.launch_id,
+      launch_sha256: request.launch_sha256, platform: 'twitter', record_index: 2, record_sha256: hash },
+    fixture.selection, first), code('invalid_request'))
+    assert.equal(calls, 2)
+  } finally { client.disconnect() }
+})
+
 test('independent raw UTF8 hashes preserve float, exponent, large integer and Unicode lexemes', async () => {
   const result = await validateNativeObservationsResult(page(), ctx())
   assert.equal(result.records[0].raw_json, lines[0]); assert.equal(result.records[0].record_sha256, bytesHash(lines[0]))
