@@ -54,6 +54,39 @@ OFFLINE_DUMP_STDERR_MARKERS = {
     "memory_exhausted": (b"outofmemoryerror", b"cannot allocate memory", b"could not reserve enough space"),
     "docker_start_or_attach": (b"error response from daemon", b"error attaching to", b"cannot connect to the docker daemon"),
 }
+_DUMP_LINE_PREFIX_MAX = 512
+_DUMP_NONEMPTY = re.compile(rb"[^ \t\r\n\v\f]")
+_DUMP_STDERR_LAYERS = {
+    "jvm_startup": re.compile(
+        rb"^(?:error:\s+)?(?:could not create the java virtual machine|"
+        rb"error occurred during initialization of vm|unrecognized vm option|"
+        rb"unrecognized option:|improperly specified vm option|invalid (?:initial|maximum) heap size|"
+        rb"could not reserve enough space)", re.IGNORECASE,
+    ),
+    "jvm_fatal": re.compile(
+        rb"^(?:#\s*)?(?:a fatal error has been detected by the java runtime environment|"
+        rb"there is insufficient memory for the java runtime environment to continue|"
+        rb"internal error\s*\(|(?:error:\s+)?a fatal exception has occurred)", re.IGNORECASE,
+    ),
+    "native_thread_creation": re.compile(
+        rb"(?:pthread_create\s+failed|failed to start (?:the native )?thread|"
+        rb"(?:unable to|failed to|cannot) create (?:a |new )?native thread|"
+        rb"cannot create (?:worker )?gc thread)", re.IGNORECASE,
+    ),
+    "java_exception_header": re.compile(
+        rb'^(?:(?:Exception in thread "[^"]{1,128}"|Caused by:|Suppressed:)\s+)?'
+        rb"(?:(?:[A-Za-z_$][A-Za-z0-9_$]*\.)+[A-Za-z0-9_$]*|"
+        rb"[A-Z][A-Za-z0-9_$]*)(?:Exception|Error|Throwable)(?=[: \t]|$)",
+    ),
+    "neo4j_cli_usage": re.compile(
+        rb"^(?:usage:\s+neo4j(?:-admin)?(?:\s|$)|unmatched arguments? at index\b|"
+        rb"unknown options?\s*:|missing required (?:options?|parameters?)\s*:)", re.IGNORECASE,
+    ),
+    "dump_command_failure": re.compile(
+        rb"^(?:error:\s+)?(?:(?:failed|unable|could not|cannot)(?: to)? dump (?:the )?databases?\b|"
+        rb"error dumping (?:the )?databases?\b|dump failed\b|database dump failed\b)", re.IGNORECASE,
+    ),
+}
 OFFLINE_DUMP_LIFECYCLE = {"created", "running", "paused", "restarting", "removing", "exited", "dead"}
 FIXTURE_SECONDS = 420
 CLEANUP_SECONDS = 60
@@ -88,6 +121,43 @@ def _offline_dump_markers(window):
     return {name for name, phrases in OFFLINE_DUMP_STDERR_MARKERS.items() if any(phrase in lowered for phrase in phrases)}
 
 
+class _OfflineDumpLayers:
+    """Retain at most one bounded stderr prefix and return only categories."""
+
+    def __init__(self):
+        self._prefix = bytearray()
+        self._layers = set()
+        self._unknown = 0
+
+    def _finish_line(self):
+        if self._prefix:
+            prefix = self._prefix.rstrip()
+            layers = {name for name, pattern in _DUMP_STDERR_LAYERS.items() if pattern.search(prefix)}
+            self._layers.update(layers)
+            self._unknown += not layers
+            self._prefix.clear()
+
+    def feed(self, block):
+        start = 0
+        while start < len(block):
+            newline = block.find(b"\n", start)
+            end = len(block) if newline < 0 else newline
+            remaining = _DUMP_LINE_PREFIX_MAX - len(self._prefix)
+            if remaining:
+                first = _DUMP_NONEMPTY.search(block, start, end) if not self._prefix else None
+                if self._prefix or first is not None:
+                    content = start if first is None else first.start()
+                    self._prefix.extend(block[content:min(end, content + remaining)])
+            if newline < 0:
+                break
+            self._finish_line()
+            start = newline + 1
+
+    def finish(self):
+        self._finish_line()
+        return sorted(self._layers), self._unknown
+
+
 def command(argv, *, cwd, env, deadline, phase, stdin=None, archive=None, digest_only=False):
     """Bound both streams while Docker is active. Preserve safe failure fingerprints."""
     require(time.monotonic() < deadline, "command_deadline:" + phase)
@@ -96,6 +166,7 @@ def command(argv, *, cwd, env, deadline, phase, stdin=None, archive=None, digest
     previous = [b"", b""]
     markers = set()
     dump_markers = set()
+    dump_layers = _OfflineDumpLayers() if phase == "offline_dump" else None
     stdout = bytearray()
     process = subprocess.Popen(argv, stdin=stdin if stdin is not None else subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env=env,
@@ -117,7 +188,7 @@ def command(argv, *, cwd, env, deadline, phase, stdin=None, archive=None, digest
                     limit = ARCHIVE_MAX if channel == 0 and archive is not None else OUTPUT_MAX
                     require(count[channel] <= limit, "command_output_limit:" + phase)
                     digest[channel].update(block)
-                    dump_stderr = phase == "offline_dump" and channel == 1
+                    dump_stderr = dump_layers is not None and channel == 1
                     if digest_only or dump_stderr:
                         window = previous[channel] + block
                         if digest_only:
@@ -125,6 +196,7 @@ def command(argv, *, cwd, env, deadline, phase, stdin=None, archive=None, digest
                             markers.update(name for name, word in CONSOLE_MARKERS.items() if word in lowered)
                         if dump_stderr:
                             dump_markers.update(_offline_dump_markers(window))
+                            dump_layers.feed(block)
                         previous[channel] = window[-64:]
                     if channel == 0:
                         if archive is None and not digest_only:
@@ -133,8 +205,11 @@ def command(argv, *, cwd, env, deadline, phase, stdin=None, archive=None, digest
                             archive.write(block)
         status = process.wait(timeout=max(.01, deadline - time.monotonic()))
         classification = ""
-        if phase == "offline_dump" and (status or not count[0]):
+        if dump_layers is not None and (status or not count[0]):
+            layers, unknown = dump_layers.finish()
             classification = ":stderr_markers=" + (",".join(sorted(dump_markers)) or "unclassified")
+            classification += ":stderr_layers=" + (",".join(layers) or "unclassified")
+            classification += f":stderr_unknown_nonempty_lines={unknown}"
         require(status == 0, f"docker_command_failed:{phase}:{status}:"
                 f"{count[0]}:{digest[0].hexdigest()}:{count[1]}:{digest[1].hexdigest()}{classification}")
         if archive is not None:
