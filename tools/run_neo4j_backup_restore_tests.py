@@ -44,6 +44,17 @@ CONSOLE_MARKERS = {
     "enospc": b"no space left on device",
     "native_startup_failed": b"failed to start neo4j",
 }
+OFFLINE_DUMP_STDERR_MARKERS = {
+    "recovery_required": (b"requires recovery", b"recovery is required", b"needs recovery"),
+    "store_locked": (b"database is locked", b"unable to lock", b"lock this database"),
+    "missing_store_or_permission": (
+        b"permission denied", b"accessdeniedexception", b"no such file or directory", b"database does not exist",
+    ),
+    "disk_exhausted": (b"no space left on device", b"not enough disk space"),
+    "memory_exhausted": (b"outofmemoryerror", b"cannot allocate memory", b"could not reserve enough space"),
+    "docker_start_or_attach": (b"error response from daemon", b"error attaching to", b"cannot connect to the docker daemon"),
+}
+OFFLINE_DUMP_LIFECYCLE = {"created", "running", "paused", "restarting", "removing", "exited", "dead"}
 FIXTURE_SECONDS = 420
 CLEANUP_SECONDS = 60
 VOLUME_OPTIONS = {"type": "tmpfs", "device": "tmpfs", "o": "size=256m,uid=7474,gid=7474,mode=0700"}
@@ -72,6 +83,11 @@ def digest_file(path, limit):
     return count, digest.hexdigest()
 
 
+def _offline_dump_markers(window):
+    lowered = window.lower()
+    return {name for name, phrases in OFFLINE_DUMP_STDERR_MARKERS.items() if any(phrase in lowered for phrase in phrases)}
+
+
 def command(argv, *, cwd, env, deadline, phase, stdin=None, archive=None, digest_only=False):
     """Bound both streams while Docker is active. Preserve safe failure fingerprints."""
     require(time.monotonic() < deadline, "command_deadline:" + phase)
@@ -79,6 +95,7 @@ def command(argv, *, cwd, env, deadline, phase, stdin=None, archive=None, digest
     digest = [sha256(), sha256()]
     previous = [b"", b""]
     markers = set()
+    dump_markers = set()
     stdout = bytearray()
     process = subprocess.Popen(argv, stdin=stdin if stdin is not None else subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env=env,
@@ -100,9 +117,14 @@ def command(argv, *, cwd, env, deadline, phase, stdin=None, archive=None, digest
                     limit = ARCHIVE_MAX if channel == 0 and archive is not None else OUTPUT_MAX
                     require(count[channel] <= limit, "command_output_limit:" + phase)
                     digest[channel].update(block)
-                    if digest_only:
-                        window = previous[channel] + block.lower()
-                        markers.update(name for name, word in CONSOLE_MARKERS.items() if word in window)
+                    dump_stderr = phase == "offline_dump" and channel == 1
+                    if digest_only or dump_stderr:
+                        window = previous[channel] + block
+                        if digest_only:
+                            lowered = window.lower()
+                            markers.update(name for name, word in CONSOLE_MARKERS.items() if word in lowered)
+                        if dump_stderr:
+                            dump_markers.update(_offline_dump_markers(window))
                         previous[channel] = window[-64:]
                     if channel == 0:
                         if archive is None and not digest_only:
@@ -110,10 +132,13 @@ def command(argv, *, cwd, env, deadline, phase, stdin=None, archive=None, digest
                         elif archive is not None:
                             archive.write(block)
         status = process.wait(timeout=max(.01, deadline - time.monotonic()))
+        classification = ""
+        if phase == "offline_dump" and (status or not count[0]):
+            classification = ":stderr_markers=" + (",".join(sorted(dump_markers)) or "unclassified")
         require(status == 0, f"docker_command_failed:{phase}:{status}:"
-                f"{count[0]}:{digest[0].hexdigest()}:{count[1]}:{digest[1].hexdigest()}")
+                f"{count[0]}:{digest[0].hexdigest()}:{count[1]}:{digest[1].hexdigest()}{classification}")
         if archive is not None:
-            require(count[0] > 0, "empty_dump")
+            require(count[0] > 0, "empty_dump" + classification)
         if digest_only:
             streams = {name: {"bytes": count[i], "sha256": digest[i].hexdigest()}
                        for i, name in enumerate(("stdout", "stderr"))}
@@ -396,6 +421,28 @@ class RecoveryFixture:
         require(not state["Running"] and not state["OOMKilled"] and state["ExitCode"] in (0, 143),
                 "database_not_cleanly_stopped:" + role)
 
+    def offline_dump_failure_evidence(self):
+        """Record only the bounded lifecycle fields for the two owned containers."""
+        evidence = {}
+        diagnostic_error = (OSError, ValueError, KeyError, TypeError, RecoveryError, subprocess.SubprocessError)
+        for role in ("source", "dump"):
+            evidence[role] = {"status": None, "running": None, "oom_killed": None, "exit_code": None}
+            try:
+                state = self.inspect_owned("container", role, seconds=2)["State"]
+                running, oom, code = state["Running"], state["OOMKilled"], state["ExitCode"]
+                require(type(running) is bool and type(oom) is bool, "invalid_offline_dump_state")
+                status = state.get("Status")
+                evidence[role].update(status=status if type(status) is str and status in OFFLINE_DUMP_LIFECYCLE else None,
+                                      running=running, oom_killed=oom,
+                                      exit_code=code if type(code) is int and 0 <= code <= 255 else None)
+            except diagnostic_error:
+                pass
+        try:
+            print("NEXAWEAVE_COMMUNITY_NEO4J_OFFLINE_DUMP " + json.dumps(evidence, sort_keys=True),
+                  file=sys.stderr, flush=True)
+        except OSError:
+            pass
+
     def restore(self):
         self.require_stopped("source")
         self.check_holder("source")
@@ -407,11 +454,15 @@ class RecoveryFixture:
         # Admin commands use no network and receive only the one owned store.
         dump = self.make_container("dump", "source-data", "neo4j-admin", "database", "dump", "neo4j",
                                    "--to-stdout", extra=("--env", "HEAP_SIZE=192m"))
-        with os.fdopen(os.open(archive, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as output:
-            self.docker("container", "start", "--attach", dump, phase="offline_dump", seconds=60, archive=output)
-        size, digest = digest_file(archive, ARCHIVE_MAX)
-        self.archive_record = (size, digest)
-        require(self.inspect_owned("container", "dump")["State"]["ExitCode"] == 0, "dump_failed")
+        try:
+            with os.fdopen(os.open(archive, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as output:
+                self.docker("container", "start", "--attach", dump, phase="offline_dump", seconds=60, archive=output)
+            size, digest = digest_file(archive, ARCHIVE_MAX)
+            self.archive_record = (size, digest)
+            require(self.inspect_owned("container", "dump")["State"]["ExitCode"] == 0, "dump_failed")
+        except (OSError, RecoveryError):
+            self.offline_dump_failure_evidence()
+            raise
         restore_id = self.make_container("load", "restored-data", "neo4j-admin", "database", "load", "neo4j",
                                          "--from-stdin", extra=("--interactive", "--env", "HEAP_SIZE=192m"))
         with archive.open("rb") as source:
