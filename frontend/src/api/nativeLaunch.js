@@ -29,8 +29,10 @@ export const nativeLaunchIdentity = plan => ({ schema_version: plan.schema_versi
 const completed = launch => launch.state === 'completed' && launch.receipt?.outcome === 'completed'
 export function checkpointVersion(ready) {
   if (ready?.state !== 'ready' || ready.options?.max_rounds !== 1) return null
-  if (ready.options.reddit_checkpoint) return ready.schema_version === 2 && same(ready.options.platforms, ['reddit']) ? 4 : null
-  return same(ready.options.platforms, ['twitter']) ? 2 : null
+  const { platforms, reddit_checkpoint: redditCheckpoint } = ready.options
+  if (!Array.isArray(platforms)) return null
+  if (redditCheckpoint) return ready.schema_version === 2 && same(platforms, ['reddit']) ? 4 : null
+  return same(platforms, ['twitter']) ? 2 : null
 }
 export const checkpointReady = ready => checkpointVersion(ready) === 2
 export const completedCapture = (launch, version = 2) => (version === 2 || version === 4) &&
