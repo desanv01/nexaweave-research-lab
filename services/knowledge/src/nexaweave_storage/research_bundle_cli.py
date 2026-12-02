@@ -7,9 +7,10 @@ from pathlib import Path
 import stat
 import sys
 
+from .portable_ready_bundle import export_ready_bundle, inspect_ready_bundle
 from .research_bundle import (BundleError, MAX_ARTIFACT_BYTES, canonical, decode,
                               export_bundle, inspect_bundle)
-from .validation import InvalidProject, principal_id, uuid_value
+from .validation import HEX, InvalidProject, principal_id, uuid_value
 
 MAX_REQUEST_BYTES = 32768
 
@@ -33,14 +34,28 @@ def parse_request(raw):
         if type(data) is not dict:
             raise ValueError()
         operation = data.get("operation")
-        if operation == "inspect":
+        if operation in ("inspect", "inspect_ready"):
             if set(data) not in ({"operation", "input"}, {"operation", "input", "expected_sha256"}):
                 raise ValueError()
             _path(data["input"])
             if "expected_sha256" in data:
-                from .validation import HEX
                 if type(data["expected_sha256"]) is not str or not HEX.fullmatch(data["expected_sha256"]):
                     raise ValueError()
+        elif operation == "export_ready":
+            if set(data) != {"operation", "principal", "project_id", "revision",
+                             "operation_id", "plan_sha256", "artifact_sha256", "output"}:
+                raise ValueError()
+            principal_id(data["principal"])
+            for key in ("project_id", "operation_id"):
+                if type(data[key]) is not str:
+                    raise ValueError()
+                uuid_value(data[key])
+            if type(data["revision"]) is not int or not 1 <= data["revision"] <= 2_147_483_647:
+                raise ValueError()
+            for key in ("plan_sha256", "artifact_sha256"):
+                if type(data[key]) is not str or not HEX.fullmatch(data[key]):
+                    raise ValueError()
+            _path(data["output"])
         elif operation == "export":
             fields = {"operation", "principal", "project_id", "revision", "source_revisions", "output"}
             version = 1
@@ -164,7 +179,7 @@ def _write_new(path, raw):
         raise
 
 
-def _stores():
+def _connection_factory():
     # Reject all libpq ambient settings, including unlisted future overrides.
     if any(key.upper().startswith("PG") for key in os.environ):
         raise BundleError("authority_unavailable")
@@ -173,8 +188,6 @@ def _stores():
         raise BundleError("authority_unavailable")
     import psycopg
     from psycopg.conninfo import conninfo_to_dict
-    from .store import ProjectStore
-    from .source import SourceStore
     settings = conninfo_to_dict(dsn)
     if any(key in settings for key in ("service", "servicefile", "passfile")):
         raise BundleError("authority_unavailable")
@@ -182,7 +195,40 @@ def _stores():
     # supply a DSN, service, password file or connection option.
     def connect():
         return psycopg.connect(dsn, connect_timeout=3, passfile=os.devnull)
+    return connect
+
+
+def _stores():
+    from .store import ProjectStore
+    from .source import SourceStore
+
+    connect = _connection_factory()
     return ProjectStore(connect), SourceStore(connect)
+
+
+def _ready_stores():
+    from nexaweave_execution.preparation_store import PreparationStore
+    from nexaweave_knowledge.bindings import ScopeBindingStore
+    from .store import ProjectStore
+    from .source import SourceStore
+
+    connect = _connection_factory()
+    return PreparationStore(connect), ProjectStore(connect), SourceStore(connect), ScopeBindingStore(connect)
+
+
+def _export_ready(request):
+    from nexaweave_execution.preparation_contracts import PreparationAuthorityError
+    from nexaweave_knowledge.operations import NotFound as ScopeNotFound, Tombstoned
+
+    arguments = {key: request[key] for key in ("principal", "project_id", "revision",
+                                              "operation_id", "plan_sha256", "artifact_sha256")}
+    try:
+        return export_ready_bundle(*_ready_stores(), **arguments)
+    except (ScopeNotFound, Tombstoned):
+        raise BundleError("bundle_denied") from None
+    except PreparationAuthorityError as error:
+        code = "bundle_denied" if error.code in {"conflict", "not_found"} else "authority_unavailable"
+        raise BundleError(code) from None
 
 
 def main(*, stdin=None, stdout=None):
@@ -191,8 +237,14 @@ def main(*, stdin=None, stdout=None):
     stdout = sys.stdout.buffer if binary else stdout
     try:
         request = parse_request(stdin.read(MAX_REQUEST_BYTES + 1))
-        if request["operation"] == "inspect":
-            result = inspect_bundle(_read(_path(request["input"])), request.get("expected_sha256"))
+        operation = request["operation"]
+        if operation in ("inspect", "inspect_ready"):
+            inspector = inspect_ready_bundle if operation == "inspect_ready" else inspect_bundle
+            result = inspector(_read(_path(request["input"])), request.get("expected_sha256"))
+        elif operation == "export_ready":
+            raw = _export_ready(request)
+            result = inspect_ready_bundle(raw)
+            _write_new(_path(request["output"]), raw)
         else:
             project_store, source_store = _stores()
             raw = export_bundle(project_store, source_store, request["principal"],
