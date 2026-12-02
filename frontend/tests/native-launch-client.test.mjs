@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, webcrypto } from 'node:crypto'
 import { createWorkbenchClient } from '../src/api/workbench.js'
-import { nativeLaunchIdentity, nativeLaunchPayload, nativeReadyPreparation, validateNativeLaunchResult } from '../src/api/nativeLaunch.js'
+import { nativeLaunchIdentity, nativeLaunchPayload, nativeReadyPreparation, observableNativeLaunch, validateNativeLaunchResult } from '../src/api/nativeLaunch.js'
 import { preparationIdentity } from '../src/api/simulationPreparation.js'
 globalThis.crypto ||= webcrypto
 const uid = n => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`
@@ -23,7 +23,11 @@ function ready(options = prepPayload.options) {
   const files = ['state.json', 'simulation_config.json', 'source_grounding.json', ...options.platforms.map(platform => platform === 'twitter' ? 'twitter_profiles.csv' : 'reddit_profiles.json')].map(name => ({ name, sha256: hash, size: 123 }))
   const v = { schema_version: 1, display_graph_id: 'graph_1', scope: { schema_version: 1, workspace_id: uid(1), project_id: uid(2), graph_id: uid(3), run_id: null, branch_id: null, layer: 'source' }, project_revision: 1, operation_id: uid(9), source: { source_revision: uid(5), source_name: source.source_name, source_sha256: hash }, options: clone(prepPayload.options), actors: [{ source_entity_uuid: uid(7), name: '中😀', labels: ['Person'] }], projection_sha256: hash, plan_sha256: null, state: 'ready', progress: { stage: 'ready', completed: 100, total: 100 }, error_code: null, authorization: { model_calls_enabled: true, ceiling_microusd: '12345' }, receipt: { simulation_id: 'sim_' + uid(9).replaceAll('-', ''), artifact_sha256: digest({ schema_version: 1, files }), files }, graph_snapshot_atomic: false, model_calls_started: true, simulation_executed: false }
   v.options = clone(options)
-  v.plan_sha256 = digest(pick(v, 'schema_version display_graph_id scope project_revision operation_id source options actors projection_sha256')); return v
+  if (options.reddit_checkpoint) {
+    v.schema_version = 2; v.sources = [v.source]
+    v.actors.push({ source_entity_uuid: uid(8), name: 'Second actor', labels: ['Person'] })
+  }
+  v.plan_sha256 = digest(pick(v, 'schema_version display_graph_id scope project_revision operation_id source options actors projection_sha256' + (v.sources ? ' sources' : ''))); return v
 }
 function launch() {
   const p = ready()
@@ -52,7 +56,7 @@ async function admitted(nativeReply = (_url, _options) => envelope(launch()), op
     if (url.includes('/preparation/')) return envelope(url.endsWith('/plan') ? planned : p)
     return nativeReply(url, request)
   } })
-  await client.connect(credentials); await client.preparationPlan(preparationRequest, source); await client.preparationStart(preparationIdentity(p))
+  await client.connect(credentials); await client.preparationPlan(preparationRequest, preparationRequest.schema_version === 2 ? [source] : source); await client.preparationStart(preparationIdentity(p))
   return { client, calls, ready: p }
 }
 test('strict payloads admit only identifiers, never paths, budgets or model choices', () => {
@@ -149,6 +153,72 @@ test('protected capture, continuation and fork keep separate exact launch and re
       ['fork-preview', 'status', 'fork-preview', 'plan', 'start', 'status', 'status'])
   } finally { client.disconnect() }
 })
+test('protected Reddit V4 requires completed owned capture and recovers the same launch identity', async () => {
+  const preparationRequest = { ...prepPayload, schema_version: 2, source_revisions: [source.source_revision],
+    options: { ...prepPayload.options, platforms: ['reddit'], max_rounds: 1, max_agents: 2,
+      reddit_checkpoint: { seed_post: { poster_agent_id: 0, content: 'Opening' }, comment: 'Continuation' } } }
+  const plans = new Map(), lineage = 'c'.repeat(64), output = 'd'.repeat(64)
+  const { client, calls, ready: p } = await admitted((url, options) => {
+    const input = JSON.parse(options.body)
+    if (url.includes('/plan/')) {
+      const v = launch()
+      v.schema_version = 4; v.checkpoint = input.checkpoint
+      v.preparation = { ...input.preparation, simulation_id: p.receipt.simulation_id, artifact_sha256: p.receipt.artifact_sha256 }
+      Object.assign(v.request, { run_id: input.launch_id, platforms: ['reddit'], max_rounds: 1, artifact_sha256: p.receipt.artifact_sha256 })
+      if (input.checkpoint.mode === 'continue') Object.assign(v.request, { schema_version: 4,
+        source_run_id: input.checkpoint.source_run_id, checkpoint_sha256: input.checkpoint.checkpoint_sha256 })
+      plans.set(input.launch_id, rehash(v))
+      return envelope(v)
+    }
+    const v = clone(plans.get(input.launch_id))
+    assert.deepEqual(input, nativeLaunchIdentity(v))
+    if (url.includes('/start/') && v.checkpoint.mode === 'continue') throw new Error('lost acknowledgement')
+    if (url.includes('/start/')) { v.state = 'running'; return envelope(v) }
+    assert.ok(url.includes('/status/'))
+    v.state = 'completed'
+    v.receipt = { run_id: v.request.run_id, attempt_id: uid(12), instance_id: uid(13), request_fingerprint: digest(v.request),
+      outcome: 'completed', evidence_sha256: v.checkpoint.mode === 'capture' ? lineage : output }
+    return envelope(v)
+  }, {}, preparationRequest)
+  try {
+    const preparation = pick(p, 'operation_id plan_sha256')
+    const declaration = { schema_version: 4, launch_id: uid(10), preparation, checkpoint: { mode: 'capture' } }
+    const continuation = { ...declaration, launch_id: uid(20),
+      checkpoint: { mode: 'continue', source_run_id: uid(10), checkpoint_sha256: lineage } }
+    const baseline = calls.length
+    await assert.rejects(client.nativeLaunchPlan({ schema_version: 1, launch_id: uid(10), preparation }, p), code('invalid_request'))
+    await assert.rejects(client.nativeLaunchPlan(continuation, p), code('invalid_request'))
+    await assert.rejects(client.ensemble.declare([1, 2], p), code('scope_changed'))
+    assert.equal(calls.length, baseline)
+    const capture = await client.nativeLaunchPlan(declaration, p)
+    assert.equal(capture.request.schema_version, 1)
+    await assert.rejects(client.nativeLaunchPlan(continuation, p), code('invalid_request'))
+    assert.equal(calls.length, baseline + 1)
+    const parent = nativeLaunchIdentity(capture)
+    await client.nativeLaunchStart(parent)
+    const producer = await client.nativeLaunchStatus(parent)
+    assert.equal(producer.receipt.evidence_sha256, lineage)
+    await assert.rejects(client.nativeLaunchForkPreview({ ...parent, fork_launch_id: uid(30) }), code('invalid_request'))
+    await assert.rejects(client.nativeLaunchPlan({ ...continuation,
+      checkpoint: { ...continuation.checkpoint, checkpoint_sha256: output } }, p), code('invalid_request'))
+    assert.equal(calls.length, baseline + 3)
+    const continued = await client.nativeLaunchPlan(continuation, p)
+    assert.equal(continued.request.schema_version, 4)
+    const switched = clone(continued); switched.request.runtime_sha256 = lineage; rehash(switched)
+    await assert.rejects(validateNativeLaunchResult(switched, { graph: 'graph_1',
+      payload: continuation, preparation: p, capture: producer, planning: true }), code('invalid_reply'))
+    const selector = nativeLaunchIdentity(continued)
+    await assert.rejects(client.nativeLaunchStart(selector), code('transport_failure'))
+    await assert.rejects(client.nativeLaunchStart(selector), code('conflict'))
+    const recovered = await client.nativeLaunchStatus(selector)
+    assert.equal(recovered.receipt.evidence_sha256, output)
+    assert.equal(observableNativeLaunch(recovered), false)
+    assert.deepEqual(calls.slice(baseline).map(call => new URL(call.url).pathname.split('/')[3]),
+      ['plan', 'start', 'status', 'plan', 'start', 'status'])
+    assert.ok(calls.slice(baseline).every(call => JSON.parse(call.request.body).schema_version === 4))
+  } finally { client.disconnect() }
+})
+
 test('independent ASCII hashes bind Unicode plan and exact native request fingerprints', async () => {
   assert.equal(producer('中😀\u007f'), '"\\u4e2d\\ud83d\\ude00\\u007f"')
   const v = launch(), admitted = await validateNativeLaunchResult(v, context())

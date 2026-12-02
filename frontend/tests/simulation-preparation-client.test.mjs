@@ -86,6 +86,34 @@ test('V2 plan request and selected metadata admit exact ordered unique sources w
   assert.deepEqual(JSON.parse(preparationPayload(payload, true)), payload)
 })
 
+test('checkpoint preparation accepts only bounded explicit Reddit V2 inputs and binds actual actor slots', async () => {
+  const request = { ...clone(payload), schema_version: 2, source_revisions: [source.source_revision] }
+  Object.assign(request.options, { platforms: ['reddit'], max_rounds: 1, max_agents: 2,
+    reddit_checkpoint: { seed_post: { poster_agent_id: 1, content: '雪'.repeat(170) + 'ab' }, comment: '继续' } })
+  assert.deepEqual(JSON.parse(preparationPayload(request, true)), request)
+  const legacy = clone(request); legacy.schema_version = 1; delete legacy.source_revisions
+  assert.throws(() => preparationPayload(legacy, true), code('invalid_request'))
+  for (const change of [
+    options => options.platforms = ['twitter', 'reddit'], options => options.max_rounds = 2,
+    options => options.max_agents = 9, options => options.reddit_checkpoint.seed_post.poster_agent_id = 2,
+    options => options.reddit_checkpoint.seed_post.content += 'x', options => options.reddit_checkpoint.comment = '\u0085',
+    options => options.reddit_checkpoint.comment = 'text\u007f', options => options.reddit_checkpoint.seed_post.path = 'other',
+  ]) {
+    const invalid = clone(request); change(invalid.options)
+    assert.throws(() => preparationPayload(invalid, true), code('invalid_request'))
+  }
+  const reply = fixture('planned', request.options)
+  reply.schema_version = 2; reply.sources = [reply.source]
+  const context = { graph: 'graph_1', payload: request, source: [source], planning: true }
+  reply.plan_sha256 = producerPlanSha(reply)
+  await assert.rejects(validatePreparationResult(reply, context), code('invalid_reply'))
+  reply.actors.push({ source_entity_uuid: uid(8), name: 'Second actor', labels: ['Person'] })
+  reply.plan_sha256 = producerPlanSha(reply)
+  assert.deepEqual(await validatePreparationResult(reply, context), reply)
+  const altered = clone(reply); altered.options.reddit_checkpoint.comment = 'Changed'; altered.plan_sha256 = producerPlanSha(altered)
+  await assert.rejects(validatePreparationResult(altered, context), code('invalid_reply'))
+})
+
 test('V2 metadata helper refuses wrong order, foreign project, duplicates and aggregate overflow before transport', () => {
   const changes = [
     rows => rows.reverse(), rows => rows.pop(), rows => rows.push({ ...source, source_revision: uid(33) }),

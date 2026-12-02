@@ -88,6 +88,59 @@ test('preparation explicitly selects same-project documents in catalog order and
   } finally { m.cleanup() }
 })
 
+test('mounted preparation opts into Reddit V2 with labelled bounds and no implicit Start', async () => {
+  const reviewed = [], starts = [], readyHandoffs = []
+  let known
+  const m = mount({ onReady: value => readyHandoffs.push(value), methods: {
+    plan: async (payload, sources) => {
+      reviewed.push([payload, sources])
+      known = multiplePlan(payload, sources)
+      known.actors.push({ source_entity_uuid: uid(8), name: 'Second actor', labels: ['Person'] })
+      known.plan_sha256 = producerPlanSha(known)
+      return known
+    },
+    start: async identity => { starts.push(identity); return ready(known) },
+  } })
+  try {
+    const toggle = m.root.querySelector('#preparation-reddit-checkpoint')
+    assert.equal(toggle.checked, false)
+    assert.equal(m.root.querySelector('#preparation-reddit-post'), null)
+    toggle.click(); await nextTick()
+    for (const name of ['poster', 'post', 'comment']) {
+      const field = m.root.querySelector('#preparation-reddit-' + name)
+      assert.ok(field.labels[0].textContent.trim())
+    }
+    begin(m.root); await settle()
+    assert.equal(document.activeElement.id, 'preparation-maximum')
+    assert.equal(m.root.querySelector('#preparation-reddit-comment').getAttribute('aria-invalid'), 'true')
+    assert.deepEqual(reviewed, [])
+    input(m.root, '#preparation-maximum', '2')
+    input(m.root, '#preparation-reddit-poster', '1')
+    input(m.root, '#preparation-reddit-post', '雪'.repeat(171))
+    input(m.root, '#preparation-reddit-comment', 'Continuation')
+    submit(m.root); await settle()
+    assert.equal(document.activeElement.id, 'preparation-reddit-post')
+    assert.deepEqual(reviewed, [])
+    input(m.root, '#preparation-reddit-post', '<em>Opening</em>')
+    submit(m.root); await settle()
+    const [[payload, sources]] = reviewed
+    assert.equal(payload.schema_version, 2)
+    assert.deepEqual(payload.source_revisions, [source.source_revision])
+    assert.deepEqual(sources, [source])
+    assert.deepEqual(payload.options.platforms, ['reddit'])
+    assert.equal(payload.options.max_rounds, 1)
+    assert.deepEqual(payload.options.reddit_checkpoint, {
+      seed_post: { poster_agent_id: 1, content: '<em>Opening</em>' }, comment: 'Continuation',
+    })
+    assert.equal(m.root.querySelector('.reddit-checkpoint-inputs em'), null)
+    assert.deepEqual(starts, [])
+    assert.equal(readyHandoffs.some(Boolean), false)
+    m.root.querySelector('.start').click(); await settle()
+    assert.equal(starts.length, 1)
+    assert.equal(readyHandoffs.filter(Boolean).at(-1).options.reddit_checkpoint.comment, 'Continuation')
+  } finally { m.cleanup() }
+})
+
 test('catalog changes fence a pending multi-source review and never start work implicitly', async () => {
   let finish, calls = 0
   const m = mount({ sourceCatalog: catalog(), methods: { plan: (p, s) => { calls++; return new Promise(resolve => { finish = () => resolve(multiplePlan(p, s)) }) } } })

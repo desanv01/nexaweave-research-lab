@@ -457,6 +457,64 @@ test('mounted capture lineage requires explicit continuation or fork and keeps i
     assert.equal(m.root.querySelector('.review-continuation'), null)
   } finally { m.cleanup() }
 })
+test('mounted Reddit READY reviews only V4 and continues only after exact capture completion', async () => {
+  const p = ready(), plans = new Map(), calls = []
+  p.schema_version = 2; p.sources = [p.source]
+  Object.assign(p.options, { platforms: ['reddit'], max_rounds: 1, max_agents: 2,
+    reddit_checkpoint: { seed_post: { poster_agent_id: 0, content: 'Opening' }, comment: 'Continuation' } })
+  p.actors.push({ source_entity_uuid: uid(8), name: 'Second actor', labels: ['Person'] })
+  p.receipt.files = p.receipt.files.filter(file => file.name !== 'twitter_profiles.csv')
+  p.receipt.artifact_sha256 = digest({ schema_version: 1, files: p.receipt.files })
+  p.plan_sha256 = digest(pick(p, 'schema_version display_graph_id scope project_revision operation_id source sources options actors projection_sha256'))
+  let lostReview = true
+  const m = mount({ ready: p, methods: {
+    plan: async (payload, preparation) => {
+      calls.push(['plan', payload])
+      assert.deepEqual(preparation, p)
+      if (lostReview) { lostReview = false; throw { code: 'transport_failure' } }
+      const value = planned(payload, preparation); plans.set(payload.launch_id, value); return value
+    },
+    start: async ref => { calls.push(['start', ref]); return observed(plans.get(ref.launch_id)) },
+    status: async ref => {
+      calls.push(['status', ref])
+      const value = observed(plans.get(ref.launch_id), 'completed')
+      if (value.checkpoint.mode === 'continue') value.receipt.evidence_sha256 = 'b'.repeat(64)
+      return value
+    },
+    forkPreview: () => assert.fail('Reddit must never request a fork'),
+  } })
+  try {
+    const captureButton = () => m.root.querySelector('.review-capture')
+    assert.equal(m.root.querySelector('.review'), null)
+    assert.equal(captureButton().textContent, nativeLaunchCopy.en.reviewRedditCapture)
+    assert.deepEqual(calls, [])
+    captureButton().click(); await settle()
+    captureButton().click(); await settle()
+    assert.deepEqual(calls[0], calls[1])
+    assert.equal(calls[0][1].schema_version, 4)
+    assert.deepEqual(calls[0][1].checkpoint, { mode: 'capture' })
+    assert.equal(m.root.querySelector('.review-continuation'), null)
+    m.root.querySelector('.start').click(); await settle()
+    assert.equal(m.root.querySelector('.review-continuation'), null)
+    m.root.querySelector('.refresh').click(); await settle()
+    assert.equal(m.root.querySelector('.review-fork'), null)
+    const continuation = m.root.querySelector('.review-continuation')
+    assert.equal(continuation.textContent, nativeLaunchCopy.en.reviewRedditContinuation)
+    continuation.click(); await settle()
+    assert.deepEqual(calls[4][1].checkpoint, { mode: 'continue',
+      source_run_id: calls[0][1].launch_id, checkpoint_sha256: hash })
+    assert.equal(calls[4][1].schema_version, 4)
+    assert.deepEqual(calls.map(([method]) => method), ['plan', 'plan', 'start', 'status', 'plan'])
+    m.root.querySelector('.start').click(); await settle()
+    m.root.querySelector('.refresh').click(); await settle()
+    assert.equal(m.root.querySelector('.inspect'), null)
+    assert.equal(m.root.querySelector('.use-report'), null)
+    m.props.ready = ready(true); await settle()
+    assert.equal(m.root.querySelector('.review-continuation'), null)
+    assert.equal(captureButton().textContent, nativeLaunchCopy.en.reviewCapture)
+  } finally { m.cleanup() }
+})
+
 test('failed, cancelled and uncertain native outcomes never expose completed observation selection', async () => {
   for (const state of ['running', 'failed', 'cancelled', 'uncertain']) {
     let known, inspections = 0

@@ -27,8 +27,29 @@ export const NATIVE_ERROR_STATUS = Object.freeze({ invalid_request: 400, not_fou
 const identityKeys = 'schema_version display_graph_id scope preparation request limits ceiling_microusd model_label'.split(' ')
 export const nativeLaunchIdentity = plan => ({ schema_version: plan.schema_version, launch_id: plan.request.run_id, launch_sha256: plan.launch_sha256 })
 const completed = launch => launch.state === 'completed' && launch.receipt?.outcome === 'completed'
-export const checkpointReady = ready => ready?.state === 'ready' && ready.options?.max_rounds === 1 && same(ready.options.platforms, ['twitter'])
-export const completedCapture = launch => launch.schema_version === 2 && launch.checkpoint?.mode === 'capture' && completed(launch) && !launch.cancel_requested
+export function checkpointVersion(ready) {
+  if (ready?.state !== 'ready' || ready.options?.max_rounds !== 1) return null
+  const { platforms, reddit_checkpoint: redditCheckpoint } = ready.options
+  if (!Array.isArray(platforms)) return null
+  if (redditCheckpoint) return ready.schema_version === 2 && same(platforms, ['reddit']) ? 4 : null
+  return same(platforms, ['twitter']) ? 2 : null
+}
+export const checkpointReady = ready => checkpointVersion(ready) === 2
+export const completedCapture = (launch, version = 2) => (version === 2 || version === 4) &&
+  launch?.schema_version === version && launch.checkpoint?.mode === 'capture' && completed(launch) && !launch.cancel_requested
+const readyBinding = ready => ({ operation_id: ready.operation_id, plan_sha256: ready.plan_sha256,
+  simulation_id: ready.receipt.simulation_id, artifact_sha256: ready.receipt.artifact_sha256 })
+
+export function validateRedditLaunchPlan(payload, ready, capture) {
+  const reddit = payload.schema_version === 4
+  if (reddit !== !!ready.options.reddit_checkpoint || reddit && checkpointVersion(ready) !== 4) bad('invalid_request')
+  if (!reddit || payload.checkpoint.mode === 'capture') return
+  if (!completedCapture(capture, 4) || capture.display_graph_id !== ready.display_graph_id ||
+      !same(capture.scope, ready.scope) || !same(capture.preparation, readyBinding(ready)) ||
+      capture.request.project_revision !== ready.project_revision ||
+      capture.request.run_id !== payload.checkpoint.source_run_id ||
+      capture.receipt.evidence_sha256 !== payload.checkpoint.checkpoint_sha256) bad('invalid_request')
+}
 export const observableNativeLaunch = launch => completed(launch) &&
   (launch.schema_version === 1 || launch.schema_version === 2 && launch.checkpoint?.mode === 'continue'
     && !launch.cancel_requested && launch.receipt.evidence_sha256 !== launch.checkpoint.checkpoint_sha256)
@@ -51,7 +72,7 @@ function checkpoint(value, launchId, version) {
 export function newNativeLaunchId() { if (!globalThis.crypto?.randomUUID) bad('invalid_request'); return globalThis.crypto.randomUUID() }
 export function nativeLaunchPayload(v, planning = false) {
   try {
-    if (![1, 2, 3].includes(v?.schema_version)) bad()
+    if (![1, 2, 3, 4].includes(v?.schema_version)) bad()
     fields(v, planning ? 'schema_version launch_id preparation' + (v.schema_version >= 2 ? ' checkpoint' : '') : 'schema_version launch_id launch_sha256')
     uuid(v.launch_id)
     if (planning) {
@@ -104,15 +125,18 @@ export async function validateNativeLaunchResult(value, { graph, payload, prepar
     nativeLaunchPayload(payload, planning)
     const checkpointed = payload.schema_version >= 2
     const fork = payload.schema_version === 3
+    const reddit = payload.schema_version === 4
+    if (reddit !== !!ready.options.reddit_checkpoint) bad()
+    if (planning && reddit) validateRedditLaunchPlan(payload, ready, capture)
     const identity = checkpointed ? [...identityKeys, 'checkpoint'] : identityKeys
     fields(value, [...identity, 'launch_sha256', 'state', 'error_code', 'authorization', 'workflow', 'receipt', 'cancel_requested', 'cleanup'].join(' '))
     if (typeof graph !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(graph) || value.schema_version !== payload.schema_version || value.display_graph_id !== graph || !same(value.scope, ready.scope)) bad()
     if (checkpointed) {
       checkpoint(value.checkpoint, payload.launch_id, payload.schema_version)
-      if (!checkpointReady(ready) || planning && !same(value.checkpoint, payload.checkpoint)) bad()
+      if (checkpointVersion(ready) !== (reddit ? 4 : 2) || planning && !same(value.checkpoint, payload.checkpoint)) bad()
     }
     fields(value.preparation, 'operation_id plan_sha256 simulation_id artifact_sha256')
-    const binding = { operation_id: ready.operation_id, plan_sha256: ready.plan_sha256, simulation_id: ready.receipt.simulation_id, artifact_sha256: ready.receipt.artifact_sha256 }
+    const binding = readyBinding(ready)
     if (!same(value.preparation, binding)) bad()
     const r = value.request
     const continuing = checkpointed && value.checkpoint.mode !== 'capture'
@@ -125,6 +149,10 @@ export async function validateNativeLaunchResult(value, { graph, payload, prepar
           !same(capture.scope, value.scope) || !same(capture.preparation, binding) ||
           capture.request.run_id !== r.source_run_id || capture.receipt.evidence_sha256 !== r.checkpoint_sha256 ||
           capture.request.principal !== r.principal || capture.request.runtime_sha256 !== r.runtime_sha256))) bad()
+    if (reddit && planning && continuing && (
+        capture.request.principal !== r.principal || capture.request.runtime_sha256 !== r.runtime_sha256 ||
+        !same(capture.limits, value.limits) || capture.model_label !== value.model_label ||
+        capture.ceiling_microusd !== value.ceiling_microusd)) bad()
     uuid(r.project_id); uuid(r.run_id); int(r.project_revision, 2147483647); hash(r.artifact_sha256); hash(r.runtime_sha256)
     int(r.seed, 4294967295, 0); int(r.max_rounds, 24)
     if (r.project_id !== ready.scope.project_id || r.project_revision !== ready.project_revision || r.simulation_id !== binding.simulation_id || r.artifact_sha256 !== binding.artifact_sha256 || !same(r.platforms, ready.options.platforms) || r.seed !== ready.options.seed || r.max_rounds !== ready.options.max_rounds) bad()
@@ -150,7 +178,7 @@ export async function validateNativeLaunchResult(value, { graph, payload, prepar
       if (!['completed', 'failed', 'cancelled'].includes(value.state) || value.receipt.outcome !== value.state || value.receipt.run_id !== r.run_id || value.receipt.request_fingerprint !== requestFingerprint) bad()
     }
     if (value.state === 'completed' && (value.receipt === null ||
-        fork && value.receipt.evidence_sha256 === r.checkpoint_sha256)) bad()
+        (fork || reddit && continuing) && value.receipt.evidence_sha256 === r.checkpoint_sha256)) bad()
     hash(value.launch_sha256)
     if (value.launch_sha256 !== await sha256(enc.encode(ascii(Object.fromEntries(identity.map(k => [k, value[k]])))))) bad()
     if (r.run_id !== payload.launch_id) bad()
