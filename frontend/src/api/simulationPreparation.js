@@ -26,11 +26,26 @@ function detach(v, depth = 0) {
   if (!v || typeof v !== 'object' || Object.getPrototypeOf(v) !== Object.prototype || Object.keys(v).length > 1000) bad()
   return Object.fromEntries(Object.entries(v).map(([key, item]) => { text(key, 256); return [key, detach(item, depth + 1)] }))
 }
-export function preparationOptions(v) {
-  fields(v, 'types max_agents seed platforms max_rounds simulation_requirement')
+export function redditCheckpointText(value) {
+  nonblank(value, 512)
+  if (enc.encode(value).length > 512 || /[\u0000-\u001f\u007f]/u.test(value)) bad()
+  return value
+}
+export function preparationOptions(v, version = 1) {
+  const checkpoint = version === 2 && v && Object.hasOwn(v, 'reddit_checkpoint')
+  fields(v, 'types max_agents seed platforms max_rounds simulation_requirement' + (checkpoint ? ' reddit_checkpoint' : ''))
   if (v.types !== null) { list(v.types, 50, label); if (new Set(v.types).size !== v.types.length) bad() }
   int(v.max_agents, 100, 1); int(v.seed, 4294967295); int(v.max_rounds, 24, 1)
   if (![['twitter'], ['reddit'], ['twitter', 'reddit']].some(p => equal(p, v.platforms))) bad()
+  if (checkpoint) {
+    if (!equal(v.platforms, ['reddit']) || v.max_rounds !== 1) bad()
+    int(v.max_agents, 8, 2)
+    fields(v.reddit_checkpoint, 'comment seed_post')
+    const { comment, seed_post: post } = v.reddit_checkpoint
+    fields(post, 'poster_agent_id content')
+    int(post.poster_agent_id, v.max_agents - 1)
+    redditCheckpointText(post.content); redditCheckpointText(comment)
+  }
   text(v.simulation_requirement, 8192, 1)
   if (pythonWhitespace.test(v.simulation_requirement) || enc.encode(v.simulation_requirement).length > 32768) bad()
   return JSON.parse(JSON.stringify(v))
@@ -41,7 +56,7 @@ export function preparationPayload(v, planning = false) {
     fields(v, planning ? 'schema_version operation_id source_revision options' + (multiple ? ' source_revisions' : '') : 'schema_version operation_id plan_sha256')
     if (v.schema_version !== 1 && !multiple) bad()
     uuid(v.operation_id)
-    if (planning) { uuid(v.source_revision); preparationOptions(v.options) } else hash(v.plan_sha256)
+    if (planning) { uuid(v.source_revision); preparationOptions(v.options, v.schema_version) } else hash(v.plan_sha256)
     if (multiple) {
       list(v.source_revisions, 100, uuid, 1)
       if (v.source_revisions[0] !== v.source_revision || new Set(v.source_revisions).size !== v.source_revisions.length) bad()
@@ -171,12 +186,14 @@ export async function validatePreparationResult(value, { graph, payload, source,
       list(value.sources, 100, publicSource, 1)
       if (!equal(value.sources[0], value.source) || new Set(value.sources.map(s => s.source_revision)).size !== value.sources.length) bad()
     }
-    preparationOptions(value.options); hash(value.projection_sha256); hash(value.plan_sha256)
+    preparationOptions(value.options, value.schema_version); hash(value.projection_sha256); hash(value.plan_sha256)
     list(value.actors, value.options.max_agents, (actor, index) => {
       fields(actor, 'source_entity_uuid name labels'); uuid(actor.source_entity_uuid); nonblank(actor.name, 1024)
       list(actor.labels, 50, label, 1)
       if (new Set(actor.labels).size !== actor.labels.length || index && value.actors[index - 1].source_entity_uuid >= actor.source_entity_uuid || value.options.types?.length && !actor.labels.some(l => value.options.types.includes(l))) bad()
     }, 1)
+    if (value.options.reddit_checkpoint && (value.actors.length < 2 ||
+        value.options.reddit_checkpoint.seed_post.poster_agent_id >= value.actors.length)) bad()
     const stages = { planned: ['planned'], queued: ['queued'], preparing: ['reading', 'generating_profiles', 'generating_config', 'publishing'], ready: ['ready'], failed: ['failed'], cancelled: ['cancelled'], uncertain: ['uncertain'] }
     fields(value.progress, 'stage completed total'); int(value.progress.completed, 100)
     if (value.progress.total !== 100 || !Object.hasOwn(stages, value.state) || !stages[value.state].includes(value.progress.stage)) bad()
