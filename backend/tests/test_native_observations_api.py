@@ -235,7 +235,8 @@ def test_protected_event_timing_opt_in_and_reply_bounds(api):
     assert http.post(route, json=dict(selector, expected_fingerprint=fingerprint), headers=headers).status_code == 400
     assert not facade.calls
 
-    completion = dict(scope=scope, operation_id=str(operation), state='completed', attempt_id=str(UUID(int=10)),
+    completion = dict(scope=validated_scope.model_dump(mode='json'), operation_id=str(operation),
+                      state='completed', attempt_id=str(UUID(int=10)),
                       completion_barrier_open=True, receipt=receipt)
     legacy = dict(selector, schema_version=2, expected_fingerprint=fingerprint)
     facade.value = dict(legacy, **completion)
