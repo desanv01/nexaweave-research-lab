@@ -1,6 +1,17 @@
 export const nativeObservationsCopy = {
   en: {
     pairedIntro: 'These logs come from one completed paired continuation. Select Twitter or Reddit and use Load recorded events to view that platform.',
+    eventTiming: {
+      read: 'Read ingestion timing', loading: 'Reading ingestion timing…', measured: 'Graph ingestion timing verified.',
+      lag: 'Graph ingestion latency (µs)', eventAt: 'Event recorded (UTC)', completedAt: 'Ingestion completed (UTC)',
+      reasons: {
+        completion_pending: 'Refresh timing after ingestion completes.',
+        offset_missing: 'The event has no recorded UTC time. Use the receipt to verify completion.',
+        invalid_event_time: 'The recorded event time is invalid. Use the receipt to verify completion.',
+        completion_time_unavailable: 'The ingestion completion time is unavailable. Use the receipt to verify completion.',
+        lag_out_of_range: 'The recorded times cannot establish latency. Use the receipt to verify completion.',
+      },
+    },
     redditTrace: {
       actions: { sign_up: 'Participant registered', create_post: 'Seed post created', create_comment: 'Continuation comment added' },
       traceId: 'Trace ID',
@@ -31,6 +42,17 @@ export const nativeObservationsCopy = {
   },
   zh: {
     pairedIntro: '这些日志来自同一次已完成的双平台续跑。选择 Twitter 或 Reddit，然后点击“加载记录事件”查看该平台的记录。',
+    eventTiming: {
+      read: '读取摄取用时', loading: '正在读取摄取用时…', measured: '图谱摄取用时已验证。',
+      lag: '图谱摄取延迟（微秒）', eventAt: '事件记录时间（UTC）', completedAt: '摄取完成时间（UTC）',
+      reasons: {
+        completion_pending: '请在摄取完成后刷新用时。',
+        offset_missing: '此事件没有记录 UTC 时间。请查看回执确认摄取是否完成。',
+        invalid_event_time: '事件记录时间无效。请查看回执确认摄取是否完成。',
+        completion_time_unavailable: '无法获取摄取完成时间。请查看回执确认摄取是否完成。',
+        lag_out_of_range: '记录时间无法用于计算延迟。请查看回执确认摄取是否完成。',
+      },
+    },
     redditTrace: {
       actions: { sign_up: '参与者已注册', create_post: '已创建初始帖子', create_comment: '已添加续跑评论' },
       traceId: '追踪记录 ID',
@@ -61,6 +83,17 @@ export const nativeObservationsCopy = {
   },
   ms: {
     pairedIntro: 'Log ini datang daripada satu larian sambungan berpasangan yang telah selesai. Pilih Twitter atau Reddit dan gunakan Muatkan peristiwa direkodkan untuk melihat log platform itu.',
+    eventTiming: {
+      read: 'Baca masa pengingesan', loading: 'Sedang membaca masa pengingesan…', measured: 'Masa pengingesan graf disahkan.',
+      lag: 'Kependaman pengingesan graf (µs)', eventAt: 'Peristiwa direkodkan (UTC)', completedAt: 'Pengingesan selesai (UTC)',
+      reasons: {
+        completion_pending: 'Muat semula masa selepas pengingesan selesai.',
+        offset_missing: 'Peristiwa tiada masa UTC yang direkodkan. Gunakan resit untuk mengesahkan penyelesaian.',
+        invalid_event_time: 'Masa peristiwa yang direkodkan tidak sah. Gunakan resit untuk mengesahkan penyelesaian.',
+        completion_time_unavailable: 'Masa pengingesan selesai tidak tersedia. Gunakan resit untuk mengesahkan penyelesaian.',
+        lag_out_of_range: 'Masa yang direkodkan tidak dapat menentukan kependaman. Gunakan resit untuk mengesahkan penyelesaian.',
+      },
+    },
     redditTrace: {
       actions: { sign_up: 'Peserta didaftarkan', create_post: 'Siaran benih dicipta', create_comment: 'Komen sambungan ditambah' },
       traceId: 'ID jejak',
