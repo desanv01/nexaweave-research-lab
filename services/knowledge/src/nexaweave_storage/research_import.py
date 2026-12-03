@@ -191,6 +191,133 @@ def _verify_sources(conn, plan, imported_at, storage_error):
                 raise storage_error()
 
 
+def _lock_owned_project(conn, plan):
+    from .store import Conflict, NotFound
+
+    project = conn.execute(
+        "SELECT current_revision,workspace_id FROM mf_app.projects "
+        "WHERE principal=%s AND project_id=%s FOR UPDATE",
+        (plan.principal, plan.target_project_id)).fetchone()
+    if project is None:
+        raise NotFound()
+    if project[0] != plan.expected_revision:
+        raise Conflict()
+    return project
+
+
+def _lock_receipt(conn, plan):
+    return conn.execute(
+        "SELECT payload_sha256,origin_project_id,origin_revision,target_revision,imported_at,provenance,provenance_sha256 "
+        "FROM mf_app.research_imports WHERE target_project_id=%s AND artifact_sha256=%s FOR UPDATE",
+        (plan.target_project_id, plan.artifact_sha256)).fetchone()
+
+
+def _verified_receipt_values(plan, origin, provenance, current_revision, prior):
+    from .store import StorageError
+
+    payload_hash, origin_id, origin_revision, target_revision, imported_at, stored, digest = prior
+    if (payload_hash != plan.payload_sha256 or origin_id != UUID(origin["project_id"])
+            or origin_revision != origin["revision"]
+            or type(target_revision) is not int or not 1 <= target_revision <= current_revision
+            or type(imported_at) is not datetime or imported_at.tzinfo is None
+            or imported_at.utcoffset() is None or canonical(stored) != canonical(provenance)):
+        raise StorageError()
+    imported_at = imported_at.astimezone(timezone.utc)
+    if digest != _receipt_digest(plan, target_revision, imported_at, provenance):
+        raise StorageError()
+    return target_revision, imported_at, digest
+
+
+def _receipt(plan, origin, target_revision, imported_at, digest):
+    return ImportReceipt(plan.target_project_id, plan.artifact_sha256, plan.payload_sha256,
+                         UUID(origin["project_id"]), origin["revision"], target_revision, imported_at,
+                         digest, plan._provenance_json, original_binaries_restored=plan.original_pdf is not None)
+
+
+@dataclass(frozen=True)
+class VerifiedRetainedLineage:
+    """Immutable source and evidence identities proven under caller-held locks."""
+
+    target_workspace_id: UUID
+    target_revision: int
+    receipt: ImportReceipt
+    sources: tuple[tuple[str, str], ...]
+    evidence: tuple[tuple[str, str], ...]
+
+
+def _match_ready_sources(payload, ready_project, ready_sources):
+    from .portable_ready_bundle import _validate_sources
+    from .store import Conflict
+
+    origin = payload["project"]
+    try:
+        matches = (type(ready_project) is dict and type(ready_project["revision"]) is int
+                   and all(ready_project[key] == origin[key] for key in ("workspace_id", "project_id", "revision"))
+                   and ready_project["project_sha256"] == origin["digest"])
+        _validate_sources(ready_sources)
+    except (ValueError, TypeError, KeyError):
+        raise ImportError("invalid_request") from None
+    if not matches or len(ready_sources) != len(payload["sources"]):
+        raise Conflict()
+
+    expected = {}
+    for source in payload["sources"]:
+        selected = {key: source[key] for key in ("source_revision", "text_sha256", "byte_length", "codepoint_length")}
+        selected["passages"] = [
+            {key: passage[key] for key in ("evidence_id", "start", "end", "page", "excerpt_sha256")}
+            for passage in source["passages"]
+        ]
+        expected[source["source_revision"]] = selected
+    # Preparation preserves request order, while retained export sorts UUIDs.
+    ordered = []
+    for item in ready_sources:
+        source_id = item["source_revision"]
+        matched = expected.get(source_id)
+        if matched != item:
+            raise Conflict()
+        ordered.append((source_id, tuple(passage["evidence_id"] for passage in matched["passages"])))
+    return tuple(ordered)
+
+
+def verify_persisted_retained_lineage(conn, plan, *, ready_project, ready_sources):
+    """Verify an existing import without writing any application records.
+
+    The trusted caller supplies a plan from prepare_import with an external
+    exact artifact pin, plus selectors from verified READY material. It owns
+    the active transaction and must keep it open through publication. The
+    project, receipt, source, passage and v3 original locks stay with it.
+    """
+    import psycopg
+    from psycopg.pq import TransactionStatus
+    from .store import Conflict, NotFound, StorageError
+
+    if type(plan) is not ImportPlan or conn.info.transaction_status != TransactionStatus.INTRANS:
+        raise ImportError("invalid_request")
+    payload = plan.payload
+    origin = payload["project"]
+    selected = _match_ready_sources(payload, ready_project, ready_sources)
+    if plan.target_project_id == UUID(origin["project_id"]):
+        raise Conflict()
+    provenance = plan.provenance
+    try:
+        target_revision, workspace = _lock_owned_project(conn, plan)
+        prior = _lock_receipt(conn, plan)
+        if prior is None:
+            raise NotFound()
+        imported_revision, imported_at, digest = _verified_receipt_values(
+            plan, origin, provenance, target_revision, prior)
+        _verify_sources(conn, plan, imported_at, StorageError)
+        sources = tuple((origin_id, str(remap_id(plan.target_project_id, "source", plan.artifact_sha256, origin_id)))
+                        for origin_id, _ in selected)
+        evidence = tuple((origin_id, str(remap_id(plan.target_project_id, "passage", plan.artifact_sha256, origin_id)))
+                         for _, passage_ids in selected for origin_id in passage_ids)
+        return VerifiedRetainedLineage(workspace, target_revision,
+                                       _receipt(plan, origin, imported_revision, imported_at, digest),
+                                       sources, evidence)
+    except (psycopg.Error, ValueError, TypeError, UnicodeError, OverflowError, RecursionError):
+        raise StorageError() from None
+
+
 class ResearchImportStore:
     def __init__(self, connection_factory):
         self._factory = connection_factory
@@ -201,7 +328,7 @@ class ResearchImportStore:
         # Driver/storage dependencies are needed only after pure admission.
         import psycopg
         from psycopg.types.json import Jsonb
-        from .store import Conflict, NotFound, StorageError
+        from .store import Conflict, StorageError
         try:
             with self._factory() as conn:
                 with conn.transaction():
@@ -211,31 +338,13 @@ class ResearchImportStore:
                     conn.execute("SET LOCAL lock_timeout = '2s'")
                     conn.execute("SET LOCAL idle_in_transaction_session_timeout = '10s'")
                     conn.execute("SET LOCAL TIME ZONE 'UTC'")
-                    target = conn.execute(
-                        "SELECT current_revision FROM mf_app.projects WHERE principal=%s AND project_id=%s FOR UPDATE",
-                        (plan.principal, plan.target_project_id)).fetchone()
-                    if target is None:
-                        raise NotFound()
-                    if target[0] != plan.expected_revision:
-                        raise Conflict()
-                    prior = conn.execute(
-                        "SELECT payload_sha256,origin_project_id,origin_revision,target_revision,imported_at,provenance,provenance_sha256 "
-                        "FROM mf_app.research_imports WHERE target_project_id=%s AND artifact_sha256=%s FOR UPDATE",
-                        (plan.target_project_id, plan.artifact_sha256)).fetchone()
+                    current_revision, _ = _lock_owned_project(conn, plan)
+                    prior = _lock_receipt(conn, plan)
                     origin = plan.payload["project"]
                     provenance = plan.provenance
                     if prior is not None:
-                        payload_hash, origin_id, origin_revision, target_revision, imported_at, stored, digest = prior
-                        if (payload_hash != plan.payload_sha256 or origin_id != UUID(origin["project_id"])
-                                or origin_revision != origin["revision"]
-                                or type(target_revision) is not int or not 1 <= target_revision <= target[0]
-                                or type(imported_at) is not datetime or imported_at.tzinfo is None
-                                or imported_at.utcoffset() is None
-                                or canonical(stored) != canonical(provenance)):
-                            raise StorageError()
-                        imported_at = imported_at.astimezone(timezone.utc)
-                        if digest != _receipt_digest(plan, target_revision, imported_at, provenance):
-                            raise StorageError()
+                        target_revision, imported_at, digest = _verified_receipt_values(
+                            plan, origin, provenance, current_revision, prior)
                     else:
                         if linked:
                             if plan.target_project_id == UUID(origin["project_id"]):
@@ -249,7 +358,7 @@ class ResearchImportStore:
                             if occupied:
                                 raise Conflict()
                         imported_at = datetime.now(timezone.utc)
-                        target_revision = target[0]
+                        target_revision = current_revision
                         digest = _receipt_digest(plan, target_revision, imported_at, provenance)
                         for source, passages in _expected_sources(plan, imported_at):
                             conn.execute(
@@ -273,9 +382,7 @@ class ResearchImportStore:
                              UUID(origin["project_id"]), origin["revision"], target_revision,
                              imported_at, Jsonb(provenance), digest))
                     _verify_sources(conn, plan, imported_at, StorageError)
-                    return ImportReceipt(plan.target_project_id, plan.artifact_sha256, plan.payload_sha256,
-                        UUID(origin["project_id"]), origin["revision"], target_revision, imported_at,
-                        digest, plan._provenance_json, original_binaries_restored=plan.original_pdf is not None)
+                    return _receipt(plan, origin, target_revision, imported_at, digest)
         except psycopg.errors.UniqueViolation:
             raise Conflict() from None
         except psycopg.Error:
