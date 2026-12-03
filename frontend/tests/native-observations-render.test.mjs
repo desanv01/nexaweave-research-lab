@@ -388,6 +388,7 @@ test('mounted restored event status verifies V3 receipts and explicit V4 timing'
     completed_at: '2026-01-01T00:00:01.000001+00:00', lag_microseconds: 11 }
   const timingResult = { ...completed, schema_version: 4, timing: measured }
   const calls = [], timingCalls = []
+  let activeFixture = f
   let nextTiming = timingResult, holdTiming = false, deliverLate, lateSignal
   const client = createWorkbenchClient({ fetchImpl: async (url, options) => {
     assert.equal(options.headers.Authorization, 'Bearer fixture-observation-token')
@@ -395,12 +396,12 @@ test('mounted restored event status verifies V3 receipts and explicit V4 timing'
       return success({ graph_id: 'graph_1', nodes: [], edges: [], node_count: 0, edge_count: 0 })
     }
     const body = JSON.parse(options.body)
-    if (url.endsWith('/api/native-observations/page/graph_1')) return success(page(body, f))
+    if (url.endsWith('/api/native-observations/page/graph_1')) return success(page(body, activeFixture))
     assert.equal(url, 'http://127.0.0.1:5001/api/native-observations/event-status/graph_1')
     assert.equal(options.method, 'POST')
     assert.equal(options.cache, 'no-store')
     if (body.schema_version === 4) {
-      assert.deepEqual(body, { ...payload, schema_version: 4 })
+      assert.deepEqual(body, { ...payload, schema_version: 4, record_sha256: bytesHash(activeFixture.logs.twitter[1]) })
       timingCalls.push(body)
       if (!holdTiming) return typeof nextTiming === 'string' ? reply(nextTiming) : success(nextTiming)
       lateSignal = options.signal
@@ -463,6 +464,8 @@ test('mounted restored event status verifies V3 receipts and explicit V4 timing'
     for (const invalid of [
       ...invalidTimings.map(timing => ({ ...timingResult, timing })),
       { ...timingResult, receipt: { ...completed.receipt, episode_id: uid(32) } },
+      ...['offset_missing', 'invalid_event_time'].map(reason =>
+        ({ ...timingResult, timing: { status: 'unavailable', reason } })),
       ...['11.0', '11e0', '11.0000000000000001'].map(token =>
         rawMeasured.replace('"lag_microseconds":11', '"lag_microseconds":' + token)),
     ]) {
@@ -474,7 +477,7 @@ test('mounted restored event status verifies V3 receipts and explicit V4 timing'
       assert.ok(m.root.textContent.includes(nativeObservationsCopy.en.errors.invalid_reply))
     }
 
-    for (const reason of ['completion_pending', 'offset_missing', 'invalid_event_time', 'completion_time_unavailable', 'lag_out_of_range']) {
+    for (const reason of ['completion_pending', 'completion_time_unavailable', 'lag_out_of_range']) {
       const pending = reason === 'completion_pending'
       nextTiming = { ...timingResult, timing: { status: 'unavailable', reason },
         ...(pending ? { state: 'pending', attempt_id: null, completion_barrier_open: false, receipt: null } : {}) }
@@ -495,6 +498,36 @@ test('mounted restored event status verifies V3 receipts and explicit V4 timing'
       }
     }
 
+    for (const [recordedAt, expected] of [
+      [undefined, 'offset_missing'],
+      [null, 'offset_missing'],
+      ['2026-02-30T00:00:00Z', 'invalid_event_time'],
+    ]) {
+      const action = JSON.stringify({ ...JSON.parse(twitter[1]), recorded_at_utc: recordedAt })
+      const variant = [twitter[0], action, twitter[2]]
+      activeFixture = fixture(true, { ...platformLogs, twitter: variant })
+      m.props.selection = activeFixture.selection
+      await admitted(m)
+      m.root.querySelector('.load').click(); await finished(m)
+
+      for (const reason of ['offset_missing', 'invalid_event_time', 'completion_time_unavailable', 'lag_out_of_range']) {
+        nextTiming = { ...timingResult, record_sha256: bytesHash(action), timing: { status: 'unavailable', reason } }
+        timingButton().click(); await finished(m)
+        assert.equal(timing(), null)
+        if (reason === expected) {
+          assert.ok(m.root.querySelector('.event-status-result').textContent.includes(evidence))
+          assert.ok(m.root.textContent.includes(nativeObservationsCopy.en.eventTiming.reasons[reason]))
+        } else {
+          assert.equal(m.root.querySelector('.event-status-result'), null)
+          assert.ok(m.root.textContent.includes(nativeObservationsCopy.en.errors.invalid_reply))
+        }
+      }
+    }
+
+    activeFixture = f
+    m.props.selection = f.selection
+    await admitted(m)
+    m.root.querySelector('.load').click(); await finished(m)
     nextTiming = timingResult
     timingButton().click(); await finished(m)
     assert.ok(timing())
@@ -514,7 +547,7 @@ test('mounted restored event status verifies V3 receipts and explicit V4 timing'
     assert.equal(m.root.querySelector('.event-timing-read'), null)
     assert.equal(timing(), null)
     assert.equal(calls.length, 4)
-    assert.equal(timingCalls.length, 18)
+    assert.equal(timingCalls.length, 30)
   } finally {
     m.cleanup()
     client.disconnect()
