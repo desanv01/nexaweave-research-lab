@@ -248,15 +248,15 @@ def _assert_four_format_restart(factory, directory, prep, scope, selected):
         assert hashlib.sha256(binary).hexdigest() == receipt['extraction']['input_sha256']
 
 
-def _assert_accounted(prep, expected):
+def _assert_accounted(prep, expected, *, cap=12):
     status = prep.budget.status('owner', prep.account_id)
-    assert status.cap_microusd == 12 and status.accounted_ceiling_microusd == expected
+    assert status.cap_microusd == cap and status.accounted_ceiling_microusd == expected
     assert status.reserved_microusd == status.uncertain_microusd == 0
-    assert status.remaining_microusd == 12 - expected and status.actual_usage_microusd is None
+    assert status.remaining_microusd == cap - expected and status.actual_usage_microusd is None
 
 
 @contextmanager
-def _actual_graph_sources(factory, directory, monkeypatch, prep, scope, *, browser_intake=False):
+def _actual_graph_sources(factory, directory, monkeypatch, prep, scope, *, browser_intake=False, cap=12):
     """Actual installed Graphiti ingestion/read; only SDK model replies are canned."""
     from psycopg.conninfo import conninfo_to_dict
     from nexaweave_knowledge.contracts import OntologySpec
@@ -304,7 +304,7 @@ def _actual_graph_sources(factory, directory, monkeypatch, prep, scope, *, brows
         assert rows[0]['evidence_ids'] == data['evidence_ids']
         return capacity.attempt_id
 
-    _assert_accounted(prep, 0)
+    _assert_accounted(prep, 0, cap=cap)
     with neo_scope(scope) as driver, model_server() as (model_port, records, errors, _):
         selected.ingestion = []
 
@@ -324,7 +324,7 @@ def _actual_graph_sources(factory, directory, monkeypatch, prep, scope, *, brows
                     before = len(records)
                     assert _exchange(port, 'POST', route, payload, token=token)[2]['data'] == data
                     assert len(records) == before and errors == []
-                    _assert_accounted(prep, index + 1)
+                    _assert_accounted(prep, index + 1, cap=cap)
                     selected.ingestion.append(data)
             assert records and errors == []
             assert {row['model'] for row in records} == {'fixture-generation', 'fixture-embedding'}
@@ -356,7 +356,7 @@ def _actual_graph_sources(factory, directory, monkeypatch, prep, scope, *, brows
             linked = {uid for fact in graph['nodes'] + graph['edges'] for uid in fact['evidence_ids']}
             assert linked == expected
             assert all({p['evidence_id'] for p in source['passages']} & linked for source in selected.snapshots)
-            _assert_accounted(prep, 4)
+            _assert_accounted(prep, 4, cap=cap)
             assert len(records) == before_reads and errors == []
             selected.graph = graph
             selected.ingestion_calls = before_reads
@@ -371,13 +371,13 @@ def _actual_graph_sources(factory, directory, monkeypatch, prep, scope, *, brows
         assert len(records) == selected.ingestion_calls and errors == []
 
 
-def _browse_saved_pdf(browser, factory, prep, scope, selected):
+def _browse_saved_pdf(browser, factory, prep, scope, selected, *, cap=12):
     from nexaweave_knowledge.operations import Ledger, NotFound
 
     record = selected.records[0]
     source = {'source_revision': str(record.source_revision)}
     before = len(selected.model_records)
-    _assert_accounted(prep, 3)
+    _assert_accounted(prep, 3, cap=cap)
     saved = browser.perform('ontology-review', source)
     ontology = saved['ontology']
     assert any(entity.get('examples') for entity in ontology['entity_types'])
@@ -395,7 +395,7 @@ def _browse_saved_pdf(browser, factory, prep, scope, selected):
     with factory() as conn:
         assert prep.budget._row(conn, prep.account_id, operation) is None
     assert len(selected.model_records) == before and not selected.model_errors
-    _assert_accounted(prep, 3)
+    _assert_accounted(prep, 3, cap=cap)
     ref = dict(source, operation_id=str(operation))
     executed = browser.perform('ontology-execute', ref)
     attempt = selected.verify_ingestion(record, executed, operation)
@@ -407,7 +407,7 @@ def _browse_saved_pdf(browser, factory, prep, scope, selected):
     assert browser.perform('ontology-recover', ref) == executed
     assert selected.verify_ingestion(record, executed, operation) == attempt
     assert len(selected.model_records) == selected.ingestion_calls and not selected.model_errors
-    _assert_accounted(prep, 4)
+    _assert_accounted(prep, 4, cap=cap)
 
 @pytest.fixture(scope='module')
 def factory():

@@ -27,6 +27,8 @@ PG_STORE_TARGET = ROOT / 'services/knowledge/tests/test_report_store.py'
 SINGLE_BROWSER_TARGET = ROOT / 'services/knowledge/tests/test_connected_native_single_platform_browser.py'
 PAIRED_BROWSER_TARGET = ROOT / 'services/knowledge/tests/test_connected_native_paired_checkpoint_browser.py'
 PAIRED_BROWSER_NODE = 'test_owned_paired_checkpoint_browser_journey'
+REDDIT_CHECKPOINT_TARGET = ROOT / 'services/knowledge/tests/test_connected_native_reddit_checkpoint_browser.py'
+REDDIT_CHECKPOINT_NODE = 'test_owned_reddit_checkpoint_browser_journey'
 SINGLE_BROWSER_NODES = {
     'twitter': 'test_twitter_only_suggest_ready_and_native_workbench',
     'twitter-fork': 'test_twitter_capture_and_fixed_fork_workbench',
@@ -122,6 +124,8 @@ def child(mode: str, journey: bool = False, actual_graph: bool = False, store_on
           browser: bool = False, caller_cancel: bool = False, single_browser: str | None = None) -> int:
     browser_target = PAIRED_BROWSER_TARGET if single_browser == 'paired-checkpoint' else SINGLE_BROWSER_TARGET
     browser_node = PAIRED_BROWSER_NODE if single_browser == 'paired-checkpoint' else SINGLE_BROWSER_NODES.get(single_browser)
+    if single_browser == 'reddit-checkpoint':
+        browser_target, browser_node = REDDIT_CHECKPOINT_TARGET, REDDIT_CHECKPOINT_NODE
     guard = LoopbackOnlySockets()
     guard.install()
     try:
@@ -208,6 +212,8 @@ def child(mode: str, journey: bool = False, actual_graph: bool = False, store_on
                     elif single_browser and Path(item.path).resolve() == browser_target.resolve():
                         if single_browser == 'paired-checkpoint':
                             item.module._paired_browser = True
+                        elif single_browser == 'reddit-checkpoint':
+                            item.module._reddit_checkpoint_browser = True
                         else:
                             item.module._single_browser_platform = single_browser
                 try:
@@ -332,6 +338,8 @@ def main() -> int:
                                   const='twitter-fork', help='Select the single owned Twitter capture and fork case')
     platform_browser.add_argument('--paired-checkpoint-browser', dest='single_browser', action='store_const',
                                   const='paired-checkpoint', help='Select the owned paired capture, continue and Inspect case')
+    platform_browser.add_argument('--reddit-checkpoint-browser', dest='single_browser', action='store_const',
+                                  const='reddit-checkpoint', help='Select the owned standalone Reddit V4 checkpoint case')
     args = parser.parse_args()
     mode = 'engine' if args.engine else 'integration' if args.integration else 'unit'
     if args.journey and mode != 'integration':
@@ -410,6 +418,13 @@ def main() -> int:
         if args.single_browser == 'paired-checkpoint':
             browser_sources += ((PAIRED_BROWSER_TARGET, 50000),
                                 (ROOT / 'frontend/tests/research-browser-paired-checkpoint.mjs', 50000))
+        elif args.single_browser == 'reddit-checkpoint':
+            browser_sources += (
+                (REDDIT_CHECKPOINT_TARGET, 50000),
+                (ROOT / 'frontend/tests/research-browser-reddit-checkpoint.mjs', 16000),
+                (ROOT / 'backend/engine_tests/test_protected_reddit_checkpoint.py', 50000),
+                (ROOT / 'backend/engine_tests/native_reddit_checkpoint_fixture.py', 50000),
+            )
         elif args.single_browser:
             browser_sources += ((SINGLE_BROWSER_TARGET, 50000),)
         for path, cap in browser_sources:

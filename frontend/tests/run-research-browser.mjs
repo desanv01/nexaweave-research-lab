@@ -12,7 +12,7 @@ import { runResearchBrowserRestart } from './research-browser-restart.mjs'
 
 const WIRE = 7200
 const FRONTEND = 'http://127.0.0.1:4317'
-const { stages: STAGES, singlePlatform, fork, paired } = browserMode(process.argv.slice(2))
+const { stages: STAGES, singlePlatform, fork, paired, redditCheckpoint } = browserMode(process.argv.slice(2))
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const HASH = /^[0-9a-f]{64}$/
 const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -215,9 +215,9 @@ function observe(target) {
   target.on('request', request => {
     if (!connection || !request.url().startsWith(connection.api_origin + '/api/')) return
     const url = new URL(request.url())
-    if (pairedDriver?.unexpectedObservation(request, url, stage, connection.graph_id)) fault = true
+    if (checkpointDriver?.unexpectedObservation(request, url, stage, connection.graph_id)) fault = true
     if (request.method() !== 'POST' || !/\/(plan|start)(?:\/|$)/.test(url.pathname)) return
-    const native = (fork || paired) && url.pathname.startsWith('/api/native-launch/')
+    const native = (fork || checkpointDriver) && url.pathname.startsWith('/api/native-launch/')
     const key = (native ? stage + ' ' : '') + request.method() + ' ' + url.pathname
     mutations.set(key, (mutations.get(key) || 0) + 1)
     // A duplicate plan/start is an acceptance failure, never a retry strategy.
@@ -508,33 +508,36 @@ function commandRequest(command, required = false) {
 async function preparationPlan(command) {
   const request = commandRequest(command, true)
   keys(request, ['schema_version', 'operation_id', 'source_revision', 'source_revisions', 'options']); uuid(request.operation_id)
-  requireTrue(request.schema_version === 2 && request.source_revision === pdf.source_revision && same(request.source_revisions, sourceProof().source_revisions))
-  const options = request.options
-  keys(options, ['types', 'max_agents', 'seed', 'platforms', 'max_rounds', 'simulation_requirement'])
-  integer(options.max_agents, 100, 1); integer(options.seed, 4294967295); integer(options.max_rounds, 24, 1); text(options.simulation_requirement, 32768)
-  requireTrue([['twitter'], ['reddit'], ['twitter', 'reddit']].some(p => same(p, options.platforms)))
-  requireTrue(options.types === null || Array.isArray(options.types) && options.types.length > 0 && options.types.length <= 50 && new Set(options.types).size === options.types.length)
+  const { options, source_revision, source_revisions } = request
+  requireTrue(request.schema_version === 2 && source_revision === pdf.source_revision && same(source_revisions, sourceProof().source_revisions))
+  if (!redditCheckpoint) keys(options, ['types', 'max_agents', 'seed', 'platforms', 'max_rounds', 'simulation_requirement'])
+  const { max_agents, seed, max_rounds, simulation_requirement, platforms, types } = options
+  integer(max_agents, 100, 1); integer(seed, 4294967295); integer(max_rounds, 24, 1); text(simulation_requirement, 32768)
+  requireTrue([['twitter'], ['reddit'], ['twitter', 'reddit']].some(p => same(p, platforms)))
+  requireTrue(types === null || Array.isArray(types) && types.length > 0 && types.length <= 50 && new Set(types).size === types.length)
   const scope = page.locator('.preparation-workbench')
-  const extras = request.source_revisions.slice(1)
+  const extras = source_revisions.slice(1)
   const choices = await scope.locator('.preparation-source-checkbox').evaluateAll(nodes => nodes.map(n => ({ revision: n.value, checked: n.checked })))
-  requireTrue(extras.length === 3 && choices.every(choice => !choice.checked))
-  requireTrue(extras.every(revision => choices.filter(choice => choice.revision === revision).length === 1))
+  requireTrue(extras.length === 3 && new Set(extras).size === 3 && choices.every(choice => !choice.checked))
   requireTrue(same(choices.filter(choice => extras.includes(choice.revision)).map(choice => choice.revision), extras))
-  for (const revision of request.source_revisions.slice(1)) await scope.locator(`.preparation-source-checkbox[value="${revision}"]`).check()
+  for (const revision of extras) await scope.locator(`.preparation-source-checkbox[value="${revision}"]`).check()
   requireTrue(same(await scope.locator('.preparation-source-checkbox:checked').evaluateAll(nodes => nodes.map(n => n.value)), extras))
-  if (options.types !== null) for (const label of options.types) {
+  if (types !== null) for (const label of types) {
     requireTrue(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(label))
     await scope.locator(`.type-choices input[value="${label}"]`).check()
   }
-  await scope.locator('#preparation-maximum').fill(String(options.max_agents))
-  await scope.locator('#preparation-seed').fill(String(options.seed))
-  await scope.locator('#preparation-rounds').fill(String(options.max_rounds))
-  await suggestPlatforms({ scope, options, singlePlatform, requireTrue, same })
-  const observed = await exchange(page, prepRoute('plan'), 'POST', () => scope.locator('.review').click(), 263168)
-  requireTrue(observed.request.schema_version === 2 && observed.request.source_revision === pdf.source_revision && same(observed.request.source_revisions, request.source_revisions) && same(observed.request.options, options))
-  requireTrue(observed.value.state === 'planned'); boundPreparation(observed.value)
-  await enabled(scope.locator('.start')); preparation = observed.value
-  return { reference: prepReference(preparation), proof: { ...sourceProof(), request_sha256: observed.request_sha256, planned: true } }
+  for (const [field, value] of Object.entries({ maximum: max_agents, seed, rounds: max_rounds })) {
+    await scope.locator('#preparation-' + field).fill(String(value))
+  }
+  await (checkpointDriver?.prepareForm ?? suggestPlatforms)({ scope, options, singlePlatform, requireTrue, same })
+  const { request: sent, value, request_sha256 } = await exchange(
+    page, prepRoute('plan'), 'POST', () => scope.locator('.review').click(), 263168)
+  requireTrue(sent.schema_version === 2 && sent.source_revision === source_revision &&
+    same(sent.source_revisions, source_revisions) && same(sent.options, options))
+  checkpointDriver?.verifyOptions?.(value, options, same, requireTrue)
+  requireTrue(value.state === 'planned'); boundPreparation(value)
+  await enabled(scope.locator('.start')); preparation = value
+  return { reference: prepReference(preparation), proof: { ...sourceProof(), request_sha256, planned: true } }
 }
 async function preparationStart(command) {
   commandRequest(command)
@@ -554,7 +557,7 @@ async function preparationReady(command) {
   const configRoute = prepRoute('configuration')
   await inspectReadyConfiguration({ page, preparation, route: configRoute, url: connection.api_origin + configRoute,
     graph: connection.graph_id, project: orderedSources[0].project_id, singlePlatform, paired, exchange, enabled, requireTrue, keys, same, sha })
-  await enabled(page.locator(fork || paired ? '.native-launch .review-capture' : '.native-launch .review'))
+  await enabled(page.locator(fork || checkpointDriver ? '.native-launch .review-capture' : '.native-launch .review'))
   return { reference: { ...prepReference(preparation), simulation_id: preparation.receipt.simulation_id, artifact_sha256: preparation.receipt.artifact_sha256 }, proof: sourceProof() }
 }
 async function reportStart(command) {
@@ -768,8 +771,9 @@ const ontology = ontologyStages({
   restoreSource: inspectSelectedSource,
   requireTrue, same, keys, uuid, digest, integer,
 })
-const pairedDriver = paired ? await import('./research-browser-paired-checkpoint.mjs') : null
-const native = (pairedDriver?.pairedCheckpointStages ?? nativeStages)({
+const checkpointDriver = paired || redditCheckpoint
+  ? await import(`./research-browser-${paired ? 'paired' : 'reddit'}-checkpoint.mjs`) : null
+const native = (checkpointDriver?.pairedCheckpointStages ?? checkpointDriver?.redditStages ?? nativeStages)({
   fork, singlePlatform, wire: WIRE, commandRequest, keys, uuid, digest, same, requireTrue, enabled,
   exchange, nativeRoute, prepReference, launchReference, sourceProof, boundLaunch,
   state: () => ({ page, preparation, launch, origin: connection.api_origin, graph: connection.graph_id }),
