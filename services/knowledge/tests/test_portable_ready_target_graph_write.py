@@ -148,7 +148,7 @@ async def test_portable_ready_target_graph_write_replays_with_isolation(retained
 
                 with pytest.raises(BundleError, match='^bundle_denied$'):
                     await restore(binding=replace(binding, principal='foreign'))
-                with pytest.raises(BundleError, match='^bundle_denied$'):
+                with pytest.raises(BundleError, match='^invalid_bundle$'):
                     await restore(reconstruction=reconstruction + b' ')
                 with Ledger(connect).read_scope(scope):
                     with pytest.raises(BundleError, match='^bundle_denied$'):
