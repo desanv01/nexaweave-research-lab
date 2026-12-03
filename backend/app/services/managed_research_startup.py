@@ -348,6 +348,19 @@ async def _run_workers(config_class, settings, host, port, connect, account, roo
             launch.attach_temporal(native_worker, _native_bridge(loop, native_worker))
             await workers.enter_async_context(prep_worker.worker())
             await workers.enter_async_context(native_worker.worker())
+
+        async def drain_native(_exc_type, primary_error, _traceback):
+            try:
+                drained = await native_worker.drain_retained()
+                if not drained.complete:
+                    raise RuntimeError("managed native owner drain incomplete")
+            except BaseException:
+                if primary_error is None:
+                    raise
+                primary_error.add_note("managed native owner drain failed")
+
+        # The stack drains on this loop after _serve unwinds and before either worker exits.
+        workers.push_async_exit(drain_native)
         app = create_app(
             config_class, read_facade=reader,
             preparation_facade=KnowledgePreparationFacade(settings, host=preparation),

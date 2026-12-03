@@ -83,7 +83,7 @@ DRIVERS = {
 }
 STARTUP = (
     ("backend/run.py", 2562, "07e6dd51ac86f117ab9f84e8468c1c7b2ac694ea1cd9041a405f829753f6833c"),
-    ("backend/app/services/managed_research_startup.py", 16926, "a9c28dcf521250caf098ec5ca98805b3f717761dcc8e06667613c6b3de415d88"),
+    ("backend/app/services/managed_research_startup.py", 17516, "05e52df4b4e114e8ebd569d2e2148c6c6acc70f5ca1541a5defbccc95e0f06c3"),
     ("backend/app/config.py", 4021, "af4cc31f93e9ba5a3c2a195d7e443d36df9fcb821228067260c8737420d723e6"),
     ("backend/app/services/knowledge_read_facade.py", 8858,
      "259a6169b16a13182931776971766bde546eda3c04ab1f11d05bef9a22739039"),
