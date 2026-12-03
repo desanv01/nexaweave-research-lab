@@ -463,10 +463,18 @@ def record_owned_timing(phase, event, deadline, *, capture, status=None, closed=
 
 
 def _run_child(factory, request, terminal, deadline, prior_instances, *,
-               phase, timing, require_closed=False):
+               phase=None, timing=None, require_closed=False):
     from nexaweave_execution.native_process_driver import NativeProcessDriver
 
-    timing(phase, "launch-entry", deadline)
+    def record(event, **details):
+        if timing is not None:
+            try:
+                timing(phase, event, deadline, **details)
+            except Exception:
+                # Diagnostics cannot replace a fixture failure or skip owned close.
+                pass
+
+    record("launch-entry")
     remaining = deadline - monotonic()
     assert remaining > 0
     driver = NativeProcessDriver(factory, handshake_seconds=min(10, remaining),
@@ -474,20 +482,23 @@ def _run_child(factory, request, terminal, deadline, prior_instances, *,
     attempt = uuid4()
     try:
         child = driver.launch(request, attempt)
-        timing(phase, "ready", deadline)
+        record("ready")
         assert type(child.process_id) is int and child.process_id > 0
         assert child.process_id != os.getpid()
         assert child.instance_id not in prior_instances
-        observed = terminal(driver, request, attempt, child, deadline, phase=phase)
+        if timing is None:
+            observed = terminal(driver, request, attempt, child, deadline)
+        else:
+            observed = terminal(driver, request, attempt, child, deadline, phase=phase)
         assert observed.status == "completed" and observed.receipt is not None
         receipt = observed.receipt
         assert receipt.outcome == "completed" and receipt.run_id == request.run_id
         assert receipt.attempt_id == attempt and receipt.instance_id == child.instance_id
         assert receipt.request_fingerprint == request.fingerprint
     finally:
-        timing(phase, "close-start", deadline)
+        record("close-start")
         closed = driver.close()
-        timing(phase, "close-returned", deadline, closed=closed is True)
+        record("close-returned", closed=closed is True)
     if require_closed:
         assert closed is True
     assert monotonic() < deadline
