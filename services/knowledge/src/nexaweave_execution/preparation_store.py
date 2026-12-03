@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from importlib.resources import files
 import hashlib
 import json
+import re
 from uuid import uuid4
 
 import psycopg
@@ -31,7 +32,7 @@ def transaction(factory):
         raise PreparationAuthorityError('preparation_unavailable') from None
 
 
-def _catalog(conn, *, legacy=False):
+def _catalog(conn, *, legacy=False, restored=False):
     queries = (
         "SELECT c.relname,c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='mf_preparation' AND c.relkind='r' ORDER BY c.relname",
         "SELECT c.relname,a.attnum,a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull,pg_get_expr(d.adbin,d.adrelid) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid LEFT JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum WHERE n.nspname='mf_preparation' AND c.relkind='r' AND a.attnum>0 AND NOT a.attisdropped ORDER BY c.relname,a.attnum",
@@ -40,12 +41,29 @@ def _catalog(conn, *, legacy=False):
     catalog = [conn.execute(q).fetchall() for q in queries]
     if legacy:
         catalog = [[row for row in records if row[0] != 'seed_pairs'] for records in catalog]
+    if restored:
+        catalog.append(conn.execute(
+            "SELECT p.proname,pg_get_functiondef(p.oid) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace "
+            "WHERE n.nspname='mf_preparation' AND p.prokind='f' ORDER BY p.proname,p.oid"
+        ).fetchall())
+        catalog.append(conn.execute(
+            "SELECT c.relname,t.tgname,t.tgenabled,pg_get_triggerdef(t.oid,true) FROM pg_trigger t "
+            "JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace "
+            "WHERE n.nspname='mf_preparation' AND NOT t.tgisinternal ORDER BY c.relname,t.tgname"
+        ).fetchall())
     return hashlib.sha256(json.dumps(catalog, default=str, separators=(',', ':')).encode()).hexdigest()
 
 
-def migrate(connection, *, seed_ensembles=False):
-    """Verify the preparation schema and optionally install ensemble authority."""
+def _require_restored_catalog(conn, rows, versions):
+    if ([row[:2] for row in rows] != versions
+            or rows[-1][2] != _chained_catalog(_catalog(conn, restored=True), rows[:-1])):
+        raise PreparationAuthorityError('preparation_unavailable')
+
+
+def migrate(connection, *, seed_ensembles=False, restored_ready=False, restored_ready_reconstruction=False):
+    """Verify the preparation schema and opt into additive authority as requested."""
     try:
+        restored_ready = restored_ready or restored_ready_reconstruction
         migrations = files('nexaweave_execution').joinpath('migrations')
         original = migrations.joinpath('preparations_0001.sql').read_text('utf-8')
         additive = migrations.joinpath('preparations_0002.sql').read_text('utf-8')
@@ -62,33 +80,114 @@ def migrate(connection, *, seed_ensembles=False):
             if not connection.execute("SELECT to_regclass('mf_preparation.schema_migrations') IS NOT NULL").fetchone()[0]:
                 raise PreparationAuthorityError('preparation_unavailable')
             rows = connection.execute('SELECT version,checksum,schema_checksum FROM mf_preparation.schema_migrations ORDER BY version').fetchall()
-            catalog = _catalog(connection)
-            if len(rows) == 3 or seed_ensembles:
+            versions = [(1, checksum), (2, additive_checksum)]
+            if len(rows) >= 3 or seed_ensembles or restored_ready:
                 ensemble = migrations.joinpath('preparations_0003.sql').read_text('utf-8')
                 ensemble_checksum = hashlib.sha256(ensemble.encode()).hexdigest()
-            if len(rows) == 3:
-                if ([row[:2] for row in rows] != [(1, checksum), (2, additive_checksum), (3, ensemble_checksum)]
-                        or rows[2][2] != _ensemble_catalog(catalog, rows[:2])):
-                    raise PreparationAuthorityError('preparation_unavailable')
+                versions.append((3, ensemble_checksum))
+            if len(rows) >= 4 or restored_ready:
+                restoration = migrations.joinpath('preparations_0004.sql').read_text('utf-8')
+                restoration_checksum = hashlib.sha256(restoration.encode()).hexdigest()
+                versions.append((4, restoration_checksum))
+            if len(rows) >= 5 or restored_ready_reconstruction:
+                reconstruction = migrations.joinpath('preparations_0005.sql').read_text('utf-8')
+                reconstruction_checksum = hashlib.sha256(reconstruction.encode()).hexdigest()
+                versions.append((5, reconstruction_checksum))
+
+            if len(rows) >= 5:
+                _require_restored_catalog(connection, rows, versions)
                 return
-            if rows == [(1, checksum, catalog)]:
-                connection.execute(additive)
+            if len(rows) == 4:
+                _require_restored_catalog(connection, rows, versions[:4])
+            else:
                 catalog = _catalog(connection)
-                connection.execute('INSERT INTO mf_preparation.schema_migrations VALUES(2,%s,%s)',
-                                   (additive_checksum, catalog))
-                rows.append((2, additive_checksum, catalog))
-            elif rows != [(1, checksum, _catalog(connection, legacy=True)), (2, additive_checksum, catalog)]:
-                raise PreparationAuthorityError('preparation_unavailable')
-            if seed_ensembles:
-                connection.execute(ensemble)
-                connection.execute('INSERT INTO mf_preparation.schema_migrations VALUES(3,%s,%s)',
-                                   (ensemble_checksum, _ensemble_catalog(_catalog(connection), rows)))
+                if len(rows) == 3:
+                    if ([row[:2] for row in rows] != versions[:3]
+                            or rows[2][2] != _chained_catalog(catalog, rows[:2])):
+                        raise PreparationAuthorityError('preparation_unavailable')
+                else:
+                    if rows == [(1, checksum, catalog)]:
+                        connection.execute(additive)
+                        catalog = _catalog(connection)
+                        connection.execute('INSERT INTO mf_preparation.schema_migrations VALUES(2,%s,%s)',
+                                           (additive_checksum, catalog))
+                        rows.append((2, additive_checksum, catalog))
+                    elif rows != [(1, checksum, _catalog(connection, legacy=True)), (2, additive_checksum, catalog)]:
+                        raise PreparationAuthorityError('preparation_unavailable')
+                    if seed_ensembles or restored_ready:
+                        connection.execute(ensemble)
+                        chained = _chained_catalog(_catalog(connection), rows)
+                        connection.execute('INSERT INTO mf_preparation.schema_migrations VALUES(3,%s,%s)',
+                                           (ensemble_checksum, chained))
+                        rows.append((3, ensemble_checksum, chained))
+                if restored_ready:
+                    connection.execute(restoration)
+                    chained = _chained_catalog(_catalog(connection, restored=True), rows)
+                    connection.execute('INSERT INTO mf_preparation.schema_migrations VALUES(4,%s,%s)',
+                                       (restoration_checksum, chained))
+                    rows.append((4, restoration_checksum, chained))
+            if restored_ready_reconstruction:
+                connection.execute(reconstruction)
+                connection.execute('INSERT INTO mf_preparation.schema_migrations VALUES(5,%s,%s)',
+                                   (reconstruction_checksum, _chained_catalog(_catalog(connection, restored=True), rows)))
     except (OSError, psycopg.Error):
         raise PreparationAuthorityError('preparation_unavailable') from None
 
 
-def _ensemble_catalog(catalog, prior):
+def _chained_catalog(catalog, prior):
     return digest({'catalog_sha256': catalog, 'prior_migrations': [list(row) for row in prior]})
+
+
+_RESTORED_AUTHORITY_FIELDS = {
+    'schema_version', 'kind', 'projection', 'projection_sha256', 'target_principal',
+    'target_plan_sha256', 'retained_import_provenance_sha256',
+}
+_RECONSTRUCTION_PIN = re.compile('[0-9a-f]{64}')
+_RECONSTRUCTION_CLAIM_COLUMNS = (
+    'project_id,operation_id,principal,project_revision,graph_id,'
+    'retained_sha256,material_sha256,reconstruction_sha256,identity_sha256'
+)
+
+
+def _valid_reconstruction_pin(value):
+    return type(value) is str and _RECONSTRUCTION_PIN.fullmatch(value) is not None
+
+
+def _reconstruction_claim(conn, project, operation):
+    return conn.execute(
+        f'SELECT {_RECONSTRUCTION_CLAIM_COLUMNS} FROM mf_preparation.restored_ready_reconstruction_claims '
+        'WHERE project_id=%s OR operation_id=%s',
+        (project, operation),
+    ).fetchall()
+
+
+def _reserved_restore_operation(conn, operations):
+    return (conn.execute(
+        "SELECT to_regclass('mf_preparation.restored_ready_reconstruction_claims') IS NOT NULL",
+    ).fetchone()[0] and conn.execute(
+        'SELECT 1 FROM mf_preparation.restored_ready_reconstruction_claims WHERE operation_id=ANY(%s)',
+        (list(operations),),
+    ).fetchone() is not None)
+
+
+def _require_matching_restore_claim(conn, row, retained, material, reconstruction, *, code):
+    expected = (row.project_id, row.operation_id, row.principal, row.project_revision,
+                identifier(row.frozen['public']['scope']['graph_id']), retained, material, reconstruction)
+    saved = _reconstruction_claim(conn, row.project_id, row.operation_id)
+    if len(saved) != 1 or saved[0][:-1] != expected or not _valid_reconstruction_pin(saved[0][-1]):
+        raise PreparationAuthorityError(code)
+
+
+def _validate_restored_authority_shape(authority):
+    version = authority.get('schema_version') if type(authority) is dict else None
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError
+    fields = _RESTORED_AUTHORITY_FIELDS
+    if version == 2:
+        fields = fields | {'reconstruction_sha256'}
+    if (set(authority) != fields or authority['kind'] != 'mirofish_restored_ready_authority'
+            or version == 2 and not _valid_reconstruction_pin(authority['reconstruction_sha256'])):
+        raise ValueError
 
 
 @dataclass(frozen=True)
@@ -147,6 +246,220 @@ def _record(row):
     return result
 
 
+def _restored_candidate(plan, ready, transfer_sha256, projection, frozen):
+    from nexaweave_storage.portable_ready_bundle import MAX_FILE_BYTES, _validate_receipt
+    from nexaweave_storage.portable_ready_material import MAX_MATERIAL_BYTES
+    from nexaweave_storage.portable_ready_projection import TargetReadyProjection
+    from nexaweave_storage.research_bundle import canonical, decode
+    from nexaweave_storage.research_import import ImportPlan, MAX_PROVENANCE_BYTES
+
+    if type(plan) is not ImportPlan or type(projection) is not TargetReadyProjection:
+        raise PreparationAuthorityError('invalid_request')
+    try:
+        raw = json.dumps(frozen, ensure_ascii=True, allow_nan=False, separators=(',', ':'))
+        if len(raw) > 16 * 1024 * 1024:
+            raise PreparationAuthorityError('result_too_large')
+        frozen = json.loads(raw)
+        public = frozen['public']
+        if type(public['schema_version']) is not int or public['schema_version'] != 2:
+            raise ValueError
+        operation = identifier(public['operation_id'])
+        receipt, provenance = projection.receipt, projection.provenance
+        if (len(projection._provenance_json) > MAX_PROVENANCE_BYTES
+                or hashlib.sha256(canonical(provenance)).hexdigest() != sha(projection.provenance_sha256)
+                or set(provenance) != {'schema_version', 'kind', 'transfer_sha256',
+                    'retained_artifact_sha256', 'origin', 'target', 'target_artifact_sha256',
+                    'lineage', 'sources', 'native_controls'}
+                or type(provenance['schema_version']) is not int or provenance['schema_version'] != 1
+                or provenance['kind'] != 'mirofish_restored_ready_projection'
+                or provenance['transfer_sha256'] != sha(transfer_sha256)
+                or provenance['retained_artifact_sha256'] != plan.artifact_sha256
+                or provenance['target_artifact_sha256'] != receipt['artifact_sha256']):
+            raise ValueError
+        origin = ready['preparation']
+        if provenance['origin'] != {
+            'project': ready['project'], 'operation_id': origin['operation_id'],
+            'plan_sha256': origin['plan_sha256'], 'projection_sha256': origin['projection_sha256'],
+            'artifact_sha256': ready['receipt']['artifact_sha256'],
+        }:
+            raise ValueError
+        target = provenance['target']
+        if (set(target) != {'workspace_id', 'project_id', 'revision', 'graph_id', 'display_graph_id',
+                            'operation_id', 'simulation_id', 'restored_at'}
+                or set(provenance['lineage']) != {'graph', 'sources', 'evidence', 'entities', 'edges', 'episodes'}):
+            raise ValueError
+        expected_scope = {'schema_version': 1, 'workspace_id': target['workspace_id'],
+            'project_id': str(plan.target_project_id), 'graph_id': target['graph_id'],
+            'layer': 'source', 'run_id': None, 'branch_id': None}
+        identifier(target['workspace_id'])
+        identifier(target['graph_id'])
+        if (canonical(public['scope']) != canonical(expected_scope)
+                or target['project_id'] != str(plan.target_project_id)
+                or target['operation_id'] != str(operation) or target['simulation_id'] != receipt['simulation_id']
+                or type(target['revision']) is not int or target['revision'] != plan.expected_revision
+                or type(public['project_revision']) is not int
+                or public['project_revision'] != target['revision']
+                or public['display_graph_id'] != target['display_graph_id']):
+            raise ValueError
+        options = public['options']
+        controls = {key: options[key] for key in ('platforms', 'seed', 'max_rounds')}
+        if 'twitter_to_reddit_seed_index' in options:
+            controls['twitter_to_reddit_seed_index'] = options['twitter_to_reddit_seed_index']
+        if (canonical(provenance['native_controls']) != canonical(controls)
+                or canonical({key: controls[key] for key in ('platforms', 'seed', 'max_rounds')})
+                   != canonical({key: origin[key] for key in ('platforms', 'seed', 'max_rounds')})):
+            raise ValueError
+        _validate_receipt(receipt, str(operation), controls['platforms'])
+        if (type(projection.files) is not tuple or len(projection.files) != len(receipt['files'])
+                or sum(pin['size'] for pin in receipt['files']) > MAX_MATERIAL_BYTES):
+            raise ValueError
+        for member, pin in zip(projection.files, receipt['files']):
+            if (type(member) is not tuple or len(member) != 2 or member[0] != pin['name']
+                    or type(member[1]) is not bytes or not 0 < len(member[1]) <= MAX_FILE_BYTES
+                    or pin['size'] != len(member[1])
+                    or pin['sha256'] != hashlib.sha256(member[1]).hexdigest()):
+                raise ValueError
+        config = decode(dict(projection.files)['simulation_config.json'])
+        if (config['simulation_requirement'] != options['simulation_requirement']
+                or [(actor['entity_uuid'], actor['entity_name']) for actor in config['agent_configs']]
+                   != [(actor['source_entity_uuid'], actor['name']) for actor in public['actors']]):
+            raise ValueError
+        row = _record((operation, plan.principal, plan.target_project_id, target['revision'],
+                       target['display_graph_id'], digest(frozen['request']), public['plan_sha256'],
+                       frozen, 'ready', 'ready', 100, None, None, False, receipt, None))
+        return row, provenance
+    except (KeyError, TypeError, ValueError, UnicodeError, OverflowError, RecursionError):
+        raise PreparationAuthorityError('conflict') from None
+
+
+def _verify_restored_sources(row, provenance, admitted, verified):
+    sources, evidence = dict(verified.sources), dict(verified.evidence)
+    if (str(verified.target_workspace_id) != provenance['target']['workspace_id']
+            or row.project_revision != verified.target_revision
+            or provenance['lineage']['sources'] != sources or provenance['lineage']['evidence'] != evidence):
+        raise PreparationAuthorityError('conflict')
+    retained = {source['source_revision']: source for source in admitted.payload['sources']}
+    snapshots, selectors = [], []
+    for source_id, target_id in verified.sources:
+        source = retained[source_id]
+        passages = [
+            {**{key: passage[key] for key in ('start', 'end', 'page', 'excerpt', 'excerpt_sha256')},
+             'evidence_id': evidence[passage['evidence_id']]} for passage in source['passages']
+        ]
+        snapshots.append({'source_revision': target_id, 'source_name': source['name'],
+                          'source_sha256': source['text_sha256'], 'text': source['text'], 'passages': passages})
+        selectors.append({'source_revision': target_id, 'text_sha256': source['text_sha256'],
+                          'byte_length': source['byte_length'], 'codepoint_length': source['codepoint_length'],
+                          'passages': [{key: value for key, value in passage.items() if key != 'excerpt'}
+                                       for passage in passages]})
+    if row.frozen['sources'] != snapshots or provenance['sources'] != selectors:
+        raise PreparationAuthorityError('conflict')
+
+
+def _restored_origin(row, saved):
+    """Validate the stored cold READY authority without returning its private material."""
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from nexaweave_storage.portable_ready_bundle import _validate_receipt
+    from nexaweave_storage.research_bundle import _timestamp, canonical
+    from nexaweave_storage.research_import import MAX_PROVENANCE_BYTES, _receipt_digest
+
+    if saved is None or saved[0] is None:
+        raise PreparationAuthorityError('conflict')
+    (restored, ensemble, project_id, transfer, retained, artifact, provenance_sha256, authority,
+     payload_sha256, origin_id, origin_revision, imported_revision, imported_at,
+     imported, imported_sha256) = saved
+    public = row.frozen['public']
+    scope = public['scope']
+    try:
+        if (restored != row.operation_id or ensemble is not None or project_id != row.project_id
+                or public['schema_version'] != 2 or row.state != 'ready' or row.stage != 'ready'
+                or row.completed != 100 or row.error_code is not None or row.model_calls_started is not False
+                or row.attempt_id is not None or row.budget_attempt_id is not None
+                or (artifact != row.receipt['artifact_sha256'])):
+            raise ValueError
+        _validate_receipt(row.receipt, str(row.operation_id), public['options']['platforms'])
+        _validate_restored_authority_shape(authority)
+        if (authority['target_principal'] != row.principal
+                or authority['target_plan_sha256'] != row.plan_sha256
+                or authority['retained_import_provenance_sha256'] != sha(imported_sha256)):
+            raise ValueError
+        authority_raw = canonical(authority)
+        if (len(authority_raw) > MAX_PROVENANCE_BYTES
+                or hashlib.sha256(authority_raw).hexdigest() != sha(provenance_sha256)):
+            raise ValueError
+        projection = authority['projection']
+        if (type(projection) is not dict or set(projection) != {'schema_version', 'kind', 'transfer_sha256',
+                'retained_artifact_sha256', 'origin', 'target', 'target_artifact_sha256', 'lineage',
+                'sources', 'native_controls'}
+                or type(projection['schema_version']) is not int or projection['schema_version'] != 1
+                or projection['kind'] != 'mirofish_restored_ready_projection'
+                or hashlib.sha256(canonical(projection)).hexdigest() != sha(authority['projection_sha256'])
+                or projection['transfer_sha256'] != sha(transfer)
+                or projection['retained_artifact_sha256'] != sha(retained)
+                or projection['target_artifact_sha256'] != sha(artifact)):
+            raise ValueError
+        target, origin = projection['target'], projection['origin']['project']
+        stamp = target['restored_at']
+        _timestamp(stamp)
+        if target != {
+            'operation_id': str(row.operation_id), 'simulation_id': row.receipt['simulation_id'],
+            'workspace_id': scope['workspace_id'], 'project_id': str(row.project_id),
+            'revision': row.project_revision, 'graph_id': scope['graph_id'],
+            'display_graph_id': row.display_graph_id, 'restored_at': stamp,
+        } or type(target['revision']) is not int or datetime.fromisoformat(stamp).utcoffset() != timezone.utc.utcoffset(None):
+            raise ValueError
+        options = public['options']
+        controls = {key: options[key] for key in ('platforms', 'seed', 'max_rounds')}
+        if 'twitter_to_reddit_seed_index' in options:
+            controls['twitter_to_reddit_seed_index'] = options['twitter_to_reddit_seed_index']
+        if canonical(projection['native_controls']) != canonical(controls):
+            raise ValueError
+
+        prior_origin = imported['origin_project']
+        receipt_identity = SimpleNamespace(target_project_id=row.project_id, artifact_sha256=retained,
+                                           payload_sha256=sha(payload_sha256))
+        if (type(imported_revision) is not int or not 1 <= imported_revision <= row.project_revision
+                or type(imported_at) is not datetime or imported_at.utcoffset() is None
+                or str(origin_id) != origin['project_id'] or origin_revision != origin['revision']
+                or any(prior_origin[key] != origin[key] for key in ('workspace_id', 'project_id', 'revision'))
+                or prior_origin['digest'] != origin['project_sha256']
+                or _receipt_digest(receipt_identity, imported_revision, imported_at.astimezone(timezone.utc),
+                                   imported) != imported_sha256):
+            raise ValueError
+        lineage = projection['lineage']
+        if (type(lineage) is not dict or set(lineage) != {'graph', 'sources', 'evidence', 'entities', 'edges', 'episodes'}
+                or lineage['graph'] != {origin['graph_id']: scope['graph_id']}):
+            raise ValueError
+        retained_sources = {item['source_revision']: item['imported_source_revision'] for item in imported['sources']}
+        retained_evidence = {p['evidence_id']: p['imported_evidence_id']
+                             for item in imported['sources'] for p in item['passages']}
+        if (lineage['sources'] != retained_sources or lineage['evidence'] != retained_evidence):
+            raise ValueError
+        expected = []
+        for source in row.frozen['sources']:
+            expected.append({
+                'source_revision': source['source_revision'], 'text_sha256': source['source_sha256'],
+                'byte_length': len(source['text'].encode('utf-8')), 'codepoint_length': len(source['text']),
+                'passages': [{key: p[key] for key in ('evidence_id', 'start', 'end', 'page', 'excerpt_sha256')}
+                             for p in source['passages']],
+            })
+        if canonical(projection['sources']) != canonical(expected):
+            raise ValueError
+    except (ValueError, TypeError, KeyError, UnicodeError, AttributeError, OverflowError, RecursionError):
+        raise PreparationAuthorityError('preparation_uncertain') from None
+    return {'kind': 'portable_restore', 'provenance_sha256': provenance_sha256}
+
+
+def _restored_row_exists(conn, row):
+    # Keep normal v1-v3 calls independent of the optional restored table.
+    return (row.state == 'ready' and not row.model_calls_started
+            and conn.execute("SELECT to_regclass('mf_preparation.restored_ready') IS NOT NULL").fetchone()[0]
+            and conn.execute('SELECT 1 FROM mf_preparation.restored_ready WHERE operation_id=%s',
+                             (row.operation_id,)).fetchone() is not None)
+
+
 class PreparationStore:
     def __init__(self, connection_factory):
         if not callable(connection_factory):
@@ -164,6 +477,128 @@ class PreparationStore:
                 raise PreparationAuthorityError('conflict')
             return row
 
+    def require_restored_ready_reconstruction(self):
+        """Read the exact v5 receipt and live catalog without upgrading the schema."""
+        try:
+            migrations = files('nexaweave_execution').joinpath('migrations')
+            versions = []
+            for version in range(1, 6):
+                sql = migrations.joinpath(f'preparations_{version:04}.sql').read_text('utf-8')
+                versions.append((version, hashlib.sha256(sql.encode()).hexdigest()))
+            with transaction(self._connect) as conn:
+                rows = conn.execute(
+                    'SELECT version,checksum,schema_checksum FROM mf_preparation.schema_migrations '
+                    'ORDER BY version LIMIT 6'
+                ).fetchall()
+                _require_restored_catalog(conn, rows, versions)
+        except (OSError, UnicodeError):
+            raise PreparationAuthorityError('preparation_unavailable') from None
+
+    def claim_restored_ready_reconstruction(self, conn, *, import_plan, graph_id, operation_id,
+                                            material_sha256, reconstruction_sha256, identity_sha256):
+        """Reserve one exact restore in the caller's owned target transaction."""
+        from psycopg.pq import TransactionStatus
+        from nexaweave_storage.research_import import ImportPlan, _lock_owned_project
+        from nexaweave_storage.store import Conflict, NotFound
+
+        if (conn.info.transaction_status != TransactionStatus.INTRANS or type(import_plan) is not ImportPlan
+                or type(import_plan.expected_revision) is not int or not 1 <= import_plan.expected_revision <= 2_147_483_647
+                or not all(_valid_reconstruction_pin(value) for value in (
+                    import_plan.artifact_sha256, material_sha256, reconstruction_sha256, identity_sha256,
+                ))):
+            raise PreparationAuthorityError('invalid_request')
+        operation, graph = identifier(operation_id), identifier(graph_id)
+        project = import_plan.target_project_id
+        identity = (project, operation, import_plan.principal, import_plan.expected_revision, graph,
+                    import_plan.artifact_sha256, material_sha256, reconstruction_sha256, identity_sha256)
+        try:
+            with conn.transaction():
+                self._lock_operation(conn, operation)
+                _lock_owned_project(conn, import_plan)
+                saved = _reconstruction_claim(conn, project, operation)
+                if saved:
+                    if saved != [identity]:
+                        raise PreparationAuthorityError('conflict')
+                    return
+                occupied, = conn.execute(
+                    'SELECT EXISTS(SELECT 1 FROM mf_app.source_revisions WHERE project_id=%s) '
+                    'OR EXISTS(SELECT 1 FROM mf_app.research_imports WHERE target_project_id=%s) '
+                    'OR EXISTS(SELECT 1 FROM mf_preparation.plans WHERE project_id=%s OR operation_id=%s) '
+                    'OR EXISTS(SELECT 1 FROM mf_preparation.seed_pairs WHERE alternate_operation_id=%s)',
+                    (project, project, project, operation, operation),
+                ).fetchone()
+                if occupied:
+                    raise PreparationAuthorityError('conflict')
+                conn.execute(
+                    f'INSERT INTO mf_preparation.restored_ready_reconstruction_claims ({_RECONSTRUCTION_CLAIM_COLUMNS}) '
+                    'VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)', identity,
+                )
+        except NotFound:
+            raise PreparationAuthorityError('not_found') from None
+        except (Conflict, psycopg.errors.UniqueViolation):
+            raise PreparationAuthorityError('conflict') from None
+        except psycopg.Error:
+            raise PreparationAuthorityError('preparation_unavailable') from None
+
+    def restored_ready_origin(self, expected, scope_wire):
+        """Verify current ownership and exact immutable READY provenance in a bounded transaction."""
+        from nexaweave_knowledge.bindings import ScopeBindingStore
+        from nexaweave_knowledge.contracts import KnowledgeScope
+        from nexaweave_knowledge.operations import Conflict, LedgerError, NotFound, Tombstoned
+
+        try:
+            scope = KnowledgeScope.model_validate_json(json.dumps(scope_wire, allow_nan=False))
+            if (type(expected) is not PreparationRecord or scope.model_dump(mode='json') != scope_wire
+                    or scope.layer.value != 'source' or scope.run_id is not None or scope.branch_id is not None
+                    or scope.project_id != expected.project_id or expected.frozen['public']['scope'] != scope_wire
+                    or expected.state != 'ready' or expected.model_calls_started is not False):
+                raise PreparationAuthorityError('conflict')
+            with transaction(self._connect) as conn:
+                if not conn.execute("SELECT to_regclass('mf_preparation.restored_ready') IS NOT NULL").fetchone()[0]:
+                    raise PreparationAuthorityError('conflict')
+                ScopeBindingStore(self._connect).resolve_for_write(
+                    conn, expected.principal, expected.display_graph_id, scope,
+                )
+                project = conn.execute(
+                    'SELECT workspace_id,current_revision FROM mf_app.projects '
+                    'WHERE principal=%s AND project_id=%s FOR SHARE',
+                    (expected.principal, expected.project_id),
+                ).fetchone()
+                if project is None:
+                    raise PreparationAuthorityError('not_found')
+                if project != (scope.workspace_id, expected.project_revision):
+                    raise PreparationAuthorityError('conflict')
+                row = self._get(conn, expected.principal, expected.operation_id, lock=True)
+                if row != expected:
+                    raise PreparationAuthorityError('conflict')
+                saved = conn.execute(
+                    'SELECT p.restored_ready_id,p.seed_ensemble_id,r.project_id,r.transfer_sha256,'
+                    'r.retained_artifact_sha256,r.artifact_sha256,r.provenance_sha256,r.provenance,'
+                    'i.payload_sha256,i.origin_project_id,i.origin_revision,i.target_revision,i.imported_at,'
+                    'i.provenance,i.provenance_sha256 '
+                    'FROM mf_preparation.plans p LEFT JOIN mf_preparation.restored_ready r '
+                    'ON r.operation_id=p.restored_ready_id LEFT JOIN mf_app.research_imports i '
+                    'ON i.target_project_id=r.project_id AND i.artifact_sha256=r.retained_artifact_sha256 '
+                    'WHERE p.principal=%s AND p.operation_id=%s',
+                    (expected.principal, expected.operation_id),
+                ).fetchone()
+                origin = _restored_origin(row, saved)
+                authority = saved[7]
+                if authority['schema_version'] == 2:
+                    _require_matching_restore_claim(
+                        conn, row, saved[4], saved[3], authority['reconstruction_sha256'],
+                        code='preparation_uncertain',
+                    )
+                return origin
+        except Tombstoned:
+            raise PreparationAuthorityError('tombstoned') from None
+        except NotFound:
+            raise PreparationAuthorityError('not_found') from None
+        except (Conflict, ValueError, KeyError, TypeError):
+            raise PreparationAuthorityError('conflict') from None
+        except LedgerError:
+            raise PreparationAuthorityError('preparation_unavailable') from None
+
     def put(self, principal, frozen):
         # Detach caller memory and require finite bounded JSON before persistence.
         raw = json.dumps(frozen, ensure_ascii=True, allow_nan=False, separators=(',', ':'))
@@ -176,20 +611,118 @@ class PreparationStore:
         request_hash = digest(frozen['request'])
         with transaction(self._connect) as conn:
             self._lock_operation(conn, operation)
+            if _reserved_restore_operation(conn, (operation,)):
+                raise PreparationAuthorityError('conflict')
             if conn.execute('SELECT 1 FROM mf_preparation.seed_pairs WHERE alternate_operation_id=%s',
                             (operation,)).fetchone() is not None:
                 raise PreparationAuthorityError('conflict')
             conn.execute('INSERT INTO mf_preparation.plans(operation_id,principal,project_id,project_revision,display_graph_id,request_sha256,plan_sha256,frozen,state,stage,completed) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,\'planned\',\'planned\',0) ON CONFLICT DO NOTHING',
                          (operation, principal, project, public['project_revision'], public['display_graph_id'], request_hash, public['plan_sha256'], Jsonb(frozen)))
             row = self._get(conn, principal, operation)
-            if row.request_sha256 != request_hash:
+            if row.request_sha256 != request_hash or _restored_row_exists(conn, row):
                 raise PreparationAuthorityError('conflict')
             return row
 
     @staticmethod
     def _lock_operation(conn, operation):
-        # Both ordinary Plan and alternate publication claim the same operation namespace.
+        # Plan, alternate publication and restore claims share an operation namespace.
         conn.execute("SELECT pg_advisory_xact_lock(720105, hashtext(%s))", (str(operation),))
+
+    def publish_restored_ready(self, conn, *, import_plan, ready, transfer_sha256, projection, frozen,
+                               reconstruction_sha256=None):
+        """Persist one cold READY row and its proven lineage in the caller's transaction.
+
+        The caller supplies the installed verifier's target projection and fully
+        frozen target graph/source inputs. It owns graph authority, the staged
+        files and the outer transaction, including standard timeout settings.
+        A verified reconstruction pin selects version two of the stored authority.
+        The savepoint rolls back this store operation on any refusal.
+        """
+        from psycopg.pq import TransactionStatus
+        from nexaweave_storage.research_bundle import canonical
+        from nexaweave_storage.research_import import MAX_PROVENANCE_BYTES, verify_persisted_retained_lineage
+        from nexaweave_storage.store import Conflict, NotFound, StorageError
+
+        if (conn.info.transaction_status != TransactionStatus.INTRANS
+                or reconstruction_sha256 is not None and not _valid_reconstruction_pin(reconstruction_sha256)):
+            raise PreparationAuthorityError('invalid_request')
+        row, provenance = _restored_candidate(import_plan, ready, transfer_sha256, projection, frozen)
+        operation = row.operation_id
+        try:
+            with conn.transaction():
+                self._lock_operation(conn, operation)
+                if reconstruction_sha256 is None and _reserved_restore_operation(conn, (operation,)):
+                    raise PreparationAuthorityError('conflict')
+                verified = verify_persisted_retained_lineage(
+                    conn, import_plan, ready_project=ready['project'], ready_sources=ready['sources'])
+                _verify_restored_sources(row, provenance, import_plan, verified)
+                authority = {'schema_version': 1, 'kind': 'mirofish_restored_ready_authority',
+                             'projection': provenance, 'projection_sha256': projection.provenance_sha256,
+                             'target_principal': row.principal, 'target_plan_sha256': row.plan_sha256,
+                             'retained_import_provenance_sha256': verified.receipt.provenance_sha256}
+                if reconstruction_sha256 is not None:
+                    _require_matching_restore_claim(
+                        conn, row, import_plan.artifact_sha256, transfer_sha256, reconstruction_sha256,
+                        code='conflict',
+                    )
+                    authority.update(schema_version=2, reconstruction_sha256=reconstruction_sha256)
+                encoded = canonical(authority)
+                if (len(encoded) > MAX_PROVENANCE_BYTES
+                        or len(json.dumps(authority, ensure_ascii=False, allow_nan=False).encode('utf-8')) > MAX_PROVENANCE_BYTES):
+                    raise PreparationAuthorityError('result_too_large')
+                identity = (operation, row.project_id, transfer_sha256, import_plan.artifact_sha256,
+                            row.receipt['artifact_sha256'], hashlib.sha256(encoded).hexdigest())
+                saved = conn.execute(
+                    'SELECT operation_id,project_id,transfer_sha256,retained_artifact_sha256,artifact_sha256,'
+                    'provenance_sha256,provenance FROM mf_preparation.restored_ready WHERE operation_id=%s '
+                    'OR (project_id=%s AND transfer_sha256=%s) FOR UPDATE',
+                    identity[:3]).fetchall()
+                if saved:
+                    if len(saved) != 1 or saved[0][:5] != identity[:5]:
+                        raise PreparationAuthorityError('conflict')
+                    # An existing key with a different frozen plan or target
+                    # provenance is a conflicting request, not an idempotent replay.
+                    try:
+                        _validate_restored_authority_shape(saved[0][-1])
+                    except ValueError:
+                        raise PreparationAuthorityError('preparation_uncertain') from None
+                    if hashlib.sha256(canonical(saved[0][-1])).hexdigest() != saved[0][-2]:
+                        raise PreparationAuthorityError('preparation_uncertain')
+                    if saved[0][:-1] != identity or canonical(saved[0][-1]) != encoded:
+                        raise PreparationAuthorityError('conflict')
+                    if self._get(conn, row.principal, operation, True) != row:
+                        raise PreparationAuthorityError('preparation_uncertain')
+                    return row
+
+                if conn.execute(
+                    'SELECT operation_id FROM mf_preparation.plans WHERE operation_id=%s '
+                    'UNION ALL SELECT alternate_operation_id FROM mf_preparation.seed_pairs '
+                    'WHERE alternate_operation_id=%s', (operation, operation),
+                ).fetchone() is not None:
+                    raise PreparationAuthorityError('conflict')
+                conn.execute(
+                    'INSERT INTO mf_preparation.plans(operation_id,principal,project_id,project_revision,'
+                    'display_graph_id,request_sha256,plan_sha256,frozen,state,stage,completed,receipt,restored_ready_id) '
+                    "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'ready','ready',100,%s,%s)",
+                    (operation, row.principal, row.project_id, row.project_revision, row.display_graph_id,
+                     row.request_sha256, row.plan_sha256, Jsonb(row.frozen), Jsonb(row.receipt), operation))
+                conn.execute(
+                    'INSERT INTO mf_preparation.restored_ready(operation_id,project_id,transfer_sha256,'
+                    'retained_artifact_sha256,artifact_sha256,provenance_sha256,provenance) '
+                    'VALUES(%s,%s,%s,%s,%s,%s,%s)', (*identity, Jsonb(authority)))
+                if self._get(conn, row.principal, operation, True) != row:
+                    raise PreparationAuthorityError('preparation_uncertain')
+                return row
+        except NotFound:
+            raise PreparationAuthorityError('not_found') from None
+        except (Conflict, psycopg.errors.UniqueViolation):
+            raise PreparationAuthorityError('conflict') from None
+        except StorageError:
+            raise PreparationAuthorityError('preparation_uncertain') from None
+        except psycopg.Error:
+            raise PreparationAuthorityError('preparation_unavailable') from None
+        except (KeyError, TypeError, ValueError, UnicodeError, OverflowError, RecursionError):
+            raise PreparationAuthorityError('conflict') from None
 
     def issue_seed_pair(self, donor, account_id, scope, payload, alternate_frozen, publish):
         """Validate donor authority and commit one immutable relation and receipt."""
@@ -204,6 +737,8 @@ class PreparationStore:
             # Serialize key conflicts across donors before obtaining either row.
             conn.execute("SELECT pg_advisory_xact_lock(720106, hashtext(%s))", (str(key),))
             self._lock_operation(conn, operation)
+            if _reserved_restore_operation(conn, (operation,)):
+                raise PreparationAuthorityError('conflict')
             self._lock_settled_seed_donor(conn, donor, account_id, scope)
             saved = conn.execute(
                 'SELECT principal,idempotency_key,donor_operation_id,alternate_operation_id,request_sha256,alternate_frozen,receipt '
@@ -264,6 +799,8 @@ class PreparationStore:
             conn.execute("SELECT pg_advisory_xact_lock(720106, hashtext(%s))", (str(key),))
             for operation in sorted(operations):
                 self._lock_operation(conn, operation)
+            if _reserved_restore_operation(conn, operations):
+                raise PreparationAuthorityError('conflict')
             self._lock_settled_seed_donor(conn, donor, account_id, scope)
             saved = conn.execute(
                 'SELECT ensemble_id,principal,idempotency_key,account_id,donor_operation_id,request_sha256,receipt '
@@ -313,6 +850,8 @@ class PreparationStore:
         with transaction(self._connect) as conn:
             row = self._get(conn, principal, operation_id, True)
             if row.plan_sha256 != sha(plan_sha256):
+                raise PreparationAuthorityError('conflict')
+            if _restored_row_exists(conn, row):
                 raise PreparationAuthorityError('conflict')
             if row.state != 'planned':
                 return row, False
