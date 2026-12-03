@@ -1,9 +1,16 @@
 // Drive the standalone V4 controls through the owned authenticated browser.
 const pageRoute = graph => '/api/native-observations/page/' + graph
 
-export function formOptions({ reddit_checkpoint, ...options }) {
-  if (!reddit_checkpoint) throw new Error('research_browser_failed')
-  return options
+export async function prepareForm({ scope, options, singlePlatform, requireTrue, same }) {
+  const checkpoint = options.reddit_checkpoint
+  requireTrue(checkpoint && singlePlatform === 'reddit' && same(options.platforms, ['reddit']) && options.max_rounds === 1)
+  const toggle = scope.locator('#preparation-reddit-checkpoint')
+  await toggle.check()
+  await scope.locator('#preparation-reddit-poster').fill(String(checkpoint.seed_post.poster_agent_id))
+  await scope.locator('#preparation-reddit-post').fill(checkpoint.seed_post.content)
+  await scope.locator('#preparation-reddit-comment').fill(checkpoint.comment)
+  await scope.locator('#preparation-requirement').fill(options.simulation_requirement)
+  requireTrue(await toggle.isChecked() && await scope.locator('.plan').count() === 0)
 }
 
 export function verifyOptions(value, expected, same, requireTrue) {

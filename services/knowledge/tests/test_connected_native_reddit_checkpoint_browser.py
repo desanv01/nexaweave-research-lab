@@ -64,18 +64,6 @@ async def test_owned_reddit_checkpoint_browser_journey(factory, tmp_path, monkey
     cap = 14
     prep, source_scope, _, chat, _, transport = real_host(
         factory, input_root, cap=cap, chat=RichConnectedChat(), ceiling=2)
-    # The shared form proves the ordinary Reddit options. This fixture alone
-    # supplies the fixed elapsed-checkpoint inputs at the protected plan host.
-    plan = prep.plan
-
-    def fixed_checkpoint_plan(payload):
-        options = payload['options']
-        assert options['platforms'] == ['reddit'] and options['seed'] == 7
-        assert options['max_rounds'] == 1 and options['max_agents'] == 2
-        assert 'reddit_checkpoint' not in options
-        return plan(dict(payload, options=dict(options, reddit_checkpoint=_CHECKPOINT_OPTIONS)))
-
-    monkeypatch.setattr(prep, 'plan', fixed_checkpoint_plan)
     with shared._actual_graph_sources(factory, tmp_path, monkeypatch, prep, source_scope, cap=cap) as selected:
         loop = asyncio.get_running_loop()
         preparation = TemporalPreparationHost(client=temporal, task_queue='mf-reddit-browser-prep-' + uuid4().hex,

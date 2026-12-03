@@ -510,9 +510,8 @@ async function preparationPlan(command) {
   keys(request, ['schema_version', 'operation_id', 'source_revision', 'source_revisions', 'options']); uuid(request.operation_id)
   const { options, source_revision, source_revisions } = request
   requireTrue(request.schema_version === 2 && source_revision === pdf.source_revision && same(source_revisions, sourceProof().source_revisions))
-  const form = checkpointDriver?.formOptions?.(options) ?? options
-  keys(form, ['types', 'max_agents', 'seed', 'platforms', 'max_rounds', 'simulation_requirement'])
-  const { max_agents, seed, max_rounds, simulation_requirement, platforms, types } = form
+  if (!redditCheckpoint) keys(options, ['types', 'max_agents', 'seed', 'platforms', 'max_rounds', 'simulation_requirement'])
+  const { max_agents, seed, max_rounds, simulation_requirement, platforms, types } = options
   integer(max_agents, 100, 1); integer(seed, 4294967295); integer(max_rounds, 24, 1); text(simulation_requirement, 32768)
   requireTrue([['twitter'], ['reddit'], ['twitter', 'reddit']].some(p => same(p, platforms)))
   requireTrue(types === null || Array.isArray(types) && types.length > 0 && types.length <= 50 && new Set(types).size === types.length)
@@ -530,11 +529,11 @@ async function preparationPlan(command) {
   for (const [field, value] of Object.entries({ maximum: max_agents, seed, rounds: max_rounds })) {
     await scope.locator('#preparation-' + field).fill(String(value))
   }
-  await suggestPlatforms({ scope, options: form, singlePlatform, requireTrue, same })
+  await (checkpointDriver?.prepareForm ?? suggestPlatforms)({ scope, options, singlePlatform, requireTrue, same })
   const { request: sent, value, request_sha256 } = await exchange(
     page, prepRoute('plan'), 'POST', () => scope.locator('.review').click(), 263168)
   requireTrue(sent.schema_version === 2 && sent.source_revision === source_revision &&
-    same(sent.source_revisions, source_revisions) && same(sent.options, form))
+    same(sent.source_revisions, source_revisions) && same(sent.options, options))
   checkpointDriver?.verifyOptions?.(value, options, same, requireTrue)
   requireTrue(value.state === 'planned'); boundPreparation(value)
   await enabled(scope.locator('.start')); preparation = value
