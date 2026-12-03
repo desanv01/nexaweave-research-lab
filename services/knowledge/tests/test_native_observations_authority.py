@@ -111,7 +111,7 @@ def test_real_pg_project_revision_change_inside_reader_refuses_page(pg_factory, 
     assert launch.native.get('owner', row.run_id) == native
 
 
-def seed_receipt_event(pg_factory, root):
+def seed_receipt_event(pg_factory, root, *, recorded_at_utc=None):
     from hashlib import sha256
     from app.services.native_observations_client import digest, encoded
     from nexaweave_execution.native_run_contracts import NativeChildIdentity, NativeRunReceipt
@@ -138,6 +138,8 @@ def seed_receipt_event(pg_factory, root):
     action = {'round': 2, 'action_type': 'CREATE_POST', 'success': True,
               'agent_id': 0, 'agent_name': 'Recorded actor',
               'action_args': {'content': 'restored action', 'post_id': 2}}
+    if recorded_at_utc is not None:
+        action['recorded_at_utc'] = recorded_at_utc
     samples = tuple(encoded(event) for event in (
         {'round': 1, 'event_type': 'round_start'}, prior,
         {'round': 1, 'event_type': 'round_end', 'actions_count': 1},
