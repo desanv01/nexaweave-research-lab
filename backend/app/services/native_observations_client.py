@@ -5,6 +5,7 @@ import json
 from uuid import UUID, uuid5
 from .preparation_client import encoded, digest, integer, sha, uuid_string
 from .native_launch_client import validate_result as validate_launch, NativeLaunchError
+from .native_observation_timing import EVENT_TIMING_VERSION, validate_event_timing
 
 REQUEST_BYTES, RESULT_BYTES, ENVELOPE_OVERHEAD = 4096, 262144, 128
 LOG_BYTES, LINE_BYTES, RECORDS, DEPTH = 8388608, 8192, 10000, 8
@@ -106,11 +107,13 @@ def validate_dispatch_payload(value):
 
 
 def validate_event_status_payload(value):
-    if type(value) is dict and type(value.get('schema_version')) is int and value['schema_version'] == 3:
-        if set(value) != _STAGE_KEYS:
-            raise NativeObservationsError('invalid_request')
-        locator = validate_stage_payload(dict(value, schema_version=2))
-        return dict(locator, schema_version=3)
+    if type(value) is dict and type(value.get('schema_version')) is int:
+        version = value['schema_version']
+        if version in (3, EVENT_TIMING_VERSION):
+            if set(value) != _STAGE_KEYS:
+                raise NativeObservationsError('invalid_request')
+            locator = validate_stage_payload(dict(value, schema_version=2))
+            return dict(locator, schema_version=version)
     return validate_dispatch_payload(value)
 
 
@@ -144,10 +147,13 @@ def validate_dispatch_result(value, source_scope, payload):
 
 def validate_event_status_result(value, source_scope, payload):
     try:
-        by_record = payload['schema_version'] == 3
+        timing_requested = payload['schema_version'] == EVENT_TIMING_VERSION
+        by_record = payload['schema_version'] == 3 or timing_requested
         extra = {'attempt_id', 'completion_barrier_open'}
         if by_record:
             extra.add('fingerprint')
+        if timing_requested:
+            extra.add('timing')
         expected = _event_result_identity(value, source_scope, payload, extra, by_record=by_record)
         state = value['state']
         if type(state) is not str or state not in {'pending', 'running', 'uncertain', 'completed'}:
@@ -160,6 +166,8 @@ def validate_event_status_result(value, source_scope, payload):
         completed = state == 'completed'
         if value['completion_barrier_open'] is not completed or value['receipt'] != (expected if completed else None):
             raise ValueError
+        if timing_requested:
+            validate_event_timing(value['timing'], completed=completed)
         return json.loads(encoded(value))
     except (NativeObservationsError, ValueError, TypeError, KeyError, UnicodeError, RecursionError):
         raise NativeObservationsError('invalid_reply') from None

@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
@@ -913,7 +913,7 @@ def _append_restored_twitter_log(log_path, manifest, position, action, deadline)
         {"round": round_num, "timestamp": datetime.now().isoformat(), "event_type": "round_start",
          "simulated_hour": hour},
         {"round": round_num, "timestamp": datetime.now().isoformat(), **action,
-         "result": None, "success": True},
+         "result": None, "success": True, "recorded_at_utc": datetime.now(timezone.utc).isoformat()},
         {"round": round_num, "timestamp": datetime.now().isoformat(), "event_type": "round_end",
          "actions_count": 1},
     )
