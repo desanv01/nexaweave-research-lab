@@ -306,7 +306,8 @@ test('protected paired V5 binds continuation to the settled capture and preserve
     reuseLineage = false
     const completed = await client.nativeLaunchStatus(selector)
     assert.equal(completed.receipt.evidence_sha256, restored)
-    assert.equal(observableNativeLaunch(completed), false)
+    assert.equal(observableNativeLaunch(producer), false)
+    assert.equal(observableNativeLaunch(completed), true)
     assert.deepEqual(calls.slice(baseline).map(call => new URL(call.url).pathname.split('/')[3]),
       ['plan', 'start', 'status', 'plan', 'start', 'status', 'status'])
   } finally { client.disconnect() }
