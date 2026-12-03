@@ -1,5 +1,22 @@
 export const nativeObservationsCopy = {
   en: {
+    pairedIntro: 'These logs come from one completed paired continuation. Select Twitter or Reddit and use Load recorded events to view that platform.',
+    redditTrace: {
+      actions: { sign_up: 'Participant registered', create_post: 'Seed post created', create_comment: 'Continuation comment added' },
+      traceId: 'Trace ID',
+      actorId: 'Actor index',
+      simulatedAt: 'Simulated timestamp',
+      postId: 'Post ID',
+      content: 'Content',
+      pending: 'Loading Reddit trace…',
+      ready: 'Reddit trace page validated.',
+      stale: 'The last validated Reddit page is still displayed. The latest request failed.',
+      total: 'Total Reddit trace records',
+      partial: 'Only the current trace page is displayed.',
+      files: 'Receipt-bound SQLite evidence',
+      distinction: 'Registration records show actor indices and simulated timestamps. Profile details are omitted.',
+      bounds: 'Up to 10 trace records in a SQLite file of at most 4 MiB. The Workbench displays three records per page.',
+    },
     eventReceipt: {
       read: 'Read ingestion receipt', loading: 'Reading ingestion receipt…',
       absent: 'No ingestion receipt was found for this record.',
@@ -13,6 +30,23 @@ export const nativeObservationsCopy = {
     errors: { invalid_request: 'The requested page or selected run is invalid.', not_found: 'The owned native run was not found.', unauthorized: 'Authorization expired. Reconnect.', origin_denied: 'The protected connection was denied.', conflict: 'The completed receipt or current source binding could not be confirmed.', tombstoned: 'The source binding is no longer available.', busy: 'The observation reader is busy. Load again explicitly.', result_too_large: 'The evidence or reply exceeds the observation bounds.', observations_unavailable: 'Trusted recorded evidence is unavailable.', evidence_invalid: 'The recorded evidence failed integrity or format checks.', invalid_reply: 'The page did not match the selected receipt, hashes or record contract.', internal_error: 'The reader could not complete this request.', transport_failure: 'The reply was lost. Load again explicitly.', deadline: 'The bounded request timed out. Load again explicitly.', cancelled: 'The observation request was cancelled.', disconnected: 'Reconnect before loading recorded events.' }
   },
   zh: {
+    pairedIntro: '这些日志来自同一次已完成的双平台续跑。选择 Twitter 或 Reddit，然后点击“加载记录事件”查看该平台的记录。',
+    redditTrace: {
+      actions: { sign_up: '参与者已注册', create_post: '已创建初始帖子', create_comment: '已添加续跑评论' },
+      traceId: '追踪记录 ID',
+      actorId: '角色索引',
+      simulatedAt: '模拟时间戳',
+      postId: '帖子 ID',
+      content: '内容',
+      pending: '正在加载 Reddit 追踪记录…',
+      ready: 'Reddit 追踪分页已验证。',
+      stale: '仍在显示上次验证的 Reddit 分页。最新请求失败。',
+      total: 'Reddit 追踪记录总数',
+      partial: '仅显示当前追踪分页。',
+      files: '与凭据绑定的 SQLite 证据',
+      distinction: '注册记录显示角色索引和模拟时间戳，省略个人资料。',
+      bounds: 'SQLite 文件不超过 4 MiB，最多包含 10 条追踪记录。工作台每页显示三条。',
+    },
     eventReceipt: {
       read: '读取摄取回执', loading: '正在读取摄取回执…',
       absent: '未找到此记录的摄取回执。',
@@ -26,6 +60,23 @@ export const nativeObservationsCopy = {
     errors: { invalid_request: '请求分页或所选运行无效。', not_found: '未找到拥有的原生运行。', unauthorized: '授权已过期，请重新连接。', origin_denied: '受保护连接被拒绝。', conflict: '无法确认已完成凭据或当前来源绑定。', tombstoned: '来源绑定已不可用。', busy: '观察读取器正忙，请手动重新加载。', result_too_large: '证据或回复超出观察限制。', observations_unavailable: '可信记录证据不可用。', evidence_invalid: '记录证据未通过完整性或格式检查。', invalid_reply: '分页不符合所选凭据、哈希或记录协议。', internal_error: '读取器无法完成请求。', transport_failure: '回复丢失，请手动重新加载。', deadline: '有限请求超时，请手动重新加载。', cancelled: '观察请求已取消。', disconnected: '加载记录事件前请重新连接。' }
   },
   ms: {
+    pairedIntro: 'Log ini datang daripada satu larian sambungan berpasangan yang telah selesai. Pilih Twitter atau Reddit dan gunakan Muatkan peristiwa direkodkan untuk melihat log platform itu.',
+    redditTrace: {
+      actions: { sign_up: 'Peserta didaftarkan', create_post: 'Siaran benih dicipta', create_comment: 'Komen sambungan ditambah' },
+      traceId: 'ID jejak',
+      actorId: 'Indeks pelaku',
+      simulatedAt: 'Cap masa simulasi',
+      postId: 'ID siaran',
+      content: 'Kandungan',
+      pending: 'Memuatkan jejak Reddit…',
+      ready: 'Halaman jejak Reddit disahkan.',
+      stale: 'Halaman Reddit terakhir yang disahkan masih dipaparkan. Permintaan terkini gagal.',
+      total: 'Jumlah rekod jejak Reddit',
+      partial: 'Hanya halaman jejak semasa dipaparkan.',
+      files: 'Bukti SQLite terikat pada resit',
+      distinction: 'Rekod pendaftaran memaparkan indeks pelaku dan cap masa simulasi. Butiran profil disembunyikan.',
+      bounds: 'Sehingga 10 rekod jejak dalam fail SQLite maksimum 4 MiB. Ruang kerja memaparkan tiga rekod setiap halaman.',
+    },
     eventReceipt: {
       read: 'Baca resit pengingesan', loading: 'Sedang membaca resit pengingesan…',
       absent: 'Tiada resit pengingesan ditemui untuk rekod ini.',

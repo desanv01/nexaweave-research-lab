@@ -1,8 +1,7 @@
 # Native recordings: authored U08a candidate
 
-This is a bounded C32 implementation candidate, awaiting Main review and
-qualification. C33 checkpoint continuation and C34 branch execution remain
-disabled. Playback is the stored sequence, never a deterministic model rerun.
+Recorded playback reconstructs the stored sequence. It is separate from
+native checkpoint continuation and branch execution.
 
 The trusted host supplies an owned absolute source root, a new absolute bundle
 destination, graph/simulation/run/branch/project anchors and project revision,
@@ -125,7 +124,9 @@ sources and integrate runners/CI before accepting any capability slice.
 ## Paired checkpoint and continuation
 
 The protected launch API accepts schema version 5 for a READY preparation with
-both Twitter and Reddit, two registered actors, and a two-to-24-round limit.
+both Twitter and Reddit, two registered actors, and a two-to-24-round limit
+within the prepared clock's logical round count. New plans and starts of
+planned runs reject an out-of-horizon request before queueing a native run.
 This profile uses native local recommendation settings and excludes optional
 execution controls and cross-platform seed transfer. An ordinary launch keeps
 its existing scheduler. Paired checkpoint launches use Twitter then Reddit in
@@ -136,6 +137,9 @@ round one on both platforms. The owner parks both platform writers, checks SQLit
 and trace boundaries, and saves the two databases, action-log prefixes, CAMEL
 histories, clocks, scheduler position, topology, and Python RNG state. The
 manifest binds the files and preparation to the runtime and settled producer.
+The prepared artifact provides the frozen grounding data. The bundle records
+the knowledge scope and preparation digest. Neo4j and its ingestion state
+remain under the preparation and graph stores' separate custody.
 
 Plan continuation with `checkpoint: {"mode":"continue","source_run_id":"…",
 "checkpoint_sha256":"…"}` using the completed capture's launch ID and receipt

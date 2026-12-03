@@ -7,7 +7,7 @@ import { comparisonReportBytes, comparisonReportMedia, experimentSelection, vali
 import { populationOptions, validatePopulationPreview, validatePopulationExport } from './populationWorkbench.js'
 import { preparationPayload, preparationSource, preparationSources, configurationPayload, validateConfigurationResult, validatePreparationResult, PREPARATION_CODES } from './simulationPreparation.js'
 import { preparedProfilePayload, validatePreparedProfiles } from './preparedProfiles.js'
-import { completedCapture, nativeForkPreviewPayload, nativeLaunchPayload, validateNativeForkPreviewResult, validateNativeLaunchResult, NATIVE_LAUNCH_CODES, NATIVE_ERROR_STATUS } from './nativeLaunch.js'
+import { completedCapture, validateCheckpointLaunchPlan, nativeForkPreviewPayload, nativeLaunchPayload, validateNativeForkPreviewResult, validateNativeLaunchResult, NATIVE_LAUNCH_CODES, NATIVE_ERROR_STATUS } from './nativeLaunch.js'
 import { createNativeObservationsChannel } from './nativeObservations.js'
 import { createConnectedReportsChannel } from './connectedReports.js'
 import { createConnectedFollowupsChannel } from './connectedFollowups.js'
@@ -233,7 +233,10 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
   const reports = createConnectedReportsChannel({ fetchImpl, deadlineMs, connection: () => authenticated && connection ? { ...connection } : null, denied: () => disconnect() })
   const followups = createConnectedFollowupsChannel({ fetchImpl, deadlineMs, connection: () => authenticated && connection ? { ...connection } : null, denied: () => disconnect() })
   const ensemble = createNativeEnsembleChannel({ fetchImpl, deadlineMs, connection: () => authenticated ? connection : null,
-    donorFor: id => preparationPlans.get(id), denied: disconnect })
+    donorFor: id => {
+      const donor = preparationPlans.get(id)
+      return donor?.options.reddit_checkpoint ? null : donor
+    }, denied: disconnect })
   function cancelShared(preservePopulation = false) { generation++; active?.abort(); active = null; activeMethod = null; if (!preservePopulation) populationAdmission = null }
   function cancel(preservePopulation = false) { reports.cancel(); followups.cancel(); cancelShared(preservePopulation) }
   function clearNativeLaunch() {
@@ -270,7 +273,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       payload = JSON.parse(nativeRaw)
       const known = nativePlans.get(payload.launch_id)
       if (previewingFork) {
-        if (!known || !completedCapture(known.plan) || known.plan.launch_sha256 !== payload.launch_sha256 ||
+        if (!known || !completedCapture(known.plan, 2) || known.plan.launch_sha256 !== payload.launch_sha256 ||
             nativePlans.has(payload.fork_launch_id) || nativeStarted.has(payload.fork_launch_id)) fail('invalid_request')
         const ready = preparationPlans.get(known.plan.preparation.operation_id)
         if (!ready || JSON.stringify(ready) !== JSON.stringify(known.preparation)) fail('invalid_request')
@@ -286,7 +289,10 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
               JSON.stringify(ready) !== JSON.stringify(parent.preparation) ||
               JSON.stringify(payload) !== JSON.stringify(admittedFork.declaration)) fail('invalid_request')
           nativeContext.capture = parent.plan
+        } else if ((payload.schema_version === 4 || payload.schema_version === 5) && payload.checkpoint.mode === 'continue') {
+          nativeContext.capture = nativePlans.get(payload.checkpoint.source_run_id)?.plan
         }
+        validateCheckpointLaunchPlan(payload, ready, nativeContext.capture)
       } else {
         if (!known || known.plan.schema_version !== payload.schema_version || known.plan.launch_sha256 !== payload.launch_sha256) fail('invalid_request')
         nativeContext = { preparation: known.preparation, known: known.plan }
