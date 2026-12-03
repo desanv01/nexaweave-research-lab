@@ -659,14 +659,39 @@ def test_actual_http_v2_original_bytes_after_restart(factory, tmp_path):
         status, _, denied = _exchange(port, 'GET', report_route, token=token)
         assert status == 503 and denied == {'success': False, 'error': {'code': 'source_unavailable'}}
 
-    foreign_root = tmp_path / 'foreign-report-owner'
+    foreign_root = tmp_path / 'foreign'
     foreign_root.mkdir()
     foreign_scope, foreign_display, _ = _seed(factory, principal='foreign')
-    with _host(foreign_root, foreign_scope, foreign_display, principal='foreign') as (port, token, _):
-        status, _, denied = _exchange(
-            port, 'GET', f'/api/source/legacy-report/{foreign_display}/{report_id}', token=token,
-        )
-        assert status == 404 and denied == {'success': False, 'error': {'code': 'not_found'}}
+    status = None
+    category = 'no_reply'
+    host_closed = False
+    try:
+        with _host(foreign_root, foreign_scope, foreign_display, principal='foreign') as (port, token, _):
+            status, _, denied = _exchange(
+                port, 'GET', f'/api/source/legacy-report/{foreign_display}/{report_id}', token=token,
+            )
+            error = denied.get('error') if type(denied) is dict else None
+            code = error.get('code') if type(error) is dict else None
+            allowed = ('not_found', 'source_unavailable', 'outcome_unknown', 'busy', 'timeout')
+            category = code if type(code) is str and code in allowed else 'unexpected_reply'
+        host_closed = True
+    finally:
+        events = [event for event in _events(foreign_root / 'source-http-events.jsonl')
+                  if type(event) is dict]
+        spawned = [event for event in events if event.get('event') == 'spawn'
+                   and event.get('parser') is False and event.get('ontology') is False]
+        cleaned = [event for event in events if event.get('event') == 'cleanup' and not event.get('parser')]
+        print(json.dumps({
+            'event': 'foreign_legacy_report_denial',
+            'http_status': status,
+            'error_category': category,
+            'source_spawned': bool(spawned),
+            'source_closed': bool(spawned) and len(spawned) == len(cleaned)
+                and all(event.get('closed') is True for event in cleaned),
+            'host_closed': host_closed,
+        }), flush=True)
+    if status != 404 or denied != {'success': False, 'error': {'code': 'not_found'}}:
+        pytest.fail('foreign_legacy_report_denial:expected_not_found', pytrace=False)
     assert (original_root / 'meta.json').read_bytes() == meta
     assert (original_root / 'full_report.md').read_bytes() == markdown
 
