@@ -43,3 +43,18 @@ def pdf_input(payload, *, version=1):
             or b"%PDF-" not in binary[:1024] or not binary.rstrip().endswith(b"%%EOF")):
         raise ValueError
     return binary
+
+
+def ocr_page_text(value):
+    """Validate the private, single original-page OCR result."""
+    if (type(value) is not dict or set(value) != {"schema_version", "page_count", "page_text", "text_sha256"}
+            or type(value["schema_version"]) is not int or value["schema_version"] != 1
+            or type(value["page_count"]) is not int or value["page_count"] != 1
+            or type(value["page_text"]) is not list or len(value["page_text"]) != 1):
+        raise ValueError
+    text, = value["page_text"]
+    text_value(text)
+    raw = text.encode("utf-8")
+    if len(raw) > 32768 or value["text_sha256"] != hashlib.sha256(raw).hexdigest():
+        raise ValueError
+    return text

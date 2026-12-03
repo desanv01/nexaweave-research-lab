@@ -1,5 +1,6 @@
-"""Fresh installed canonical migrations and a protected source list across restart."""
+"""Fresh installed migrations and protected source readback across restart."""
 
+import base64
 import hashlib
 import http.client
 import json
@@ -26,7 +27,7 @@ from nexaweave_storage.validation import canonical_payload
 from test_project_store import snapshot
 from tools.run_installed_readiness_tests import (
     MANAGED_ADDRESS, MANAGED_FIXTURE, MANAGED_SELECTION, MANAGED_WITNESS,
-    MIGRATIONS, PG_DATABASE, PG_HOST, PG_PORT, PG_USER, ROOT, owned_process,
+    MIGRATIONS, PG_DATABASE, PG_HOST, PG_PORT, PG_USER, RETAINED_OCR_SELECTION, ROOT, owned_process,
 )
 from tools.run_unit_tests import _unit_environment
 
@@ -61,6 +62,7 @@ sys.path[:0] = [str(root / "backend"), str(root)]
 from tools.run_unit_tests import LoopbackOnlySockets
 
 managed = os.environ.pop("SOURCE_HTTP_TEST_MANAGED", "") == "1"
+observe_ocr = os.environ.pop("SOURCE_HTTP_TEST_RETAINED_OCR", "") == "1"
 shutdown_peer = os.environ.pop("SOURCE_HTTP_TEST_SHUTDOWN_PEER", "")
 shutdown_peer = int(shutdown_peer) if managed and shutdown_peer else None
 shutdown_socket = None
@@ -143,6 +145,11 @@ allowed = {
     "KNOWLEDGE_DISPLAY_GRAPH_ID", "KNOWLEDGE_BOUND_SCOPE_JSON", "KNOWLEDGE_PG_HOST",
     "KNOWLEDGE_PG_PORT", "KNOWLEDGE_PG_DATABASE", "KNOWLEDGE_PG_USER", "KNOWLEDGE_PG_PASSWORD",
 }
+
+
+parser_worker = root / "backend/app/utils/parser_worker.py"
+parser_allowed = {"HOME", "TMPDIR", "TMP", "TEMP", "PATH", "SystemRoot", "WINDIR", "USERPROFILE"}
+parser_children = set()
 
 
 restart_owner = None
@@ -254,7 +261,28 @@ def observe(frame, event, _result):
                 len(args) == 4 and Path(args[0]) == python and args[1:3] == ["-I", "-u"]
                 and Path(args[3]) == source_bootstrap and bool(env) and not set(env) - allowed
             )
-            emit({"event": "spawn", "safe": safe})
+            if (observe_ocr and len(args) == 4 and Path(args[0]) == Path(sys.executable)
+                    and args[1:3] == ["-I", "-u"] and Path(args[3]) == parser_worker):
+                parser_children.add(child)
+                cwd = frame.f_locals.get("cwd")
+                safe = (bool(cwd) and bool(env) and not set(env) - parser_allowed
+                        and all(env.get(key) == cwd for key in ("HOME", "TMPDIR", "TMP", "TEMP", "USERPROFILE"))
+                        and bool(env.get("PATH")))
+                emit({"event": "parser_spawn", "safe": safe})
+            else:
+                emit({"event": "spawn", "safe": safe})
+    if observe_ocr and module == "app.utils.parser_process" and name == "_stop_and_reap":
+        owner = frame.f_locals["owner"]
+        child = owner.process
+        observed = child in parser_children
+        parser_children.discard(child)
+        memory = owner.terminal_job_memory
+        emit({"event": "parser_cleanup", "closed": (
+            observed and owner.closed and owner.tree_empty and owner.job is None
+            and child.poll() == 0 and child.stdin.closed and child.stdout.closed
+            and all(not thread.is_alive() for thread in frame.f_locals["threads"])
+            and memory is not None and memory[0] == 268435456 and 0 < memory[1] <= memory[2] <= memory[0]
+        )})
     if module == "app.services.knowledge_transport" and name == "_stop_owned":
         owner = frame.f_locals.get("owner")
         child = getattr(owner, "process", None)
@@ -585,7 +613,7 @@ def _note_restart_owner(error, directory):
 
 @contextmanager
 def _host(directory, scope, display, pg, *, managed=None, refused=False, shutdown_peer=None,
-          restart_witness=False):
+          restart_witness=False, ocr_parser_calls=None):
     directory.mkdir()
     env = _unit_environment(directory)
     for key in list(env):
@@ -625,6 +653,11 @@ def _host(directory, scope, display, pg, *, managed=None, refused=False, shutdow
     )
     if managed is not None:
         env.update(managed, SOURCE_HTTP_TEST_MANAGED="1")
+    if ocr_parser_calls is not None:
+        assert os.name == "nt" and managed is None and not refused and not restart_witness
+        env["SOURCE_HTTP_TEST_RETAINED_OCR"] = "1"
+        if ocr_parser_calls:
+            env["NEXAWEAVE_SCANNED_PDF_OCR_ENABLED"] = "1"
     env.pop("SOURCE_HTTP_TEST_RESTART_OWNER", None)
     if restart_witness:
         assert os.name == "nt" and directory.name == "restart" and managed is None and not refused
@@ -692,8 +725,21 @@ def _host(directory, scope, display, pg, *, managed=None, refused=False, shutdow
                             raise
             assert process.returncode == 0
     events = _events(output)
-    assert [event for event in events if event["event"] == "spawn"] == [{"event": "spawn", "safe": True}]
-    assert [event for event in events if event["event"] == "cleanup"] == [{"event": "cleanup", "closed": True}]
+    # Upload adds the persisted authority read before the OCR probe and commit.
+    source_calls = 1 if ocr_parser_calls is None else 2 + ocr_parser_calls
+    assert [event for event in events if event["event"] == "spawn"] == [
+        {"event": "spawn", "safe": True}
+    ] * source_calls
+    assert [event for event in events if event["event"] == "cleanup"] == [
+        {"event": "cleanup", "closed": True}
+    ] * source_calls
+    if ocr_parser_calls is not None:
+        assert [event for event in events if event["event"] == "parser_spawn"] == [
+            {"event": "parser_spawn", "safe": True}
+        ] * ocr_parser_calls
+        assert [event for event in events if event["event"] == "parser_cleanup"] == [
+            {"event": "parser_cleanup", "closed": True}
+        ] * ocr_parser_calls
     assert events[-1] == {"event": "shutdown", "loopback_blocked": 0}
 
 
@@ -795,8 +841,7 @@ def _qualify_managed_startup(directory, connect, pg, scope, display, expected):
     assert refusal_sites == {}, f"managed refusal sites differed: {refusal_sites}"
 
 
-def test_clean_installed_migrations_and_owned_metadata_restart(tmp_path, record_property):
-    managed = os.environ.get(MANAGED_SELECTION) == "1"
+def _installed_source_binding(tmp_path):
     if os.environ.get("NEXAWEAVE_W81_INSTALLED_READINESS") != "1":
         pytest.skip("requires the guarded installed readiness entry")
     if any(key.upper().startswith("PG") for key in os.environ):
@@ -842,8 +887,8 @@ def test_clean_installed_migrations_and_owned_metadata_restart(tmp_path, record_
     assert _operator(tmp_path, dsn, bootstrap, "migrate", *authority) == installed
     assert _migration_receipts(connect) == receipts
 
-    workspace, project, graph, source_revision = uuid4(), uuid4(), uuid4(), uuid4()
-    projects, bindings, sources = ProjectStore(connect), ScopeBindingStore(connect), SourceStore(connect)
+    workspace, project, graph = uuid4(), uuid4(), uuid4()
+    projects, bindings = ProjectStore(connect), ScopeBindingStore(connect)
     project_input = tmp_path / "project.json"
     initial, evidence, digest = canonical_payload(snapshot(), [], "proj_1")
     project_input.write_text(json.dumps({
@@ -866,6 +911,15 @@ def test_clean_installed_migrations_and_owned_metadata_restart(tmp_path, record_
     assert _operator(tmp_path, dsn, bootstrap, "bind-source", *bind_args) == state
     _operator(tmp_path, dsn, bootstrap, "bind-source", *bind_args, "--graph-id", str(uuid4()), refused=True)
     binding = bindings.resolve("owner", display)
+    return connect, pg, scope, display, before, binding, receipts
+
+
+def test_clean_installed_migrations_and_owned_metadata_restart(tmp_path, record_property):
+    managed = os.environ.get(MANAGED_SELECTION) == "1"
+    connect, pg, scope, display, before, binding, receipts = _installed_source_binding(tmp_path)
+    project, workspace = scope.project_id, scope.workspace_id
+    projects, bindings, sources = ProjectStore(connect), ScopeBindingStore(connect), SourceStore(connect)
+    source_revision = uuid4()
     text, name = "Owned readiness 猫", "W8.1 fixture"
     retained = sources.ingest_text("owner", project, source_revision, name, text, [
         {"evidence_id": str(uuid4()), "start": 0, "end": len(text)},
@@ -892,3 +946,59 @@ def test_clean_installed_migrations_and_owned_metadata_restart(tmp_path, record_
     assert _migration_receipts(connect) == receipts
     if managed:
         record_property(MANAGED_WITNESS, "passed")
+
+
+def test_installed_research_local_ocr_upload_and_restart(tmp_path):
+    if os.environ.get(RETAINED_OCR_SELECTION) != "1":
+        pytest.skip("requires the explicit installed retained OCR selector")
+    assert os.name == "nt"
+    from nexaweave_storage.pdf import PdfAllBlank, extract_pdf
+    from test_source_library_http_integration import _owned_scan_pdf
+
+    connect, pg, scope, display, before, binding, receipts = _installed_source_binding(tmp_path)
+    scan = _owned_scan_pdf()
+    with pytest.raises(PdfAllBlank) as blank:
+        extract_pdf(scan)
+    assert blank.value.page_count == 1
+    revision = str(uuid4())
+    scan_sha256 = hashlib.sha256(scan).hexdigest()
+    request = {
+        "schema_version": 2, "source_revision": revision, "source_name": "owned scan.pdf",
+        "format": "pdf", "content": base64.b64encode(scan).decode("ascii"), "input_sha256": scan_sha256,
+    }
+    with _host(tmp_path / "first", scope, display, pg, ocr_parser_calls=1) as (port, token, _):
+        status, _, health = _get(port, "/health")
+        assert status == 200 and health["status"] == "ok" and health["mode"] == "research_local"
+        assert "source_retention" in health["capabilities"]
+        status, headers, reply = _get(port, "/api/source/retain-original/" + display, token, payload=request)
+        assert status == 200 and reply["success"] is True
+        assert headers["Cache-Control"] == "no-store" and headers["X-Content-Type-Options"] == "nosniff"
+        receipt = reply["data"]
+        assert receipt["schema_version"] == 2 and receipt["binary_retained"] is True
+        assert receipt["graph_ingestion_executed"] is False
+        assert receipt["source"]["source_revision"] == revision
+        assert receipt["binary"]["sha256"] == scan_sha256 and receipt["binary"]["byte_length"] == len(scan)
+        extraction = receipt["extraction"]
+        assert extraction["ocr_performed"] is True and extraction["page_count"] == 1
+        text, = extraction["page_text"]
+        assert [" ".join(line.split()) for line in text.splitlines() if line.strip()] == [
+            "PUBLIC LIBRARY NOTICE", "MEETING AT 10 AM",
+        ]
+        passage, = receipt["passages"]
+        assert (passage["page"], passage["start"], passage["end"]) == (1, 0, len(text))
+        assert passage["excerpt_sha256"] == hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    with _host(tmp_path / "restart", scope, display, pg, ocr_parser_calls=0) as (port, token, _):
+        status, headers, reopened = _get(port, f"/api/source/original/{display}/{revision}", token)
+        assert status == 200 and reopened["success"] is True
+        assert headers["Cache-Control"] == "no-store" and headers["X-Content-Type-Options"] == "nosniff"
+        assert reopened["data"]["binary"] == receipt["binary"]
+        assert base64.b64decode(reopened["data"]["content_base64"], validate=True) == scan
+        status, _, retained = _get(port, f"/api/source/item/{display}/{revision}", token)
+        assert status == 200 and retained["success"] is True
+        assert retained["data"]["source"] == receipt["source"]
+        assert retained["data"]["text"] == text and retained["data"]["passages"] == [passage]
+
+    assert ProjectStore(connect).history("owner", scope.project_id) == [before]
+    assert ScopeBindingStore(connect).resolve("owner", display) == binding
+    assert _migration_receipts(connect) == receipts

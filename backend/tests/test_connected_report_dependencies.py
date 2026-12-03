@@ -219,6 +219,15 @@ ORIGINAL_FRESH_SOURCE_BY_PACKAGE = {
 }
 
 
+def test_installed_freshness_caps_match_reviewed_checkout_sources():
+    from tools import run_connected_report_tests as runner
+
+    source_root = runner.ROOT / 'services' / 'knowledge' / 'src'
+    for package, filename, cap in runner.FRESH_SOURCES:
+        path = source_root / package / filename
+        assert path.stat().st_size == cap, f'{package}/{filename} differs from its exact read cap'
+
+
 def freshness_fixture(tmp_path):
     from tools import run_connected_report_tests as runner
     root, prefix = tmp_path / 'reviewed', tmp_path / 'python'
@@ -250,7 +259,7 @@ def test_installed_freshness_matches_both_files_without_target_spec_discovery(tm
     installed = fixture.installed[SOURCE_VALIDATION_SOURCE]
     reviewed = fixture.reviewed[SOURCE_VALIDATION_SOURCE]
     original = reviewed.read_bytes()
-    assert len(original) == 1965
+    assert len(original) == 2655
     installed.write_bytes(b'X' + original[1:])
     with pytest.raises(ValueError, match='^connected_report_installed_source_mismatch$'):
         fixture.runner.require_installed_freshness(fixture.specs, root=fixture.root, prefix=fixture.prefix)
@@ -303,7 +312,7 @@ def test_installed_freshness_refuses_bad_package_locations(tmp_path, kind):
 
 
 @pytest.mark.parametrize('location', ['installed', 'reviewed'])
-@pytest.mark.parametrize('package,cap', [('nexaweave_execution', 24865), ('nexaweave_knowledge', 18952)])
+@pytest.mark.parametrize('package,cap', [('nexaweave_execution', 24865), ('nexaweave_knowledge', 19427)])
 @pytest.mark.parametrize('kind', ['empty', 'oversize'])
 def test_installed_freshness_checks_size_before_opening_or_allocating_file(tmp_path, monkeypatch, location, package, cap, kind):
     fixture = freshness_fixture(tmp_path)

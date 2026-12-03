@@ -166,7 +166,7 @@ def original_binary(value, scope, revision):
     return value
 
 
-def original_result(method, value, scope, payload):
+def original_result(method, value, scope, payload, *, allow_ocr=False):
     if method not in {"retain_pdf_binary", "binary_metadata", "binary_read"}:
         raise ValueError
     if method == "retain_pdf_binary":
@@ -184,14 +184,17 @@ def original_result(method, value, scope, payload):
                 or any(extraction.get(k) is not True for k in ("input_digest_persisted",
                     "original_document_verified", "binary_persistently_bound"))
                 or extraction.get("blocks_persisted") is not False
-                or extraction.get("ocr_performed") is not False):
+                or (extraction.get("ocr_performed") is not False
+                    and not (allow_ocr and extraction.get("ocr_performed") is True))):
             raise ValueError
         old = {k: v for k, v in value.items() if k != "binary"}
         old["schema_version"] = 1
         old["binary_retained"] = False
         old["extraction"] = dict(extraction, input_digest_persisted=False,
-            original_document_verified=False, binary_persistently_bound=False)
+            original_document_verified=False, binary_persistently_bound=False, ocr_performed=False)
         pdf_receipt(old, scope, dict(payload, schema_version=1))
+        if extraction["ocr_performed"] and extraction["page_count"] != 1:
+            raise ValueError
         if value["source"]["project_id"] != binary["project_id"]:
             raise ValueError
         if len(encoded(value)) > MAX_BYTES:
@@ -290,6 +293,19 @@ def declarations(revision, text, blocks=None):
     return result
 
 
+def ocr_page_text(value):
+    if (type(value) is not dict or set(value) != {"schema_version", "page_count", "page_text", "text_sha256"}
+            or type(value["schema_version"]) is not int or value["schema_version"] != 1
+            or type(value["page_count"]) is not int or value["page_count"] != 1
+            or type(value["page_text"]) is not list or len(value["page_text"]) != 1):
+        raise ValueError
+    text, = value["page_text"]
+    text_value(text, EXCERPT_BYTES)
+    if value["text_sha256"] != hashlib.sha256(text.encode("utf-8")).hexdigest():
+        raise ValueError
+    return text
+
+
 def validate_payload(method, value):
     try:
         if type(value) is not dict:
@@ -312,8 +328,13 @@ def validate_payload(method, value):
             text_value(value["source_name"], 1024, name=True)
             text_value(value["text"])
             declarations(value["source_revision"], value["text"], value["blocks"])
-        elif method in {"retain_pdf", "retain_pdf_binary"}:
-            pdf_upload(value, version=2 if method == "retain_pdf_binary" else 1)
+        elif method in {"retain_pdf", "retain_pdf_binary", "retain_pdf_binary_probe"}:
+            pdf_upload(value, version=1 if method == "retain_pdf" else 2)
+        elif method == "retain_pdf_binary_ocr":
+            if set(value) != {"upload", "ocr"}:
+                raise ValueError
+            pdf_upload(value["upload"], version=2)
+            ocr_page_text(value["ocr"])
         else:
             raise ValueError
         if len(encoded(value)) > MAX_BYTES:
@@ -348,6 +369,23 @@ def metadata(value, scope):
 
 def validate_result(method, value, scope, payload):
     try:
+        if method == "retain_pdf_binary_probe":
+            if type(value) is dict and value.get("kind") == "single_page_blank":
+                if (set(value) != {"schema_version", "kind", "source_revision", "input_sha256", "page_count"}
+                        or type(value["schema_version"]) is not int or value["schema_version"] != 1
+                        or type(value["page_count"]) is not int or value["page_count"] != 1
+                        or value["source_revision"] != payload["source_revision"]
+                        or value["input_sha256"] != payload["input_sha256"]):
+                    raise ValueError
+                return value
+            return original_result("retain_pdf_binary", value, scope, payload)
+        if method == "retain_pdf_binary_ocr":
+            result = original_result("retain_pdf_binary", value, scope, payload["upload"], allow_ocr=True)
+            extraction = result["extraction"]
+            if (extraction["ocr_performed"] is not True
+                    or extraction["page_text"] != payload["ocr"]["page_text"]):
+                raise ValueError
+            return result
         if method == "legacy_report_read":
             return legacy_report_result(value, scope, payload)
         if method in {"retain_pdf_binary", "binary_metadata", "binary_read"}:
