@@ -61,8 +61,9 @@ async def test_owned_reddit_checkpoint_browser_journey(factory, tmp_path, monkey
     temporal = await loopback_client()
     input_root = tmp_path / 'native-inputs'
     input_root.mkdir()
+    cap = 14
     prep, source_scope, _, chat, _, transport = real_host(
-        factory, input_root, cap=14, chat=RichConnectedChat(), ceiling=2)
+        factory, input_root, cap=cap, chat=RichConnectedChat(), ceiling=2)
     # The shared form proves the ordinary Reddit options. This fixture alone
     # supplies the fixed elapsed-checkpoint inputs at the protected plan host.
     plan = prep.plan
@@ -75,7 +76,7 @@ async def test_owned_reddit_checkpoint_browser_journey(factory, tmp_path, monkey
         return plan(dict(payload, options=dict(options, reddit_checkpoint=_CHECKPOINT_OPTIONS)))
 
     monkeypatch.setattr(prep, 'plan', fixed_checkpoint_plan)
-    with shared._actual_graph_sources(factory, tmp_path, monkeypatch, prep, source_scope) as selected:
+    with shared._actual_graph_sources(factory, tmp_path, monkeypatch, prep, source_scope, cap=cap) as selected:
         loop = asyncio.get_running_loop()
         preparation = TemporalPreparationHost(client=temporal, task_queue='mf-reddit-browser-prep-' + uuid4().hex,
                                               trusted_host=prep, allow_dispatch=lambda: True)
@@ -155,7 +156,7 @@ async def test_owned_reddit_checkpoint_browser_journey(factory, tmp_path, monkey
                 try:
                     async with browser:
                         browser.ordered_sources()
-                        await asyncio.to_thread(shared._browse_saved_pdf, browser, factory, prep, source_scope, selected)
+                        await asyncio.to_thread(shared._browse_saved_pdf, browser, factory, prep, source_scope, selected, cap=cap)
                         phases.start('preparation-plan-start')
                         payload = dict(request(selected.records[0]), schema_version=2, source_revisions=selected.revisions[:])
                         payload['options'].update(platforms=['reddit'], types=['Person', 'Organization'],
@@ -193,7 +194,7 @@ async def test_owned_reddit_checkpoint_browser_journey(factory, tmp_path, monkey
                         assert prep_budget.state.value == 'settled' and type(prep_budget.receipt) is PreparedBudgetReceipt
                         assert prep_budget.receipt.artifact_sha256 == prepared['artifact_sha256']
                         initial_calls = (len(chat.calls), transport.calls)
-                        shared._assert_accounted(prep, 6)
+                        shared._assert_accounted(prep, 6, cap=cap)
                         phases.end('preparation-result')
 
                         phases.start('reddit-capture')
@@ -213,7 +214,7 @@ async def test_owned_reddit_checkpoint_browser_journey(factory, tmp_path, monkey
                         assert _rows(output / _DB) == captured
                         assert not captured[2] and len(captured[3]) == 3
                         assert dispatches == [producer.request.run_id]
-                        shared._assert_accounted(prep, 10)
+                        shared._assert_accounted(prep, 10, cap=cap)
                         phases.end('reddit-capture')
 
                         phases.start('reddit-continue')
@@ -237,7 +238,7 @@ async def test_owned_reddit_checkpoint_browser_journey(factory, tmp_path, monkey
                         assert (users, posts) == captured[:2]
                         assert comments == [(1, 1, actor, _CHECKPOINT_OPTIONS['comment'], _COMMENT_TICK)]
                         assert trace[:3] == captured[3] and recs == [(0, 1), (1, 1)]
-                        shared._assert_accounted(prep, 14)
+                        shared._assert_accounted(prep, 14, cap=cap)
                         phases.end('reddit-continue')
 
                         phases.start('reddit-inspect')
