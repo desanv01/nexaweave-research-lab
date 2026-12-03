@@ -118,12 +118,32 @@ class ObservedWorkerStack(AsyncExitStack):
         return await super().enter_async_context(context)
 
 
+native_drain_wrapped = False
+
+
 def imports(name, *args, **kwargs):
+    global native_drain_wrapped
     if any(name == item or name.startswith(item + ".") for item in blocked):
         raise AssertionError("metadata backend imported a provider or runtime")
     imported = original(name, *args, **kwargs)
-    if shutdown_peer is not None and name == "app.services.managed_research_startup":
-        sys.modules[name].AsyncExitStack = ObservedWorkerStack
+    if shutdown_peer is not None:
+        if name == "app.services.managed_research_startup":
+            sys.modules[name].AsyncExitStack = ObservedWorkerStack
+        elif name == "nexaweave_execution.temporal_native_host" and not native_drain_wrapped:
+            host_type = sys.modules[name].TemporalNativeHost
+            drain_retained = host_type.drain_retained
+
+            async def observed_drain(self, *args, **kwargs):
+                mark_shutdown(b"native_drain_enter")
+                result = await drain_retained(self, *args, **kwargs)
+                if (result.admission_closed and result.complete
+                        and result.retained_count == result.closed_count == 0
+                        and result.pending_run_ids == ()):
+                    mark_shutdown(b"native_drain_complete")
+                return result
+
+            host_type.drain_retained = observed_drain
+            native_drain_wrapped = True
     return imported
 
 
@@ -405,7 +425,7 @@ def mark_managed_failure(error):
                 error = error.__context__
                 trace = error.__traceback__
                 continue
-        elif file == startup and 1 <= line <= 377:
+        elif file == startup and 1 <= line <= 390:
             stage = f"startup:{line}"
             if line == 109 and frame.f_code.co_name == "_verify_knowledge_child":
                 setting = frame.f_locals.get("setting")
@@ -564,8 +584,8 @@ def _managed_failure_site(directory):
 
 _SHUTDOWN_MARKS = frozenset({
     b"stop_read", b"loop_stop_set", b"socket_interrupt", b"socket_finished",
-    b"http_shutdown_returned", b"http_drained", b"native_exit_enter", b"native_exit_return",
-    b"prep_exit_enter", b"prep_exit_return", b"launcher_returned",
+    b"http_shutdown_returned", b"http_drained", b"native_drain_enter", b"native_drain_complete",
+    b"native_exit_enter", b"native_exit_return", b"prep_exit_enter", b"prep_exit_return", b"launcher_returned",
 })
 
 
@@ -834,8 +854,18 @@ def _qualify_managed_startup(directory, connect, pg, scope, display, expected):
                 assert time.monotonic() < deadline, "incomplete HTTP request never reached the launcher"
                 time.sleep(0.05)
         marks = _managed_shutdown_marks(directory / "managed")
-        completed = {"socket_finished", "http_drained", "native_exit_return", "prep_exit_return", "launcher_returned"}
-        assert completed <= set(marks), f"managed shutdown completion markers missing: {marks}"
+        order = (
+            "http_drained", "native_drain_enter", "native_drain_complete", "native_exit_enter",
+            "native_exit_return", "prep_exit_enter", "prep_exit_return", "launcher_returned",
+        )
+        before_http_drained = ("socket_finished", "http_shutdown_returned")
+        assert set(before_http_drained + order) <= set(marks), f"managed shutdown markers missing: {marks}"
+        assert all(marks.index(stage) < marks.index("http_drained") for stage in before_http_drained), (
+            f"managed HTTP shutdown order differed: {marks}"
+        )
+        assert tuple(stage for stage in marks if stage in order) == order, (
+            f"managed worker shutdown order differed: {marks}"
+        )
     assert ledger.status("owner", account.account_id) == account
     assert list(artifact.iterdir()) == []
     assert refusal_sites == {}, f"managed refusal sites differed: {refusal_sites}"
