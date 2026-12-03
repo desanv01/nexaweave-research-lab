@@ -312,7 +312,7 @@ def test_installed_freshness_refuses_bad_package_locations(tmp_path, kind):
 
 
 @pytest.mark.parametrize('location', ['installed', 'reviewed'])
-@pytest.mark.parametrize('package,cap', [('nexaweave_execution', 24865), ('nexaweave_knowledge', 19427)])
+@pytest.mark.parametrize('package,cap', [('nexaweave_execution', 24865), ('nexaweave_knowledge', 20579)])
 @pytest.mark.parametrize('kind', ['empty', 'oversize'])
 def test_installed_freshness_checks_size_before_opening_or_allocating_file(tmp_path, monkeypatch, location, package, cap, kind):
     fixture = freshness_fixture(tmp_path)

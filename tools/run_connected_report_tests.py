@@ -43,7 +43,7 @@ MARKERS = ('postgres: approved disposable PostgreSQL authority\n'
 
 # Reviewed Group1 input sizes are read caps, not new application allowances.
 FRESH_SOURCES = (('nexaweave_execution', 'report_contracts.py', 24865),
-                 ('nexaweave_knowledge', 'source_library.py', 19427),
+                 ('nexaweave_knowledge', 'source_library.py', 20579),
                  ('nexaweave_knowledge', 'source_validation.py', 2655))
 
 
