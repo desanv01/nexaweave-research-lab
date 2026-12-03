@@ -266,39 +266,160 @@ for (const lifecycle of ['revision edit', 'disconnect', 'unmount']) {
 }
 
 test('owned original lookup and exact download revoke URL on completion and reset', async () => {
-  const calls = [], revoked = []
+  const requests = [], downloads = [], revoked = []
   const oldCreate = URL.createObjectURL, oldRevoke = URL.revokeObjectURL
   const oldClick = dom.window.HTMLAnchorElement.prototype.click
-  URL.createObjectURL = blob => { assert.equal(blob.type, 'application/pdf'); return 'blob:fixture' }
+  let published, passage, downloadBlob
+  let fileReads = 0, createdUrls = 0
+  const foreignRevision = '44444444-4444-4444-8444-444444444444'
+  URL.createObjectURL = blob => { downloadBlob = blob; createdUrls++; return 'blob:fixture' }
   URL.revokeObjectURL = url => revoked.push(url)
-  dom.window.HTMLAnchorElement.prototype.click = function () { calls.push(this.download) }
-  const props = reactive({ connected: true, busy: false, resetVersion: 0, locale: 'en',
-    methods: { originalMetadata: async (_identity, options) => {
-        assert.ok(options.signal instanceof AbortSignal); assert.equal(options.signal.aborted, false)
-        return metadata
-      },
-      originalRead: async (_identity, options) => {
-        assert.ok(options.signal instanceof AbortSignal); assert.equal(options.signal.aborted, false)
-        return { ...metadata, content_base64: encoded }
-      } } })
-  const root = document.createElement('div'); document.body.append(root)
-  const app = createApp({ setup: () => () => h(Component, props) }); app.mount(root)
+  dom.window.HTMLAnchorElement.prototype.click = function () { downloads.push(this.download) }
+
+  const text = 'PUBLIC LIBRARY NOTICE\n中😀'
+  const textBytes = new TextEncoder().encode(text)
+  const textSha = createHash('sha256').update(textBytes).digest('hex')
+  const page = { empty: false, end: Array.from(text).length, excerpt_sha256: textSha, page: 1, start: 0 }
+  const mounted = mountOriginal({
+    retain: async payload => {
+      requests.push(['unexpected-text-retain', payload.source_revision])
+      assert.fail('Inspect and original lookup must never submit another retention request')
+    },
+    retainOriginal: async (payload, { signal }) => {
+      requests.push(['retain', payload.source_revision])
+      assert.equal(signal.aborted, false)
+      assert.equal(payload.schema_version, 2)
+      assert.equal(payload.format, 'pdf')
+      assert.equal(payload.content, encoded)
+      assert.equal(payload.input_sha256, sha)
+
+      const pageId = createHash('sha1')
+        .update(Buffer.from(payload.source_revision.replaceAll('-', ''), 'hex'))
+        .update('pdf-page-text-v1:' + JSON.stringify(page)).digest().subarray(0, 16)
+      pageId[6] = (pageId[6] & 15) | 80
+      pageId[8] = (pageId[8] & 63) | 128
+      const evidenceId = pageId.toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')
+      published = { ...metadata,
+        source: { ...source, source_revision: payload.source_revision, source_name: payload.source_name,
+          text_sha256: textSha, byte_length: textBytes.length, codepoint_length: page.end },
+        binary: { ...binary, source_revision: payload.source_revision } }
+      passage = { evidence_id: evidenceId, start: page.start, end: page.end, page: page.page, excerpt_sha256: textSha }
+      return { ...published, offset_unit: 'unicode_codepoint', passages: [passage],
+        extraction: { format: 'pdf', input_hash_verified: true, input_sha256: sha, input_digest_persisted: true,
+          blocks_persisted: false, original_document_verified: true, binary_persistently_bound: true, ocr_performed: true,
+          page_layout: 'unknown', semantic_quality: 'unknown', coverage: ['page_text'], page_text: [text], pages: [page],
+          page_count: 1, empty_page_count: 0, declared_passage_count: 1 } }
+    },
+    get: async identity => {
+      requests.push(['inspect', identity.source_revision])
+      assert.equal(identity.project_id, project)
+      if (identity.source_revision === foreignRevision) throw { code: 'not_found' }
+      assert.equal(identity.source_revision, published.source.source_revision)
+      return { schema_version: 1, binary_retained: false, graph_ingestion_executed: false,
+        source: published.source, offset_unit: 'unicode_codepoint', text, passages: [passage] }
+    },
+    originalMetadata: async (identity, { signal }) => {
+      requests.push(['lookup', identity.source_revision])
+      assert.ok(signal instanceof AbortSignal); assert.equal(signal.aborted, false)
+      if (identity.source_revision === foreignRevision) throw { code: 'not_found' }
+      assert.equal(identity.source_revision, published.source.source_revision)
+      return published
+    },
+    originalRead: async (identity, { signal }) => {
+      requests.push(['read', identity.source_revision])
+      assert.ok(signal instanceof AbortSignal); assert.equal(signal.aborted, false)
+      assert.equal(identity.source_revision, published.source.source_revision)
+      return { ...published, content_base64: encoded }
+    }
+  })
+  const { root, props } = mounted
   try {
-    const input = root.querySelector('#source-original-revision')
-    input.value = revision; input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+    mounted.input('#source-name', 'original.pdf')
+    const radio = root.querySelector('input[type="radio"][value="file"]')
+    radio.checked = true; radio.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
     await settle()
-    const button = label => [...root.querySelectorAll('button')].find(item => item.textContent.includes(label))
-    button('Check original PDF').click()
+    const fileInput = root.querySelector('#source-file')
+    Object.defineProperty(fileInput, 'files', { configurable: true, value: [{ name: 'original.pdf',
+      size: bytes.length, arrayBuffer: async () => { fileReads++; return bytes.slice().buffer } }] })
+    fileInput.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+    await settle()
+    root.querySelector('form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
     await cryptoSettle()
-    button('Download verified original').click()
-    await cryptoSettle()
-    assert.deepEqual(calls, [`${revision}.pdf`])
+    assert.deepEqual(requests, [])
+
+    mounted.button(copy.originalRetain).click(); await cryptoSettle()
+    const retainedRevision = published.source.source_revision
+    for (const locale of ['zh', 'ms', 'en']) {
+      props.locale = locale; await settle()
+      const labels = copyFor(locale).sources
+      const receipt = root.querySelector('.receipt')
+      assert.ok(receipt.textContent.includes(labels.originalOcrExtraction))
+      assert.ok(receipt.textContent.includes(retainedRevision))
+      assert.ok(receipt.textContent.includes(sha))
+      assert.ok(receipt.textContent.includes(textSha))
+      assert.ok(receipt.querySelector('.pdf-summary li').textContent.includes(`${labels.page} 1`))
+      assert.equal(root.querySelector('#source-original-help').textContent, labels.originalNotice)
+      assert.deepEqual(requests, [['retain', retainedRevision]])
+    }
+    assert.equal(root.querySelector('#source-inspector'), null)
+    mounted.button(copy.inspectAttempt).click(); await settle()
+    const inspector = root.querySelector('#source-inspector')
+    assert.ok(inspector)
+    assert.equal(inspector.querySelector('p.mono').textContent, retainedRevision)
+    assert.equal(inspector.querySelector('.exact-text').textContent, text)
+    const passageButton = inspector.querySelector('button[aria-controls="source-excerpt"]')
+    assert.ok(passageButton.textContent.includes(passage.evidence_id))
+    passageButton.click(); await settle()
+    assert.equal(passageButton.getAttribute('aria-expanded'), 'true')
+    const excerpt = inspector.querySelector('#source-excerpt')
+    const fields = [...excerpt.querySelectorAll('dt')].map(term => [term.textContent, term.nextElementSibling.textContent])
+    assert.deepEqual(fields, [[copy.evidence, passage.evidence_id], [copy.offsets, `0–${page.end}`],
+      [copy.page, '1'], [copy.excerptDigest, textSha]])
+    assert.equal(excerpt.querySelector('.excerpt-text').textContent, text)
+    const expected = [['retain', retainedRevision], ['inspect', retainedRevision]]
+    assert.deepEqual(requests, expected)
+
+    mounted.button(copy.originalLookup).click(); await cryptoSettle()
+    mounted.button(copy.originalDownload).click(); await cryptoSettle()
+    expected.push(['lookup', retainedRevision], ['read', retainedRevision])
+    assert.deepEqual(requests, expected)
+    assert.equal(downloadBlob.type, 'application/pdf')
+    assert.deepEqual(new Uint8Array(await downloadBlob.arrayBuffer()), bytes)
+    assert.deepEqual(downloads, [`${retainedRevision}.pdf`])
     assert.deepEqual(revoked, ['blob:fixture'])
+
+    const feedback = () => root.querySelector('#source-feedback').textContent
+    mounted.input('#source-inspect-revision', foreignRevision)
+    root.querySelector('#source-inspect-revision').form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
+    await settle()
+    expected.push(['inspect', foreignRevision])
+    assert.equal(feedback(), 'This source revision was not found in the current connection.')
+    assert.equal(root.querySelector('#source-inspector, #source-excerpt'), null)
+    assert.deepEqual(requests, expected)
+
+    mounted.input('#source-original-revision', foreignRevision)
+    await settle()
+    mounted.button(copy.originalLookup).click(); await cryptoSettle()
+    expected.push(['lookup', foreignRevision])
+    for (const locale of ['en', 'zh', 'ms']) {
+      props.locale = locale; await settle()
+      const labels = copyFor(locale).sources
+      assert.equal(feedback(), labels.notFound)
+      assert.equal(mounted.button(labels.originalDownload), undefined)
+      assert.equal(root.querySelector('#source-inspector, #source-excerpt'), null)
+      assert.deepEqual(requests, expected)
+    }
+    assert.equal(fileReads, 1)
+    assert.equal(createdUrls, 1)
+    assert.deepEqual(downloads, [`${retainedRevision}.pdf`])
     props.resetVersion++; await settle()
     assert.equal(root.querySelector('.source-window'), null)
+    assert.equal(root.querySelector('.receipt'), null)
+    assert.deepEqual(requests, expected)
+    assert.deepEqual(revoked, ['blob:fixture'])
   } finally {
-    app.unmount(); root.remove(); URL.createObjectURL = oldCreate
-    URL.revokeObjectURL = oldRevoke; dom.window.HTMLAnchorElement.prototype.click = oldClick
+    mounted.close(); URL.createObjectURL = oldCreate; URL.revokeObjectURL = oldRevoke
+    dom.window.HTMLAnchorElement.prototype.click = oldClick
   }
 })
 
