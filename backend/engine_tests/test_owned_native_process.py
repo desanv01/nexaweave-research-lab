@@ -5,6 +5,7 @@ import json
 import sqlite3
 import time
 from dataclasses import replace
+from functools import partial
 from uuid import uuid4
 
 import pytest
@@ -37,32 +38,51 @@ def prepared_binding(tmp_path):
     return root, factory, request, originals
 
 
-def terminal(driver, request, attempt, child, deadline):
+def terminal(driver, request, attempt, child, deadline, *, phase=None, timing=None):
     # A fresh Windows interpreter imports the locked torch/CAMEL/OASIS stack.
     # Include cold import time as well as the session's bounded native round.
+    last_status = None
     while time.monotonic() < deadline:
+        first = timing is not None and last_status is None
+        if first:
+            timing(phase, "observe-start", deadline)
         observed = driver.observe(request, attempt, child)
-        if observed.status != "running":
-            assert time.monotonic() < deadline
+        last_status = observed.status
+        terminal_in_time = last_status != "running" and time.monotonic() < deadline
+        if first:
+            timing(phase, "first-observation", deadline, status=last_status)
+        if last_status != "running":
+            if timing is not None:
+                timing(phase, "terminal", deadline, status=last_status)
+            assert terminal_in_time
             return observed
         time.sleep(max(0, min(0.05, deadline - time.monotonic())))
+    if timing is not None:
+        timing(phase, "deadline", deadline, status=last_status)
     pytest.fail("bounded native process deadline exceeded")
 
 
 def test_owned_child_runs_real_both_platforms_and_preserves_prepared_inputs(tmp_path,
-                                                                             monkeypatch):
-    from native_twitter_fresh_fixture import assert_fresh_twitter_continuation
+                                                                             monkeypatch, capsys):
+    from native_twitter_fresh_fixture import assert_fresh_twitter_continuation, record_owned_timing
 
     monkeypatch.chdir(tmp_path)
     root, factory, request, originals = prepared_binding(tmp_path)
     driver = NativeProcessDriver(factory, handshake_seconds=10,
                                  go_timeout_seconds=30, join_seconds=3)
     attempt = uuid4()
-    deadline = time.monotonic() + 120
+    # Five fresh interpreters share this fixture budget. A Windows cold start
+    # can take about 25 seconds per child before the existing round finishes.
+    deadline = time.monotonic() + 180
+    phase = "original"
+    timing = partial(record_owned_timing, capture=capsys)
+    observed_terminal = partial(terminal, timing=timing)
     try:
+        timing(phase, "launch-entry", deadline)
         child = driver.launch(request, attempt)
+        timing(phase, "ready", deadline)
         assert not (root / ".native_prepared_start_claim").exists()
-        observed = terminal(driver, request, attempt, child, deadline)
+        observed = observed_terminal(driver, request, attempt, child, deadline, phase=phase)
         assert observed.status == "completed" and observed.receipt is not None
         assert observed.receipt.instance_id == child.instance_id
         for platform in ("twitter", "reddit"):
@@ -74,8 +94,12 @@ def test_owned_child_runs_real_both_platforms_and_preserves_prepared_inputs(tmp_
         assert (root / ".native_prepared_start_claim").is_file()
         assert all((root / name).read_bytes() == data for name, data in originals.items())
     finally:
-        driver.close()
-    assert_fresh_twitter_continuation(tmp_path, request, child.instance_id, terminal, deadline)
+        timing(phase, "close-start", deadline)
+        closed = driver.close()
+        timing(phase, "close-returned", deadline, closed=closed is True)
+    assert_fresh_twitter_continuation(
+        tmp_path, request, child.instance_id, observed_terminal, deadline, timing,
+    )
 
 
 @pytest.mark.parametrize("change", ["artifact", "runtime", "changed-input"])

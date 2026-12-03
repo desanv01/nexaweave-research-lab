@@ -442,9 +442,39 @@ class _ObservedForkFactory:
         return ' '.join(line.decode('ascii') for line in lines)
 
 
-def _run_child(factory, request, terminal, deadline, prior_instances, *, require_closed=False):
+def record_owned_timing(phase, event, deadline, *, capture, status=None, closed=None):
+    """Keep native timing evidence bounded and free of child identifiers."""
+    try:
+        record = {
+            "phase": phase,
+            "event": event,
+            "remaining_seconds": round(deadline - monotonic(), 3),
+        }
+        if status is not None:
+            allowed_statuses = {"running", "unknown", "absent", "completed", "failed", "cancelled"}
+            record["status"] = status if status in allowed_statuses else "other"
+        if closed is not None:
+            record["closed"] = closed
+        with capture.disabled():
+            print("NEXAWEAVE_OWNED_NATIVE_TIMING " + json.dumps(record, allow_nan=False), flush=True)
+    except Exception:
+        # Reporting must never interrupt the original assertions or owned close.
+        pass
+
+
+def _run_child(factory, request, terminal, deadline, prior_instances, *,
+               phase=None, timing=None, require_closed=False):
     from nexaweave_execution.native_process_driver import NativeProcessDriver
 
+    def record(event, **details):
+        if timing is not None:
+            try:
+                timing(phase, event, deadline, **details)
+            except Exception:
+                # Diagnostics cannot replace a fixture failure or skip owned close.
+                pass
+
+    record("launch-entry")
     remaining = deadline - monotonic()
     assert remaining > 0
     driver = NativeProcessDriver(factory, handshake_seconds=min(10, remaining),
@@ -452,17 +482,23 @@ def _run_child(factory, request, terminal, deadline, prior_instances, *, require
     attempt = uuid4()
     try:
         child = driver.launch(request, attempt)
+        record("ready")
         assert type(child.process_id) is int and child.process_id > 0
         assert child.process_id != os.getpid()
         assert child.instance_id not in prior_instances
-        observed = terminal(driver, request, attempt, child, deadline)
+        if timing is None:
+            observed = terminal(driver, request, attempt, child, deadline)
+        else:
+            observed = terminal(driver, request, attempt, child, deadline, phase=phase)
         assert observed.status == "completed" and observed.receipt is not None
         receipt = observed.receipt
         assert receipt.outcome == "completed" and receipt.run_id == request.run_id
         assert receipt.attempt_id == attempt and receipt.instance_id == child.instance_id
         assert receipt.request_fingerprint == request.fingerprint
     finally:
+        record("close-start")
         closed = driver.close()
+        record("close-returned", closed=closed is True)
     if require_closed:
         assert closed is True
     assert monotonic() < deadline
@@ -650,7 +686,7 @@ def _check_reference(reference, checkpoint_rows, captured_owners, manifest, rng_
     return sorted((owner, post_id) for owner, draw in enumerate(draws) for post_id in draw)
 
 
-def assert_fresh_twitter_continuation(tmp_path, request, original_instance_id, terminal, deadline):
+def assert_fresh_twitter_continuation(tmp_path, request, original_instance_id, terminal, deadline, timing):
     from app.services import native_twitter_restore
     from app.services.native_owned_session import _manifest
     from nexaweave_execution.native_twitter_checkpoint_binding import (
@@ -677,6 +713,7 @@ def assert_fresh_twitter_continuation(tmp_path, request, original_instance_id, t
     capture_factory = NativeTwitterCaptureFactory(prepared, str(checkpoint), str(lineage_dir), anchors)
     producer_child, producer_evidence = _run_child(
         capture_factory, capture_request, terminal, deadline, prior_instances,
+        phase="capture", timing=timing,
     )
     producer_pid = producer_child.process_id
     assert list(islice(lineage_dir.iterdir(), 2)) == [lineage_path]
@@ -714,6 +751,7 @@ def assert_fresh_twitter_continuation(tmp_path, request, original_instance_id, t
     reference_factory = _UninterruptedTwitterFactory(reference_prepared, str(observation_path))
     reference_child, reference_evidence = _run_child(
         reference_factory, reference_request, terminal, deadline, prior_instances,
+        phase="reference", timing=timing,
     )
     observation_raw = _read_bounded(observation_path, _RECEIPT_LIMIT)
     assert sha256(observation_raw).hexdigest() == reference_evidence
@@ -744,6 +782,7 @@ def assert_fresh_twitter_continuation(tmp_path, request, original_instance_id, t
     assert not restore_dir.exists() and not memory_probe_path.exists()
     restored_child, restore_evidence = _run_child(
         restore_factory, restore_request, terminal, deadline, prior_instances,
+        phase="restore", timing=timing,
     )
     proof_raw = _read_bounded(memory_probe_path, _RECEIPT_LIMIT)
     proof = json.loads(proof_raw)
@@ -804,7 +843,8 @@ def assert_fresh_twitter_continuation(tmp_path, request, original_instance_id, t
     observed_factory = _ObservedForkFactory(fork_factory, tmp_path / 'fresh-fork-validation.stage')
     try:
         fork_child, fork_evidence = _run_child(
-            observed_factory, fork_request, terminal, deadline, prior_instances, require_closed=True,
+            observed_factory, fork_request, terminal, deadline, prior_instances,
+            phase="fork", timing=timing, require_closed=True,
         )
     except Exception as error:
         error.add_note(f'fork_validation={observed_factory.observation()}')
