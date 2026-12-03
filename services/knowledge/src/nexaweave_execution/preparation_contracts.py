@@ -130,6 +130,114 @@ def document_envelope(sources):
     return result
 
 
+_MAX_RETAINED_UTF8_BYTES = 1024 * 1024
+_MAX_SELECTED_CONTEXT_CHARACTERS = 32768
+_MAX_SELECTED_EXCERPT_BYTES = 32768
+_MAX_SELECTED_EVIDENCE = 100
+
+
+def _selected_evidence_ids(values, seen):
+    if type(values) is not list or not 1 <= len(values) <= _MAX_SELECTED_EVIDENCE:
+        raise ValueError
+    for key in values:
+        if type(key) is not str:
+            raise ValueError
+        identifier(key)
+        if key in seen:
+            raise ValueError
+        seen.add(key)
+    if len(seen) > _MAX_SELECTED_EVIDENCE:
+        raise ValueError
+
+
+def selected_context(value, revisions=None):
+    """Validate the explicit ordered selection admitted by the V2 plan path."""
+    if (type(value) is not dict or set(value) != {'schema_version', 'kind', 'sources'}
+            or type(value['schema_version']) is not int or value['schema_version'] != 1
+            or value['kind'] != 'selected_passages' or type(value['sources']) is not list
+            or not 1 <= len(value['sources']) <= _MAX_SELECTED_EVIDENCE):
+        raise ValueError
+    selected_revisions, evidence = [], set()
+    for source in value['sources']:
+        if type(source) is not dict or set(source) != {'source_revision', 'evidence_ids'}:
+            raise ValueError
+        selected_revisions.append(source['source_revision'])
+        _selected_evidence_ids(source['evidence_ids'], evidence)
+    source_revisions(selected_revisions)
+    if revisions is not None and source_revisions(revisions) != selected_revisions:
+        raise ValueError
+    return value
+
+
+def _selected_snapshot_selectors(sources, check):
+    if type(sources) is not list or not 1 <= len(sources) <= _MAX_SELECTED_EVIDENCE:
+        raise ValueError
+    selectors, evidence = [], set()
+    characters = 0
+    for source in sources:
+        check()
+        if type(source) is not dict or set(source) != {
+                'source_revision', 'source_name', 'source_sha256', 'byte_length', 'codepoint_length', 'passages'}:
+            raise ValueError
+        source_metadata({k: source[k] for k in ('source_revision', 'source_name', 'source_sha256')})
+        size, length = source['byte_length'], source['codepoint_length']
+        if (type(size) is not int or type(length) is not int
+                or not 1 <= length <= size <= min(4 * length, _MAX_RETAINED_UTF8_BYTES)):
+            raise ValueError
+        passages = source['passages']
+        if type(passages) is not list or not 1 <= len(passages) <= _MAX_SELECTED_EVIDENCE:
+            raise ValueError
+        ids = []
+        for passage in passages:
+            check()
+            if type(passage) is not dict or set(passage) != {
+                    'evidence_id', 'start', 'end', 'page', 'excerpt', 'excerpt_sha256'}:
+                raise ValueError
+            ids.append(passage['evidence_id'])
+            start, end, page = passage['start'], passage['end'], passage['page']
+            excerpt = passage['excerpt']
+            if (type(start) is not int or type(end) is not int or not 0 <= start < end <= length
+                    or page is not None and (type(page) is not int or not 1 <= page <= 2147483647)
+                    or type(excerpt) is not str or len(excerpt) != end - start or '\x00' in excerpt):
+                raise ValueError
+            characters += len(excerpt)
+            if characters > _MAX_SELECTED_CONTEXT_CHARACTERS:
+                raise ValueError
+            raw = excerpt.encode('utf-8')
+            unselected = length - len(excerpt)
+            if (not 1 <= len(raw) <= _MAX_SELECTED_EXCERPT_BYTES
+                    or not len(raw) + unselected <= size <= len(raw) + 4 * unselected
+                    or sha(passage['excerpt_sha256']) != hashlib.sha256(raw).hexdigest()):
+                raise ValueError
+        _selected_evidence_ids(ids, evidence)
+        selectors.append({'source_revision': source['source_revision'], 'evidence_ids': ids})
+    source_revisions([source['source_revision'] for source in selectors])
+    check()
+    return selectors
+
+
+def validate_selected_snapshots(sources, selection, check=None):
+    """Match exact stored passage order and pins to the explicit selection."""
+    selected_context(selection)
+    if _selected_snapshot_selectors(sources, check or (lambda: None)) != selection['sources']:
+        raise ValueError
+    return sources
+
+
+def _selected_document_json(sources):
+    result = json.dumps({'schema_version': 2, 'kind': 'selected_passages', 'sources': sources},
+                        sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+    if len(result) > _MAX_SELECTED_CONTEXT_CHARACTERS:
+        raise ValueError
+    return result
+
+
+def selected_document_envelope(sources):
+    """Provide the bounded selected evidence, with original source metadata, to preparation."""
+    _selected_snapshot_selectors(sources, lambda: None)
+    return _selected_document_json(sources)
+
+
 def validate_selected_source_links(sources, graph, actors, check=None):
     check = check or (lambda: None)
     if type(actors) is not list or not 1 <= len(actors) <= 100:
@@ -206,9 +314,15 @@ def validate_preparation_sources(frozen, check=None):
         raise ValueError
     if type(public['schema_version']) is not int or public['schema_version'] != 2 or type(request['schema_version']) is not int or request['schema_version'] != 2:
         raise ValueError
-    validate_source_snapshots(sources, check)
-    metadata = [{k: source[k] for k in ('source_revision', 'source_name', 'source_sha256')} for source in sources]
     requested = source_revisions(request['source_revisions'], request['source_revision'])
+    if 'source_context' in request['options']:
+        selection = selected_context(request['options']['source_context'], requested)
+        validate_selected_snapshots(sources, selection, check)
+        source_text = _selected_document_json(sources)
+    else:
+        validate_source_snapshots(sources, check)
+        source_text = document_envelope(sources)
+    metadata = [{k: source[k] for k in ('source_revision', 'source_name', 'source_sha256')} for source in sources]
     maximum = public['options']['max_agents']
     if type(maximum) is not int or not 1 <= maximum <= 100 or len(public['actors']) > maximum:
         raise ValueError
@@ -216,7 +330,7 @@ def validate_preparation_sources(frozen, check=None):
             or requested != [s['source_revision'] for s in sources]
             or request['operation_id'] != public['operation_id'] or request['options'] != public['options']
             or set(request) != {'schema_version', 'operation_id', 'source_revision', 'source_revisions', 'options'}
-            or frozen['source_text'] != document_envelope(sources)):
+            or frozen['source_text'] != source_text):
         raise ValueError
     validate_selected_source_links(sources, frozen['graph'], public['actors'], check)
     check()
