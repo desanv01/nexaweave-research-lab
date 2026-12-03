@@ -12,14 +12,23 @@ SET a=$actor, p=$post, e=$episode, m=$marker
 CREATE (a)-[r:RELATES_TO]->(p), (e)-[:MENTIONS]->(a), (e)-[:MENTIONS]->(p)
 SET r=$edge
 """
-READ = """
-MATCH (e:Episodic {uuid:$episode_id,group_id:$group_id})-[:MENTIONS]->(a:Entity:NativeActor),
-      (e)-[:MENTIONS]->(p:Entity:NativePost),
+READ_MATCH = """
+MATCH (e:Episodic {uuid:$episode_id,group_id:$group_id})-[actor_mention:MENTIONS]->(a:Entity:NativeActor),
+      (e)-[post_mention:MENTIONS]->(p:Entity:NativePost),
       (a)-[r:RELATES_TO {uuid:$edge_id,group_id:$group_id}]->(p),
       (m:MiroFishIngest {uuid:$episode_id,group_id:$group_id})
+"""
+READ_FIELDS = """\
 RETURN properties(a) AS actor, properties(p) AS post, properties(r) AS edge,
        properties(e) AS episode, properties(m) AS marker LIMIT 2
 """
+READ = READ_MATCH + READ_FIELDS
+# The existing match binds two distinct relationships. Count every outgoing
+# mention, including targets outside the projection's labels and scope.
+READ_COMPLETED = READ_MATCH + """\
+WHERE COUNT { (e)-[:MENTIONS]->() } = 2
+  AND size(keys(actor_mention)) = 0 AND size(keys(post_mention)) = 0
+""" + READ_FIELDS
 
 
 def _object(raw):
@@ -195,7 +204,7 @@ def _apply(frame, *, verify_uncertain=False, read_completed=False):
                     tx.run(CREATE, **projection).consume()
                     tx.commit()
             with session.begin_transaction(timeout=5) as tx:
-                result = tx.run(READ, group_id=group, episode_id=episode,
+                result = tx.run(READ_COMPLETED if read_completed else READ, group_id=group, episode_id=episode,
                                 edge_id=projection['edge']['uuid']).single(strict=True)
                 observed = result.data()
                 if observed != projection:

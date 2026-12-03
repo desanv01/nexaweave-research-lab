@@ -714,6 +714,43 @@ async def test_actual_protected_restored_event_dispatch_replay_and_lost_ack(reta
                     assert [row["summary"] for row in rows] == ["fixture altered completed projection"]
                 finally:
                     await set_post("restored action")
+                extra_mention = {"group": target_scope.group_id, "episode": episode, "extra": str(uuid4())}
+                extra_match = (
+                    "MATCH (e:Episodic {group_id:$group,uuid:$episode})-[:MENTIONS]->"
+                    "(extra:FixtureUnmatchedMention {group_id:$group,uuid:$extra}) "
+                )
+                try:
+                    await f["writer"].execute_query(
+                        "MATCH (e:Episodic {group_id:$group,uuid:$episode}) "
+                        "CREATE (e)-[:MENTIONS]->(:FixtureUnmatchedMention {group_id:$group,uuid:$extra})",
+                        parameters_=extra_mention)
+                    assert await admit_read(request) == (
+                        503, {"success": False, "error": {"code": "observations_unavailable"}})
+                    assert ledger.get(target_scope, operation) == saved
+                    rows, _, _ = await f["writer"].execute_query(
+                        extra_match + "RETURN count(extra) AS count", parameters_=extra_mention)
+                    assert [row["count"] for row in rows] == [1]
+                finally:
+                    await f["writer"].execute_query(extra_match + "DETACH DELETE extra", parameters_=extra_mention)
+                actor_mention = (
+                    "MATCH (:Episodic {group_id:$group,uuid:$episode})"
+                    "-[mention:MENTIONS]->(:NativeActor {group_id:$group}) "
+                )
+                mention_params = {"group": target_scope.group_id, "episode": episode}
+                try:
+                    await f["writer"].execute_query(
+                        actor_mention + "SET mention.fixture_added = true", parameters_=mention_params)
+                    assert await admit_read(request) == (
+                        503, {"success": False, "error": {"code": "observations_unavailable"}})
+                    assert ledger.get(target_scope, operation) == saved
+                    rows, _, _ = await f["writer"].execute_query(
+                        actor_mention + "RETURN properties(mention) AS observed", parameters_=mention_params)
+                    assert [row["observed"] for row in rows] == [{"fixture_added": True}]
+                finally:
+                    rows, _, _ = await f["writer"].execute_query(
+                        actor_mention + "REMOVE mention.fixture_added RETURN properties(mention) AS observed",
+                        parameters_=mention_params)
+                    assert [row["observed"] for row in rows] == [{}]
                 records, _, _ = await f["writer"].execute_query(
                     "MATCH (m:MiroFishIngest {uuid:$episode,group_id:$group}), "
                     "(e:Episodic {uuid:$episode,group_id:$group})-[:MENTIONS]->(a:NativeActor {group_id:$group}), "
@@ -750,10 +787,10 @@ async def test_actual_protected_restored_event_dispatch_replay_and_lost_ack(reta
             spawned = [event for event in events if event.get("event") == "spawn"]
             closed = [event for event in events if event.get("event") == "cleanup"]
             dispatch_children = 5 if lost_ack else 1
-            assert len(spawned) == len(closed) == dispatch_children + 3
+            assert len(spawned) == len(closed) == dispatch_children + 5
             assert all(event["safe"] for event in spawned) and all(event["closed"] for event in closed)
-            assert [event["verify"] for event in spawned] == [False] + [True] * (dispatch_children - 1) + [False] * 3
-            assert [event["completed_read"] for event in spawned] == [False] * dispatch_children + [True] * 3
+            assert [event["verify"] for event in spawned] == [False] + [True] * (dispatch_children - 1) + [False] * 5
+            assert [event["completed_read"] for event in spawned] == [False] * dispatch_children + [True] * 5
             assert [event for event in events if event.get("event") == "graph_ack"] == [
                 {"event": "graph_ack", "attempt_id": str(saved.current_attempt)}]
             assert {"event": "shutdown", "loopback_blocked": 0} in events
