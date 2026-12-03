@@ -23,6 +23,7 @@ _CURSOR_TEXT = re.compile(r"[A-Za-z0-9_-]+\Z")
 _CURSOR_FIELDS = {"v", "group_id", "kind", "entity_type", "last_uuid"}
 _MAX_DECODED_CURSOR = 768
 _MAX_PAGE_BYTES = 1024 * 1024
+RESTORED_LABEL_ORDER_TAG = "mirofish:portable-ready-label-order:v1"
 _INTERNAL_FIELDS = frozenset({
     "uuid", "group_id", "labels", "summary", "name", "fact", "content", "source_description",
     "source", "episodes", "created_at", "valid_at", "invalid_at", "expired_at",
@@ -121,10 +122,20 @@ def _clean_attributes(data: dict) -> dict:
     return result
 
 
-def _node_labels(value: object) -> tuple[str, ...]:
+def _node_labels(value: object, stored: object = None) -> tuple[str, ...]:
     if not isinstance(value, (list, tuple)) or len(value) > 64:
         raise GraphReadViolation("invalid graph node labels")
-    return tuple(value)
+    physical = tuple(value)
+    # Ordinary Graphiti nodes continue to use the physical label sequence.
+    if not isinstance(stored, (list, tuple)) or not stored or stored[0] != RESTORED_LABEL_ORDER_TAG:
+        return physical
+    if len(stored) != len(physical) + 1:
+        raise GraphReadViolation("restored graph node label order conflicts with physical labels")
+    ordered = tuple(stored[1:])
+    if (any(type(label) is not str for label in ordered) or len(set(ordered)) != len(ordered)
+            or set(ordered) != set(physical)):
+        raise GraphReadViolation("restored graph node label order conflicts with physical labels")
+    return ordered
 
 
 def _row_fact(row, kind: str, scope: KnowledgeScope, entity_type: str | None, native) -> FactResult:
@@ -138,7 +149,7 @@ def _row_fact(row, kind: str, scope: KnowledgeScope, entity_type: str | None, na
                       invalid_at=data.get("invalid_at"), created_at=data.get("created_at"),
                       attributes=_clean_attributes(data))
         if kind == "node":
-            common["labels"] = _node_labels(row["labels"])
+            common["labels"] = _node_labels(row["labels"], data.get("labels"))
             common["summary"] = data.get("summary")
             if entity_type is not None and entity_type not in common["labels"]:
                 raise GraphReadViolation("graph node type mismatch")
