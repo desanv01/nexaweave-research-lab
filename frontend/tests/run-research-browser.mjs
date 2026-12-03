@@ -12,7 +12,7 @@ import { runResearchBrowserRestart } from './research-browser-restart.mjs'
 
 const WIRE = 7200
 const FRONTEND = 'http://127.0.0.1:4317'
-const { stages: STAGES, singlePlatform, fork } = browserMode(process.argv.slice(2))
+const { stages: STAGES, singlePlatform, fork, paired } = browserMode(process.argv.slice(2))
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const HASH = /^[0-9a-f]{64}$/
 const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -215,8 +215,9 @@ function observe(target) {
   target.on('request', request => {
     if (!connection || !request.url().startsWith(connection.api_origin + '/api/')) return
     const url = new URL(request.url())
+    if (pairedDriver?.unexpectedObservation(request, url, stage, connection.graph_id)) fault = true
     if (request.method() !== 'POST' || !/\/(plan|start)(?:\/|$)/.test(url.pathname)) return
-    const native = fork && url.pathname.startsWith('/api/native-launch/')
+    const native = (fork || paired) && url.pathname.startsWith('/api/native-launch/')
     const key = (native ? stage + ' ' : '') + request.method() + ' ' + url.pathname
     mutations.set(key, (mutations.get(key) || 0) + 1)
     // A duplicate plan/start is an acceptance failure, never a retry strategy.
@@ -552,8 +553,8 @@ async function preparationReady(command) {
   if (!singlePlatform) await inspectPreparedProfiles({ page, preparation, route, url: connection.api_origin + route, exchange, enabled, requireTrue, same, sha })
   const configRoute = prepRoute('configuration')
   await inspectReadyConfiguration({ page, preparation, route: configRoute, url: connection.api_origin + configRoute,
-    graph: connection.graph_id, project: orderedSources[0].project_id, singlePlatform, exchange, enabled, requireTrue, keys, same, sha })
-  await enabled(page.locator(fork ? '.native-launch .review-capture' : '.native-launch .review'))
+    graph: connection.graph_id, project: orderedSources[0].project_id, singlePlatform, paired, exchange, enabled, requireTrue, keys, same, sha })
+  await enabled(page.locator(fork || paired ? '.native-launch .review-capture' : '.native-launch .review'))
   return { reference: { ...prepReference(preparation), simulation_id: preparation.receipt.simulation_id, artifact_sha256: preparation.receipt.artifact_sha256 }, proof: sourceProof() }
 }
 async function reportStart(command) {
@@ -767,9 +768,11 @@ const ontology = ontologyStages({
   restoreSource: inspectSelectedSource,
   requireTrue, same, keys, uuid, digest, integer,
 })
-const native = nativeStages({ fork, singlePlatform, wire: WIRE, commandRequest, keys, uuid, digest, same, requireTrue, enabled,
+const pairedDriver = paired ? await import('./research-browser-paired-checkpoint.mjs') : null
+const native = (pairedDriver?.pairedCheckpointStages ?? nativeStages)({
+  fork, singlePlatform, wire: WIRE, commandRequest, keys, uuid, digest, same, requireTrue, enabled,
   exchange, nativeRoute, prepReference, launchReference, sourceProof, boundLaunch,
-  state: () => ({ page, preparation, launch, origin: connection.api_origin }),
+  state: () => ({ page, preparation, launch, origin: connection.api_origin, graph: connection.graph_id }),
   setLaunch: value => { launch = value },
 })
 const handlers = { connect, ...ontology, ...native, 'preparation-plan': preparationPlan, 'preparation-start': preparationStart, 'preparation-ready': preparationReady, 'report-start': reportStart, 'report-read': reportRead, 'pdf-read-after-restart': pdfAfterRestart, close: async command => { commandRequest(command); return cleanup() } }

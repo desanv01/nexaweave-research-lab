@@ -25,6 +25,8 @@ ENGINE_TARGET = ROOT / 'backend/engine_tests/test_connected_report_process.py'
 PG_TARGET = ROOT / 'services/knowledge/tests/test_connected_native_report.py'
 PG_STORE_TARGET = ROOT / 'services/knowledge/tests/test_report_store.py'
 SINGLE_BROWSER_TARGET = ROOT / 'services/knowledge/tests/test_connected_native_single_platform_browser.py'
+PAIRED_BROWSER_TARGET = ROOT / 'services/knowledge/tests/test_connected_native_paired_checkpoint_browser.py'
+PAIRED_BROWSER_NODE = 'test_owned_paired_checkpoint_browser_journey'
 SINGLE_BROWSER_NODES = {
     'twitter': 'test_twitter_only_suggest_ready_and_native_workbench',
     'twitter-fork': 'test_twitter_capture_and_fixed_fork_workbench',
@@ -118,7 +120,8 @@ def require_installed_freshness(package_specs, *, root=None, prefix=None):
 
 def child(mode: str, journey: bool = False, actual_graph: bool = False, store_only: bool = False,
           browser: bool = False, caller_cancel: bool = False, single_browser: str | None = None) -> int:
-    single_browser_node = SINGLE_BROWSER_NODES[single_browser] if single_browser else None
+    browser_target = PAIRED_BROWSER_TARGET if single_browser == 'paired-checkpoint' else SINGLE_BROWSER_TARGET
+    browser_node = PAIRED_BROWSER_NODE if single_browser == 'paired-checkpoint' else SINGLE_BROWSER_NODES.get(single_browser)
     guard = LoopbackOnlySockets()
     guard.install()
     try:
@@ -145,7 +148,7 @@ def child(mode: str, journey: bool = False, actual_graph: bool = False, store_on
             paths = {}
             targets = {path.name: 0 for path in (*UNIT_TARGETS, PG_STORE_TARGET, PG_TARGET, ENGINE_TARGET)}
             if single_browser:
-                targets[SINGLE_BROWSER_TARGET.name] = 0
+                targets[browser_target.name] = 0
 
             diagnostic_origin = None
             diagnostic_records = 0
@@ -202,12 +205,15 @@ def child(mode: str, journey: bool = False, actual_graph: bool = False, store_on
                     if Path(item.path).resolve() == PG_TARGET.resolve():
                         item.module._actual_graph_journey = actual_graph
                         item.module._research_browser_journey = browser
-                    elif single_browser and Path(item.path).resolve() == SINGLE_BROWSER_TARGET.resolve():
-                        item.module._single_browser_platform = single_browser
+                    elif single_browser and Path(item.path).resolve() == browser_target.resolve():
+                        if single_browser == 'paired-checkpoint':
+                            item.module._paired_browser = True
+                        else:
+                            item.module._single_browser_platform = single_browser
                 try:
                     self.capture_manager = session.config.pluginmanager.getplugin('capturemanager')
                     for item in session.items:
-                        if Path(item.path).resolve() == (SINGLE_BROWSER_TARGET if single_browser else PG_TARGET).resolve():
+                        if Path(item.path).resolve() == (browser_target if single_browser else PG_TARGET).resolve():
                             item.module._fixture_phase_sink = self.fixture_phase
                 except Exception:
                     pass
@@ -226,7 +232,7 @@ def child(mode: str, journey: bool = False, actual_graph: bool = False, store_on
             selection = 'not postgres'
             required = (ENGINE_TARGET.name,)
         elif mode == 'integration':
-            targets = ((SINGLE_BROWSER_TARGET,) if single_browser else (PG_STORE_TARGET,) if store_only else
+            targets = ((browser_target,) if single_browser else (PG_STORE_TARGET,) if store_only else
                        (PG_TARGET,) if journey or caller_cancel else (PG_STORE_TARGET, PG_TARGET))
             selection = ('postgres and connected_report_caller_cancel' if caller_cancel else
                          'postgres and not connected_report_caller_cancel')
@@ -245,7 +251,7 @@ def child(mode: str, journey: bool = False, actual_graph: bool = False, store_on
         if caller_cancel:
             selected_targets = [str(PG_TARGET) + '::' + cancel_node]
         if single_browser:
-            selected_targets = [str(SINGLE_BROWSER_TARGET) + '::' + single_browser_node]
+            selected_targets = [str(browser_target) + '::' + browser_node]
         result = int(pytest.main([
             '-q', '--durations=0', '--rootdir', str(ROOT), '-p', 'pytest_asyncio.plugin',
             '-o', 'asyncio_default_fixture_loop_scope=function', '-o', 'markers=' + MARKERS,
@@ -255,12 +261,12 @@ def child(mode: str, journey: bool = False, actual_graph: bool = False, store_on
                     accounting.collected == accounting.passed and accounting.skipped == 0 and
                     all(accounting.targets[name] > 0 for name in required))
         if actual_graph:
-            actual_target = SINGLE_BROWSER_TARGET if single_browser else PG_TARGET
+            actual_target = browser_target if single_browser else PG_TARGET
             complete = (complete and accounting.collected == accounting.passed == 1
                         and accounting.targets[actual_target.name] == 1)
         if single_browser:
             complete = (complete and len(accounting.paths) == 1 and
-                        next(iter(accounting.paths)).endswith(SINGLE_BROWSER_TARGET.name + '::' + single_browser_node))
+                        next(iter(accounting.paths)).endswith(browser_target.name + '::' + browser_node))
         if caller_cancel:
             complete = (complete and accounting.collected == accounting.passed == 1
                         and accounting.targets[PG_TARGET.name] == 1
@@ -324,6 +330,8 @@ def main() -> int:
                                   help='Select the single ordinary Reddit Workbench case')
     platform_browser.add_argument('--twitter-fork-browser', dest='single_browser', action='store_const',
                                   const='twitter-fork', help='Select the single owned Twitter capture and fork case')
+    platform_browser.add_argument('--paired-checkpoint-browser', dest='single_browser', action='store_const',
+                                  const='paired-checkpoint', help='Select the owned paired capture, continue and Inspect case')
     args = parser.parse_args()
     mode = 'engine' if args.engine else 'integration' if args.integration else 'unit'
     if args.journey and mode != 'integration':
@@ -399,7 +407,10 @@ def main() -> int:
             (ROOT / 'frontend/tests/research-browser-restart.mjs', 50000),
             (ROOT / 'frontend/tests/research-browser-ontology.mjs', 16000),
         )
-        if args.single_browser:
+        if args.single_browser == 'paired-checkpoint':
+            browser_sources += ((PAIRED_BROWSER_TARGET, 50000),
+                                (ROOT / 'frontend/tests/research-browser-paired-checkpoint.mjs', 50000))
+        elif args.single_browser:
             browser_sources += ((SINGLE_BROWSER_TARGET, 50000),)
         for path, cap in browser_sources:
             try:
