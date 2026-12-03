@@ -11,12 +11,22 @@ sys.path.insert(0, str(ROOT))
 from tools.run_unit_tests import LoopbackOnlySockets, _unit_environment
 
 
-def child(integration):
+COLD_READY_FILE = 'test_portable_ready_publication_postgres.py'
+COLD_READY_TEST = 'test_restored_ready_retains_cold_authority_and_fences_replay'
+
+
+def child(integration, *, cold_ready=False):
     import pytest
     targets = ['test_research_bundle.py', 'test_portable_ready_bundle.py', 'test_portable_ready_material.py',
                'test_portable_ready_projection.py', 'test_portable_ready_graph_transfer.py']
-    if integration:
+    if cold_ready:
+        targets = [COLD_READY_FILE]
+    elif integration:
         targets.append('test_research_bundle_postgres.py')
+    test_dir = ROOT / 'services/knowledge/tests'
+    selection = [str(test_dir / name) for name in targets]
+    if cold_ready:
+        selection = [f'{selection[0]}::{COLD_READY_TEST}']
     guard = LoopbackOnlySockets()
     guard.install()
     class Results:
@@ -34,12 +44,15 @@ def child(integration):
                         self.passed[name] += 1
     results = Results()
     try:
-        status = int(pytest.main(['-q', '-p', 'pytest_asyncio.plugin', '-o', 'markers=postgres: guarded PostgreSQL integration',
-            *(str(ROOT / 'services/knowledge/tests' / name) for name in targets)], plugins=[results]))
+        status = int(pytest.main(['-v' if cold_ready else '-q', '-p', 'pytest_asyncio.plugin',
+            '-o', 'markers=postgres: guarded PostgreSQL integration', *selection], plugins=[results]))
     finally:
         guard.restore()
     if guard.blocked_attempts or results.unexpected_skips or not all(results.passed.values()):
         print('research_bundle_qualification_incomplete', file=sys.stderr)
+        return 1
+    if cold_ready and results.passed[COLD_READY_FILE] != 1:
+        print('cold_ready_authority_qualification_incomplete', file=sys.stderr)
         return 1
     return status
 
@@ -48,7 +61,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--integration', action='store_true')
     parser.add_argument('--child', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--cold-ready-child', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.cold_ready_child:
+        if not args.integration or args.child or not sys.flags.isolated:
+            parser.error('cold READY authority requires the isolated installed fixture')
+        return child(True, cold_ready=True)
     if args.child:
         return child(args.integration)
     with tempfile.TemporaryDirectory(prefix='nexaweave-research-bundle-') as directory:
@@ -62,8 +80,9 @@ def main():
             if not password:
                 parser.error('approved disposable fixture password required')
             installed = subprocess.run([sys.executable, '-I', '-c',
-                "import nexaweave_storage.research_bundle_cli as m; from pathlib import Path; "
-                "assert 'site-packages' in Path(m.__file__).resolve().parts"],
+                "from pathlib import Path; import nexaweave_storage.research_bundle_cli as m; "
+                "import nexaweave_execution.preparation_store as authority; "
+                "assert all('site-packages' in Path(module.__file__).resolve().parts for module in (m, authority))"],
                 env=env, cwd=directory, capture_output=True, timeout=30, check=False)
             if installed.returncode or installed.stderr:
                 parser.error('non-editable installed candidate storage package required')
@@ -74,7 +93,12 @@ def main():
         if args.integration:
             command.append('--integration')
         try:
-            return subprocess.run(command, env=env, cwd=directory, timeout=300, check=False).returncode
+            status = subprocess.run(command, env=env, cwd=directory, timeout=300, check=False).returncode
+            if status or not args.integration:
+                return status
+            ready_command = [sys.executable, '-I', str(Path(__file__).resolve()),
+                             '--integration', '--cold-ready-child']
+            return subprocess.run(ready_command, env=env, cwd=directory, timeout=90, check=False).returncode
         except subprocess.TimeoutExpired:
             print('research_bundle_qualification_timeout', file=sys.stderr)
             return 1
