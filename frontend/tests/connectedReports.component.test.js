@@ -181,12 +181,28 @@ test('recovery displays the immutable full source set without a live source cata
 })
 
 test('mounted selection, options and locale switching never fetch or generate implicitly', async () => {
-  let calls = 0; const m = mount({ selection: selection(), methods: { plan: async p => { calls++; return report(p) }, clear: () => {} } })
+  const calls = []
+  const track = method => async () => { calls.push([method]) }
+  const m = mount({ selection: selection(), methods: {
+    plan: async p => { calls.push(['plan', p.output_language]); return report(p) },
+    status: track('status'), read: track('read'), download: track('download'),
+    start: track('start'), cancel: track('cancel'), clear: () => {}
+  } })
   try {
     await waitFor(() => !m.root.querySelector('fieldset').disabled)
     for (const locale of ['en', 'zh', 'ms']) { m.props.locale = locale; await nextTick(); const copy = connectedReportsCopyFor(locale); assert.ok(m.root.textContent.includes(copy.title)); assert.deepEqual(Object.keys(copy).sort(), Object.keys(connectedReportsCopy.en).sort()); assert.deepEqual(Object.keys(copy.errors).sort(), Object.keys(connectedReportsCopy.en.errors).sort()); assert.deepEqual(Object.keys(copy.states).sort(), Object.keys(connectedReportsCopy.en.states).sort()) }
-    input(m, '#report-output-language', 'ms'); input(m, '#report-coverage', 'selected'); await nextTick(); input(m, '#report-offset-twitter', '1'); input(m, '#report-count-twitter', '1'); assert.equal(calls, 0)
-    await reviewed(m); assert.equal(calls, 1); assert.ok(m.root.textContent.includes(connectedReportsCopy.ms.partialCoverage)); assert.equal(m.root.querySelector('img,script'), null)
+    input(m, '#report-output-language', 'ms'); input(m, '#report-coverage', 'selected'); await nextTick(); input(m, '#report-offset-twitter', '1'); input(m, '#report-count-twitter', '1'); assert.deepEqual(calls, [])
+    await reviewed(m); assert.ok(m.root.textContent.includes(connectedReportsCopy.ms.partialCoverage)); assert.equal(m.root.querySelector('img,script'), null)
+
+    for (const [locale, label] of [['en', 'Malay'], ['zh', '马来语'], ['ms', 'Bahasa Melayu']]) {
+      m.props.locale = locale
+      await nextTick()
+      const terms = m.root.querySelectorAll('.report-record dt')
+      const outputLanguage = [...terms].find(term => term.textContent === connectedReportsCopyFor(locale).outputLanguage)
+      assert.equal(outputLanguage?.nextElementSibling?.textContent, label)
+      assert.equal(m.root.querySelector('#report-output-language').value, 'ms')
+      assert.deepEqual(calls, [['plan', 'ms']])
+    }
     assert.equal(m.root.querySelector('.feedback').getAttribute('aria-atomic'), 'true'); assert.equal(document.activeElement, m.root.querySelector('.feedback'))
   } finally { m.cleanup() }
 })
