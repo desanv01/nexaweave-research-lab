@@ -313,11 +313,14 @@ async def test_actual_http_installed_pipe_retained_evidence_history_and_denial(r
 _EVENT_HTTP_CHILD = (_HTTP_CHILD
     .replace("blocked=('nexaweave_knowledge','graphiti_core'", "blocked=('neo4j','graphiti_core'")
     .replace("'read_bootstrap.py','evidence_bootstrap.py'}", "'native_observation_event_bootstrap.py'}")
-    .replace("len(arguments)==4 and arguments[1:3]", "len(arguments)>=4 and arguments[4:] in ([],['--verify-uncertain']) and arguments[1:3]")
+    .replace("len(arguments)==4 and arguments[1:3]",
+             "len(arguments)>=4 and arguments[4:] in ([],['--verify-uncertain'],['--read-completed']) and arguments[1:3]")
     .replace("'bootstrap':Path(arguments[3]).name if len(arguments)==4 else None",
-             "'bootstrap':Path(arguments[3]).name if len(arguments)>=4 else None,'verify':arguments[4:]==['--verify-uncertain']")
+             "'bootstrap':Path(arguments[3]).name if len(arguments)>=4 else None,"
+             "'verify':arguments[4:]==['--verify-uncertain'],'completed_read':arguments[4:]==['--read-completed']")
     .replace("server=make_server", """
 from app.services.native_observations_event_runtime import EventRuntime
+from app.services.native_observations_host import NativeObservationsHost
 from nexaweave_knowledge.contracts import KnowledgeScope
 from nexaweave_knowledge.operations import Ledger
 from uuid import UUID
@@ -357,6 +360,19 @@ def observe_event_status(self,*args,**kwargs):
         with self._connect() as conn:
             conn.execute('UPDATE mf_knowledge.scopes SET tombstoned=false WHERE group_id=%s',(source.group_id,))
 Ledger.read_staged_event=observe_event_status
+original_event_status=NativeObservationsHost.event_status
+def admit_before_event_status(self, payload):
+    tripwire=Path('require-completed-event-read')
+    if not tripwire.is_file():
+        return original_event_status(self,payload)
+    tripwire.unlink()
+    # Fixture-only consumer of the private read fence, through existing protected auth.
+    with self.completed_event_graph(payload) as (receipt, projection):
+        status=original_event_status(self,payload)
+        assert status['receipt']==receipt.json_value()
+        assert projection['marker']['attempt_id']==status['attempt_id']
+        return status
+NativeObservationsHost.event_status=admit_before_event_status
 server=make_server"""))
 
 
@@ -598,6 +614,13 @@ async def test_actual_protected_restored_event_dispatch_replay_and_lost_ack(reta
                                                               path, value, token=bearer, origin=origin)
                     return status, body
 
+                async def admit_read(request):
+                    tripwire = directory / "require-completed-event-read"
+                    tripwire.write_bytes(b"1")
+                    result = await send("event-status", request)
+                    assert not tripwire.exists()
+                    return result
+
                 unreviewed = dict(locator, expected_fingerprint="0" * 64)
                 request = dict(locator, expected_fingerprint=fingerprint)
                 record_status = _record_status_selector(request)
@@ -629,6 +652,7 @@ async def test_actual_protected_restored_event_dispatch_replay_and_lost_ack(reta
                 assert (await send("event-status", record_status, origin="http://evil.example"))[0] == 403
                 assert (await send("event-status", record_status, graph=f["ids"][0]))[0] == 404
                 await _assert_event_status(send, request, target_scope, operation, pending)
+                assert await admit_read(request) == (409, {"success": False, "error": {"code": "conflict"}})
                 if lost_ack:
                     for selector in (request, record_status):
                         (directory / "revoke-before-event-status").write_bytes(b"1")
@@ -656,6 +680,8 @@ async def test_actual_protected_restored_event_dispatch_replay_and_lost_ack(reta
                 if lost_ack:
                     assert status == 503 and saved.state.value == "uncertain" and saved.receipt is None
                     assert saved.error_code == "event_ack_uncertain"
+                    assert await admit_read(request) == (503, {"success": False, "error": {"code": "busy"}})
+                    assert not any(event.get("completed_read") for event in _events(output_path))
                     saved = await _recover_event_ack(send, f["writer"], ledger, target_scope,
                                                      operation, episode, request, saved)
                 else:
@@ -663,6 +689,31 @@ async def test_actual_protected_restored_event_dispatch_replay_and_lost_ack(reta
                     assert dispatched["data"]["receipt"] == saved.receipt.json_value()
                     await _assert_event_status(send, request, target_scope, operation, saved)
                     assert await send("dispatch-event", request) == (200, dispatched)
+                expected_status = await send("event-status", request)
+                assert expected_status[0] == 200 and expected_status[1]["data"]["receipt"] == saved.receipt.json_value()
+                assert await admit_read(request) == expected_status
+                assert await admit_read(request) == expected_status
+                assert ledger.get(target_scope, operation) == saved
+
+                async def set_post(value):
+                    rows, _, _ = await f["writer"].execute_query(
+                        "MATCH (e:Episodic {group_id:$group,uuid:$episode})-[:MENTIONS]->(p:NativePost) "
+                        "SET p.summary=$value RETURN p.summary AS summary",
+                        parameters_={"group": target_scope.group_id, "episode": episode, "value": value})
+                    assert [row["summary"] for row in rows] == [value]
+
+                await set_post("fixture altered completed projection")
+                try:
+                    assert await admit_read(request) == (
+                        503, {"success": False, "error": {"code": "observations_unavailable"}})
+                    assert ledger.get(target_scope, operation) == saved
+                    rows, _, _ = await f["writer"].execute_query(
+                        "MATCH (e:Episodic {group_id:$group,uuid:$episode})-[:MENTIONS]->(p:NativePost) "
+                        "RETURN p.summary AS summary",
+                        parameters_={"group": target_scope.group_id, "episode": episode})
+                    assert [row["summary"] for row in rows] == ["fixture altered completed projection"]
+                finally:
+                    await set_post("restored action")
                 records, _, _ = await f["writer"].execute_query(
                     "MATCH (m:MiroFishIngest {uuid:$episode,group_id:$group}), "
                     "(e:Episodic {uuid:$episode,group_id:$group})-[:MENTIONS]->(a:NativeActor {group_id:$group}), "
@@ -698,9 +749,11 @@ async def test_actual_protected_restored_event_dispatch_replay_and_lost_ack(reta
             events = _events(output_path)
             spawned = [event for event in events if event.get("event") == "spawn"]
             closed = [event for event in events if event.get("event") == "cleanup"]
-            assert len(spawned) == len(closed) == (5 if lost_ack else 1)
+            dispatch_children = 5 if lost_ack else 1
+            assert len(spawned) == len(closed) == dispatch_children + 3
             assert all(event["safe"] for event in spawned) and all(event["closed"] for event in closed)
-            assert [event["verify"] for event in spawned] == [False] + [True] * (4 if lost_ack else 0)
+            assert [event["verify"] for event in spawned] == [False] + [True] * (dispatch_children - 1) + [False] * 3
+            assert [event["completed_read"] for event in spawned] == [False] * dispatch_children + [True] * 3
             assert [event for event in events if event.get("event") == "graph_ack"] == [
                 {"event": "graph_ack", "attempt_id": str(saved.current_attempt)}]
             assert {"event": "shutdown", "loopback_blocked": 0} in events

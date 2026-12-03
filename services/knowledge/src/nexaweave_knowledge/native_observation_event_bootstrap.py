@@ -124,10 +124,10 @@ def event_projection(frame):
     }
 
 
-def _apply(frame, *, verify_uncertain=False):
+def _apply(frame, *, verify_uncertain=False, read_completed=False):
     from neo4j import GraphDatabase, READ_ACCESS, WRITE_ACCESS
     from nexaweave_knowledge.contracts import Layer
-    from nexaweave_knowledge.operations import Ledger, OperationState
+    from nexaweave_knowledge.operations import CompletionReceipt, Ledger, OperationState, _transaction
     from nexaweave_knowledge.read_runtime import ReadSettings
 
     settings = ReadSettings.from_environment()
@@ -141,7 +141,8 @@ def _apply(frame, *, verify_uncertain=False):
     projection = event_projection(frame)
     operation = _uuid(frame['operation_id'])
     attempt = _uuid(frame['attempt_id'])
-    if verify_uncertain:
+    read_only = verify_uncertain or read_completed
+    if read_only:
         def connect():
             conn = settings.connection()
             try:
@@ -150,7 +151,27 @@ def _apply(frame, *, verify_uncertain=False):
                 conn.close()
                 raise
             return conn
-        Ledger(connect).require_event_ack_candidate(scope, operation, attempt, frame['fingerprint'])
+        ledger = Ledger(connect)
+        if verify_uncertain:
+            ledger.require_event_ack_candidate(scope, operation, attempt, frame['fingerprint'])
+        else:
+            receipt = CompletionReceipt(scope.group_id, scope.episode_uuid(operation), frame['fingerprint'],
+                                        tuple(map(_uuid, projection['marker']['evidence_ids'])))
+            # Match the settled attempt without the row locks used by Ledger.get.
+            with _transaction(connect) as conn:
+                saved = conn.execute(
+                    "SELECT s.canonical_scope, o.receipt FROM mf_knowledge.scopes s "
+                    "JOIN mf_knowledge.operations o ON o.group_id = s.group_id "
+                    "JOIN mf_knowledge.attempts a ON (a.group_id, a.operation_id, a.attempt_id) = "
+                    "(o.group_id, o.operation_id, o.current_attempt) "
+                    "WHERE s.group_id = %s AND NOT s.tombstoned AND o.operation_id = %s "
+                    "AND o.current_attempt = %s AND o.fingerprint = %s AND o.state = 'completed' "
+                    "AND o.error_code IS NULL AND a.outcome = 'completed' AND a.error_code IS NULL "
+                    "AND NOT EXISTS (SELECT 1 FROM mf_knowledge.scope_admissions f WHERE f.group_id = s.group_id)",
+                    (scope.group_id, operation, attempt, frame['fingerprint']),
+                ).fetchone()
+            if saved != (scope.model_dump(mode='json'), receipt.json_value()):
+                raise ValueError
     else:
         row = Ledger(settings.connection).get(scope, operation)
         if (row.state != OperationState.running or row.current_attempt != attempt
@@ -161,9 +182,9 @@ def _apply(frame, *, verify_uncertain=False):
     with GraphDatabase.driver(settings.neo4j_uri, auth=(settings.neo4j_user, settings.neo4j_password),
                               connection_timeout=3, connection_acquisition_timeout=5,
                               max_transaction_retry_time=0) as driver:
-        mode = READ_ACCESS if verify_uncertain else WRITE_ACCESS
+        mode = READ_ACCESS if read_only else WRITE_ACCESS
         with driver.session(default_access_mode=mode) as session:
-            if not verify_uncertain:
+            if not read_only:
                 with session.begin_transaction(timeout=5) as tx:
                     existing = tx.run(
                         "MATCH (n {group_id:$group_id}) WHERE n.uuid IN $ids RETURN n.uuid LIMIT 1",
@@ -188,7 +209,8 @@ def main():
         from pathlib import Path
         import nexaweave_knowledge
 
-        if sys.argv[1:] not in ([], ['--verify-uncertain']):
+        arguments = sys.argv[1:]
+        if arguments not in ([], ['--verify-uncertain'], ['--read-completed']):
             raise ValueError
         if Path(__file__).resolve().parent != Path(nexaweave_knowledge.__file__).resolve().parent:
             raise ValueError
@@ -199,7 +221,8 @@ def main():
         raw = stream.read(length)
         if len(raw) != length or stream.read(1):
             raise ValueError
-        observed = _apply(_object(raw), verify_uncertain=bool(sys.argv[1:]))
+        observed = _apply(_object(raw), verify_uncertain=arguments == ['--verify-uncertain'],
+                          read_completed=arguments == ['--read-completed'])
         reply = json.dumps(observed, ensure_ascii=False, sort_keys=True, allow_nan=False,
                            separators=(',', ':')).encode('utf-8')
         if not 0 < len(reply) <= WIRE_BYTES:

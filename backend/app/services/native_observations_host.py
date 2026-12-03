@@ -1,4 +1,5 @@
 """Receipt-bound observation reads and explicit pending event admission."""
+from contextlib import contextmanager
 import hashlib
 import json
 from uuid import uuid5
@@ -12,7 +13,7 @@ from .preparation_client import canonical
 
 
 class NativeObservationsHost:
-    def __init__(self, *, launch_host, event_writer=None, event_verifier=None):
+    def __init__(self, *, launch_host, event_writer=None, event_verifier=None, completed_event_reader=None):
         from .durable_native_launch_host import DurableNativeLaunchHost
         if not isinstance(launch_host, DurableNativeLaunchHost):
             raise NativeObservationsError('observations_unavailable')
@@ -23,6 +24,7 @@ class NativeObservationsHost:
         self.reddit_reader = NativeRedditObservationReader()
         self.event_writer = event_writer
         self.event_verifier = event_verifier
+        self.completed_event_reader = completed_event_reader
 
     def _authority(self, payload):
         row = self.launch._row(launch_reference(payload))
@@ -259,6 +261,63 @@ class NativeObservationsHost:
             # Completion writes updated_at with the receipt in the same ledger transaction.
             result['timing'] = event_timing(action.get('recorded_at_utc'), row.updated_at, completed=completed)
         return result
+
+    @contextmanager
+    def completed_event_graph(self, payload):
+        """Hold the simulation read fence while a trusted caller uses this event projection."""
+        from nexaweave_knowledge.native_observation_event_bootstrap import WIRE_BYTES, event_projection
+        from nexaweave_knowledge.operations import (
+            Busy, CompletionReceipt, Conflict, InvalidTransition, Ledger, NotFound,
+            OperationState, StaleAttempt, StorageError, Tombstoned,
+        )
+
+        payload = validate_dispatch_payload(payload)
+        if self.completed_event_reader is None:
+            raise NativeObservationsError('observations_unavailable')
+        locator = {key: value for key, value in payload.items() if key != 'expected_fingerprint'}
+        scope, operation, fingerprint, authorize, _, source = self._event(locator)
+        if fingerprint != payload['expected_fingerprint']:
+            raise NativeObservationsError('conflict')
+        receipt = CompletionReceipt(scope.group_id, scope.episode_uuid(operation), fingerprint, source.evidence_ids)
+        ledger = Ledger(self.launch.connect)
+
+        def read_row():
+            return ledger.read_staged_event(scope, operation, fingerprint, authorize_admission=authorize)
+
+        try:
+            with ledger.read_scope(scope):
+                row = read_row()
+                if (row.state != OperationState.completed or row.current_attempt is None
+                        or row.receipt != receipt):
+                    raise NativeObservationsError('conflict')
+                frame = {'version': 1, 'scope': scope.model_dump(mode='json'), 'operation_id': str(operation),
+                         'attempt_id': str(row.current_attempt), 'fingerprint': fingerprint,
+                         'source': source.model_dump(mode='json')}
+                try:
+                    expected = event_projection(frame)
+                except (KeyError, ValueError, TypeError, OverflowError):
+                    raise NativeObservationsError('conflict') from None
+                if max(len(encoded(frame)), len(encoded(expected))) > WIRE_BYTES:
+                    raise NativeObservationsError('result_too_large')
+                try:
+                    observed = canonical(self.completed_event_reader(frame))
+                except Exception:
+                    raise NativeObservationsError('observations_unavailable') from None
+                if observed != canonical(expected) or read_row() != row:
+                    raise NativeObservationsError('conflict')
+                yield receipt, json.loads(observed)
+                if read_row() != row:
+                    raise NativeObservationsError('conflict')
+        except Tombstoned:
+            raise NativeObservationsError('tombstoned') from None
+        except Busy:
+            raise NativeObservationsError('busy') from None
+        except NotFound:
+            raise NativeObservationsError('not_found') from None
+        except (Conflict, InvalidTransition, StaleAttempt):
+            raise NativeObservationsError('conflict') from None
+        except StorageError:
+            raise NativeObservationsError('observations_unavailable') from None
 
     def dispatch_event(self, payload):
         from nexaweave_knowledge.operations import (

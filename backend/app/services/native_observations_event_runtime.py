@@ -83,7 +83,8 @@ class EventRuntime:
             read_facade=KnowledgeReadFacade(settings), artifact_root=self.root)
         launch = DurableNativeLaunchHost(preparation_host=preparation,
             connection_factory=connect, runtime_sha256=self.runtime_sha256)
-        return NativeObservationsHost(launch_host=launch, event_writer=self.write, event_verifier=self.verify)
+        return NativeObservationsHost(launch_host=launch, event_writer=self.write, event_verifier=self.verify,
+                                      completed_event_reader=self.read_completed)
 
     def _check_script(self):
         from nexaweave_execution.native_owned_binding import _regular_bound_file
@@ -98,6 +99,9 @@ class EventRuntime:
 
     def verify(self, value):
         return self._call(value, ['--verify-uncertain'])
+
+    def read_completed(self, value):
+        return self._call(value, ['--read-completed'])
 
     def _call(self, value, arguments):
         from ..utils.owned_process import OwnedProcess
