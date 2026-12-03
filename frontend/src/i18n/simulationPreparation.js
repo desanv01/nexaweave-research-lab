@@ -1,5 +1,15 @@
 export const preparationCopy = {
   en: {
+    redditCheckpoint: {
+      label: 'Prepare a Reddit checkpoint',
+      help: 'Uses Reddit only and one round. Choose 2–8 actors. The post is seeded during capture and the comment is added during continuation.',
+      poster: 'Seed post actor index (starts at 0)',
+      post: 'Seed post text',
+      comment: 'Continuation comment',
+      maximumError: 'Enter an actor limit from 2 to 8.',
+      posterError: 'Enter an actor index smaller than the actor limit.',
+      textError: 'Enter 1–512 UTF-8 bytes of text without control characters.',
+    },
     suggest: 'Suggest platforms', suggested: 'Suggested platforms are selected. You can change the settings before review.', suggestionUnclear: 'Platform choices are unchanged. Select the platforms you want to use.',
     configuration: {
       title: 'Saved scenario configuration',
@@ -37,6 +47,16 @@ export const preparationCopy = {
     errors: { invalid_request: 'Check the selected source and preparation options.', not_found: 'This owned operation or source was not found.', unauthorized: 'Authorization expired. Reconnect.', origin_denied: 'The protected connection was denied.', conflict: 'The plan or project revision changed, or Start was already attempted.', busy: 'The preparation service is busy.', tombstoned: 'This source binding is no longer available.', empty_selection: 'No eligible actors match these types.', result_too_large: 'The bounded preparation result is too large.', preparation_unavailable: 'Trusted preparation is unavailable on this host.', model_calls_disabled: 'Trusted model calls are disabled.', budget_denied: 'The shared spending cap denied the reservation.', preparation_failed: 'Preparation failed; no ready publication is authorized.', preparation_cancelled: 'Durable preparation was cancelled.', preparation_uncertain: 'The outcome is uncertain. Refresh; do not restart.', timeout: 'The request timed out. Refresh a started operation.', transport_failure: 'The reply was lost. Refresh a started operation.', invalid_reply: 'The reply did not match the complete preparation contract.', internal_error: 'The preparation service could not complete this request.' }
   },
   zh: {
+    redditCheckpoint: {
+      label: '准备 Reddit 检查点',
+      help: '仅使用 Reddit，运行一轮。请选择 2–8 个角色。捕获时发布初始帖子，继续运行时添加评论。',
+      poster: '初始帖子角色索引（从 0 开始）',
+      post: '初始帖子内容',
+      comment: '继续运行时的评论',
+      maximumError: '请输入 2 至 8 的角色数量上限。',
+      posterError: '请输入小于角色数量上限的索引。',
+      textError: '请输入 1–512 个 UTF-8 字节的文本，且不含控制字符。',
+    },
     suggest: '建议平台', suggested: '已选中建议的平台。您可以在审阅前修改设置。', suggestionUnclear: '平台选择保持原样。请选择要使用的平台。',
     configuration: {
       title: '已保存的情景配置',
@@ -74,6 +94,16 @@ export const preparationCopy = {
     errors: { invalid_request: '请检查来源和准备选项。', not_found: '未找到属于此项目的操作或来源。', unauthorized: '授权已过期，请重新连接。', origin_denied: '受保护连接被拒绝。', conflict: '计划或项目版本已更改，或已尝试启动。', busy: '准备服务正忙。', tombstoned: '此来源绑定已不可用。', empty_selection: '没有符合所选类型的角色。', result_too_large: '准备结果超出限制。', preparation_unavailable: '此主机的可信准备服务不可用。', model_calls_disabled: '可信模型调用已禁用。', budget_denied: '共享支出上限拒绝了预留。', preparation_failed: '准备失败，没有已授权的就绪发布。', preparation_cancelled: '持久准备任务已取消。', preparation_uncertain: '结果不确定，请刷新，不要重新启动。', timeout: '请求超时，请刷新已启动操作。', transport_failure: '回复丢失，请刷新已启动操作。', invalid_reply: '回复不符合完整准备协议。', internal_error: '准备服务无法完成此请求。' }
   },
   ms: {
+    redditCheckpoint: {
+      label: 'Sediakan pusat pemeriksaan Reddit',
+      help: 'Menggunakan Reddit sahaja untuk satu pusingan. Pilih 2–8 pelaku. Siaran awal disemai semasa tangkapan dan komen ditambah semasa sambungan.',
+      poster: 'Indeks pelaku siaran awal (bermula pada 0)',
+      post: 'Teks siaran awal',
+      comment: 'Komen sambungan',
+      maximumError: 'Masukkan had 2 hingga 8 pelaku.',
+      posterError: 'Masukkan indeks yang lebih kecil daripada had pelaku.',
+      textError: 'Masukkan 1–512 bait UTF-8 teks tanpa aksara kawalan.',
+    },
     suggest: 'Cadangkan platform', suggested: 'Platform yang dicadangkan telah dipilih. Anda boleh mengubah tetapan sebelum menyemak.', suggestionUnclear: 'Pilihan platform kekal sama. Pilih platform yang ingin anda gunakan.',
     configuration: {
       title: 'Konfigurasi senario tersimpan',

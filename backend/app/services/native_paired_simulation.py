@@ -20,7 +20,8 @@ from .native_checkpoint_memory import (
     restore_native_memory,
 )
 from .native_paired_checkpoint_bundle import (
-    ENGINE_VERSIONS, load_paired_checkpoint, paired_anchors, prepared_digest, publish_paired_checkpoint,
+    ENGINE_VERSIONS, load_paired_checkpoint, paired_anchors, paired_round_horizon,
+    prepared_digest, publish_paired_checkpoint,
 )
 from .native_paired_rounds import PLATFORMS, PairedRoundCoordinator, PairedWriterChannel
 from .native_recording_contracts import RecordingError
@@ -158,13 +159,13 @@ class NativePairedCheckpointSession(NativeSimulationSession):
                 or type(scope) is not dict or not scope
                 or self.max_rounds < 2 or (capture is not None and restore is not None)):
             raise NeutralCapabilityError("invalid_request")
-        self.minutes_per_round = self._config["time_config"]["minutes_per_round"]
         self._seeded_twitter = bool(validate_native_seed_plan(self._config))
-        self.logical_rounds = (
-            self._config["time_config"]["total_simulation_hours"] * 60 // self.minutes_per_round
-        )
-        if self.max_rounds > self.logical_rounds:
-            raise NeutralCapabilityError("invalid_request")
+        try:
+            self.minutes_per_round, self.logical_rounds = paired_round_horizon(
+                self._config, self.max_rounds,
+            )
+        except ValueError:
+            raise NeutralCapabilityError("invalid_request") from None
         if capture is not None:
             if (type(capture) is not tuple or len(capture) != 2 or type(capture[1]) is not int
                     or not 1 <= capture[1] < self.max_rounds):

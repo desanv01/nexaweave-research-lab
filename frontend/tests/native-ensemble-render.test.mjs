@@ -94,6 +94,31 @@ async function settle() {
   for (let i = 0; i < 20; i++) { await new Promise(resolve => setTimeout(resolve, 0)); await nextTick() }
 }
 
+test('ensemble does not offer declaration for a Reddit checkpoint donor', async () => {
+  const root = document.createElement('div')
+  const ready = published(reviewed({ operation_id: uid(8), options }))
+  const props = reactive({
+    connected: true, displayGraphId: graph, source,
+    ready: { ...ready, schema_version: 2, options: {
+      ...options, platforms: ['reddit'], reddit_checkpoint: {
+        comment: 'Follow up', seed_post: { poster_agent_id: 0, content: 'Original post' },
+      },
+    } },
+    methods: { cancel() {}, pendingSeeds: () => [7, 9] },
+  })
+  const app = createApp({ render: () => h(component, props) })
+  try {
+    app.mount(root)
+    await nextTick()
+    assert.equal(root.querySelector('.ensemble-declare'), null)
+    props.ready = ready
+    await nextTick()
+    assert.equal(root.querySelector('.ensemble-declare')?.disabled, false)
+  } finally {
+    app.unmount()
+  }
+})
+
 
 const dataModule = code => 'data:text/javascript;base64,' + Buffer.from(code).toString('base64')
 async function compileMounted(path, replacements = {}) {
