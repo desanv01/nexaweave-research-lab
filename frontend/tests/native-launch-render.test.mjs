@@ -92,6 +92,128 @@ test('lost Start permanently fences repeated start and Refresh keeps exact nativ
     m.root.querySelector('.refresh').click(); await settle(); assert.deepEqual(identities[0], identities[1]); assert.ok(m.root.querySelector('.receipt')); assert.ok(m.root.textContent.includes(nativeLaunchCopy.en.states.completed)); assert.ok(m.root.textContent.includes(nativeLaunchCopy.en.unknown))
   } finally { m.cleanup() }
 })
+test('native progress keeps one exact status in flight and falls back to manual refresh safely', async t => {
+  const timers = new Map()
+  const schedule = globalThis.setTimeout, cancel = globalThis.clearTimeout
+  t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
+    if (delay !== 2000 && delay !== 60000) return schedule(callback, delay, ...args)
+    const handle = {}
+    timers.set(handle, { callback, delay })
+    return handle
+  })
+  t.mock.method(globalThis, 'clearTimeout', handle => {
+    if (!timers.delete(handle)) cancel(handle)
+  })
+  function tick() {
+    const [handle, task] = [...timers].find(([, item]) => item.delay === 2000)
+    timers.delete(handle)
+    task.callback()
+  }
+  const exposure = Object.getOwnPropertyDescriptor(document, 'hidden')
+  let hidden = false
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+  let known, deliverProgress, progressSignal, starts = 0
+  const reads = [], cancels = []
+  function completedProgress() {
+    const terminal = observed(known, 'completed')
+    terminal.cancel_requested = true
+    terminal.cleanup = { known: true, pending: true, owner_thread_alive: true }
+    return terminal
+  }
+  const m = mount({ methods: {
+    plan: async (payload, preparation) => known = planned(payload, preparation),
+    start: async () => { starts++; return observed(known, 'running') },
+    monitorStatus: async (payload, { signal }) => {
+      reads.push(clone(payload))
+      if ([1, 4, 5].includes(reads.length)) {
+        progressSignal = signal
+        return new Promise(resolve => { deliverProgress = resolve })
+      }
+      throw Object.assign(new Error('private transport detail'), { code: 'busy' })
+    },
+    cancel: async payload => {
+      assert.equal(progressSignal.aborted, true)
+      cancels.push(clone(payload))
+      return { ...observed(known, 'running'), cancel_requested: true }
+    },
+    status: async payload => { reads.push(clone(payload)); return completedProgress() },
+  } })
+  const follow = () => m.root.querySelector('.native-monitor-toggle')
+  try {
+    await review(m)
+    assert.equal(follow(), null)
+    m.root.querySelector('.start').click(); await settle()
+    follow().click(); await nextTick()
+    assert.equal(reads.length, 0)
+    assert.equal(timers.size, 2)
+    assert.ok(m.root.querySelector('.native-monitor-status').textContent.includes(nativeLaunchCopy.en.monitor.following))
+    tick(); await nextTick()
+    assert.deepEqual(reads, [{ schema_version: known.schema_version,
+      launch_id: known.request.run_id, launch_sha256: known.launch_sha256 }])
+    assert.equal(timers.size, 1)
+    assert.equal(m.root.querySelector('.refresh').disabled, false)
+    assert.equal(m.root.querySelector('.review').disabled, false)
+
+    hidden = true
+    document.dispatchEvent(new window.Event('visibilitychange'))
+    await nextTick()
+    assert.equal(timers.size, 0)
+    assert.equal(progressSignal.aborted, true)
+    deliverProgress(observed(known, 'completed')); await settle()
+    assert.equal(reads.length, 1)
+    assert.equal(m.root.querySelector('.receipt'), null)
+    assert.ok(m.root.querySelector('.native-monitor-status').textContent.includes(nativeLaunchCopy.en.monitor.manual))
+    hidden = false
+    document.dispatchEvent(new window.Event('visibilitychange'))
+    await nextTick()
+    assert.equal(timers.size, 0)
+
+    follow().click(); tick(); await settle()
+    assert.equal(timers.size, 2)
+    tick(); await settle()
+    assert.equal(timers.size, 0)
+    assert.ok(m.root.querySelector('.native-monitor-status').textContent.includes(nativeLaunchCopy.en.monitor.manual))
+    assert.equal(m.root.textContent.includes('private transport detail'), false)
+
+    follow().click(); tick(); await nextTick()
+    assert.equal(reads.length, 4)
+    assert.equal(progressSignal.aborted, false)
+    const cancelRun = m.root.querySelector('.cancel')
+    assert.equal(cancelRun.disabled, false)
+    cancelRun.click(); await settle()
+    assert.deepEqual(cancels, [reads[0]])
+    assert.ok(m.root.querySelector('.cancellation'))
+    assert.equal(follow().disabled, true)
+    assert.equal(timers.size, 0)
+    deliverProgress(completedProgress()); await settle()
+    assert.equal(m.root.querySelector('.receipt'), null)
+    assert.equal(follow().disabled, false)
+
+    follow().click(); tick(); await nextTick()
+    assert.equal(reads.length, 5)
+    const focusedToggle = follow()
+    const sameRunRefresh = focusedToggle.closest('article').querySelector('.refresh')
+    focusedToggle.focus()
+    assert.equal(document.activeElement, focusedToggle)
+    deliverProgress(completedProgress()); await settle()
+    assert.equal(follow(), null)
+    assert.equal(document.activeElement, sameRunRefresh)
+    assert.equal(sameRunRefresh.id, 'native-refresh-' + reads[0].launch_id)
+
+    m.root.querySelector('.refresh').click(); await settle()
+    assert.equal(starts, 1)
+    assert.equal(reads.length, 6)
+    assert.ok(reads.every(payload => JSON.stringify(payload) === JSON.stringify(reads[0])))
+    assert.ok(m.root.querySelector('.receipt'))
+    assert.ok(m.root.querySelector('.cleanup').textContent.includes(nativeLaunchCopy.en.pendingCleanup))
+    assert.equal(timers.size, 0)
+  } finally {
+    m.cleanup()
+    if (exposure) Object.defineProperty(document, 'hidden', exposure)
+    else delete document.hidden
+  }
+})
+
 test('cancellation shows intent separately from receipt and cleanup observation', async () => {
   let known, otherRun, cancels = 0, reads = 0
   const calls = []

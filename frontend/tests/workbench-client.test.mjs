@@ -80,6 +80,110 @@ test('graph refresh requires completed authentication and never opens a second p
   await assert.rejects(client.refreshGraph(), code('disconnected')); assert.equal(calls, 1)
 })
 
+test('connected native monitor preserves follow-up ownership and fences cancelled status', async () => {
+  const hash = 'a'.repeat(64)
+  const canonical = value => JSON.stringify(value, (_key, item) =>
+    item && typeof item === 'object' && !Array.isArray(item)
+      ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item)
+  const digest = value => createHash('sha256').update(canonical(value)).digest('hex')
+  const files = ['state.json', 'simulation_config.json', 'source_grounding.json', 'twitter_profiles.csv']
+    .map(name => ({ name, size: 2, sha256: hash }))
+  const operation_id = '44444444-4444-4444-4444-444444444444'
+  const source_revision = '55555555-5555-5555-5555-555555555555'
+  const launch_id = '66666666-6666-6666-6666-666666666666'
+  const options = { types: null, max_agents: 2, seed: 7, platforms: ['twitter'], max_rounds: 1,
+    simulation_requirement: 'Fixture research' }
+  const source = { project_id: scope.project_id, source_revision, source_name: 'Retained source',
+    text_sha256: hash, byte_length: 10, codepoint_length: 10, recorded_at: '2026-01-01T00:00:00Z' }
+  const prepIdentity = { schema_version: 1, display_graph_id: 'graph_1', scope, project_revision: 1,
+    operation_id, source: { source_revision, source_name: source.source_name, source_sha256: hash },
+    options, actors: [{ source_entity_uuid: scope.graph_id, name: 'Fixture actor', labels: ['Person'] }],
+    projection_sha256: hash }
+  const prep = { ...prepIdentity, plan_sha256: digest(prepIdentity), state: 'planned',
+    progress: { stage: 'planned', completed: 0, total: 100 }, error_code: null,
+    authorization: { model_calls_enabled: true, ceiling_microusd: '2' },
+    receipt: null, graph_snapshot_atomic: false, model_calls_started: false, simulation_executed: false }
+  const artifact_sha256 = digest({ schema_version: 1, files })
+  const simulation_id = 'sim_' + operation_id.replaceAll('-', '')
+  const ready = { ...prep, state: 'ready', progress: { stage: 'ready', completed: 100, total: 100 },
+    receipt: { simulation_id, artifact_sha256, files }, model_calls_started: true }
+  const prepSelector = { schema_version: 1, operation_id, plan_sha256: ready.plan_sha256 }
+  const preparation = { operation_id, plan_sha256: ready.plan_sha256 }
+  const request = { schema_version: 1, principal: 'owner', project_id: scope.project_id, project_revision: 1,
+    simulation_id, run_id: launch_id, artifact_sha256, runtime_sha256: hash, platforms: ['twitter'], seed: 7, max_rounds: 1 }
+  const launchIdentity = { schema_version: 1, display_graph_id: 'graph_1', scope,
+    preparation: { ...preparation, simulation_id, artifact_sha256 }, request,
+    limits: { max_calls: 20, max_input_bytes: 2097152, max_output_tokens: 4096, max_run_seconds: 600 },
+    ceiling_microusd: '2', model_label: 'Fixture model' }
+  const launch_sha256 = digest(launchIdentity)
+  const selector = { schema_version: 1, launch_id, launch_sha256 }
+  const plan = { ...launchIdentity, launch_sha256, state: 'planned', error_code: null, receipt: null,
+    authorization: { model_calls_enabled: true }, workflow: null, cancel_requested: false,
+    cleanup: { known: false, pending: null, owner_thread_alive: null } }
+  const running = { ...plan, state: 'running', workflow: {
+    workflow_id: 'mf-native-v1-' + launch_id.replaceAll('-', '') + '-' + digest(request),
+    temporal_run_id: scope.graph_id, native_run_id: launch_id,
+  } }
+  const denial = (status, error) => new Response(JSON.stringify({ success: false, error: { code: error } }),
+    { status, headers: { 'Content-Type': 'application/json' } })
+  let history, status
+  const { client, calls } = await fixture((url, opts) => {
+    if (url.endsWith('/api/graph/data/graph_1')) return reply(graph())
+    if (url.endsWith('/api/preparation/graph_1/plan')) return reply(prep)
+    if (url.endsWith('/api/preparation/graph_1/start')) return reply(ready)
+    if (url.endsWith('/api/native-launch/plan/graph_1')) return reply(plan)
+    if (url.endsWith('/api/native-launch/start/graph_1')) return reply(running)
+    if (url.endsWith('/api/connected-followup/history/graph_1')) {
+      return new Promise(resolve => { history = { resolve, signal: opts.signal } })
+    }
+    assert.equal(url, credentials.origin + '/api/native-launch/status/graph_1')
+    assert.equal(opts.headers.Authorization, 'Bearer ' + credentials.token)
+    assert.equal(opts.method, 'POST')
+    assert.deepEqual(JSON.parse(opts.body), selector)
+    return new Promise(resolve => { status = { resolve, signal: opts.signal } })
+  })
+  try {
+    await client.preparationPlan({ schema_version: 1, operation_id, source_revision, options }, source)
+    await client.preparationStart(prepSelector)
+    await client.nativeLaunchPlan({ schema_version: 1, launch_id, preparation }, ready)
+    const beforeStart = calls.length
+    await assert.rejects(client.nativeLaunchMonitorStatus(selector), code('invalid_request'))
+    assert.equal(calls.length, beforeStart)
+    await client.nativeLaunchStart(selector)
+
+    const followup = assert.rejects(client.connectedFollowupHistory({ schema_version: 1,
+      report_id: scope.workspace_id, report_plan_sha256: hash, before_ordinal: null }), code('not_found'))
+    const controller = new AbortController()
+    const read = assert.rejects(client.nativeLaunchMonitorStatus(selector, { signal: controller.signal }), code('cancelled'))
+    const beforeBusy = calls.length
+    await assert.rejects(client.nativeLaunchMonitorStatus(selector), code('busy'))
+    assert.equal(calls.length, beforeBusy)
+    controller.abort()
+    await read
+    assert.equal(status.signal.aborted, true)
+    assert.equal(history.signal.aborted, false)
+    status.resolve(reply(running))
+
+    const current = client.nativeLaunchMonitorStatus(selector)
+    status.resolve(reply(running))
+    assert.equal((await current).state, 'running')
+    assert.equal(history.signal.aborted, false)
+    history.resolve(denial(404, 'not_found'))
+    await followup
+
+    const late = assert.rejects(client.nativeLaunchMonitorStatus(selector), code('cancelled'))
+    const old = status
+    client.disconnect()
+    await client.connect(credentials)
+    old.resolve(denial(401, 'unauthorized'))
+    await late
+    assert.equal(old.signal.aborted, true)
+    assert.deepEqual(await client.refreshGraph(), graph())
+  } finally {
+    client.disconnect()
+  }
+})
+
 test('explicit graph refresh uses the existing validated bounded authenticated GET without a body', async () => {
   const current = graph(); current.nodes = [{ uuid: '44444444-4444-4444-4444-444444444444', name: 'New actor 雨', labels: ['Entity', 'Person'],
     summary: 'Retained after ingestion', fact: null, attributes: {}, created_at: null, valid_at: null,

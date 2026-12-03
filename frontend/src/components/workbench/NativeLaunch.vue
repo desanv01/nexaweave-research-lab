@@ -1,7 +1,8 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { checkpointVersion, completedCapture, nativeLaunchIdentity, nativeReadyPreparation, newNativeLaunchId, observableNativeLaunch, validateNativeForkPreviewResult, validateNativeLaunchResult } from '../../api/nativeLaunch.js'
 import { nativeLaunchCopyFor, nativeLaunchError } from '../../i18n/nativeLaunch.js'
+import { startNativeLaunchMonitor } from './nativeLaunchMonitor.js'
 const props = defineProps({ methods: { type: Object, required: true }, ready: { type: Object, default: null }, displayGraphId: { type: String, default: '' }, connected: Boolean, busy: Boolean, resetVersion: { type: Number, default: 0 }, locale: { type: String, default: 'en' } })
 const emit = defineEmits(['inspect', 'report', 'cleared'])
 const copy = computed(() => nativeLaunchCopyFor(props.locale))
@@ -10,6 +11,8 @@ const plan = ref(null), binding = ref(null), history = ref([]), pending = ref(fa
 const panel = ref(null), unconfirmedCancels = ref(new Set())
 const cancelDenials = new Set(['invalid_request', 'not_found', 'tombstoned', 'model_calls_disabled', 'budget_denied'])
 const started = new Set()
+const monitor = ref(null), monitorPending = ref(false)
+let stopWatching = null, monitorRequest = null
 let declaration = null, forkDeclaration = null
 let lifetime = 0, reviewEpoch = 0
 const locked = computed(() => !props.connected || props.busy || pending.value)
@@ -22,12 +25,95 @@ function retain(value, preparation) {
   const entry = { key: 'durable', value, preparation }, index = history.value.findIndex(record => record.value.request.run_id === value.request.run_id)
   if (index < 0) history.value.push(entry); else history.value[index] = entry
 }
-function clear() { lifetime++; reviewEpoch++; declaration = null; forkDeclaration = null; started.clear(); unconfirmedCancels.value.clear(); plan.value = null; binding.value = null; history.value = []; attempted.value = false; pending.value = false; error.value = ''; notice.value = ''; props.methods.clear?.(); emit('cleared') }
+function clear() { stopMonitoring(); lifetime++; reviewEpoch++; declaration = null; forkDeclaration = null; started.clear(); unconfirmedCancels.value.clear(); plan.value = null; binding.value = null; history.value = []; attempted.value = false; pending.value = false; error.value = ''; notice.value = ''; props.methods.clear?.(); emit('cleared') }
 watch(() => props.resetVersion, clear, { flush: 'sync' })
 watch(() => props.connected, value => { if (!value) clear() }, { flush: 'sync' })
 watch(() => props.displayGraphId, clear, { flush: 'sync' })
-watch(() => props.ready, () => { reviewEpoch++; emit('cleared'); declaration = null; forkDeclaration = null; if (history.value.length) notice.value = 'changed'; plan.value = null; binding.value = null; attempted.value = false; error.value = '' }, { deep: true, flush: 'sync' })
-onBeforeUnmount(clear)
+watch(() => props.ready, () => { stopMonitoring(); reviewEpoch++; emit('cleared'); declaration = null; forkDeclaration = null; if (history.value.length) notice.value = 'changed'; plan.value = null; binding.value = null; attempted.value = false; error.value = '' }, { deep: true, flush: 'sync' })
+onMounted(() => document.addEventListener('visibilitychange', exposureChanged))
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', exposureChanged)
+  clear()
+})
+const activeStates = ['queued', 'starting', 'running']
+const exposureErrors = ['invalid_reply', 'not_found', 'tombstoned', 'conflict', 'native_launch_unavailable']
+function monitorKey(value) {
+  const { schema_version, launch_id, launch_sha256 } = nativeLaunchIdentity(value)
+  return schema_version + '/' + launch_id + '/' + launch_sha256
+}
+function canFollow(value) {
+  return started.has(value.request.run_id) && activeStates.includes(value.state) && !value.receipt
+}
+function following(value) {
+  return monitor.value?.phase === 'following' && monitor.value.key === monitorKey(value)
+}
+function stopMonitoring(phase) {
+  stopWatching?.()
+  stopWatching = null
+  monitorRequest?.abort()
+  if (phase && monitor.value) monitor.value.phase = phase
+  else monitor.value = null
+}
+async function stopAfterProgress(phase, runId) {
+  const focused = document.activeElement, life = lifetime
+  stopMonitoring(phase)
+  if (focused?.id !== 'native-follow-' + runId) return
+  await nextTick()
+  if (life !== lifetime || focused.isConnected || document.activeElement !== document.body) return
+  panel.value?.querySelector('#native-refresh-' + runId)?.focus()
+}
+function exposureChanged() {
+  if (document.hidden && stopWatching) stopMonitoring('manual')
+}
+function toggleMonitoring(value) {
+  if (following(value)) { stopMonitoring('manual'); return }
+  if (locked.value || monitorPending.value || !canFollow(value) || document.hidden || typeof props.methods.monitorStatus !== 'function') return
+  stopMonitoring()
+  const key = monitorKey(value), runId = value.request.run_id
+  monitor.value = { key, phase: 'following' }
+  stopWatching = startNativeLaunchMonitor(
+    current => readProgress(current, key),
+    phase => stopAfterProgress(phase, runId),
+  )
+}
+async function readProgress(current, key) {
+  const record = records.value.find(row => monitorKey(row.value) === key)
+  if (!record || locked.value || monitorPending.value || document.hidden) return 'manual'
+  if (!canFollow(record.value)) return 'finished'
+  const life = lifetime, graph = props.displayGraphId, ticket = new AbortController()
+  const owns = () => current() && monitorRequest === ticket && !ticket.signal.aborted
+    && life === lifetime && graph === props.displayGraphId && !document.hidden
+  const known = JSON.parse(JSON.stringify(record.value)), ready = JSON.parse(JSON.stringify(record.preparation))
+  const payload = nativeLaunchIdentity(known)
+  monitorRequest = ticket
+  monitorPending.value = true
+  try {
+    const value = await props.methods.monitorStatus({ ...payload }, { signal: ticket.signal })
+    if (!owns()) return 'manual'
+    const admitted = await validateNativeLaunchResult(value, { graph, payload, preparation: ready, known })
+    if (!owns()) return 'manual'
+    if (admitted.state === 'planned' || activeStates.includes(admitted.state)
+        && activeStates.indexOf(admitted.state) < activeStates.indexOf(known.state)) return 'manual'
+    unconfirmedCancels.value.delete(payload.launch_id)
+    applyLaunch(admitted, ready)
+    if (admitted.state === 'uncertain') return 'manual'
+    return canFollow(admitted) ? 'following' : 'finished'
+  } catch (e) {
+    if (!owns()) return 'manual'
+    if (['unauthorized', 'origin_denied', 'disconnected'].includes(e?.code)) {
+      clear()
+      error.value = e.code
+      return 'manual'
+    }
+    if (exposureErrors.includes(e?.code)) return 'manual'
+    throw e
+  } finally {
+    if (monitorRequest === ticket) {
+      monitorRequest = null
+      monitorPending.value = false
+    }
+  }
+}
 async function announce(runId) {
   const life = lifetime
   await nextTick()
@@ -60,6 +146,7 @@ function continuationReviewLabel(version) {
 }
 async function inspect(record, event = 'inspect') {
   if (locked.value || !observableNativeLaunch(record.value) || event === 'report' && record.value.schema_version !== 1) return
+  stopMonitoring()
   const life = lifetime, epoch = reviewEpoch, known = JSON.parse(JSON.stringify(record.value)), preparation = JSON.parse(JSON.stringify(record.preparation))
   pending.value = true; error.value = ''
   try {
@@ -75,6 +162,7 @@ async function review(captureMode = false, producer = null) {
       version === 4 && !captureMode && !producer) return
   if (history.value.length >= 100) { error.value = 'busy'; await announce(); return }
   const life = lifetime, epoch = ++reviewEpoch
+  stopMonitoring()
   pending.value = true; error.value = ''; notice.value = ''
   if (version === 5) {
     // An uncertain review must leave no older Start selection. Attempted runs remain in history.
@@ -106,6 +194,7 @@ async function review(captureMode = false, producer = null) {
 }
 async function reviewFork(record) {
   if (locked.value || readyCheckpointVersion.value !== 2 || !canContinue(record) || typeof props.methods.forkPreview !== 'function') return
+  stopMonitoring()
   if (history.value.length >= 100) { error.value = 'busy'; await announce(); return }
   const life = lifetime, epoch = ++reviewEpoch, known = JSON.parse(JSON.stringify(record.value))
   pending.value = true; error.value = ''; notice.value = ''
@@ -136,9 +225,20 @@ async function reviewFork(record) {
   } catch (e) { if (life === lifetime && epoch === reviewEpoch) { if (['unauthorized', 'origin_denied', 'disconnected'].includes(e?.code)) clear(); error.value = e?.code || 'invalid_reply' } }
   finally { if (life === lifetime) { pending.value = false; await announce() } }
 }
+function applyLaunch(admitted, ready) {
+  if (plan.value?.request.run_id === admitted.request.run_id) {
+    plan.value = admitted
+    if (admitted.state !== 'planned') attempted.value = true
+  }
+  if (started.has(admitted.request.run_id) || admitted.state !== 'planned') {
+    started.add(admitted.request.run_id)
+    retain(admitted, ready)
+  }
+}
 async function request(method, record) {
   const target = record?.value || plan.value, targetBinding = record?.preparation || binding.value
   if (locked.value || !target || method === 'start' && (!canStart.value || target.request.run_id !== plan.value?.request.run_id) || method === 'cancel' && !canCancel(target)) return
+  stopMonitoring()
   const life = lifetime, known = JSON.parse(JSON.stringify(target)), ready = JSON.parse(JSON.stringify(targetBinding)), payload = nativeLaunchIdentity(known)
   if (method === 'start' || method === 'cancel') { if (plan.value?.request.run_id === known.request.run_id) attempted.value = true; started.add(known.request.run_id); retain(known, ready) }
   pending.value = true; error.value = ''; notice.value = ''
@@ -153,8 +253,7 @@ async function request(method, record) {
     }
     // The validated status belongs to this exact run and launch digest.
     if (method === 'status') unconfirmedCancels.value.delete(payload.launch_id)
-    if (plan.value?.request.run_id === admitted.request.run_id) { plan.value = admitted; if (admitted.state !== 'planned') attempted.value = true }
-    if (started.has(admitted.request.run_id) || admitted.state !== 'planned') { started.add(admitted.request.run_id); retain(admitted, ready) }
+    applyLaunch(admitted, ready)
   } catch (e) {
     if (life === lifetime) {
       if (['unauthorized', 'origin_denied', 'disconnected'].includes(e?.code)) { clear(); error.value = e.code }
@@ -190,7 +289,22 @@ async function request(method, record) {
       <template v-if="record.value.workflow"><dl><dt>{{ copy.workflow }}</dt><dd class="mono">{{ record.value.workflow.workflow_id }}</dd><dt>{{ copy.temporal }}</dt><dd class="mono">{{ record.value.workflow.temporal_run_id }}</dd></dl></template>
       <template v-if="record.value.receipt"><h4>{{ copy.receipt }}</h4><dl class="receipt"><dt>{{ copy.attempt }}</dt><dd class="mono">{{ record.value.receipt.attempt_id }}</dd><dt>{{ copy.instance }}</dt><dd class="mono">{{ record.value.receipt.instance_id }}</dd><dt>{{ copy.requestDigest }}</dt><dd class="mono">{{ record.value.receipt.request_fingerprint }}</dd><dt>{{ completedCapture(record.value, record.value.schema_version) ? copy.lineage : ['continue', 'fork'].includes(record.value.checkpoint?.mode) ? copy.restoredEvidence : copy.evidence }}</dt><dd class="mono">{{ record.value.receipt.evidence_sha256 }}</dd></dl></template><p v-else class="no-receipt">{{ copy.noReceipt }}</p>
       <p v-if="!record.value.authorization.model_calls_enabled || !record.value.ceiling_microusd" class="limitations">{{ copy.disabled }}</p>
-      <div class="actions"><button v-if="record.key === 'plan'" class="start primary" type="button" :disabled="!canStart" @click="request('start', record)">{{ copy.start }}</button><button :id="'native-refresh-' + record.value.request.run_id" class="refresh" type="button" :disabled="locked" :aria-describedby="unconfirmedCancels.has(record.value.request.run_id) ? 'native-cancel-unconfirmed-' + record.value.request.run_id : undefined" @click="request('status', record)">{{ copy.refresh }}</button><button class="cancel" type="button" :disabled="!canCancel(record.value)" @click="request('cancel', record)">{{ copy.cancel }}</button><button v-if="canContinue(record)" class="review-continuation" type="button" :disabled="locked" @click="review(false, record)">{{ continuationReviewLabel(record.value.schema_version) }}</button><button v-if="readyCheckpointVersion === 2 && canContinue(record) && typeof methods.forkPreview === 'function'" class="review-fork" type="button" :disabled="locked" @click="reviewFork(record)">{{ copy.reviewFork }}</button><button v-if="observableNativeLaunch(record.value)" class="inspect" type="button" :disabled="locked" @click="inspect(record)">{{ copy.inspect }}</button><button v-if="record.value.schema_version === 1 && observableNativeLaunch(record.value)" class="use-report" type="button" :disabled="locked" @click="inspect(record, 'report')">{{ copy.useReport }}</button></div>
+      <p v-if="monitor?.key === monitorKey(record.value)" class="native-monitor-status" role="status" aria-live="polite" aria-atomic="true">
+        {{ copy.states[record.value.state] }} · {{ copy.monitor[monitor.phase] }}
+      </p>
+      <p v-else-if="canFollow(record.value) && typeof methods.monitorStatus !== 'function'" class="native-run-progress">
+        {{ copy.monitor.manualOnly }}
+      </p>
+      <div class="actions">
+        <button v-if="record.key === 'plan'" class="start primary" type="button" :disabled="!canStart" @click="request('start', record)">{{ copy.start }}</button>
+        <button :id="'native-refresh-' + record.value.request.run_id" class="refresh" type="button" :disabled="locked" :aria-describedby="unconfirmedCancels.has(record.value.request.run_id) ? 'native-cancel-unconfirmed-' + record.value.request.run_id : undefined" @click="request('status', record)">{{ copy.refresh }}</button>
+        <button v-if="typeof methods.monitorStatus === 'function' && (canFollow(record.value) || following(record.value))" :id="'native-follow-' + record.value.request.run_id" class="native-monitor-toggle" type="button" :disabled="(locked || monitorPending) && !following(record.value)" @click="toggleMonitoring(record.value)">{{ following(record.value) ? copy.monitor.stop : copy.monitor.start }}</button>
+        <button class="cancel" type="button" :disabled="!canCancel(record.value)" @click="request('cancel', record)">{{ copy.cancel }}</button>
+        <button v-if="canContinue(record)" class="review-continuation" type="button" :disabled="locked" @click="review(false, record)">{{ continuationReviewLabel(record.value.schema_version) }}</button>
+        <button v-if="readyCheckpointVersion === 2 && canContinue(record) && typeof methods.forkPreview === 'function'" class="review-fork" type="button" :disabled="locked" @click="reviewFork(record)">{{ copy.reviewFork }}</button>
+        <button v-if="observableNativeLaunch(record.value)" class="inspect" type="button" :disabled="locked" @click="inspect(record)">{{ copy.inspect }}</button>
+        <button v-if="record.value.schema_version === 1 && observableNativeLaunch(record.value)" class="use-report" type="button" :disabled="locked" @click="inspect(record, 'report')">{{ copy.useReport }}</button>
+      </div>
     </article>
     <div class="actions"><button class="clear" type="button" @click="clear">{{ copy.clear }}</button></div>
   </section>

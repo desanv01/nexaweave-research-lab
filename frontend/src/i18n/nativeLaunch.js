@@ -1,5 +1,12 @@
 export const nativeLaunchCopy = {
   en: {
+    monitor: {
+      manualOnly: 'Use Refresh status to check this run.',
+      start: 'Follow progress', stop: 'Stop following progress',
+      following: 'Checking status automatically.',
+      manual: 'Automatic refresh paused. Use Refresh status to check again.',
+      finished: 'The run reached a terminal state. Use Refresh status to recheck cleanup.',
+    },
     reviewCapture: 'Review one-round Twitter capture',
     reviewContinuation: 'Review continuation from this capture',
     reviewRedditCapture: 'Review one-round Reddit capture',
@@ -29,6 +36,13 @@ export const nativeLaunchCopy = {
     errors: { invalid_request: 'Check the READY preparation binding.', not_found: 'This owned launch was not found.', unauthorized: 'Authorization expired. Reconnect.', origin_denied: 'The protected connection was denied.', conflict: 'The binding changed or Start was already attempted.', busy: 'The native service is busy.', tombstoned: 'The source binding is no longer available.', result_too_large: 'The bounded reply is too large.', model_calls_disabled: 'Trusted model calls are disabled.', budget_denied: 'The shared spending cap denied admission.', native_launch_unavailable: 'Trusted native launch is unavailable.', native_launch_uncertain: 'Launch is uncertain. Refresh; do not restart.', native_launch_failed: 'Native launch failed. Refresh this same run.', invalid_reply: 'The reply did not match the complete native launch contract.', internal_error: 'The native service could not complete this request.', timeout: 'The request timed out. Refresh this same run.', transport_failure: 'The reply was lost. Refresh this same run.' }
   },
   zh: {
+    monitor: {
+      manualOnly: '使用“刷新状态”检查此运行。',
+      start: '跟踪运行进度', stop: '停止跟踪进度',
+      following: '正在自动检查状态。',
+      manual: '自动刷新已暂停。可使用“刷新状态”再次检查。',
+      finished: '运行已进入终态。可使用“刷新状态”再次检查清理情况。',
+    },
     reviewCapture: '审阅单轮 Twitter 检查点捕获',
     reviewContinuation: '审阅从此检查点继续运行',
     reviewRedditCapture: '审阅单轮 Reddit 检查点捕获',
@@ -58,6 +72,13 @@ export const nativeLaunchCopy = {
     errors: { invalid_request: '请检查就绪准备绑定。', not_found: '未找到拥有的启动。', unauthorized: '授权已过期，请重新连接。', origin_denied: '受保护连接被拒绝。', conflict: '绑定已更改或已尝试启动。', busy: '原生服务正忙。', tombstoned: '来源绑定已不可用。', result_too_large: '回复超出限制。', model_calls_disabled: '可信模型调用已禁用。', budget_denied: '共享支出上限拒绝准入。', native_launch_unavailable: '可信原生启动不可用。', native_launch_uncertain: '启动结果不确定，请刷新，不要重新启动。', native_launch_failed: '原生启动失败，请刷新同一运行。', invalid_reply: '回复不符合完整原生启动协议。', internal_error: '原生服务无法完成请求。', timeout: '请求超时，请刷新同一运行。', transport_failure: '回复丢失，请刷新同一运行。' }
   },
   ms: {
+    monitor: {
+      manualOnly: 'Gunakan Muat semula status untuk menyemak larian ini.',
+      start: 'Ikuti kemajuan', stop: 'Berhenti mengikuti kemajuan',
+      following: 'Status sedang disemak secara automatik.',
+      manual: 'Muat semula automatik dijeda. Gunakan Muat semula status untuk menyemak semula.',
+      finished: 'Larian telah mencapai keadaan akhir. Gunakan Muat semula status untuk memeriksa pembersihan.',
+    },
     reviewCapture: 'Semak tangkapan Twitter satu pusingan',
     reviewContinuation: 'Semak sambungan daripada tangkapan ini',
     reviewRedditCapture: 'Semak tangkapan Reddit satu pusingan',
