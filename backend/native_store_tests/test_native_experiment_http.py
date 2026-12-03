@@ -8,6 +8,7 @@ import hashlib
 from itertools import combinations
 import json
 from pathlib import Path
+from shutil import copytree
 from uuid import uuid4
 
 import pytest
@@ -143,6 +144,102 @@ def test_actual_catalog_selected_comparison_no_writes(connection_factory, protec
     assert [hashes(root) for root in recording_roots] == before_recordings
     assert [store.get('owner', m.request.run_id) for m in cohort.members] == before_records
     assert manifest.read_bytes() == raw
+
+
+def _capture_comparison_fixture(member, source, parent, action_counts):
+    from app.services.native_recordings import capture_recording
+
+    # Stage synthetic action logs in a private copy of the closed fixture.
+    # Original native outputs and shared recording pins are immutable.
+    copy = parent / (member.member_id + '-source')
+    bundle = parent / (member.member_id + '-recording')
+    copytree(source, copy)
+    pin = member.recording
+    metadata = json.loads((Path(pin.bundle) / 'recording.json').read_bytes())
+    for platform, count in action_counts.items():
+        path = copy / platform / 'actions.jsonl'
+        events = path.read_bytes().splitlines()
+        action = json.dumps({
+            'timestamp': '2026-01-01T00:00:00Z',
+            'platform': platform,
+            'round': 1,
+            'agent_id': 0,
+            'action_type': 'DO_NOTHING',
+            'action_args': {},
+            'success': True,
+        }).encode('ascii')
+        path.write_bytes(b'\n'.join([events[0], *([action] * count), events[-1]]) + b'\n')
+    revision = capture_recording(copy, bundle, anchors=pin.anchors,
+        platforms=member.request.platforms, closed_run_confirmed=True,
+        runtime_versions={name: metadata['runtime_versions'][name] for name in ('oasis', 'camel')},
+        runtime_sha256=member.request.runtime_sha256)
+    return replace(member, recording=replace(pin, bundle=str(bundle), revision=revision))
+
+
+def test_cited_report_matches_mixed_recorded_directions_and_incomplete_pair(protected_fixture, monkeypatch, tmp_path):
+    from app.services.native_experiment_contracts import ExperimentCohort, canonical, sha
+    from app.services.native_experiment_http_facade import ExperimentSettings, NativeExperimentFacade
+
+    settings, _, cohort, runs, manifest, _ = protected_fixture
+    parent = tmp_path.resolve(strict=True)
+    left = _capture_comparison_fixture(runs[0][0], runs[0][1], parent, {'twitter': 0, 'reddit': 2})
+    right = _capture_comparison_fixture(runs[1][0], runs[1][1], parent, {'twitter': 3, 'reddit': 0})
+    pending = next(member for member in cohort.members if member.member_id == 'http-declared')
+    members = (left, right, pending)
+    raw = canonical(ExperimentCohort(cohort.principal, members).wire())
+    manifest.write_bytes(raw)
+    monkeypatch.setenv('KNOWLEDGE_EXPERIMENT_MANIFEST_SHA256', sha(raw))
+    facade = NativeExperimentFacade(settings, binding=ExperimentSettings.capture(settings))
+    client = lean_client(monkeypatch, settings, facade)
+    media_type = 'application/vnd.nexaweave.comparison-report+json; version=2'
+    selection = {'version': 1, 'title': 'Mixed recorded activity', 'member_ids': [m.member_id for m in members]}
+    url = '/api/experiments/compare'
+    denied = client.post(url, headers={'Accept': media_type}, json=selection)
+    assert denied.status_code == 401 and 'Content-Disposition' not in denied.headers
+
+    response = client.post(url, headers={'Authorization': 'Bearer ' + settings.token, 'Accept': media_type},
+        json=selection)
+    assert response.status_code == 200
+    assert response.content_type == media_type
+    assert response.headers['Content-Disposition'] == 'attachment; filename="nexaweave-comparison-report.json"'
+    assert response.headers['Cache-Control'] == 'no-store'
+    assert response.headers['X-Content-Type-Options'] == 'nosniff'
+    report = json.loads(response.data)
+    assert report['version'] == 2
+    report_digest = report.pop('report_digest')
+    digest_input = json.dumps(report, ensure_ascii=True, allow_nan=False, sort_keys=True, separators=(',', ':'))
+    assert report_digest == hashlib.sha256(digest_input.encode('ascii')).hexdigest()
+
+    # Read both pinned recording manifests and logs directly, independent of the report and metrics APIs.
+    totals = {}
+    revisions = {}
+    for member in (left, right):
+        bundle = Path(member.recording.bundle)
+        revisions[member.member_id] = hashlib.sha256((bundle / 'recording.json').read_bytes()).hexdigest()
+        for platform in member.request.platforms:
+            log = (bundle / platform / 'actions.jsonl').read_bytes().splitlines()
+            totals[member.member_id, platform] = sum('event_type' not in json.loads(line) for line in log)
+
+    mixed, left_pending, right_pending = report['pairs']
+    assert (mixed['left_member_id'], mixed['right_member_id']) == (left.member_id, right.member_id)
+    twitter, reddit = mixed['platform_differences']
+    assert twitter['platform'] == 'twitter' and twitter['right_minus_left'] == 3
+    assert reddit['platform'] == 'reddit' and reddit['right_minus_left'] == -2
+    for row in (twitter, reddit):
+        assert row['left_logged_action_total'] == totals[left.member_id, row['platform']]
+        assert row['right_logged_action_total'] == totals[right.member_id, row['platform']]
+    assert mixed['conclusion'] == {'direction': 'mixed_direction', 'citations': [
+        {'run_id': str(member.request.run_id), 'recording_revision': revisions[member.member_id],
+            'platform': platform, 'metric': 'logged_action_total', 'value': totals[member.member_id, platform]}
+        for platform in ('twitter', 'reddit') for member in (left, right)
+    ]}
+    for pair, member in ((left_pending, left), (right_pending, right)):
+        assert (pair['left_member_id'], pair['right_member_id']) == (member.member_id, pending.member_id)
+        assert pair['conclusion'] == {'direction': 'unavailable', 'citations': []}
+        assert pair['platform_differences'] == [{
+            'platform': 'twitter', 'left_logged_action_total': totals[member.member_id, 'twitter'],
+            'right_logged_action_total': None, 'right_minus_left': None,
+        }]
 
 
 @pytest.mark.parametrize('kind', ['changed', 'missing', 'foreign', 'absent_run', 'conflict', 'stale_revision', 'pg'])
