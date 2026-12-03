@@ -202,12 +202,15 @@ export async function validateNativeObservationsResult(value, { graph, payload, 
 }
 
 const eventSelector = 'schema_version launch_id launch_sha256 platform record_index record_sha256'
+const EVENT_STATUS_VERSION = 3
+const EVENT_TIMING_VERSION = 4
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const canonicalUuid = value => typeof value === 'string' && uuidPattern.test(value)
 
-export function nativeObservationEventLocator(page, record) {
+export function nativeObservationEventLocator(page, record, version = EVENT_STATUS_VERSION) {
   const launch = page?.launch
-  if (page?.schema_version !== 2 || launch?.schema_version !== 2
+  if (![EVENT_STATUS_VERSION, EVENT_TIMING_VERSION].includes(version)
+      || page?.schema_version !== 2 || launch?.schema_version !== 2
       || launch.checkpoint?.mode !== 'continue' || page.platform !== 'twitter'
       || !record || record.index !== page.total_records - 2
       || record.index < 1 || record.index > 9998) return null
@@ -215,7 +218,7 @@ export function nativeObservationEventLocator(page, record) {
   const action = parseObservationRecord(record.raw_json)
   if (action.action_type !== 'CREATE_POST' || action.success !== true) return null
   return {
-    schema_version: 3,
+    schema_version: version,
     launch_id: launch.request.run_id,
     launch_sha256: launch.launch_sha256,
     platform: 'twitter',
@@ -227,7 +230,8 @@ export function nativeObservationEventLocator(page, record) {
 function eventStatusPayload(value) {
   try {
     fields(value, eventSelector)
-    if (value.schema_version !== 3 || value.platform !== 'twitter' || !canonicalUuid(value.launch_id)) fail()
+    if (![EVENT_STATUS_VERSION, EVENT_TIMING_VERSION].includes(value.schema_version)
+        || value.platform !== 'twitter' || !canonicalUuid(value.launch_id)) fail()
     integer(value.record_index, 9998, 1)
     hash(value.launch_sha256)
     hash(value.record_sha256)
@@ -251,10 +255,50 @@ async function eventUuid(namespace, name) {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
 }
 
-async function validateEventStatusResult(value, payload, selection) {
+const utcMicros = /^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})\.([0-9]{6})\+00:00$/
+const recordedUtc = /^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,6}))?(?:Z|\+00:00)$/
+
+function utcMicroseconds(value, pattern = utcMicros) {
+  const match = typeof value === 'string' && pattern.exec(value)
+  if (!match || match[0] !== value || match[1].startsWith('0000')) fail()
+  const wholeSecond = match[1] + '.000Z'
+  const instant = new Date(wholeSecond)
+  if (!Number.isFinite(instant.getTime()) || instant.toISOString() !== wholeSecond) fail()
+  return BigInt(instant.getTime()) * 1000n + BigInt((match[2] ?? '').padEnd(6, '0'))
+}
+
+function completedTimingReasonMatches(reason, recordedAt) {
+  if (recordedAt == null) return reason === 'offset_missing'
+  try {
+    utcMicroseconds(recordedAt, recordedUtc)
+  } catch {
+    return reason === 'invalid_event_time'
+  }
+  return reason === 'completion_time_unavailable' || reason === 'lag_out_of_range'
+}
+
+function validateEventTiming(timing, completed, recordedAt) {
+  if (timing?.status === 'unavailable') {
+    fields(timing, 'status reason')
+    if (completed ? !completedTimingReasonMatches(timing.reason, recordedAt) : timing.reason !== 'completion_pending') fail()
+    return
+  }
+  fields(timing, 'status event_at completed_at lag_microseconds')
+  if (!completed || timing.status !== 'measured') fail()
+  const lag = timing.lag_microseconds
+  integer(lag, Number.MAX_SAFE_INTEGER)
+  const event = utcMicroseconds(timing.event_at)
+  if (event !== utcMicroseconds(recordedAt, recordedUtc)) fail()
+  const delta = utcMicroseconds(timing.completed_at) - event
+  if (delta < 0n || delta !== BigInt(lag)) fail()
+}
+
+async function validateEventStatusResult(value, payload, selection, recordedAt) {
   try {
     value = detach(value)
-    fields(value, eventSelector + ' scope operation_id fingerprint state attempt_id completion_barrier_open receipt')
+    const timingRequested = payload.schema_version === EVENT_TIMING_VERSION
+    fields(value, eventSelector + ' scope operation_id fingerprint state attempt_id completion_barrier_open receipt'
+      + (timingRequested ? ' timing' : ''))
     if (eventSelector.split(' ').some(key => value[key] !== payload[key])) fail()
     const scope = { ...selection.launch.scope, layer: 'simulation', run_id: payload.launch_id }
     if (ascii(value.scope) !== ascii(scope)) fail()
@@ -266,6 +310,7 @@ async function validateEventStatusResult(value, payload, selection) {
 
     const completed = value.state === 'completed'
     if (value.completion_barrier_open !== completed) fail()
+    if (timingRequested) validateEventTiming(value.timing, completed, recordedAt)
     if (!completed) {
       if (value.receipt !== null) fail()
       return value
@@ -311,6 +356,7 @@ export function createNativeObservationsChannel({ fetchImpl, deadlineMs, connect
       const raw = event ? eventStatusPayload(payload) : nativeObservationsPayload(payload)
       payload = JSON.parse(raw); selection = detach(selection); if (knownPage) knownPage = detach(knownPage)
       const admitted = await guarded(nativeObservationSelection(selection, current.graph)); owned()
+      let recordedAt
       if (event) {
         if (!knownPage || [REDDIT_VERSION, PAIRED_VERSION].includes(admitted.launch.schema_version)) fail('invalid_request')
         const pagePayload = { ...nativeLaunchIdentity(admitted.launch), platform: 'twitter',
@@ -319,7 +365,8 @@ export function createNativeObservationsChannel({ fetchImpl, deadlineMs, connect
           graph: current.graph, payload: pagePayload, selection: admitted,
         })); owned()
         const record = page.records.find(item => item.index === payload.record_index)
-        if (ascii(nativeObservationEventLocator(page, record)) !== ascii(payload)) fail('invalid_request')
+        if (ascii(nativeObservationEventLocator(page, record, payload.schema_version)) !== ascii(payload)) fail('invalid_request')
+        if (payload.schema_version === EVENT_TIMING_VERSION) recordedAt = parseObservationRecord(record.raw_json).recorded_at_utc
       } else if (payload.schema_version !== admitted.launch.schema_version
           || payload.launch_id !== admitted.launch.request.run_id || payload.launch_sha256 !== admitted.launch.launch_sha256
           || !admitted.launch.request.platforms.includes(payload.platform)) fail('invalid_request')
@@ -350,8 +397,10 @@ export function createNativeObservationsChannel({ fetchImpl, deadlineMs, connect
       if ((event || reddit || paired) && response.status !== 200) fail()
       // V4 and V5 envelopes use integers. Raw numbers inside literal action-log strings are untouched.
       if (reddit || paired) checkNumberTokens(body, token => !/[.eE]/.test(token))
+      // Timing also uses integers only, including the exact nonnegative lag.
+      if (event && payload.schema_version === EVENT_TIMING_VERSION) checkNumberTokens(body, token => /^(0|[1-9][0-9]*)$/.test(token))
       const result = await guarded(event
-        ? validateEventStatusResult(value.data, payload, admitted)
+        ? validateEventStatusResult(value.data, payload, admitted, recordedAt)
         : validateNativeObservationsResult(value.data, { graph: current.graph, payload, selection: admitted, knownPage }))
       owned()
       return result

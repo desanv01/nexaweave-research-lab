@@ -353,10 +353,11 @@ test('mounted Reddit Inspect selection shows two validated SQLite trace pages wi
   } finally { m.cleanup(); client.disconnect() }
 })
 
-test('mounted restored event status verifies the receipt, bounded absence and late reply refusal', async () => {
+test('mounted restored event status verifies V3 receipts and explicit V4 timing', async () => {
   const twitter = [
     JSON.stringify({ round: 2, event_type: 'round_start' }),
     JSON.stringify({ round: 2, action_type: 'CREATE_POST', success: true,
+      recorded_at_utc: '2026-01-01T00:00:00.99999Z',
       action_args: { post_id: 7, content: 'Restored fixture post' } }),
     JSON.stringify({ round: 2, event_type: 'round_end', actions_count: 1 }),
   ]
@@ -378,12 +379,16 @@ test('mounted restored event status verifies the receipt, bounded absence and la
   const completed = { ...payload, scope,
     operation_id: operation, fingerprint: hash, state: 'completed', attempt_id: uid(31), completion_barrier_open: true,
     receipt: { group_id: group, episode_id: episode, fingerprint: hash, evidence_ids: [evidence] } }
-  const json = (value, status = 200) => new Response(JSON.stringify(value), {
+  const reply = (raw, status = 200) => new Response(raw, {
     status, headers: { 'Content-Type': 'application/json' },
   })
+  const json = (value, status) => reply(JSON.stringify(value), status)
   const success = data => json({ success: true, data })
-  const calls = []
-  let deliverLate, lateSignal
+  const measured = { status: 'measured', event_at: '2026-01-01T00:00:00.999990+00:00',
+    completed_at: '2026-01-01T00:00:01.000001+00:00', lag_microseconds: 11 }
+  const timingResult = { ...completed, schema_version: 4, timing: measured }
+  const calls = [], timingCalls = []
+  let nextTiming = timingResult, holdTiming = false, deliverLate, lateSignal
   const client = createWorkbenchClient({ fetchImpl: async (url, options) => {
     assert.equal(options.headers.Authorization, 'Bearer fixture-observation-token')
     if (url.endsWith('/api/graph/data/graph_1')) {
@@ -394,13 +399,20 @@ test('mounted restored event status verifies the receipt, bounded absence and la
     assert.equal(url, 'http://127.0.0.1:5001/api/native-observations/event-status/graph_1')
     assert.equal(options.method, 'POST')
     assert.equal(options.cache, 'no-store')
+    if (body.schema_version === 4) {
+      assert.deepEqual(body, { ...payload, schema_version: 4 })
+      timingCalls.push(body)
+      if (!holdTiming) return typeof nextTiming === 'string' ? reply(nextTiming) : success(nextTiming)
+      lateSignal = options.signal
+      return new Promise(resolve => { deliverLate = () => resolve(success(timingResult)) })
+    }
     assert.deepEqual(body, payload)
     calls.push(body)
     if (calls.length === 1) return success(completed)
     if (calls.length === 2) return json({ success: false, error: { code: 'not_found' } }, 404)
     if (calls.length === 3) return success({ ...completed, receipt: { ...completed.receipt, episode_id: uid(32) } })
-    lateSignal = options.signal
-    return new Promise(resolve => { deliverLate = () => resolve(success(completed)) })
+    assert.equal(calls.length, 4)
+    return success(completed)
   } })
   await client.connect({ origin: 'http://127.0.0.1:5001', graph: 'graph_1', token: 'fixture-observation-token' })
   const m = mount({ selection: f.selection, methods: {
@@ -414,6 +426,10 @@ test('mounted restored event status verifies the receipt, bounded absence and la
     assert.equal(m.root.querySelectorAll('.event-status-read').length, 1)
     assert.equal(button().closest('li').dataset.index, '1')
     assert.deepEqual(calls, [])
+    assert.deepEqual(timingCalls, [])
+    const timingButton = () => m.root.querySelector('.event-timing-read')
+    assert.equal(timingButton().closest('li').dataset.index, '1')
+    assert.equal(m.root.querySelectorAll('.event-timing-read').length, 1)
 
     button().click(); await finished(m)
     assert.ok(m.root.querySelector('.event-status-result').textContent.includes(evidence))
@@ -427,7 +443,67 @@ test('mounted restored event status verifies the receipt, bounded absence and la
     assert.equal(m.root.querySelector('.event-status-result'), null)
     assert.ok(m.root.textContent.includes(nativeObservationsCopy.en.errors.invalid_reply))
 
-    button().click(); await waitFor(() => !!deliverLate)
+    timingButton().click(); await finished(m)
+    const timing = () => m.root.querySelector('.event-timing-result')
+    assert.equal(timing().querySelector('dd').textContent, '11')
+    assert.deepEqual([...timing().querySelectorAll('time')].map(time => time.dateTime),
+      [measured.event_at, measured.completed_at])
+    assert.ok(m.root.querySelector('.event-status-result').textContent.includes(evidence))
+    assert.equal(timingCalls.length, 1)
+
+    const invalidTimings = [
+      { ...measured, lag_microseconds: 0 },
+      { ...measured, lag_microseconds: Number.MAX_SAFE_INTEGER + 1 },
+      { ...measured, event_at: '2026-01-01T00:00:01.000002+00:00' },
+      { ...measured, event_at: '2026-01-01T00:00:00.999989+00:00', lag_microseconds: 12 },
+      { ...measured, completed_at: '2026-01-01T00:00:01.000001Z' },
+      { ...measured, event_at: '2026-02-30T00:00:00.999998+00:00' },
+    ]
+    const rawMeasured = JSON.stringify({ success: true, data: timingResult })
+    for (const invalid of [
+      ...invalidTimings.map(timing => ({ ...timingResult, timing })),
+      { ...timingResult, receipt: { ...completed.receipt, episode_id: uid(32) } },
+      ...['11.0', '11e0', '11.0000000000000001'].map(token =>
+        rawMeasured.replace('"lag_microseconds":11', '"lag_microseconds":' + token)),
+    ]) {
+      assert.notEqual(invalid, rawMeasured)
+      nextTiming = invalid
+      timingButton().click(); await finished(m)
+      assert.equal(timing(), null)
+      assert.equal(m.root.querySelector('.event-status-result'), null)
+      assert.ok(m.root.textContent.includes(nativeObservationsCopy.en.errors.invalid_reply))
+    }
+
+    for (const reason of ['completion_pending', 'offset_missing', 'invalid_event_time', 'completion_time_unavailable', 'lag_out_of_range']) {
+      const pending = reason === 'completion_pending'
+      nextTiming = { ...timingResult, timing: { status: 'unavailable', reason },
+        ...(pending ? { state: 'pending', attempt_id: null, completion_barrier_open: false, receipt: null } : {}) }
+      timingButton().click(); await finished(m)
+      assert.equal(timing(), null)
+      assert.ok(m.root.textContent.includes(nativeObservationsCopy.en.eventTiming.reasons[reason]))
+      if (reason === 'completion_time_unavailable') {
+        assert.ok(m.root.querySelector('.event-status-result').textContent.includes(evidence))
+        const requestCount = timingCalls.length
+        for (const locale of ['zh', 'ms']) {
+          m.props.locale = locale
+          await nextTick()
+          assert.ok(m.root.textContent.includes(nativeObservationsCopy[locale].eventTiming.reasons[reason]))
+        }
+        assert.equal(timingCalls.length, requestCount)
+        m.props.locale = 'en'
+        await nextTick()
+      }
+    }
+
+    nextTiming = timingResult
+    timingButton().click(); await finished(m)
+    assert.ok(timing())
+    button().click(); await finished(m)
+    assert.ok(m.root.querySelector('.event-status-result'))
+    assert.equal(timing(), null)
+
+    holdTiming = true
+    timingButton().click(); await waitFor(() => !!deliverLate)
     m.props.resetVersion++
     await nextTick()
     assert.equal(lateSignal.aborted, true)
@@ -435,7 +511,10 @@ test('mounted restored event status verifies the receipt, bounded absence and la
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(m.root.querySelector('.event-status-result'), null)
     assert.equal(m.root.querySelector('.event-status-read'), null)
+    assert.equal(m.root.querySelector('.event-timing-read'), null)
+    assert.equal(timing(), null)
     assert.equal(calls.length, 4)
+    assert.equal(timingCalls.length, 18)
   } finally {
     m.cleanup()
     client.disconnect()
