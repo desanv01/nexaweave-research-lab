@@ -517,14 +517,40 @@ def test_actual_http_v2_original_bytes_after_restart(factory, tmp_path):
                '--principal', 'owner', '--workspace-id', str(scope.workspace_id),
                '--project-id', str(scope.project_id), '--legacy-report-id', report_id,
                '--input-dir', str(original_root)]
-    registration = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True,
-                                  timeout=30, check=True)
+    try:
+        registration = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True,
+                                      timeout=30, check=False)
+    except subprocess.TimeoutExpired:
+        raise pytest.fail.Exception('legacy_report_registration:timeout', pytrace=False) from None
+    except OSError:
+        raise pytest.fail.Exception('legacy_report_registration:launch_failed', pytrace=False) from None
+    if registration.returncode:
+        category = 'unexpected_exit'
+        if registration.returncode == 2:
+            category = 'exit_2_unrecognized'
+            if len(registration.stderr) <= 128:
+                diagnostic = registration.stderr.removesuffix(b'\n').removesuffix(b'\r')
+                category = {
+                    b'': 'exit_2_no_diagnostic',
+                    b'operator_bootstrap_refused': 'operator_refused',
+                    b'operator_bootstrap_refused:ambient_postgres_settings': 'ambient_postgres_settings',
+                    b'operator_bootstrap_refused:explicit_dsn_required': 'explicit_dsn_required',
+                    b'operator_bootstrap_refused:explicit_owned_local_database_required': 'owned_database_required',
+                    b'operator_bootstrap_refused:database_owner_mismatch': 'database_owner_mismatch',
+                }.get(diagnostic, category)
+        pytest.fail(f'legacy_report_registration:{category}', pytrace=False)
+    if registration.stderr:
+        pytest.fail('legacy_report_registration:unexpected_stderr', pytrace=False)
+    try:
+        registered = json.loads(registration.stdout)
+    except (ValueError, RecursionError):
+        raise pytest.fail.Exception('legacy_report_registration:invalid_receipt', pytrace=False) from None
     markdown_sha256 = hashlib.sha256(markdown).hexdigest()
-    assert registration.stderr == b''
-    assert json.loads(registration.stdout) == dict(
+    if registered != dict(
         schema_version=1, status='registered', legacy_report_id=report_id,
         meta_sha256=hashlib.sha256(meta).hexdigest(), markdown_sha256=markdown_sha256,
-    )
+    ):
+        pytest.fail('legacy_report_registration:receipt_mismatch', pytrace=False)
     report_route = f'/api/source/legacy-report/{display}/{report_id}'
 
     def assert_original_report(port, token):

@@ -31,15 +31,20 @@ def _regular_bytes(directory, name, limit):
         before = target.lstat()
         if not regular(before) or not 0 < before.st_size <= limit:
             raise InvalidProject()
+        path_identity = identity(before)
+        # Windows can report different creation times for the path and handle.
+        # Require creation-time stability within each view on every platform.
+        cross_view_fields = 4 if os.name == "nt" else 5
         with target.open("rb") as source:
             opened = os.fstat(source.fileno())
-            if not regular(opened) or identity(opened) != identity(before):
+            handle_identity = identity(opened)
+            if not regular(opened) or handle_identity[:cross_view_fields] != path_identity[:cross_view_fields]:
                 raise InvalidProject()
             data = source.read(limit + 1)
             after = os.fstat(source.fileno())
         named = target.lstat()
         if (len(data) != before.st_size or not regular(named) or not regular(after)
-                or identity(before) != identity(after) or identity(before) != identity(named)):
+                or identity(after) != handle_identity or identity(named) != path_identity):
             raise InvalidProject()
         return data
     except OSError:
