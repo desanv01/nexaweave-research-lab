@@ -8,6 +8,8 @@ import hashlib
 import json
 from uuid import UUID, uuid5
 
+from .pdf_layout import layout_text
+
 MAX_INPUT_BYTES = 2 * 1024 * 1024
 MAX_TEXT_BYTES = 1024 * 1024
 MAX_PAGE_BYTES = 32768
@@ -34,6 +36,7 @@ class PdfExtraction:
     pages: tuple[dict, ...]
     page_count: int
     empty_page_count: int
+    layout_applied: bool = False
 
     def declarations(self, revision):
         namespace = UUID(revision)
@@ -50,8 +53,8 @@ class PdfExtraction:
         return result
 
 
-def extract_pdf(binary):
-    """Extract exact page.get_text() strings joined in page order by two newlines.
+def extract_pdf(binary, *, ordered=False):
+    """Extract bounded page text in page order, keeping supported columns and table rows.
 
     Empty and whitespace-only pages keep their positions in the joined text,
     but have no passage. A page must fit the existing single-passage quota.
@@ -74,9 +77,11 @@ def extract_pdf(binary):
         if not 1 <= count <= MAX_PAGES:
             raise PdfError()
         parts, pages = [], []
-        size, offset, empty_count = 0, 0, 0
+        size, ordinary_size, offset, empty_count = 0, 0, 0, 0
+        layout_applied = False
         for ordinal in range(count):
-            text = document[ordinal].get_text()
+            page = document[ordinal]
+            text = page.get_text()
             if type(text) is not str:
                 raise PdfError()
             data = text.encode("utf-8")
@@ -84,6 +89,14 @@ def extract_pdf(binary):
                     or any((ord(c) < 32 and c not in "\t\n\r") or ord(c) == 127 for c in text)):
                 raise PdfError()
             separator = 2 if ordinal else 0
+            ordinary_size += separator + len(data)
+            if ordinary_size > MAX_TEXT_BYTES:
+                raise PdfError()
+            if ordered and text.strip():
+                reordered = layout_text(page, text, MAX_PAGE_BYTES)
+                layout_applied |= reordered != text
+                text = reordered
+                data = text.encode("utf-8")
             size += separator + len(data)
             offset += separator
             if size > MAX_TEXT_BYTES:
@@ -98,7 +111,7 @@ def extract_pdf(binary):
             raise PdfError()
         if empty_count == count:
             raise PdfAllBlank(count)
-        return PdfExtraction("\n\n".join(parts), tuple(pages), count, empty_count)
+        return PdfExtraction("\n\n".join(parts), tuple(pages), count, empty_count, layout_applied)
     except PdfError:
         raise
     except Exception:

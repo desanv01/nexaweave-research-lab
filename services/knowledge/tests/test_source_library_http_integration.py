@@ -790,3 +790,42 @@ def test_actual_http_reviewed_ontology_owned_revision_and_restart(factory, tmp_p
     assert saved.evidence == before.evidence == evidence
     assert store.history('owner', scope.project_id) == [before, saved, recovered]
     assert store.history('owner', foreign_scope.project_id) == [foreign_before]
+
+
+def test_actual_http_v2_pdf_layout_replays_immutable_legacy_text(factory, tmp_path):
+    import pymupdf
+    from nexaweave_storage.pdf import extract_pdf
+
+    scope, display, _ = _seed(factory)
+    left = ["Eastmere intake", "Monday requests", "Friday review"]
+    right = ["Westford pickup", "North entrance", "Thursday collection"]
+    with pymupdf.open() as document:
+        page = document.new_page(width=612, height=792)
+        for y, a, b in zip((118, 144, 170), left, right, strict=True):
+            page.insert_text((54, y), a)
+            page.insert_text((330, y), b)
+        binary = document.tobytes()
+
+    legacy = extract_pdf(binary)
+    legacy_revision = uuid4()
+    name = "owned original.pdf"
+    store = SourceStore(factory)
+    original = store.ingest_pdf("owner", scope.project_id, legacy_revision, name,
+                                legacy.text, legacy.declarations(str(legacy_revision)), binary)
+    upload = dict(_payload(legacy_revision, name, binary, 'pdf'), schema_version=2)
+    route = '/api/source/retain-original/' + display
+    with _host(tmp_path, scope, display) as (port, token, _):
+        status, _, replay = _exchange(port, 'POST', route, upload, token=token)
+        assert status == 200 and replay['success'] is True
+        assert replay['data']['extraction']['page_text'] == [original.source.text]
+        assert [
+            {key: passage[key] for key in ('evidence_id', 'start', 'end', 'page')}
+            for passage in replay['data']['passages']
+        ] == legacy.declarations(str(legacy_revision))
+        status, _, fresh = _exchange(port, 'POST', route,
+            dict(upload, source_revision=str(uuid4())), token=token)
+        assert status == 200 and fresh['success'] is True
+        assert fresh['data']['extraction']['page_text'][0].splitlines() == [*left, *right]
+        assert fresh['data']['extraction']['page_text'] != replay['data']['extraction']['page_text']
+        assert fresh['data']['binary']['sha256'] == replay['data']['binary']['sha256']
+        assert _exchange(port, 'POST', route, dict(upload, source_name='different.pdf'), token=token)[0] == 409
