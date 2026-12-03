@@ -101,6 +101,8 @@ def _inputs(prepared, request, deadline):
     for name, digest in (("simulation_config.json", config_digest), ("reddit_profiles.json", profiles_digest)):
         if _read_lineage_input(root / name, _INPUT_LIMIT, deadline)[1] != digest:
             raise ValueError("changed Reddit preparation")
+    if "execution_controls" in config:
+        raise ValueError("Reddit checkpoint does not support execution_controls")
     plan = validate_native_seed_plan(config)
     content = config.get("reddit_checkpoint_comment")
     actors = config.get("agent_configs")

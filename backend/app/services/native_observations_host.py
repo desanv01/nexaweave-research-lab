@@ -6,6 +6,7 @@ from .native_observations_client import (NativeObservationsError, validate_paylo
     launch_reference, encoded, stage_operation_id, stage_scope, validate_stage_payload,
     validate_dispatch_payload, validate_event_status_payload, REDDIT_OBSERVATION_VERSION, PAIRED_OBSERVATION_VERSION)
 from .native_observation_reader import NativeObservationReader
+from .native_observation_timing import EVENT_TIMING_VERSION, event_timing
 from .native_reddit_observation_reader import NativeRedditObservationReader
 from .preparation_client import canonical
 
@@ -227,9 +228,10 @@ class NativeObservationsHost:
         )
 
         payload = validate_event_status_payload(payload)
-        by_record = payload['schema_version'] == 3
+        timing_requested = payload['schema_version'] == EVENT_TIMING_VERSION
+        by_record = payload['schema_version'] == 3 or timing_requested
         locator = {key: value for key, value in payload.items() if key != 'expected_fingerprint'}
-        scope, operation, fingerprint, authorize, _, source = self._event(dict(locator, schema_version=2))
+        scope, operation, fingerprint, authorize, action, source = self._event(dict(locator, schema_version=2))
         if not by_record and fingerprint != payload['expected_fingerprint']:
             raise NativeObservationsError('conflict')
         try:
@@ -253,6 +255,9 @@ class NativeObservationsHost:
                     completion_barrier_open=completed, receipt=expected.json_value() if completed else None)
         if by_record:
             result['fingerprint'] = fingerprint
+        if timing_requested:
+            # Completion writes updated_at with the receipt in the same ledger transaction.
+            result['timing'] = event_timing(action.get('recorded_at_utc'), row.updated_at, completed=completed)
         return result
 
     def dispatch_event(self, payload):
