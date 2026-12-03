@@ -6,9 +6,15 @@ const platformFields = ['viral_threshold', 'recency_weight', 'popularity_weight'
 const platformNames = { twitter: 'Twitter', reddit: 'Reddit' }
 
 export function browserMode(args) {
-  if (args.length > 1 || (args.length && !['--twitter-only', '--reddit-only', '--twitter-fork'].includes(args[0]))) {
+  if (args.length > 1 || (args.length && !['--twitter-only', '--reddit-only', '--twitter-fork', '--paired-checkpoint'].includes(args[0]))) {
     throw new Error('research_browser_mode_refused')
   }
+  if (args[0] === '--paired-checkpoint') return { paired: true, singlePlatform: null,
+    stages: ['connect', 'ontology-review', 'ontology-plan', 'ontology-execute', 'ontology-recover',
+      'preparation-plan', 'preparation-start', 'preparation-ready',
+      'paired-capture-review', 'paired-capture-start', 'paired-capture-ready',
+      'paired-continue-review', 'paired-continue-start', 'paired-continue-ready',
+      'paired-inspect-twitter', 'paired-inspect-reddit', 'close'] }
   const fork = args[0] === '--twitter-fork'
   const singlePlatform = fork ? 'twitter' : args.length ? args[0].slice(2, -5) : null
   const stages = ['connect', 'ontology-review', 'ontology-plan', 'ontology-execute', 'ontology-recover',
@@ -36,7 +42,7 @@ export async function suggestPlatforms({ scope, options, singlePlatform, require
 }
 
 export async function inspectReadyConfiguration({
-  page, preparation, route, url, graph, project, singlePlatform, exchange, enabled, requireTrue, keys, same, sha
+  page, preparation, route, url, graph, project, singlePlatform, paired, exchange, enabled, requireTrue, keys, same, sha
 }) {
   const panel = page.locator('.preparation-workbench .prepared-configuration')
   const button = panel.locator('button.inspect-configuration')
@@ -69,7 +75,7 @@ export async function inspectReadyConfiguration({
     keys(effective, ['platforms', 'seed', 'max_rounds'])
     const platforms = singlePlatform ? [singlePlatform] : ['twitter', 'reddit']
     requireTrue(same(effective.platforms, platforms) && same(effective.platforms, preparation.options.platforms) &&
-      effective.seed === preparation.options.seed && effective.max_rounds === 1 && effective.max_rounds === preparation.options.max_rounds)
+      effective.seed === preparation.options.seed && effective.max_rounds === (paired ? 2 : 1) && effective.max_rounds === preparation.options.max_rounds)
 
     const activity = value.time_activity
     const controls = value.platform_controls
