@@ -1,12 +1,21 @@
 // Drive the standalone V4 controls through the owned authenticated browser.
 const pageRoute = graph => '/api/native-observations/page/' + graph
 
+export function formOptions({ reddit_checkpoint, ...options }) {
+  if (!reddit_checkpoint) throw new Error('research_browser_failed')
+  return options
+}
+
+export function verifyOptions(value, expected, same, requireTrue) {
+  requireTrue(same(value.options, expected))
+}
+
 export function unexpectedObservation(request, url, stage, graph) {
   return url.pathname.startsWith('/api/native-observations/') && request.method() !== 'OPTIONS' &&
     (stage !== 'reddit-inspect' || request.method() !== 'POST' || url.pathname !== pageRoute(graph))
 }
 
-export function redditCheckpointStages({
+export function redditStages({
   commandRequest, same, requireTrue, enabled, exchange, nativeRoute, prepReference,
   launchReference, boundLaunch, state,
 }) {

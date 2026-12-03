@@ -21,8 +21,8 @@ import time
 
 from app.utils.owned_process import OwnedProcess
 from research_browser_stages import (
-    FAILURE_PHASES, LAUNCH_ERRORS, ONTOLOGY, browser_args, browser_mutation, browser_route, browser_stages, fork_result,
-    paired_result,
+    FAILURE_PHASES, LAUNCH_ERRORS, ONTOLOGY, browser_args, browser_mutation, browser_route, fork_result,
+    checkpoint_request, configure_browser_mode, paired_result,
 )
 from research_browser_intake import bind_intake, connect_sources, guard_intake, intake_mutation_allowed
 
@@ -92,14 +92,7 @@ class ResearchBrowserSession:
     """Same Flask/PG/Temporal hosts; only the actual UI dispatches mutations."""
     def __init__(self, directory, prep, native_host, reports, selected, report_log, *,
                  single_platform=None, fork=False, paired=False, reddit_checkpoint=False):
-        require(single_platform in (None, 'twitter', 'reddit') and (not fork or single_platform == 'twitter'))
-        require(not paired or single_platform is None)
-        require(not reddit_checkpoint or (single_platform == 'reddit' and not fork and not paired))
-        self.single_platform, self.fork, self.paired = single_platform, fork, paired
-        self.reddit_checkpoint = reddit_checkpoint
-        self.reddit_requests = set()
-        self.stages, self.seconds = browser_stages(
-            single_platform is not None, fork=fork, paired=paired, reddit_checkpoint=reddit_checkpoint)
+        configure_browser_mode(self, single_platform, fork, paired, reddit_checkpoint, require)
         require(os.name == 'posix' and sys.platform == 'linux')
         self.directory, self.prep = Path(directory), prep
         self.native_host, self.reports, self.selected = native_host, reports, selected
@@ -243,19 +236,9 @@ class ResearchBrowserSession:
             except Exception:
                 self._failure('research_browser_ontology_request_refused')
                 return {'success': False, 'error': {'code': 'conflict'}}, 409
-            if (self.reddit_checkpoint and request.method != 'OPTIONS'
-                    and request.path.startswith(('/api/native-launch/', '/api/native-observations/'))):
-                with self.lock:
-                    stage = self.active
-                    valid = (request.method == 'POST' and (stage or '').startswith('reddit-')
-                             and stage not in self.reddit_requests and request.path == self._route(stage)
-                             and not request.query_string
-                             and request.headers.getlist('Authorization') == ['Bearer ' + self.token])
-                    if valid:
-                        self.reddit_requests.add(stage)
-                if not valid:
-                    self._failure('research_browser_reddit_checkpoint_request_refused')
-                    return {'success': False, 'error': {'code': 'conflict'}}, 409
+            refused = checkpoint_request(self, request)
+            if refused is not None:
+                return refused
             try:
                 guard_intake(self, request, pairs, WIRE_BYTES)
             except Exception:

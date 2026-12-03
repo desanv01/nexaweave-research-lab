@@ -35,6 +35,17 @@ def browser_stages(twitter_only, *, fork=False, paired=False, reddit_checkpoint=
     return (_SINGLE_STAGES, _SINGLE_SECONDS) if twitter_only else (PAIRED_STAGES, PAIRED_SECONDS)
 
 
+def configure_browser_mode(session, single_platform, fork, paired, reddit_checkpoint, require):
+    require(single_platform in (None, 'twitter', 'reddit') and (not fork or single_platform == 'twitter'))
+    require(not paired or single_platform is None)
+    require(not reddit_checkpoint or (single_platform == 'reddit' and not fork and not paired))
+    session.single_platform, session.fork, session.paired = single_platform, fork, paired
+    session.reddit_checkpoint = reddit_checkpoint
+    session.reddit_requests = set()
+    session.stages, session.seconds = browser_stages(
+        single_platform is not None, fork=fork, paired=paired, reddit_checkpoint=reddit_checkpoint)
+
+
 def browser_args(session):
     if session.reddit_checkpoint:
         return ['--reddit-checkpoint']
@@ -101,6 +112,22 @@ def browser_mutation(session, path):
         key = stage, path
     session.mutations[key] = session.mutations.get(key, 0) + 1
     return path in allowed.get(stage, ()) and session.mutations[key] == 1
+
+
+def checkpoint_request(session, request):
+    if (not session.reddit_checkpoint or request.method == 'OPTIONS'
+            or not request.path.startswith(('/api/native-launch/', '/api/native-observations/'))):
+        return None
+    with session.lock:
+        stage = session.active
+        if (stage in _REDDIT_CHECKPOINT and stage not in session.reddit_requests
+                and request.method == 'POST' and request.path == browser_route(session, stage)
+                and not request.query_string
+                and request.headers.getlist('Authorization') == ['Bearer ' + session.token]):
+            session.reddit_requests.add(stage)
+            return None
+    session._failure('research_browser_reddit_checkpoint_request_refused')
+    return {'success': False, 'error': {'code': 'conflict'}}, 409
 
 
 def fork_result(session, stage, events, reply, require):

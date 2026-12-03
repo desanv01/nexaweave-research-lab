@@ -408,10 +408,10 @@ def main() -> int:
                 or not (ROOT / 'frontend/node_modules/playwright-core/package.json').is_file()):
             parser.error('explicit installed hosted Node/Chrome/browser runtime required')
         browser_sources = (
-            (ROOT / 'services/knowledge/tests/research_browser_fixture.py', 52500),
+            (ROOT / 'services/knowledge/tests/research_browser_fixture.py', 50000),
             (ROOT / 'services/knowledge/tests/research_browser_stages.py', 50000),
             (ROOT / 'frontend/tests/research-browser-ready-configuration.mjs', 50000),
-            (ROOT / 'frontend/tests/run-research-browser.mjs', 52500),
+            (ROOT / 'frontend/tests/run-research-browser.mjs', 50000),
             (ROOT / 'frontend/tests/research-browser-restart.mjs', 50000),
             (ROOT / 'frontend/tests/research-browser-ontology.mjs', 16000),
         )
