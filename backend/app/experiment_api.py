@@ -9,13 +9,42 @@ from .services.native_experiment_http_facade import ExperimentSettings, NativeEx
 
 
 _REPORT_MEDIA_TYPE = 'application/vnd.nexaweave.comparison-report+json'
+_CITED_REPORT_MEDIA_TYPE = _REPORT_MEDIA_TYPE + '; version=2'
 _REPORT_FILENAME = 'nexaweave-comparison-report.json'
 _PLATFORMS = ('twitter', 'reddit')
 _REPORT_MEMBER_FIELDS = ('member_id', 'member_label', 'case_label', 'run_id',
     'disposition', 'project_revision', 'request_fingerprint', 'record_digest')
 
 
-def _comparison_report(comp, cat):
+def _cited_conclusion(left, right, differences):
+    deltas = [row['right_minus_left'] for row in differences]
+    if not deltas or None in deltas:
+        return {'direction': 'unavailable', 'citations': []}
+
+    if min(deltas) < 0 < max(deltas):
+        direction = 'mixed_direction'
+    elif max(deltas) > 0:
+        direction = 'increase'
+    elif min(deltas) < 0:
+        direction = 'decrease'
+    else:
+        direction = 'unchanged'
+
+    citations = [
+        {
+            'run_id': member['run_id'],
+            'recording_revision': member['recording']['recording_revision'],
+            'platform': row['platform'],
+            'metric': 'logged_action_total',
+            'value': row[side + '_logged_action_total'],
+        }
+        for row in differences
+        for side, member in (('left', left), ('right', right))
+    ]
+    return {'direction': direction, 'citations': citations}
+
+
+def _comparison_report(comp, cat, *, version=1):
     """Project the validated comparison and its catalog platform admissions."""
     members = {member['member_id']: member for member in comp['members']}
     admitted = {member['member_id']: member['platforms'] for member in cat['members']}
@@ -42,10 +71,13 @@ def _comparison_report(comp, cat):
                 'right_logged_action_total': right_total,
                 'right_minus_left': None if left_total is None or right_total is None else right_total - left_total,
             })
-        pairs.append({**pair, 'platform_differences': differences})
+        projected = {**pair, 'platform_differences': differences}
+        if version == 2:
+            projected['conclusion'] = _cited_conclusion(members[left_id], members[right_id], differences)
+        pairs.append(projected)
     report = {key: comp[key] for key in ('title', 'project_id', 'project_revision',
         'cohort_manifest_digest', 'native_result_digest', 'public_projection_digest', 'coverage')}
-    report.update(version=1, members=identities, pairs=pairs)
+    report.update(version=version, members=identities, pairs=pairs)
     report['report_digest'] = digest(report)
     return report
 
@@ -103,11 +135,14 @@ def register_experiment_routes(app, settings, *, experiment_facade=None):
                 raise ValueError
             cat = catalog(result['catalog'], settings.scope['project_id'])
             public = cat if method == 'catalog' else comparison(result['comparison'], cat, value)
-            if method == 'compare' and request.headers.getlist('Accept') == [_REPORT_MEDIA_TYPE]:
-                raw = encoded(_comparison_report(public, cat))
+            accept = request.headers.getlist('Accept')
+            if method == 'compare' and accept in ([_REPORT_MEDIA_TYPE], [_CITED_REPORT_MEDIA_TYPE]):
+                media_type = accept[0]
+                version = 2 if media_type == _CITED_REPORT_MEDIA_TYPE else 1
+                raw = encoded(_comparison_report(public, cat, version=version))
                 if len(raw) > MAX_RESULT:
                     raise ValueError
-                return Response(raw, content_type=_REPORT_MEDIA_TYPE, headers={
+                return Response(raw, content_type=media_type, headers={
                     'Content-Disposition': f'attachment; filename="{_REPORT_FILENAME}"',
                 })
             raw = b'{"success":true,"data":'+encoded(public)+b'}'
