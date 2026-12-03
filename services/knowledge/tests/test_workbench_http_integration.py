@@ -471,18 +471,31 @@ def _record_status_selector(request):
                 schema_version=3)
 
 
+def _event_status_fields(scope, operation, row):
+    completed = row.state.value == "completed"
+    return dict(scope=scope.model_dump(mode="json"), operation_id=str(operation),
+                state=row.state.value, completion_barrier_open=completed,
+                attempt_id=str(row.current_attempt) if row.current_attempt is not None else None,
+                receipt=row.receipt.json_value() if completed else None)
+
+
 async def _assert_event_status(send, request, scope, operation, row):
     status, body = await send("event-status", request)
-    completed = row.state.value == "completed"
-    fields = dict(scope=scope.model_dump(mode="json"), operation_id=str(operation),
-                  state=row.state.value, completion_barrier_open=completed,
-                  attempt_id=str(row.current_attempt) if row.current_attempt is not None else None,
-                  receipt=row.receipt.json_value() if completed else None)
+    fields = _event_status_fields(scope, operation, row)
     assert status == 200 and body == {"success": True, "data": dict(request, **fields)}
     locator = _record_status_selector(request)
     status, body = await send("event-status", locator)
     assert status == 200 and body == {
         "success": True, "data": dict(locator, fingerprint=row.fingerprint, **fields),
+    }
+
+
+async def _assert_event_timing(send, request, scope, operation, row, timing):
+    locator = dict(_record_status_selector(request), schema_version=4)
+    status, body = await send("event-status", locator)
+    fields = _event_status_fields(scope, operation, row)
+    assert status == 200 and body == {
+        "success": True, "data": dict(locator, fingerprint=row.fingerprint, timing=timing, **fields),
     }
 
 
@@ -547,6 +560,7 @@ async def _recover_event_ack(send, writer, ledger, scope, operation, episode, re
 
 @pytest.mark.asyncio
 async def test_actual_protected_restored_event_dispatch_replay_and_lost_ack(retained_graph, tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
     from hashlib import sha256
     from uuid import UUID
 
@@ -568,7 +582,10 @@ async def test_actual_protected_restored_event_dispatch_replay_and_lost_ack(reta
     for lost_ack in (False, True):
         directory = tmp_path / ("lost-ack" if lost_ack else "dispatch")
         directory.mkdir()
-        launch, locator, target_scope, _ = seed_receipt_event(f["factory"], directory / "artifacts")
+        event_time = None if lost_ack else datetime(2026, 1, 1, microsecond=123456, tzinfo=timezone.utc)
+        launch, locator, target_scope, _ = seed_receipt_event(
+            f["factory"], directory / "artifacts",
+            recorded_at_utc=event_time.isoformat() if event_time is not None else None)
         operation = stage_operation_id(locator["launch_id"], locator["record_index"])
         fingerprint = NativeObservationsHost(launch_host=launch)._event(locator)[2]
         episode = str(target_scope.episode_uuid(operation))
@@ -653,6 +670,9 @@ async def test_actual_protected_restored_event_dispatch_replay_and_lost_ack(reta
                 assert (await send("event-status", record_status, graph=f["ids"][0]))[0] == 404
                 await _assert_event_status(send, request, target_scope, operation, pending)
                 assert await admit_read(request) == (409, {"success": False, "error": {"code": "conflict"}})
+                await _assert_event_timing(
+                    send, request, target_scope, operation, pending,
+                    {"status": "unavailable", "reason": "completion_pending"})
                 if lost_ack:
                     for selector in (request, record_status):
                         (directory / "revoke-before-event-status").write_bytes(b"1")
@@ -693,6 +713,17 @@ async def test_actual_protected_restored_event_dispatch_replay_and_lost_ack(reta
                 assert expected_status[0] == 200 and expected_status[1]["data"]["receipt"] == saved.receipt.json_value()
                 assert await admit_read(request) == expected_status
                 assert await admit_read(request) == expected_status
+                assert ledger.get(target_scope, operation) == saved
+                if event_time is None:
+                    timing = {"status": "unavailable", "reason": "offset_missing"}
+                else:
+                    completion = saved.updated_at.astimezone(timezone.utc)
+                    lag = (completion - event_time) // timedelta(microseconds=1)
+                    assert lag >= 0
+                    timing = {"status": "measured", "event_at": event_time.isoformat(timespec="microseconds"),
+                              "completed_at": completion.isoformat(timespec="microseconds"),
+                              "lag_microseconds": lag}
+                await _assert_event_timing(send, request, target_scope, operation, saved, timing)
                 assert ledger.get(target_scope, operation) == saved
 
                 async def set_post(value):
