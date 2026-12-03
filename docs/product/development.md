@@ -215,6 +215,70 @@ After ordinary extraction admits a blank PDF, the route returns
 unsupported scan. It returns `503 parser_unavailable` if OCR is attempted and
 the pinned package, English asset, or enforced process profile is unavailable.
 
+### Protected original-PDF retention with OCR
+
+**Delivery prerequisite.** Use this procedure with a reviewed release that
+includes protected original-PDF retention OCR and the Windows legacy-report
+identity fix. That release is pending. The controlled Windows fixture has
+passed. Qualification from a fresh installation through the normal launcher
+is still pending.
+
+Start with a fresh, operator-owned copy of that source revision on Windows x64.
+Use Windows CPython 3.12.13, uv 0.11.25, the revision's `backend/uv.lock` and
+`services/knowledge/uv.lock`, and a prefilled offline dependency cache. Obtain a
+reviewed, noneditable `nexaweave-knowledge` wheel built from the same revision.
+Keep the approved PyMuPDF wheel and language files as separate local inputs.
+
+| Local input | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `pymupdf-1.26.7-cp310-abi3-win_amd64.whl` | 18,405,952 | `425b1befe40d41b72eb0fe211711c7ae334db5eb60307e9dd09066ed060cceba` |
+| `eng.traineddata` | 4,113,088 | `7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2` |
+| `LICENSE` accompanying the English data | 11,358 | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
+
+Verify the wheel and asset pins before use. From the source root, set
+`$LocalPython`, `$KnowledgeWheel`, and `$PyMuPDFWheel` to the absolute paths of
+the approved local inputs. Run the install steps in PowerShell and stop at
+the first failure.
+
+```powershell
+$env:UV_PYTHON_DOWNLOADS = 'never'
+uv --no-config sync --locked --offline --no-editable --no-dev --project backend --python $LocalPython --extra native-store
+uv --no-config sync --locked --offline --no-editable --no-dev --project services/knowledge --python $LocalPython --extra source-pdf
+$backendPython = (Resolve-Path 'backend/.venv/Scripts/python.exe').Path
+$env:KNOWLEDGE_PYTHON = (Resolve-Path 'services/knowledge/.venv/Scripts/python.exe').Path
+uv --no-config pip install --offline --no-deps --reinstall --python $backendPython $PyMuPDFWheel
+uv --no-config pip install --offline --no-deps --reinstall --python $env:KNOWLEDGE_PYTHON $KnowledgeWheel
+```
+
+Compare the installed knowledge package files to the reviewed source, including
+`nexaweave_knowledge/source_bootstrap.py` and
+`nexaweave_storage/legacy_report.py`. Compare the backend environment's
+`pymupdf/_extra.pyd`, `pymupdf/_mupdf.pyd`, and `pymupdf/mupdfcpp64.dll` bytes
+with the corresponding files in the verified PyMuPDF wheel.
+
+Copy the verified English data and its license into
+`backend/app/utils/ocr_tessdata/` in the operator-owned source tree beside
+`file_parser.py`. Make both copies read-only and verify their hashes again.
+Use regular, singly linked files and stable directories free of reparse points.
+The launcher loads the parser from this source tree.
+
+For the readiness check, follow the [protected startup steps](#local-operator-bootstrap-and-protected-startup-w81)
+against a disposable owned project and PostgreSQL store. In the same PowerShell
+session, set `$env:NEXAWEAVE_SCANNED_PDF_OCR_ENABLED = '1'` before starting
+`& $backendPython backend/run.py` in `research_local` mode. Confirm `GET /health`
+reports `research_local` with `source_retention`. This confirms route availability.
+To verify OCR, send an authenticated schema-version-2 request to
+`POST /api/source/retain-original/<display_graph_id>` with an approved synthetic
+English scan matching the single-page grayscale profile above. Use a fresh
+source revision, the original PDF bytes and their SHA-256. Require
+`extraction.ocr_performed = true`, a passage on page 1, and the original byte
+digest in the receipt. Stop the launcher ordinarily, restart with the same
+binding, and read the original and source item through the authenticated
+`/api/source/original/<display_graph_id>/<source_revision>` and
+`/api/source/item/<display_graph_id>/<source_revision>` routes. Compare the
+decoded PDF byte-for-byte and check the retained text and passage against the
+receipt. Stop the launcher before shutting down the owned services.
+
 ## Opt-in PostgreSQL logical restore exercise (W8.2)
 
 Main/Codex alone qualifies and runs this selected exercise; authoring is not a
