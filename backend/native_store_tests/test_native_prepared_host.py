@@ -546,6 +546,56 @@ def test_paired_checkpoint_preflight_enforces_the_prepared_round_horizon(tmp_pat
     assert not checkpoint.exists() and not output.exists()
 
 
+def test_reddit_checkpoint_preflight_rejects_authenticated_execution_controls(tmp_path, monkeypatch):
+    from app.services import native_twitter_restore
+    from nexaweave_execution.native_owned_binding import NativeOwnedSessionFactory, _manifest
+    from nexaweave_execution.native_reddit_checkpoint_binding import NativeRedditCheckpointFactory
+    from nexaweave_execution.native_run_contracts import NativeRunRequest
+
+    tmp_path = tmp_path.resolve()
+    root = prepared(tmp_path)
+    state_path = root / "state.json"
+    state = json.loads(state_path.read_bytes())
+    state["enable_twitter"] = False
+    state_path.write_bytes(json.dumps(state).encode("utf-8"))
+    config_path = root / "simulation_config.json"
+    config = json.loads(config_path.read_bytes())
+    del config["twitter_config"]
+    config["reddit_checkpoint_comment"] = "Synthetic continuation"
+    config_path.write_bytes(json.dumps(config).encode("utf-8"))
+    names = ("state.json", "simulation_config.json", "source_grounding.json", "reddit_profiles.json")
+
+    def forbidden_model():
+        pytest.fail("Reddit checkpoint preflight invoked a model")
+
+    project = uuid4()
+    request = NativeRunRequest.from_wire(dict(
+        schema_version=1, principal="owner", project_id=project, project_revision=1,
+        simulation_id="sim-fixture", run_id=uuid4(), artifact_sha256=_manifest(root, names, 2 * 1024 * 1024),
+        runtime_sha256="b" * 64, platforms=["reddit"], seed=7, max_rounds=1,
+    ))
+    owned = NativeOwnedSessionFactory(
+        str(root), "graph-fixture", "sim-fixture", "owner", str(project), 1,
+        request.platforms, 7, 1, request.runtime_sha256, forbidden_model,
+    )
+    checkpoint, output = tmp_path / "checkpoint", tmp_path / "output"
+    factory = NativeRedditCheckpointFactory(owned, request, str(checkpoint), str(output))
+    factory.validate(request)
+
+    config["execution_controls"] = {}
+    config_path.write_bytes(json.dumps(config).encode("utf-8"))
+    rejected = replace(request, artifact_sha256=_manifest(root, names, 2 * 1024 * 1024))
+    owned.validate(rejected)
+
+    def forbidden_output(_path):
+        pytest.fail("unsupported Reddit execution controls reached output checks")
+
+    monkeypatch.setattr(native_twitter_restore, "_new_native_directory", forbidden_output)
+    with pytest.raises(ValueError, match="^Reddit checkpoint does not support execution_controls$"):
+        replace(factory, request=rejected).validate(rejected)
+    assert not checkpoint.exists() and not output.exists()
+
+
 def test_reddit_continuation_requires_exact_settled_producer_before_driver_or_artifacts(tmp_path, monkeypatch):
     from datetime import datetime, timedelta
     from app.services.native_prepared_host import NativePreparedHost
