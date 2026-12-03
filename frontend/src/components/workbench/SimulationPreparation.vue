@@ -1,9 +1,9 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { configurationIdentity, preparationIdentity, preparationInteger, preparationOptions, preparationSource, redditCheckpointText, newPreparationId, validatePreparationResult } from '../../api/simulationPreparation.js'
+import { configurationIdentity, MAX_SELECTED_PREPARATION_EVIDENCE, preparationIdentity, preparationInteger, preparationOptions, preparationSource, redditCheckpointText, newPreparationId, validatePreparationResult } from '../../api/simulationPreparation.js'
 import { populationTypeLabels } from '../../api/populationWorkbench.js'
 import { preparationCopyFor, preparationError } from '../../i18n/simulationPreparation.js'
-const props = defineProps({ methods: { type: Object, required: true }, connected: Boolean, busy: Boolean, resetVersion: { type: Number, default: 0 }, locale: { type: String, default: 'en' }, source: { type: Object, default: null }, sourceCatalog: { type: Array, default: null }, displayGraphId: { type: String, default: '' }, typeLabels: { type: Array, default: () => [] } })
+const props = defineProps({ methods: { type: Object, required: true }, connected: Boolean, busy: Boolean, resetVersion: { type: Number, default: 0 }, locale: { type: String, default: 'en' }, source: { type: Object, default: null }, inspected: { type: Object, default: null }, sourceCatalog: { type: Array, default: null }, displayGraphId: { type: String, default: '' }, typeLabels: { type: Array, default: () => [] } })
 const emit = defineEmits(['ready', 'cleared'])
 const copy = computed(() => preparationCopyFor(props.locale)), labels = computed(() => populationTypeLabels(props.typeLabels))
 const selected = ref([]), maximum = ref('10'), seed = ref('0'), rounds = ref('10'), requirement = ref(''), twitter = ref(true), reddit = ref(false)
@@ -29,6 +29,63 @@ const additionalSources = computed(() => {
     seen.add(source.source_revision); return true
   })
 })
+const sourceMode = ref('whole'), passageDisclosure = ref(null), passageReviewed = ref(false)
+const passageChoices = ref({}), extraPassages = ref({})
+let passageOwner = null
+const includedSources = computed(() => props.source
+  ? [props.source, ...additionalSources.value.filter(item => selectedExtras.value.includes(item.source_revision))]
+  : [])
+const sourcePin = source => source ? JSON.stringify([source.project_id, source.source_revision, source.text_sha256,
+  source.source_name, source.byte_length, source.codepoint_length, source.recorded_at]) : ''
+function passageRows(inspected, source) {
+  if (!source || !inspected || sourcePin(inspected.source) !== sourcePin(source) ||
+      typeof inspected.text !== 'string' || !Array.isArray(inspected.passages)) return null
+  const points = Array.from(inspected.text)
+  if (points.length !== source.codepoint_length) return null
+  return inspected.passages.map(({ evidence_id, start, end, page }, index) => ({
+    evidence_id, page, ordinal: index + 1, count: inspected.passages.length,
+    excerpt: points.slice(start, end).join(''),
+  }))
+}
+const anchorPassages = computed(() => passageRows(props.inspected, props.source))
+const passageGroups = computed(() => {
+  if (sourceMode.value !== 'selected') return []
+  return includedSources.value.map((source, index) => {
+    const key = sourcePin(source), extra = extraPassages.value[key]
+    const rows = index === 0 ? anchorPassages.value : extra?.rows ?? null
+    const selectedIds = passageChoices.value[key] ?? []
+    return { source, key, rows, phase: extra?.phase, evidenceIds: (rows ?? [])
+      .filter(row => selectedIds.includes(row.evidence_id)).map(row => row.evidence_id) }
+  })
+})
+const passageTotal = computed(() => passageGroups.value.reduce((total, group) => total + group.evidenceIds.length, 0))
+const passagesIncomplete = computed(() => sourceMode.value === 'selected' &&
+  (!passageGroups.value.length || passageGroups.value.some(group => !group.evidenceIds.length)))
+function selectPassage(group, id, checked) {
+  const current = passageGroups.value.find(item => item.key === group.key)
+  if (!current?.rows?.some(row => row.evidence_id === id) || (checked && passageTotal.value >= MAX_SELECTED_PREPARATION_EVIDENCE)) return
+  const ids = current.evidenceIds.filter(value => value !== id)
+  passageChoices.value[group.key] = checked ? [...ids, id] : ids
+}
+async function loadPassages(group) {
+  if (locked.value || passageOwner || !props.methods.sourceGet || !passageGroups.value.slice(1).some(item => item.key === group.key)) return
+  const { source, key } = group
+  const owner = { key }
+  passageOwner = owner
+  extraPassages.value[key] = { phase: 'loading' }
+  const current = () => props.connected && passageOwner === owner && passageGroups.value.slice(1).some(item => item.key === key)
+  try {
+    const inspected = await props.methods.sourceGet({ source_revision: source.source_revision, project_id: source.project_id })
+    if (!current()) return
+    const rows = passageRows(inspected, source)
+    if (rows === null) throw { code: 'invalid_reply' }
+    extraPassages.value[key] = { phase: 'loaded', rows }
+  } catch {
+    if (current()) extraPassages.value[key] = { phase: 'failed' }
+  } finally {
+    if (passageOwner === owner) passageOwner = null
+  }
+}
 const plan = ref(null), durable = ref(null), pending = ref(false), attempted = ref(false), error = ref(''), notice = ref(''), feedback = ref(null)
 const suggestion = ref('')
 const profileActor = ref(''), profileResult = ref(null), profileError = ref(''), profilePending = ref(false)
@@ -69,14 +126,22 @@ watch(profileReady, () => clearProfile(), { flush: 'sync' })
 watch(profileActor, () => clearProfile(false), { flush: 'sync' })
 let lifetime = 0, reviewEpoch = 0, updatingCatalog = false
 const locked = computed(() => !props.connected || props.busy || pending.value)
-const canStart = computed(() => !locked.value && plan.value?.state === 'planned' && plan.value.authorization.model_calls_enabled && !!plan.value.authorization.ceiling_microusd && !(attempted.value && durable.value?.operation_id === plan.value.operation_id))
+const canStart = computed(() => !locked.value && !passagesIncomplete.value && plan.value?.state === 'planned' && plan.value.authorization.model_calls_enabled && !!plan.value.authorization.ceiling_microusd && !(attempted.value && durable.value?.operation_id === plan.value.operation_id))
 const records = computed(() => [plan.value && { key: 'plan', value: plan.value }, durable.value && durable.value.operation_id !== plan.value?.operation_id && { key: 'durable', value: durable.value }].filter(Boolean))
 function changed() { clearProfile(); clearConfiguration(); reviewEpoch++; if (plan.value) notice.value = 'changed'; plan.value = null; error.value = ''; suggestion.value = ''; emit('ready', null) }
 watch([selected, maximum, seed, rounds, requirement, twitter, reddit, redditCheckpoint, poster, seedPost, comment], changed, { deep: true, flush: 'sync' })
 watch(redditCheckpoint, () => { checkpointReviewed.value = false }, { flush: 'sync' })
-watch(selectedExtras, () => { if (!updatingCatalog) changed() }, { deep: true, flush: 'sync' })
-watch(() => props.source, () => { selectedExtras.value = []; changed() }, { deep: true, flush: 'sync' })
+watch(selectedExtras, () => { if (!updatingCatalog && sourceMode.value === 'whole') changed() }, { deep: true, flush: 'sync' })
+watch(() => sourcePin(props.source), () => {
+  selectedExtras.value = []
+  if (sourceMode.value === 'whole') changed()
+}, { flush: 'sync' })
 watch(() => props.sourceCatalog, () => {
+  if (sourceMode.value === 'selected') {
+    const valid = new Set(additionalSources.value.map(item => item.source_revision))
+    selectedExtras.value = selectedExtras.value.filter(revision => valid.has(revision))
+    return
+  }
   const hadExtras = selectedExtras.value.length > 0
   updatingCatalog = true
   try { selectedExtras.value = [] } finally { updatingCatalog = false }
@@ -89,6 +154,22 @@ watch(() => props.sourceCatalog, () => {
   // Library metadata is a draft input. Existing READY/native/report handoffs
   // retain their frozen identity until an intentional source/option/reset edit.
 }, { deep: true, flush: 'sync' })
+watch(() => JSON.stringify(includedSources.value.map(sourcePin)), () => {
+  const retained = new Set(includedSources.value.map(sourcePin))
+  for (const data of [passageChoices.value, extraPassages.value]) {
+    for (const key of Object.keys(data)) if (!retained.has(key)) delete data[key]
+  }
+  if (passageOwner && !retained.has(passageOwner.key)) passageOwner = null
+}, { flush: 'sync' })
+watch(sourceMode, () => {
+  passageReviewed.value = false
+  if (passageOwner) {
+    delete extraPassages.value[passageOwner.key]
+    passageOwner = null
+  }
+}, { flush: 'sync' })
+watch(() => JSON.stringify([sourceMode.value, passageGroups.value.map(group => [group.key, group.evidenceIds])]),
+  changed, { flush: 'sync' })
 // Canonical labels are detached, so in-place prop edits retain an old snapshot.
 // Batch array edits before comparing their final semantic choices.
 watch(labels, (current, previous) => {
@@ -100,6 +181,8 @@ function clear() {
   lifetime++; reviewEpoch++; plan.value = null; durable.value = null; attempted.value = false; pending.value = false
   selected.value = []; selectedExtras.value = []; maximum.value = '10'; seed.value = '0'; rounds.value = '10'; requirement.value = ''; twitter.value = true; reddit.value = false
   redditCheckpoint.value = false; poster.value = '0'; seedPost.value = ''; comment.value = ''; checkpointReviewed.value = false
+  passageOwner = null; passageChoices.value = {}; extraPassages.value = {}; sourceMode.value = 'whole'; passageReviewed.value = false
+  if (passageDisclosure.value) passageDisclosure.value.open = false
   error.value = ''; notice.value = ''; suggestion.value = ''
   emit('ready', null); emit('cleared')
 }
@@ -147,7 +230,7 @@ function suggest() {
   suggestion.value = platforms ? 'suggested' : 'suggestionUnclear'
 }
 
-function options(version) {
+function options(version, sourceContext, revisions) {
   const checkpoint = redditCheckpoint.value
   const draft = {
     types: selected.value.length ? [...selected.value] : null,
@@ -161,10 +244,18 @@ function options(version) {
     seed_post: { poster_agent_id: preparationInteger(poster.value, draft.max_agents - 1), content: seedPost.value },
     comment: comment.value,
   }
-  return preparationOptions(draft, version)
+  if (sourceContext) draft.source_context = sourceContext
+  return preparationOptions(draft, version, revisions)
 }
 async function review() {
   if (locked.value) return
+  if (passagesIncomplete.value) {
+    passageReviewed.value = true
+    if (passageDisclosure.value) passageDisclosure.value.open = true
+    await nextTick()
+    passageDisclosure.value?.querySelector('.preparation-passage-group[aria-invalid="true"]')?.focus()
+    return
+  }
   if (redditCheckpoint.value) {
     checkpointReviewed.value = true
     if (Object.values(checkpointInvalid.value).some(Boolean)) {
@@ -179,14 +270,18 @@ async function review() {
   plan.value = null; error.value = ''; notice.value = ''; suggestion.value = ''; pending.value = true
   emit('ready', null)
   try {
-    const version = redditCheckpoint.value || selectedExtras.value.length ? 2 : 1
-    const anchor = preparationSource(props.source), payload = { schema_version: version, operation_id: newPreparationId(), source_revision: anchor.source_revision, options: options(version) }
-    let source = anchor
-    if (version === 2) {
-      const extras = additionalSources.value.filter(item => selectedExtras.value.includes(item.source_revision)).map(preparationSource)
-      if (extras.length !== selectedExtras.value.length || extras.length > 99) throw { code: 'invalid_request' }
-      source = [anchor, ...extras]; payload.source_revisions = source.map(item => item.source_revision)
-    }
+    const selectedMode = sourceMode.value === 'selected'
+    const version = selectedMode || redditCheckpoint.value || selectedExtras.value.length ? 2 : 1
+    const sources = includedSources.value.map(item => preparationSource(item, selectedMode))
+    if (sources.length !== selectedExtras.value.length + 1 || sources.length > 100) throw { code: 'invalid_request' }
+    const revisions = sources.map(item => item.source_revision)
+    const context = selectedMode ? { schema_version: 1, kind: 'selected_passages',
+      sources: passageGroups.value.map((group, index) => ({ source_revision: revisions[index], evidence_ids: group.evidenceIds })),
+    } : null
+    const payload = { schema_version: version, operation_id: newPreparationId(), source_revision: revisions[0],
+      options: options(version, context, revisions) }
+    if (version === 2) payload.source_revisions = revisions
+    const source = version === 2 ? sources : sources[0]
     const value = await props.methods.plan(JSON.parse(JSON.stringify(payload)), JSON.parse(JSON.stringify(source)))
     const admitted = await validatePreparationResult(value, { graph: props.displayGraphId, payload, source, planning: true })
     if (life !== lifetime || epoch !== reviewEpoch) return
@@ -207,8 +302,10 @@ async function durableRequest(starting) {
     const admitted = await validatePreparationResult(value, { graph: props.displayGraphId, payload, known })
     if (life !== lifetime) return
     durable.value = admitted
-    if (plan.value?.operation_id === admitted.operation_id) plan.value = admitted
-    if (admitted.state === 'ready' && (!admitted.options.reddit_checkpoint ||
+    const currentPlan = plan.value?.operation_id === admitted.operation_id && plan.value.plan_sha256 === admitted.plan_sha256
+    if (currentPlan) plan.value = admitted
+    if (admitted.state === 'ready' &&
+        (!admitted.options.source_context || (epoch === reviewEpoch && currentPlan)) && (!admitted.options.reddit_checkpoint ||
         (epoch === reviewEpoch && props.source?.project_id === admitted.scope.project_id &&
           props.source?.source_revision === admitted.source.source_revision &&
           props.source?.text_sha256 === admitted.source.source_sha256))) emit('ready', JSON.parse(JSON.stringify(admitted)))
@@ -280,6 +377,50 @@ async function inspectConfiguration(event) {
     <form ref="reviewForm" @submit.prevent="review">
       <fieldset :disabled="locked || !source"><legend>{{ copy.review }}</legend>
         <fieldset class="preparation-sources" aria-describedby="preparation-sources-help"><legend>{{ copy.additionalSources }}</legend><p id="preparation-sources-help" class="limitations">{{ copy.sourcesHint }}</p><p v-if="!additionalSources.length" class="limitations">{{ copy.noAdditionalSources }}</p><label v-for="item in additionalSources" :key="item.source_revision" class="source-choice"><input v-model="selectedExtras" class="preparation-source-checkbox" type="checkbox" :value="item.source_revision" :disabled="selectedExtras.length >= 99 && !selectedExtras.includes(item.source_revision)"><span>{{ item.source_name }}<br><span class="mono">{{ item.source_revision }}</span></span></label></fieldset>
+        <details ref="passageDisclosure" class="preparation-passage-context">
+          <summary>{{ copy.passageContext.title }} · {{ copy.passageContext[sourceMode] }}</summary>
+          <fieldset class="preparation-passage-modes">
+            <legend>{{ copy.passageContext.title }}</legend>
+            <label class="source-choice" for="preparation-source-mode-whole"><input id="preparation-source-mode-whole" v-model="sourceMode" type="radio" name="preparation-source-mode" value="whole">{{ copy.passageContext.whole }}</label>
+            <label class="source-choice" for="preparation-source-mode-selected"><input id="preparation-source-mode-selected" v-model="sourceMode" type="radio" name="preparation-source-mode" value="selected">{{ copy.passageContext.selected }}</label>
+          </fieldset>
+          <template v-if="sourceMode === 'selected'">
+            <p class="limitations" role="status">{{ copy.passageContext.count(passageTotal, MAX_SELECTED_PREPARATION_EVIDENCE) }}</p>
+            <section v-for="(group, index) in passageGroups" :key="group.key" class="preparation-passage-group" tabindex="-1"
+              :aria-labelledby="'preparation-passage-title-' + index"
+              :aria-invalid="passageReviewed && !group.evidenceIds.length || undefined"
+              :aria-describedby="passageReviewed && !group.evidenceIds.length ? 'preparation-passage-error-' + index : undefined">
+              <h4 :id="'preparation-passage-title-' + index">{{ group.source.source_name }}</h4>
+              <p v-if="passageReviewed && !group.evidenceIds.length" :id="'preparation-passage-error-' + index" class="feedback">
+                {{ copy.passageContext.required }}
+              </p>
+              <p v-if="group.phase === 'loading'" role="status">{{ copy.passageContext.loading }}</p>
+              <template v-else-if="group.rows === null">
+                <p>{{ index === 0 ? copy.passageContext.inspectAnchor : group.phase === 'failed' ? copy.passageContext.failed : copy.passageContext.unloaded }}</p>
+                <button v-if="index > 0" class="preparation-load-passages" type="button" @click="loadPassages(group)">
+                  {{ group.phase === 'failed' ? copy.passageContext.retry : copy.passageContext.load }}
+                </button>
+              </template>
+              <p v-else-if="!group.rows.length">{{ copy.passageContext.empty }}</p>
+              <template v-else>
+                <p class="limitations">{{ copy.passageContext.loaded }}</p>
+                <div v-for="row in group.rows" :key="row.evidence_id">
+                  <label class="source-choice">
+                    <input type="checkbox" class="preparation-passage-checkbox" :value="row.evidence_id"
+                      :checked="group.evidenceIds.includes(row.evidence_id)"
+                      :disabled="passageTotal >= MAX_SELECTED_PREPARATION_EVIDENCE && !group.evidenceIds.includes(row.evidence_id)"
+                      @change="selectPassage(group, row.evidence_id, $event.target.checked)">
+                    <span>{{ copy.passageContext.position(row.ordinal, row.count) }}<template v-if="row.page != null"> · {{ copy.passageContext.page }} {{ row.page }}</template></span>
+                  </label>
+                  <details class="preparation-passage-preview">
+                    <summary>{{ copy.passageContext.preview }} · {{ copy.passageContext.position(row.ordinal, row.count) }}</summary>
+                    <p>{{ row.excerpt }}</p>
+                  </details>
+                </div>
+              </template>
+            </section>
+          </template>
+        </details>
         <fieldset class="type-choices"><legend>{{ copy.types }}</legend><label v-for="name in labels" :key="name"><input v-model="selected" type="checkbox" :value="name">{{ name }}</label></fieldset>
         <label class="checkpoint-choice" for="preparation-reddit-checkpoint"><input id="preparation-reddit-checkpoint" v-model="redditCheckpoint" type="checkbox"> {{ copy.redditCheckpoint.label }}</label>
         <p v-if="redditCheckpoint" id="preparation-reddit-help" class="limitations">{{ copy.redditCheckpoint.help }}</p>
@@ -315,6 +456,14 @@ async function inspectConfiguration(event) {
     <p ref="feedback" class="feedback" role="status" aria-live="polite" aria-atomic="true" tabindex="-1"><span v-if="pending">{{ copy.pending }}</span><span v-else-if="error">{{ preparationError(copy, error) }}</span><span v-if="suggestion && !pending && !error"> {{ copy[suggestion] }}</span><span v-if="notice"> {{ copy[notice] }}</span><span v-if="!pending && !error && plan"> {{ copy.states[plan.state] }}</span></p>
     <article v-for="record in records" :key="record.key" class="plan" :aria-label="record.key === 'durable' ? copy.recovered : copy.review">
       <h3>{{ record.key === 'durable' ? copy.recovered : copy.states[record.value.state] }}</h3>
+      <details v-if="record.value.options.source_context" class="frozen-passages">
+        <summary>{{ copy.passageContext.title }} · {{ copy.passageContext.selected }}</summary>
+        <ul><li v-for="(entry, index) in record.value.options.source_context.sources" :key="entry.source_revision">
+          <strong>{{ record.value.sources[index].source_name }}</strong>
+          <ul><li v-for="id in entry.evidence_ids" :key="id" class="mono">{{ id }}</li></ul>
+        </li></ul>
+      </details>
+      <p v-else>{{ copy.passageContext.title }} · {{ copy.passageContext.whole }}</p>
       <details v-if="record.value.sources" class="frozen-sources"><summary>{{ copy.frozenSources }} ({{ record.value.sources.length }})</summary><ol><li v-for="item in record.value.sources" :key="item.source_revision"><strong>{{ item.source_name }}</strong><p class="mono">{{ item.source_revision }}<br>{{ item.source_sha256 }}</p></li></ol></details>
       <dl><dt>{{ copy.project }}</dt><dd class="mono">{{ record.value.scope.project_id }}</dd><dt>{{ copy.revision }}</dt><dd>{{ record.value.project_revision }}</dd><dt>{{ copy.source }}</dt><dd>{{ record.value.source.source_name }}<br><span class="mono">{{ record.value.source.source_revision }}<br>{{ record.value.source.source_sha256 }}</span></dd><dt>{{ copy.operation }}</dt><dd class="mono">{{ record.value.operation_id }}</dd><dt>{{ copy.projection }}</dt><dd class="mono">{{ record.value.projection_sha256 }}</dd><dt>{{ copy.digest }}</dt><dd class="mono">{{ record.value.plan_sha256 }}</dd><dt>{{ copy.ceiling }}</dt><dd>{{ record.value.authorization.ceiling_microusd || '—' }}</dd></dl>
       <p>{{ copy.progress }}: {{ copy.stages[record.value.progress.stage] }} · {{ record.value.progress.completed }} / {{ record.value.progress.total }}</p>
@@ -404,6 +553,10 @@ async function inspectConfiguration(event) {
   </section>
 </template>
 <style scoped>
+.preparation-passage-modes input{width:20px;min-height:20px}
+.preparation-passage-group{border-top:1px solid var(--border,#b9c4d2);padding-block:8px}
+.preparation-passage-group:focus-visible{outline:3px solid var(--primary,#174d96);outline-offset:3px}
+.preparation-passage-preview p{white-space:pre-wrap}
 .preparation-workbench{background:var(--surface,#fff);color:var(--ink,#172638);border:1px solid var(--border,#b9c4d2);border-radius:8px;padding:24px;margin-bottom:24px;min-width:0;overflow-wrap:anywhere;font:16px/1.5 system-ui,sans-serif}.preparation-workbench *{box-sizing:border-box}h2{font-size:1.25rem;margin:0 0 16px}h3{font-size:1.1rem}p{margin:8px 0}fieldset{border:0;padding:0;margin:16px 0;min-width:0}legend{color:var(--muted,#526174)}label{display:flex;flex-direction:column;gap:6px;font-weight:550;min-width:0}.options{display:grid;gap:12px}.type-choices,.platforms{display:flex;flex-wrap:wrap;gap:8px 16px}.type-choices label,.platforms label{flex-direction:row;align-items:center;min-height:44px}input,textarea{min-width:0;width:100%;border:1px solid var(--control-border,#7b8797);border-radius:5px;min-height:44px;padding:10px 12px;font:inherit;background:var(--surface,#fff);color:inherit}input[type=checkbox]{width:20px;min-height:20px}textarea{resize:vertical}button{min-height:44px;padding:10px 16px;border:1px solid var(--border,#b9c4d2);border-radius:5px;font:inherit;color:var(--primary,#174d96);background:var(--surface,#fff);cursor:pointer;max-width:100%;overflow-wrap:anywhere}.primary{color:white;background:var(--primary,#174d96);border-color:var(--primary,#174d96)}button:disabled{opacity:.65;cursor:default}button:hover:not(:disabled){filter:brightness(.92)}:is(button,input,textarea,summary,.feedback):focus-visible{outline:3px solid var(--primary,#174d96);outline-offset:3px}.actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}.limitations{color:var(--muted,#526174);font-size:.875rem}.source,.plan{border-top:1px solid var(--border,#b9c4d2);padding-top:16px;margin-top:16px}.feedback{border-left:3px solid var(--primary,#174d96);padding:8px 12px}.feedback:empty{display:none}.mono{font:.875rem/1.6 ui-monospace,Consolas,monospace}dl{display:grid;gap:4px 16px}dt{font-weight:550}dd{margin:0 0 8px;min-width:0}summary{min-height:44px;padding:10px 0;cursor:pointer}li{margin:12px 0}.ready{border-left:3px solid var(--primary,#174d96);padding:8px 12px}@media(min-width:768px){.options{grid-template-columns:repeat(3,minmax(0,1fr))}dl{grid-template-columns:minmax(140px,1fr) minmax(0,3fr)}}@media(max-width:480px){.preparation-workbench{padding:16px}}
 .source-choice{flex-direction:row;align-items:center;gap:12px;min-height:44px;margin:8px 0}.source-choice input{flex-shrink:0}.source-choice span{min-width:0}
 .checkpoint-choice{flex-direction:row;align-items:center;min-height:44px}.checkpoint-choice input{flex-shrink:0}

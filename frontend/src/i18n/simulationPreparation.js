@@ -1,5 +1,15 @@
 export const preparationCopy = {
   en: {
+    passageContext: {
+      title: 'Source text used for preparation', whole: 'Whole documents', selected: 'Selected passages',
+      count: (selected, limit) => `${selected} of ${limit} passages selected`,
+      position: (ordinal, count) => `Passage ${ordinal} of ${count}`, page: 'Page', preview: 'Preview excerpt',
+      inspectAnchor: 'Inspect this document in the source library to use its passages.',
+      unloaded: 'Load the retained passages for this document.', load: 'Load passages',
+      loading: 'Loading passages…', loaded: 'Retained passages loaded.',
+      empty: 'This document has no retained passages.', failed: 'The passages could not be loaded.', retry: 'Retry loading passages',
+      required: 'Select at least one passage from this document.',
+    },
     redditCheckpoint: {
       label: 'Prepare a Reddit checkpoint',
       help: 'Uses Reddit only and one round. Choose 2–8 actors. The post is seeded during capture and the comment is added during continuation.',
@@ -47,6 +57,16 @@ export const preparationCopy = {
     errors: { invalid_request: 'Check the selected source and preparation options.', not_found: 'This owned operation or source was not found.', unauthorized: 'Authorization expired. Reconnect.', origin_denied: 'The protected connection was denied.', conflict: 'The plan or project revision changed, or Start was already attempted.', busy: 'The preparation service is busy.', tombstoned: 'This source binding is no longer available.', empty_selection: 'No eligible actors match these types.', result_too_large: 'The bounded preparation result is too large.', preparation_unavailable: 'Trusted preparation is unavailable on this host.', model_calls_disabled: 'Trusted model calls are disabled.', budget_denied: 'The shared spending cap denied the reservation.', preparation_failed: 'Preparation failed; no ready publication is authorized.', preparation_cancelled: 'Durable preparation was cancelled.', preparation_uncertain: 'The outcome is uncertain. Refresh; do not restart.', timeout: 'The request timed out. Refresh a started operation.', transport_failure: 'The reply was lost. Refresh a started operation.', invalid_reply: 'The reply did not match the complete preparation contract.', internal_error: 'The preparation service could not complete this request.' }
   },
   zh: {
+    passageContext: {
+      title: '用于准备的来源文本', whole: '完整文档', selected: '选定片段',
+      count: (selected, limit) => `已选 ${selected} 个片段，上限 ${limit} 个`,
+      position: (ordinal, count) => `第 ${ordinal} 个片段，共 ${count} 个`, page: '页', preview: '预览摘录',
+      inspectAnchor: '请在来源库中查看此文档以使用其片段。',
+      unloaded: '加载此文档的保留片段。', load: '加载片段',
+      loading: '正在加载片段…', loaded: '已加载保留片段。',
+      empty: '此文档没有保留片段。', failed: '无法加载片段。', retry: '重试加载片段',
+      required: '请从此文档中选择至少一个片段。',
+    },
     redditCheckpoint: {
       label: '准备 Reddit 检查点',
       help: '仅使用 Reddit，运行一轮。请选择 2–8 个角色。捕获时发布初始帖子，继续运行时添加评论。',
@@ -94,6 +114,16 @@ export const preparationCopy = {
     errors: { invalid_request: '请检查来源和准备选项。', not_found: '未找到属于此项目的操作或来源。', unauthorized: '授权已过期，请重新连接。', origin_denied: '受保护连接被拒绝。', conflict: '计划或项目版本已更改，或已尝试启动。', busy: '准备服务正忙。', tombstoned: '此来源绑定已不可用。', empty_selection: '没有符合所选类型的角色。', result_too_large: '准备结果超出限制。', preparation_unavailable: '此主机的可信准备服务不可用。', model_calls_disabled: '可信模型调用已禁用。', budget_denied: '共享支出上限拒绝了预留。', preparation_failed: '准备失败，没有已授权的就绪发布。', preparation_cancelled: '持久准备任务已取消。', preparation_uncertain: '结果不确定，请刷新，不要重新启动。', timeout: '请求超时，请刷新已启动操作。', transport_failure: '回复丢失，请刷新已启动操作。', invalid_reply: '回复不符合完整准备协议。', internal_error: '准备服务无法完成此请求。' }
   },
   ms: {
+    passageContext: {
+      title: 'Teks sumber yang digunakan untuk penyediaan', whole: 'Dokumen penuh', selected: 'Petikan terpilih',
+      count: (selected, limit) => `${selected} daripada ${limit} petikan dipilih`,
+      position: (ordinal, count) => `Petikan ${ordinal} daripada ${count}`, page: 'Halaman', preview: 'Pratonton petikan',
+      inspectAnchor: 'Periksa dokumen ini dalam pustaka sumber untuk menggunakan petikannya.',
+      unloaded: 'Muatkan petikan tersimpan untuk dokumen ini.', load: 'Muatkan petikan',
+      loading: 'Memuatkan petikan…', loaded: 'Petikan tersimpan telah dimuatkan.',
+      empty: 'Dokumen ini tiada petikan tersimpan.', failed: 'Petikan gagal dimuatkan.', retry: 'Cuba muatkan petikan lagi',
+      required: 'Pilih sekurang-kurangnya satu petikan daripada dokumen ini.',
+    },
     redditCheckpoint: {
       label: 'Sediakan pusat pemeriksaan Reddit',
       help: 'Menggunakan Reddit sahaja untuk satu pusingan. Pilih 2–8 pelaku. Siaran awal disemai semasa tangkapan dan komen ditambah semasa sambungan.',

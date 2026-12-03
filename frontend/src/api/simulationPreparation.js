@@ -31,9 +31,31 @@ export function redditCheckpointText(value) {
   if (enc.encode(value).length > 512 || /[\u0000-\u001f\u007f]/u.test(value)) bad()
   return value
 }
-export function preparationOptions(v, version = 1) {
+export const MAX_SELECTED_PREPARATION_EVIDENCE = 100
+function selectedContext(value, revisions) {
+  fields(value, 'schema_version kind sources')
+  if (value.schema_version !== 1 || value.kind !== 'selected_passages') bad()
+  const seenSources = new Set(), seenEvidence = new Set()
+  list(value.sources, MAX_SELECTED_PREPARATION_EVIDENCE, source => {
+    fields(source, 'source_revision evidence_ids')
+    uuid(source.source_revision)
+    if (seenSources.has(source.source_revision)) bad()
+    seenSources.add(source.source_revision)
+    list(source.evidence_ids, MAX_SELECTED_PREPARATION_EVIDENCE, id => {
+      uuid(id)
+      if (seenEvidence.has(id)) bad()
+      seenEvidence.add(id)
+    }, 1)
+  }, 1)
+  if (seenEvidence.size > MAX_SELECTED_PREPARATION_EVIDENCE ||
+      revisions && !equal([...seenSources], revisions)) bad()
+}
+export function preparationOptions(v, version = 1, revisions) {
   const checkpoint = version === 2 && v && Object.hasOwn(v, 'reddit_checkpoint')
-  fields(v, 'types max_agents seed platforms max_rounds simulation_requirement' + (checkpoint ? ' reddit_checkpoint' : ''))
+  const selected = version === 2 && v && Object.hasOwn(v, 'source_context')
+  fields(v, 'types max_agents seed platforms max_rounds simulation_requirement' + (checkpoint ? ' reddit_checkpoint' : '') +
+    (selected ? ' source_context' : ''))
+  if (selected) selectedContext(v.source_context, revisions)
   if (v.types !== null) { list(v.types, 50, label); if (new Set(v.types).size !== v.types.length) bad() }
   int(v.max_agents, 100, 1); int(v.seed, 4294967295); int(v.max_rounds, 24, 1)
   if (![['twitter'], ['reddit'], ['twitter', 'reddit']].some(p => equal(p, v.platforms))) bad()
@@ -56,11 +78,13 @@ export function preparationPayload(v, planning = false) {
     fields(v, planning ? 'schema_version operation_id source_revision options' + (multiple ? ' source_revisions' : '') : 'schema_version operation_id plan_sha256')
     if (v.schema_version !== 1 && !multiple) bad()
     uuid(v.operation_id)
-    if (planning) { uuid(v.source_revision); preparationOptions(v.options, v.schema_version) } else hash(v.plan_sha256)
+    if (planning) uuid(v.source_revision)
+    else hash(v.plan_sha256)
     if (multiple) {
       list(v.source_revisions, 100, uuid, 1)
       if (v.source_revisions[0] !== v.source_revision || new Set(v.source_revisions).size !== v.source_revisions.length) bad()
     }
+    if (planning) preparationOptions(v.options, v.schema_version, v.source_revisions)
     const raw = JSON.stringify(v)
     if (enc.encode(raw).length > 65536) bad()
     return raw
@@ -134,10 +158,10 @@ export function preparationInteger(v, max, min = 0) {
   const number = Number(v)
   try { int(number, max, min); return number } catch { bad('invalid_request') }
 }
-export function preparationSource(v) {
+export function preparationSource(v, selected = false) {
   fields(v, 'project_id source_revision source_name text_sha256 byte_length codepoint_length recorded_at')
   uuid(v.project_id); uuid(v.source_revision); nonblank(v.source_name, 256); hash(v.text_sha256)
-  int(v.byte_length, 1048576, 1); int(v.codepoint_length, 32768, 1)
+  int(v.byte_length, 1048576, 1); int(v.codepoint_length, selected === true ? 1048576 : 32768, 1)
   if (v.byte_length < v.codepoint_length || v.byte_length > 4 * v.codepoint_length) bad()
   awareTimestamp(v.recorded_at)
   return JSON.parse(JSON.stringify(v))
@@ -146,14 +170,15 @@ export function preparationSources(value, payload) {
   try {
     if (payload?.schema_version !== 2) bad()
     preparationPayload(payload, true)
+    const selected = !!payload.options.source_context
     const sources = [], seen = new Set()
     let codepoints = 0
     list(value, 100, (v, index) => {
-      const source = preparationSource(v)
+      const source = preparationSource(v, selected)
       if (source.source_revision !== payload.source_revisions[index] || seen.has(source.source_revision)
           || index && source.project_id !== sources[0].project_id) bad()
       seen.add(source.source_revision); codepoints += source.codepoint_length
-      if (codepoints > 32768) bad()
+      if (!selected && codepoints > 32768) bad()
       sources.push(source)
     }, 1)
     if (sources.length !== payload.source_revisions.length) bad()
@@ -186,7 +211,8 @@ export async function validatePreparationResult(value, { graph, payload, source,
       list(value.sources, 100, publicSource, 1)
       if (!equal(value.sources[0], value.source) || new Set(value.sources.map(s => s.source_revision)).size !== value.sources.length) bad()
     }
-    preparationOptions(value.options, value.schema_version); hash(value.projection_sha256); hash(value.plan_sha256)
+    preparationOptions(value.options, value.schema_version, value.sources?.map(item => item.source_revision))
+    hash(value.projection_sha256); hash(value.plan_sha256)
     list(value.actors, value.options.max_agents, (actor, index) => {
       fields(actor, 'source_entity_uuid name labels'); uuid(actor.source_entity_uuid); nonblank(actor.name, 1024)
       list(actor.labels, 50, label, 1)
