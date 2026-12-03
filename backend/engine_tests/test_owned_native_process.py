@@ -71,7 +71,9 @@ def test_owned_child_runs_real_both_platforms_and_preserves_prepared_inputs(tmp_
     driver = NativeProcessDriver(factory, handshake_seconds=10,
                                  go_timeout_seconds=30, join_seconds=3)
     attempt = uuid4()
-    deadline = time.monotonic() + 120
+    # Five fresh interpreters share this fixture budget. A Windows cold start
+    # can take about 25 seconds per child before the existing round finishes.
+    deadline = time.monotonic() + 180
     phase = "original"
     timing = partial(record_owned_timing, capture=capsys)
     observed_terminal = partial(terminal, timing=timing)
