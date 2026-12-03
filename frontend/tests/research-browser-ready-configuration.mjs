@@ -6,9 +6,14 @@ const platformFields = ['viral_threshold', 'recency_weight', 'popularity_weight'
 const platformNames = { twitter: 'Twitter', reddit: 'Reddit' }
 
 export function browserMode(args) {
-  if (args.length > 1 || (args.length && !['--twitter-only', '--reddit-only', '--twitter-fork', '--paired-checkpoint'].includes(args[0]))) {
+  if (args.length > 1 || (args.length && !['--twitter-only', '--reddit-only', '--twitter-fork', '--paired-checkpoint', '--reddit-checkpoint'].includes(args[0]))) {
     throw new Error('research_browser_mode_refused')
   }
+  if (args[0] === '--reddit-checkpoint') return { redditCheckpoint: true, singlePlatform: 'reddit',
+    stages: ['connect', 'ontology-review', 'ontology-plan', 'ontology-execute', 'ontology-recover',
+      'preparation-plan', 'preparation-start', 'preparation-ready',
+      'reddit-capture-review', 'reddit-capture-start', 'reddit-capture-ready',
+      'reddit-continue-review', 'reddit-continue-start', 'reddit-continue-ready', 'reddit-inspect', 'close'] }
   if (args[0] === '--paired-checkpoint') return { paired: true, singlePlatform: null,
     stages: ['connect', 'ontology-review', 'ontology-plan', 'ontology-execute', 'ontology-recover',
       'preparation-plan', 'preparation-start', 'preparation-ready',
