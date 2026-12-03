@@ -13,7 +13,7 @@ export function browserMode(args) {
     stages: ['connect', 'ontology-review', 'ontology-plan', 'ontology-execute', 'ontology-recover',
       'preparation-plan', 'preparation-start', 'preparation-ready',
       'reddit-capture-review', 'reddit-capture-start', 'reddit-capture-ready',
-      'reddit-continue-review', 'reddit-continue-start', 'reddit-continue-ready', 'reddit-inspect', 'close'] }
+      'reddit-continue-review', 'reddit-continue-start', 'reddit-continue-ready', 'reddit-inspect', 'reddit-inspect-next', 'close'] }
   if (args[0] === '--paired-checkpoint') return { paired: true, singlePlatform: null,
     stages: ['connect', 'ontology-review', 'ontology-plan', 'ontology-execute', 'ontology-recover',
       'preparation-plan', 'preparation-start', 'preparation-ready',

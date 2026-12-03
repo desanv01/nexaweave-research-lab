@@ -230,19 +230,26 @@ async def test_owned_reddit_checkpoint_browser_journey(factory, tmp_path, monkey
                         phases.end('reddit-continue')
 
                         phases.start('reddit-inspect')
-                        observed = await perform('reddit-inspect')
-                        for field in ('request', 'preparation', 'checkpoint', 'workflow', 'receipt', 'launch_sha256'):
-                            assert observed['launch'][field] == continued[field]
-                        assert observed['evidence'] == {'kind': 'reddit_sqlite_trace_v1', 'file': {
-                            'name': _DB, 'sha256': pin['sha256'], 'size': pin['bytes'],
-                        }}
                         assert len(trace) == 4 and [record[4] for record in trace] == [
                             _SIGNUP_TICK, _SIGNUP_TICK, _SEED_TICK, _COMMENT_TICK]
-                        assert observed['records'] == [
+                        expected_records = [
                             dict(index=index, trace_id=trace_id, actor_id=owner, action=action, simulated_at=tick,
                                  data={} if action == 'sign_up' else data)
                             for index, (trace_id, owner, action, data, tick) in enumerate(trace)
                         ]
+                        for stage, offset, count, next_offset in (
+                            ('reddit-inspect', 0, 3, 3), ('reddit-inspect-next', 3, 1, None),
+                        ):
+                            observed = await perform(stage)
+                            assert (observed['schema_version'], observed['platform']) == (4, 'reddit')
+                            assert (observed['offset'], observed['limit'], observed['total_records'],
+                                    observed['next_offset']) == (offset, 3, 4, next_offset)
+                            for field in ('request', 'preparation', 'checkpoint', 'workflow', 'receipt', 'launch_sha256'):
+                                assert observed['launch'][field] == continued[field]
+                            assert observed['evidence'] == {'kind': 'reddit_sqlite_trace_v1', 'file': {
+                                'name': _DB, 'sha256': pin['sha256'], 'size': pin['bytes'],
+                            }}
+                            assert observed['records'] == expected_records[offset:offset + count]
                         assert _read(checkpoint / _MANIFEST, 7200) == manifest_raw
                         assert _pin(checkpoint / _DB) == _pin(output / _DB) == capture_pin
                         assert _pin(child / _DB) == pin
@@ -251,7 +258,8 @@ async def test_owned_reddit_checkpoint_browser_journey(factory, tmp_path, monkey
                         assert not (root / '.native_prepared_start_claim').exists()
                         assert browser.reddit_requests == {
                             'reddit-capture-review', 'reddit-capture-start', 'reddit-capture-ready',
-                            'reddit-continue-review', 'reddit-continue-start', 'reddit-continue-ready', 'reddit-inspect',
+                            'reddit-continue-review', 'reddit-continue-start', 'reddit-continue-ready',
+                            'reddit-inspect', 'reddit-inspect-next',
                         }
                         phases.end('reddit-inspect')
                 finally:

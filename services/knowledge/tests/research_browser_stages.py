@@ -19,14 +19,15 @@ _FORK = ('native-fork-review', 'native-fork-start', 'native-fork-ready')
 _PAIRED_CHECKPOINT = ('paired-capture-review', 'paired-capture-start', 'paired-capture-ready',
     'paired-continue-review', 'paired-continue-start', 'paired-continue-ready',
     'paired-inspect-twitter', 'paired-inspect-reddit')
+_REDDIT_INSPECT = ('reddit-inspect', 'reddit-inspect-next')
 _REDDIT_CHECKPOINT = ('reddit-capture-review', 'reddit-capture-start', 'reddit-capture-ready',
-    'reddit-continue-review', 'reddit-continue-start', 'reddit-continue-ready', 'reddit-inspect')
+    'reddit-continue-review', 'reddit-continue-start', 'reddit-continue-ready', *_REDDIT_INSPECT)
 
 
 def browser_stages(twitter_only, *, fork=False, paired=False, reddit_checkpoint=False):
     if reddit_checkpoint:
         return (_SINGLE_STAGES[:-3] + _REDDIT_CHECKPOINT + ('close',),
-                _SINGLE_SECONDS[:-3] + (60,) * len(_REDDIT_CHECKPOINT) + (15,))
+                _SINGLE_SECONDS[:-3] + (60,) * 6 + (30, 30, 15))
     if paired:
         return (_SINGLE_STAGES[:-3] + _PAIRED_CHECKPOINT + ('close',),
                 _SINGLE_SECONDS[:-3] + (60,) * len(_PAIRED_CHECKPOINT) + (15,))
@@ -59,7 +60,7 @@ def browser_args(session):
 def browser_route(session, stage):
     graph = session.prep.display_graph_id
     if stage in (*_PAIRED_CHECKPOINT, *_REDDIT_CHECKPOINT):
-        if stage.startswith('paired-inspect-') or stage == 'reddit-inspect':
+        if stage.startswith('paired-inspect-') or stage in _REDDIT_INSPECT:
             return '/api/native-observations/page/' + graph
         method = {'review': 'plan', 'start': 'start', 'ready': 'status'}[stage.rsplit('-', 1)[-1]]
         return '/api/native-launch/' + method + '/' + graph
@@ -177,7 +178,7 @@ def paired_result(session, stage, events, reply, require):
     _, data = witnessed[0]
     mode, version, platforms, rounds = ('reddit', 4, ['reddit'], 1) if session.reddit_checkpoint else (
         'paired', 5, ['twitter', 'reddit'], 2)
-    inspecting = stage == 'reddit-inspect' or stage.startswith('paired-inspect-')
+    inspecting = stage in _REDDIT_INSPECT or stage.startswith('paired-inspect-')
     launch = data['launch'] if inspecting else data
     wire = launch['request']
     continuing = inspecting or stage.startswith(mode + '-continue-')
@@ -208,8 +209,19 @@ def paired_result(session, stage, events, reply, require):
         reference['evidence_sha256'] = receipt['evidence_sha256']
         if continuing:
             require(reference['evidence_sha256'] != lineage['checkpoint_sha256'])
-    if inspecting:
-        platform = 'reddit' if session.reddit_checkpoint else stage.rsplit('-', 1)[-1]
+    if stage in _REDDIT_INSPECT:
+        settled = session.references['reddit-continue-ready']
+        offset, count, next_offset = (0, 3, 3) if stage == _REDDIT_INSPECT[0] else (3, 1, None)
+        selector = dict(schema_version=4, launch_id=settled['launch_id'], launch_sha256=settled['launch_sha256'],
+                        platform='reddit', offset=offset, limit=3)
+        require(reference == settled and all(data[key] == selector[key]
+                    for key in ('schema_version', 'platform', 'offset', 'limit'))
+                and data['total_records'] == 4 and data['next_offset'] == next_offset
+                and data['evidence']['kind'] == 'reddit_sqlite_trace_v1'
+                and data['evidence']['file']['sha256'] == settled['evidence_sha256']
+                and len(data['records']) == count and proof == dict(selector=selector, rendered=count))
+    elif inspecting:
+        platform = stage.rsplit('-', 1)[-1]
         settled = session.references[mode + '-continue-ready']
         selector = dict(schema_version=version, launch_id=settled['launch_id'], launch_sha256=settled['launch_sha256'],
                         platform=platform, offset=0, limit=20)

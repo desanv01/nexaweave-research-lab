@@ -1,5 +1,11 @@
 // Drive the standalone V4 controls through the owned authenticated browser.
 const pageRoute = graph => '/api/native-observations/page/' + graph
+const inspectStages = ['reddit-inspect', 'reddit-inspect-next']
+const traceLabels = {
+  sign_up: 'Participant registered',
+  create_post: 'Seed post created',
+  create_comment: 'Continuation comment added',
+}
 
 export async function prepareForm({ scope, options, singlePlatform, requireTrue, same }) {
   const checkpoint = options.reddit_checkpoint
@@ -19,7 +25,7 @@ export function verifyOptions(value, expected, same, requireTrue) {
 
 export function unexpectedObservation(request, url, stage, graph) {
   return url.pathname.startsWith('/api/native-observations/') && request.method() !== 'OPTIONS' &&
-    (stage !== 'reddit-inspect' || request.method() !== 'POST' || url.pathname !== pageRoute(graph))
+    (!inspectStages.includes(stage) || request.method() !== 'POST' || url.pathname !== pageRoute(graph))
 }
 
 export function redditStages({
@@ -98,41 +104,57 @@ export function redditStages({
     return { reference: evidence(launch), proof: {} }
   }
 
-  async function inspect(command) {
+  async function inspect(command, offset) {
     commandRequest(command)
     const { page, graph, origin } = state()
     const route = pageRoute(graph)
     const panel = page.locator('.native-observations')
-    const load = panel.locator('.load')
+    const firstPage = offset === 0
+    const next = panel.locator('button.next')
+    const button = firstPage ? panel.locator('.load') : next
+    const count = firstPage ? 3 : 1
+    const nextOffset = firstPage ? 3 : null
     let requests = 0
     const observe = request => {
       if (request.method() === 'POST' && request.url() === origin + route) requests++
     }
     page.on('request', observe)
     try {
-      const inspectButton = article(page, launch).locator('.inspect')
-      await enabled(inspectButton)
-      await inspectButton.click()
-      await enabled(load)
-      requireTrue(requests === 0 && await panel.locator('.records').count() === 0)
-      const selector = { ...ref(launch), platform: 'reddit', offset: 0, limit: 20 }
-      const observed = await exchange(page, route, 'POST', () => load.click(), 262144)
+      if (firstPage) {
+        const inspectButton = article(page, launch).locator('.inspect')
+        await enabled(inspectButton)
+        await inspectButton.click()
+      }
+      await enabled(button)
+      const rows = panel.locator('.records > li')
+      requireTrue(requests === 0 && await rows.count() === (firstPage ? 0 : 3))
+      const selector = { ...ref(launch), platform: 'reddit', offset, limit: 3 }
+      const observed = await exchange(page, route, 'POST', () => button.click(), 262144)
       const value = observed.value
       boundLaunch(value.launch, launch)
       requireTrue(same(observed.request, selector) && value.schema_version === 4 &&
-        value.platform === 'reddit' && value.offset === 0 && value.limit === 20 &&
+        value.platform === 'reddit' && value.offset === offset && value.limit === 3 &&
         same(value.launch.request, launch.request) && same(value.launch.workflow, launch.workflow) &&
         same(value.launch.receipt, launch.receipt) && value.evidence.kind === 'reddit_sqlite_trace_v1' &&
         value.evidence.file.sha256 === launch.receipt.evidence_sha256 &&
-        value.total_records === 4 && value.next_offset === null && value.records.length === 4)
-      await panel.locator('.feedback').filter({ hasText: /^Recorded page validated\.$/ }).waitFor({ state: 'visible', timeout: 15000 })
-      const rows = await panel.locator('.records > li').allTextContents()
-      const actionText = text => text.toLowerCase().replaceAll('_', ' ').replace(/\s+/g, ' ')
-      requireTrue(requests === 1 && rows.length === value.records.length &&
-        rows.every((row, index) => actionText(row).includes(actionText(value.records[index].action))) &&
-        rows[2].includes(value.records[2].data.content) && rows[3].includes(value.records[3].data.content) &&
+        value.total_records === 4 && value.next_offset === nextOffset && value.records.length === count)
+      await panel.locator('.feedback').filter({ hasText: /^Reddit trace page validated\.$/ }).waitFor({ state: 'visible', timeout: 15000 })
+      await panel.locator('.records > li[data-index="' + offset + '"]').waitFor({ state: 'visible', timeout: 15000 })
+      const rendered = await rows.count()
+      requireTrue(requests === 1 && rendered === count &&
+        await next.isDisabled() === !firstPage &&
+        await panel.locator('button.previous').isDisabled() === firstPage &&
         await panel.locator('.event-status-read, .event-timing-read').count() === 0)
-      return { reference: evidence(launch), proof: { selector, rendered: rows.length } }
+      for (const [index, record] of value.records.entries()) {
+        const row = rows.nth(index)
+        const content = row.locator('pre')
+        requireTrue(await row.getAttribute('data-index') === String(offset + index) &&
+          await row.locator('.event-label').textContent() === traceLabels[record.action])
+        if (record.action === 'sign_up') requireTrue(await content.count() === 0)
+        else requireTrue(await content.textContent() === record.data.content)
+      }
+      requireTrue(requests === 1)
+      return { reference: evidence(launch), proof: { selector, rendered } }
     } finally {
       page.off('request', observe)
     }
@@ -145,6 +167,7 @@ export function redditStages({
     'reddit-continue-review': command => review(command, true),
     'reddit-continue-start': start,
     'reddit-continue-ready': command => ready(command, true),
-    'reddit-inspect': inspect,
+    [inspectStages[0]]: command => inspect(command, 0),
+    [inspectStages[1]]: command => inspect(command, 3),
   }
 }
