@@ -655,7 +655,9 @@ def _host(directory, scope, display, pg, *, managed=None, refused=False, shutdow
         env.update(managed, SOURCE_HTTP_TEST_MANAGED="1")
     if ocr_parser_calls is not None:
         assert os.name == "nt" and managed is None and not refused and not restart_witness
-        env.update(SOURCE_HTTP_TEST_RETAINED_OCR="1", NEXAWEAVE_SCANNED_PDF_OCR_ENABLED="1")
+        env["SOURCE_HTTP_TEST_RETAINED_OCR"] = "1"
+        if ocr_parser_calls:
+            env["NEXAWEAVE_SCANNED_PDF_OCR_ENABLED"] = "1"
     env.pop("SOURCE_HTTP_TEST_RESTART_OWNER", None)
     if restart_witness:
         assert os.name == "nt" and directory.name == "restart" and managed is None and not refused
