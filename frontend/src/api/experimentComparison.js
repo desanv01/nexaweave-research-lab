@@ -3,6 +3,7 @@
 import { sha256 } from './sourceLibrary.js'
 
 export const comparisonReportMedia = 'application/vnd.nexaweave.comparison-report+json'
+export const citedComparisonReportMedia = comparisonReportMedia + '; version=2'
 export const comparisonReportBytes = 524288
 export const comparisonReportFilename = 'nexaweave-comparison-report.json'
 const encoder = new TextEncoder()
@@ -170,14 +171,33 @@ function projection(value, fields) {
   return Object.fromEntries(fields.map(field => [field, value[field]]))
 }
 
-export async function validateComparisonReport(report, body, result, catalog, payload) {
+function citedConclusion(left, right, differences) {
+  const deltas = differences.map(row => row.right_minus_left)
+  if (!deltas.length || deltas.includes(null)) return { direction: 'unavailable', citations: [] }
+
+  const increases = deltas.some(delta => delta > 0)
+  const decreases = deltas.some(delta => delta < 0)
+  const direction = increases && decreases ? 'mixed_direction' : increases ? 'increase' : decreases ? 'decrease' : 'unchanged'
+  const citations = differences.flatMap(row => [[left, row.left_logged_action_total],
+    [right, row.right_logged_action_total]].map(([member, value]) => ({
+    run_id: member.run_id,
+    recording_revision: member.recording.recording_revision,
+    platform: row.platform,
+    metric: 'logged_action_total',
+    value
+  })))
+  return { direction, citations }
+}
+
+export async function validateComparisonReport(report, body, result, catalog, payload, version = 1) {
+  if (version !== 1 && version !== 2) reject()
   const comparison = validateExperimentComparison(result, catalog, payload)
   const declared = new Map(catalog.members.map(member => [member.member_id, member.platforms]))
   const members = new Map(comparison.members.map(member => [member.member_id, member]))
   const expected = {
     ...projection(comparison, ['title', 'project_id', 'project_revision', 'cohort_manifest_digest',
       'native_result_digest', 'public_projection_digest', 'coverage']),
-    version: 1,
+    version,
     members: comparison.members.map(member => ({
       ...projection(member, ['member_id', 'member_label', 'case_label', 'run_id', 'disposition',
         'project_revision', 'request_fingerprint', 'record_digest']),
@@ -187,12 +207,14 @@ export async function validateComparisonReport(report, body, result, catalog, pa
       const left = members.get(pair.left_member_id), right = members.get(pair.right_member_id)
       const common = ['twitter', 'reddit'].filter(platform =>
         declared.get(left.member_id).includes(platform) && declared.get(right.member_id).includes(platform))
-      return { ...pair, platform_differences: common.map(platform => {
+      const differences = common.map(platform => {
         const l = left.metrics?.[platform]?.logged_action_total ?? null
         const r = right.metrics?.[platform]?.logged_action_total ?? null
         return { platform, left_logged_action_total: l, right_logged_action_total: r,
           right_minus_left: l === null || r === null ? null : r - l }
-      }) }
+      })
+      return { ...pair, platform_differences: differences,
+        ...(version === 2 ? { conclusion: citedConclusion(left, right, differences) } : {}) }
     })
   }
   keys(report, [...Object.keys(expected), 'report_digest'])
@@ -201,4 +223,5 @@ export async function validateComparisonReport(report, body, result, catalog, pa
   if (!equal(fields, expected)) reject()
   const verifiedDigest = await sha256(encoder.encode(canonicalJson(expected)))
   if (report_digest !== verifiedDigest || body !== canonicalJson({ ...expected, report_digest: verifiedDigest })) reject()
+  return report
 }

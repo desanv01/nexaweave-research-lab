@@ -331,62 +331,98 @@ function retainedExportDossier(request) {
 
 test('actual nested experiment comparison downloads one bounded current protected JSON attachment', async () => {
   const media = 'application/vnd.nexaweave.comparison-report+json'
+  const citedMedia = media + '; version=2'
   const filename = 'nexaweave-comparison-report.json'
-  const selection = { version: 1, title: malicious, member_ids: ['member:1', 'member:2'] }
+  const selection = { version: 1, title: malicious, member_ids: ['member:1', 'member:2', 'member:3'] }
   const base = experimentCatalog()
-  const [left] = base.members
-  const cat = { ...base, members: [{ ...left, state: 'completed' }, {
+  const platforms = ['twitter', 'reddit']
+  const left = { ...base.members[0], state: 'completed', platforms }
+  const cat = { ...base, members: [left, {
     ...left, member_id: 'member:2', member_label: 'Unavailable <script>猫</script>',
     run_id: '22222222-2222-2222-2222-222222222222', state: 'running', seed: '0', cancel_requested: false
+  }, {
+    ...left, member_id: 'member:3', member_label: 'Third recording',
+    run_id: '33333333-3333-3333-3333-333333333333', seed: '1', cancel_requested: false
   }] }
   const hash = 'c'.repeat(64)
   const tables = 'post follow like dislike comment comment_like comment_dislike mute trace'.split(' ')
+  const memberMetrics = (index, platform) => {
+    const total = platform === 'twitter' ? index === 0 ? 0 : 3 : index === 0 ? 3 : 1
+    return { logged_action_total: total, logged_action_by_type: total ? { create_post: total } : {},
+      final_table_counts: Object.fromEntries(tables.map(table => [table, table === 'post' ? 0 : null])) }
+  }
   const members = cat.members.map((member, i) => ({
-    ...member, disposition: i ? 'pending' : 'successful', project_revision: 1,
+    ...member, disposition: i === 1 ? 'pending' : 'successful', project_revision: 1,
     runtime_sha256: hash, prepared_artifact_sha256: hash, request_fingerprint: hash, record_digest: hash,
-    recording: i ? null : { version: 1, recording_revision: hash, platforms: ['twitter'], runtime_sha256: hash,
+    recording: i === 1 ? null : { version: 1, recording_revision: i === 0 ? hash : '9'.repeat(64), platforms, runtime_sha256: hash,
       anchors: { graph_id: 'recorded.graph', simulation_id: 'simulation', branch_id: 'branch',
         run_id: member.run_id, project_id: uuid, project_revision: 1 },
       runtime_versions: { python: '3.11', sqlite: '3', oasis: '0.2', camel: '0.2' },
-      artifact_sha256: { 'simulation_config.json': hash, 'source_grounding.json': hash, 'twitter_profiles.csv': hash } },
-    metrics: i ? null : { twitter: { logged_action_total: 0, logged_action_by_type: {},
-      final_table_counts: Object.fromEntries(tables.map(table => [table, table === 'post' ? 0 : null])) } }
+      artifact_sha256: { 'simulation_config.json': hash, 'source_grounding.json': hash,
+        'twitter_profiles.csv': hash, 'reddit_profiles.json': hash } },
+    metrics: i === 1 ? null : Object.fromEntries(platforms.map(platform => [platform, memberMetrics(i, platform)]))
   }))
   const equalCell = value => ({ left: value, right: value, equal: true })
-  const pair = { left_member_id: 'member:1', right_member_id: 'member:2', fields: {
-    seed: { left: left.seed, right: '0', equal: false }, max_rounds: equalCell(2),
-    runtime_sha256: equalCell(hash), platforms: equalCell(['twitter']), project_revision: equalCell(1),
+  const pair = (a, b) => ({ left_member_id: a.member_id, right_member_id: b.member_id, fields: {
+    seed: { left: a.seed, right: b.seed, equal: false }, max_rounds: equalCell(2),
+    runtime_sha256: equalCell(hash), platforms: equalCell(platforms), project_revision: equalCell(1),
     prepared_artifact_sha256: equalCell(hash),
-    artifact_sha256: { left: members[0].recording.artifact_sha256, right: null, equal: null },
-    runtime_versions: { left: members[0].recording.runtime_versions, right: null, equal: null }
-  } }
+    ...Object.fromEntries(['artifact_sha256', 'runtime_versions'].map(field => [field, {
+      left: a.recording?.[field] ?? null, right: b.recording?.[field] ?? null,
+      equal: a.recording && b.recording ? true : null
+    }]))
+  } })
+  const pairs = [pair(members[0], members[1]), pair(members[0], members[2]), pair(members[1], members[2])]
   const coverage = { atomic_cohort_snapshot: false, statistics: 'descriptive_completed_available_observations_only',
     labels_prove_controlled_intervention: false, hashes_prove_semantic_equivalence: false, digests_are_signatures: false,
     possible_initial_log_duplicates: true, post_log_interviews_may_exist_in_trace: true, exact_event_row_links: false,
     historical_or_causal_truth: false, missing_metrics_are_zero: false }
-  const dist = observed => ({ sample_count: observed ? 1 : 0, missing_count: observed ? 1 : 2,
-    min: observed ? 0 : null, max: observed ? 0 : null, arithmetic_mean: observed ? 0 : null,
-    median: observed ? 0 : null, population_standard_deviation: observed ? 0 : null })
+  const dist = values => {
+    const min = values.length ? Math.min(...values) : null
+    const max = values.length ? Math.max(...values) : null
+    const median = values.length ? (min + max) / 2 : null
+    return { sample_count: values.length, missing_count: 3 - values.length, min, max, arithmetic_mean: median,
+      median, population_standard_deviation: values.length ? (max - min) / 2 : null }
+  }
   const comparison = { version: 1, title: selection.title, project_id: uuid, project_revision: 1,
     cohort_manifest_digest: cat.cohort_manifest_digest, public_projection_digest: 'd'.repeat(64),
-    native_result_digest: 'e'.repeat(64), coverage, members, comparability_matrix: [pair],
-    accounting: { successful: 1, failed: 0, cancelled: 0, pending: 1, uncertain: 0 },
+    native_result_digest: 'e'.repeat(64), coverage, members, comparability_matrix: pairs,
+    accounting: { successful: 2, failed: 0, cancelled: 0, pending: 1, uncertain: 0 },
     cancellation_intent: { cancel_requested_count: 1, overlaps_disposition_accounting: true },
-    distinct_declared_seed_count: 2, distinct_successful_seed_count: 1, causal_attribution_supported: false,
+    distinct_declared_seed_count: 3, distinct_successful_seed_count: 2, causal_attribution_supported: false,
     provider_quality_assessed: false, shared_budget_enforcement_supported: false, actual_provider_spend: null,
-    ensemble_launch_supported: false, distributions: [{ case_label: 'Case', platform: 'twitter', member_count: 2,
-      successful_count: 1, non_successful_count: 1, distinct_declared_seed_count: 2, distinct_successful_seed_count: 1,
-      metrics: { logged_action_total: dist(true), logged_action_by_type: {},
-        final_table_counts: Object.fromEntries(tables.map(table => [table, dist(table === 'post')])) } }] }
+    ensemble_launch_supported: false, distributions: platforms.map(platform => {
+      const totals = [members[0], members[2]].map(member => member.metrics[platform].logged_action_total)
+      return { case_label: 'Case', platform, member_count: 3, successful_count: 2, non_successful_count: 1,
+        distinct_declared_seed_count: 3, distinct_successful_seed_count: 2,
+        metrics: { logged_action_total: dist(totals), logged_action_by_type: { create_post: dist(totals) },
+          final_table_counts: Object.fromEntries(tables.map(table => [table, dist(table === 'post' ? [0, 0] : [])])) } }
+    }) }
+  const platformRow = (platform, leftTotal, rightTotal, delta) => ({
+    platform, left_logged_action_total: leftTotal, right_logged_action_total: rightTotal, right_minus_left: delta
+  })
   const projection = { version: 1, title: selection.title, project_id: uuid, project_revision: 1,
     cohort_manifest_digest: 'a'.repeat(64), public_projection_digest: 'd'.repeat(64), native_result_digest: 'e'.repeat(64),
-    coverage, members: members.map((member, i) => ({
+    coverage, members: members.map(member => ({
       member_id: member.member_id, member_label: member.member_label, case_label: 'Case', run_id: member.run_id,
-      disposition: i ? 'pending' : 'successful', project_revision: 1, request_fingerprint: hash, record_digest: hash,
-      recording_revision: i ? null : hash
+      disposition: member.disposition, project_revision: 1, request_fingerprint: hash, record_digest: hash,
+      recording_revision: member.recording?.recording_revision ?? null
     })),
-    pairs: [{ ...pair, platform_differences: [{ platform: 'twitter', left_logged_action_total: 0,
-      right_logged_action_total: null, right_minus_left: null }] }] }
+    pairs: [
+      { ...pairs[0], platform_differences: [platformRow('twitter', 0, null, null), platformRow('reddit', 3, null, null)] },
+      { ...pairs[1], platform_differences: [platformRow('twitter', 0, 3, 3), platformRow('reddit', 3, 1, -2)] },
+      { ...pairs[2], platform_differences: [platformRow('twitter', null, 3, null), platformRow('reddit', null, 1, null)] }
+    ] }
+  const citation = (member, platform, value) => ({ run_id: member.run_id, recording_revision: member.recording.recording_revision,
+    platform, metric: 'logged_action_total', value })
+  const citations = [citation(members[0], 'twitter', 0), citation(members[2], 'twitter', 3),
+    citation(members[0], 'reddit', 3), citation(members[2], 'reddit', 1)]
+  const unavailable = { direction: 'unavailable', citations: [] }
+  const citedProjection = { ...projection, version: 2, pairs: [
+    { ...projection.pairs[0], conclusion: unavailable },
+    { ...projection.pairs[1], conclusion: { direction: 'mixed_direction', citations } },
+    { ...projection.pairs[2], conclusion: unavailable }
+  ] }
   const canonical = value => JSON.stringify(value, (_key, item) =>
     item && typeof item === 'object' && !Array.isArray(item)
       ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item
@@ -400,6 +436,7 @@ test('actual nested experiment comparison downloads one bounded current protecte
   const priorClick = dom.window.HTMLAnchorElement.prototype.click
   const calls = [], blobs = [], clicks = [], revoked = []
   let nextAttachment = () => replyReport()
+  let nextCited = () => replyReport(attachment(citedProjection), citedMedia)
   globalThis.fetch = async (url, options) => {
     calls.push({ url, options })
     if (url.endsWith('/api/graph/data/graph_1')) return response(graphResult)
@@ -411,7 +448,10 @@ test('actual nested experiment comparison downloads one bounded current protecte
     assert.equal(options.headers['Content-Type'], 'application/json')
     assert.equal(options.redirect, 'error'); assert.equal(options.credentials, 'omit')
     assert.equal(options.cache, 'no-store'); assert.equal(options.referrerPolicy, 'no-referrer')
-    return options.headers.Accept === undefined ? response(comparison) : nextAttachment()
+    if (options.headers.Accept === undefined) return response(comparison)
+    if (options.headers.Accept === citedMedia) return nextCited()
+    assert.equal(options.headers.Accept, media)
+    return nextAttachment()
   }
   URL.createObjectURL = blob => { blobs.push(blob); return 'blob:comparison-fixture' }
   URL.revokeObjectURL = url => revoked.push(url)
@@ -422,6 +462,9 @@ test('actual nested experiment comparison downloads one bounded current protecte
   const mounted = mount(workbench.component)
   const { root } = mounted
   const button = () => root.querySelector('.comparison-download button')
+  const citationButton = () => root.querySelector('.citation-request')
+  const citationRows = () => [...root.querySelectorAll('.recording-citation')]
+  const citationDirection = () => root.querySelector('.citation-direction')?.textContent
   const feedback = () => root.querySelector('.comparison-download [role="status"]')?.textContent
   const waitFor = async condition => {
     for (let i = 0; i < 150; i++) {
@@ -441,6 +484,7 @@ test('actual nested experiment comparison downloads one bounded current protecte
     root.querySelector('#experiment-member-1').click()
     await settle()
     root.querySelector('#experiment-member-0').click()
+    root.querySelector('#experiment-member-2').click()
     input(root, '#experiment-comparison-title', selection.title)
     assert.equal(calls.length, 2)
     await waitFor(() => !root.querySelector('.compare-submit').disabled)
@@ -495,6 +539,56 @@ test('actual nested experiment comparison downloads one bounded current protecte
       assert.equal(blobs.length, 1); assert.equal(clicks.length, 1)
     }
     assert.deepEqual(revoked, ['blob:comparison-fixture'])
+    assert.equal(root.querySelector('.cited-conclusion'), null)
+    const beforeCitations = calls.length
+    citationButton().click(); citationButton().click()
+    await waitFor(() => citationDirection() === 'Comparison unavailable' && !citationButton().disabled)
+    assert.equal(calls.length, beforeCitations + 1)
+    assert.equal(calls.at(-1).options.headers.Accept, citedMedia)
+    assert.equal(calls.at(-1).options.body, calls[2].options.body)
+    assert.deepEqual(citationRows(), [])
+
+    input(root, '#experiment-pairwise-choice', '1'); await settle()
+    assert.equal(citationDirection(), 'Changes in both directions')
+    assert.deepEqual(citationRows().map(row => ({
+      heading: row.querySelector('strong').textContent,
+      run_id: row.querySelector('.citation-run').textContent,
+      recording_revision: row.querySelector('.citation-revision').textContent,
+      value: row.querySelector('.citation-value').textContent
+    })), citations.map(citation => ({
+      heading: citation.platform + ' · ' + copyFor('en').experiments.loggedTotal,
+      run_id: citation.run_id, recording_revision: citation.recording_revision, value: String(citation.value)
+    })))
+    assert.equal(calls.length, beforeCitations + 1)
+
+    const substituted = structuredClone(citedProjection)
+    substituted.pairs[1].conclusion.citations[0].recording_revision = members[2].recording.recording_revision
+    for (const refusal of [
+      () => replyReport(attachment(substituted), citedMedia),
+      () => replyReport(original, citedMedia)
+    ]) {
+      nextCited = refusal
+      const before = calls.length
+      citationButton().click()
+      await waitFor(() => calls.length === before + 1 && !citationButton().disabled &&
+        root.querySelector('.citation-feedback')?.textContent === copyFor('en').experiments.invalidReply)
+      assert.equal(root.querySelector('.cited-conclusion'), null)
+      assert.equal(blobs.length, 1); assert.equal(clicks.length, 1)
+    }
+
+    let releaseCited
+    nextCited = () => new Promise(resolve => { releaseCited = resolve })
+    const beforeCancel = calls.length
+    citationButton().click(); await waitFor(() => releaseCited)
+    clickText(root, copyFor('en').cancel)
+    await waitFor(() => calls.at(-1).options.signal.aborted)
+    releaseCited(replyReport(attachment(citedProjection), citedMedia))
+    await waitFor(() => !citationButton().disabled &&
+      root.querySelector('.citation-feedback')?.textContent === copyFor('en').experiments.cancelled)
+    assert.equal(calls.length, beforeCancel + 1)
+    assert.equal(root.querySelector('.cited-conclusion'), null)
+    assert.equal(blobs.length, 1); assert.equal(clicks.length, 1)
+
     for (const action of ['cancel', 'disconnect']) {
       let release
       nextAttachment = () => new Promise(resolve => { release = resolve })
