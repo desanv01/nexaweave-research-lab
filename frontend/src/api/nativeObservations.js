@@ -23,6 +23,7 @@ function detach(v, depth = 0) {
 }
 export const OBSERVATION_ERROR_STATUS = Object.freeze({ invalid_request: 400, not_found: 404, unauthorized: 401, origin_denied: 403, conflict: 409, tombstoned: 410, busy: 503, result_too_large: 413, observations_unavailable: 503, evidence_invalid: 502, invalid_reply: 502, internal_error: 500 })
 const REDDIT_VERSION = 4
+const PAIRED_VERSION = 5
 const REDDIT_TRACE_RECORDS = 10
 const REDDIT_TRACE_BYTES = 4 * 1024 * 1024
 export function nativeObservationsPayload(value) {
@@ -30,7 +31,7 @@ export function nativeObservationsPayload(value) {
     fields(value, 'schema_version launch_id launch_sha256 platform offset limit')
     const reddit = value.schema_version === REDDIT_VERSION
     const platforms = reddit ? ['reddit'] : value.schema_version === 2 ? ['twitter'] : ['twitter', 'reddit']
-    if (![1, 2, REDDIT_VERSION].includes(value.schema_version) || !canonicalUuid(value.launch_id) || !platforms.includes(value.platform)) fail()
+    if (![1, 2, REDDIT_VERSION, PAIRED_VERSION].includes(value.schema_version) || !canonicalUuid(value.launch_id) || !platforms.includes(value.platform)) fail()
     hash(value.launch_sha256); integer(value.offset, reddit ? REDDIT_TRACE_RECORDS : 10000); integer(value.limit, 20, 1)
     const raw = JSON.stringify(value); if (encoder.encode(raw).length > 4096) fail()
     return raw
@@ -187,6 +188,15 @@ export async function validateNativeObservationsResult(value, { graph, payload, 
     const minimumLogSize = value.total_records === 0 ? 0 : 3 * value.total_records - 1 + value.records.reduce((n, r) => n + encoder.encode(r.raw_json).length - 2, 0)
     if (value.total_records === 0 && log.size !== 0 || value.total_records > 0 && log.size < minimumLogSize) fail()
     if (knownPage && (knownPage.platform !== value.platform || ascii(knownPage.manifest) !== ascii(value.manifest) || knownPage.total_records !== value.total_records || ascii(knownPage.counts) !== ascii(value.counts) || ascii(knownPage.launch.receipt) !== ascii(value.launch.receipt))) fail()
+    if (knownPage && launch.schema_version === PAIRED_VERSION) {
+      if (knownPage.schema_version !== PAIRED_VERSION ||
+          ascii(nativeLaunchIdentity(knownPage.launch)) !== ascii(nativeLaunchIdentity(launch)) ||
+          ascii(knownPage.launch.workflow) !== ascii(launch.workflow) || !Array.isArray(knownPage.records)) fail()
+      for (const record of value.records) {
+        const prior = knownPage.records.find(item => item?.index === record.index)
+        if (prior && prior.record_sha256 !== record.record_sha256) fail()
+      }
+    }
     return value
   } catch { fail() }
 }
@@ -302,7 +312,7 @@ export function createNativeObservationsChannel({ fetchImpl, deadlineMs, connect
       payload = JSON.parse(raw); selection = detach(selection); if (knownPage) knownPage = detach(knownPage)
       const admitted = await guarded(nativeObservationSelection(selection, current.graph)); owned()
       if (event) {
-        if (!knownPage || admitted.launch.schema_version === REDDIT_VERSION) fail('invalid_request')
+        if (!knownPage || [REDDIT_VERSION, PAIRED_VERSION].includes(admitted.launch.schema_version)) fail('invalid_request')
         const pagePayload = { ...nativeLaunchIdentity(admitted.launch), platform: 'twitter',
           offset: knownPage.offset, limit: knownPage.limit }
         const page = await guarded(validateNativeObservationsResult(knownPage, {
@@ -336,9 +346,10 @@ export function createNativeObservationsChannel({ fetchImpl, deadlineMs, connect
       }
       fields(value, 'success data')
       const reddit = !event && payload.schema_version === REDDIT_VERSION
-      if ((event || reddit) && response.status !== 200) fail()
-      // The Reddit trace wire has integers only. JSON parsing erases that distinction.
-      if (reddit) checkNumberTokens(body, token => !/[.eE]/.test(token))
+      const paired = !event && payload.schema_version === PAIRED_VERSION
+      if ((event || reddit || paired) && response.status !== 200) fail()
+      // V4 and V5 envelopes use integers. Raw numbers inside literal action-log strings are untouched.
+      if (reddit || paired) checkNumberTokens(body, token => !/[.eE]/.test(token))
       const result = await guarded(event
         ? validateEventStatusResult(value.data, payload, admitted)
         : validateNativeObservationsResult(value.data, { graph: current.graph, payload, selection: admitted, knownPage }))

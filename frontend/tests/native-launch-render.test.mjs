@@ -526,7 +526,7 @@ test('mounted Reddit READY reviews only V4 and continues only after exact captur
 })
 
 test('mounted bounded paired READY offers V1 and explicit V5 capture and continuation', async () => {
-  const p = ready(), calls = [], plans = new Map()
+  const p = ready(), calls = [], plans = new Map(), inspected = []
   Object.assign(p.options, { max_agents: 2, max_rounds: 2, seed: 7 })
   p.actors.push({ source_entity_uuid: uid(8), name: 'Second actor', labels: ['Person'] })
   const planFields = 'schema_version display_graph_id scope project_revision operation_id source options actors projection_sha256'
@@ -536,7 +536,7 @@ test('mounted bounded paired READY offers V1 and explicit V5 capture and continu
   oneActor.plan_sha256 = digest(pick(oneActor, planFields))
   let rejectCaptureReview
   let refuseOrdinaryReview = false
-  const m = mount({ ready: ready(), methods: {
+  const m = mount({ ready: ready(), onInspect: value => inspected.push(value), methods: {
     plan: async (payload, preparation) => {
       calls.push(['plan', payload])
       assert.deepEqual(preparation, p)
@@ -614,7 +614,13 @@ test('mounted bounded paired READY offers V1 and explicit V5 capture and continu
     await refresh(continuation.launch_id)
     assert.deepEqual(calls[6][1], calls[7][1])
     assert.ok(m.root.querySelector('[data-record="plan"] .receipt').textContent.includes('b'.repeat(64)))
-    assert.equal(button('inspect'), null)
+    const callsBeforeInspect = calls.length
+    await click('inspect')
+    assert.equal(calls.length, callsBeforeInspect)
+    assert.equal(inspected.length, 1)
+    assert.equal(inspected[0].launch.request.run_id, continuation.launch_id)
+    assert.equal(inspected[0].launch.receipt.evidence_sha256, 'b'.repeat(64))
+    assert.deepEqual(inspected[0].preparation, p)
     assert.equal(button('use-report'), null)
     assert.equal(button('review-fork'), null)
     await click('review-capture')

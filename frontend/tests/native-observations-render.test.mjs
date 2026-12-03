@@ -191,6 +191,69 @@ test('mounted restored observations request version two and render the bound out
     assert.equal(m.root.textContent.includes(f.selection.launch.checkpoint.checkpoint_sha256), false)
   } finally { m.cleanup() }
 })
+test('mounted paired Inspect loads and refreshes only the explicitly selected platform', async () => {
+  const twitter = [
+    JSON.stringify({ round: 2, event_type: 'round_start' }),
+    JSON.stringify({ round: 2, action_type: 'CREATE_POST', success: true, content: hostile }),
+    JSON.stringify({ round: 2, event_type: 'round_end' }),
+  ]
+  const reddit = redditLines.slice(0, 2)
+  const f = fixture(false, { twitter, reddit }), { launch, preparation } = f.selection
+  Object.assign(preparation.options, { max_agents: 2, max_rounds: 2, seed: 7 })
+  preparation.actors.push({ source_entity_uuid: uid(8), name: 'Second actor', labels: ['Person'] })
+  preparation.plan_sha256 = digest(pick(preparation, 'schema_version display_graph_id scope project_revision operation_id source options actors projection_sha256'))
+  launch.preparation.plan_sha256 = preparation.plan_sha256
+  launch.schema_version = 5
+  launch.checkpoint = { mode: 'continue', source_run_id: uid(20), checkpoint_sha256: 'c'.repeat(64) }
+  Object.assign(launch.request, { schema_version: 5, max_rounds: 2, seed: 7,
+    source_run_id: launch.checkpoint.source_run_id, checkpoint_sha256: launch.checkpoint.checkpoint_sha256 })
+  launch.launch_sha256 = digest(pick(launch, 'schema_version display_graph_id scope preparation request limits ceiling_microusd model_label checkpoint'))
+  launch.receipt.request_fingerprint = digest(launch.request)
+  launch.workflow = { workflow_id: 'mf-native-v1-' + launch.request.run_id.replaceAll('-', '') + '-' + launch.receipt.request_fingerprint,
+    temporal_run_id: uid(11), native_run_id: launch.request.run_id }
+  const calls = []
+  const m = mount({ selection: f.selection, methods: {
+    page: async (payload, selection, knownPage) => {
+      calls.push({ payload, knownPage })
+      assert.deepEqual(selection, f.selection)
+      return page(payload, f)
+    },
+    eventStatus: () => assert.fail('Paired pages must not expose graph event status or timing'),
+  } })
+  try {
+    await admitted(m)
+    const select = m.root.querySelector('select')
+    assert.deepEqual([...select.options].map(option => option.value), ['twitter', 'reddit'])
+    assert.equal(m.root.querySelector('.records'), null)
+    for (const locale of ['zh', 'ms', 'en']) {
+      m.props.locale = locale; await nextTick()
+      assert.ok(m.root.textContent.includes(nativeObservationsCopy[locale].pairedIntro))
+    }
+    assert.deepEqual(calls, [])
+    const read = async name => { m.root.querySelector('.' + name).click(); await finished(m) }
+    const records = () => [...m.root.querySelectorAll('.records li details pre')].map(node => node.textContent)
+    await read('load')
+    assert.deepEqual(records(), twitter)
+    assert.equal(m.root.querySelector('.records img, .records script, .event-status-read, .event-timing-read'), null)
+    assert.equal(m.root.querySelectorAll('.manifest li').length, 4)
+    select.value = 'reddit'
+    select.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+    await nextTick()
+    assert.equal(calls.length, 1)
+    assert.equal(m.root.querySelector('.records'), null)
+    assert.equal(m.root.querySelector('.refresh').disabled, true)
+    await read('load')
+    assert.deepEqual(records(), reddit)
+    await read('refresh')
+    assert.deepEqual(records(), reddit)
+    assert.deepEqual(calls.map(({ payload }) => payload), ['twitter', 'reddit', 'reddit'].map(platform => ({
+      schema_version: 5, launch_id: launch.request.run_id, launch_sha256: launch.launch_sha256, platform, offset: 0, limit: 20,
+    })))
+    assert.deepEqual(calls.map(({ knownPage }) => knownPage?.platform ?? null), [null, null, 'reddit'])
+    assert.equal(m.root.querySelector('.event-status-read, .event-timing-read'), null)
+  } finally { m.cleanup() }
+})
+
 function redditTraceFixture() {
   const { launch, preparation } = fixture(true).selection
   const opening = hostile, reply = 'Continued <strong>as plain text</strong>'
