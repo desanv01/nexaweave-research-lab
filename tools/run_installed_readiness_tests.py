@@ -18,6 +18,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 TEST = ROOT / "services/knowledge/tests/test_installed_readiness_http_integration.py"
 CASE = "test_clean_installed_migrations_and_owned_metadata_restart"
+RETAINED_OCR_CASE = "test_installed_research_local_ocr_upload_and_restart"
+RETAINED_OCR_SELECTION = "NEXAWEAVE_TEST_SCANNED_OCR"
+OCR_SOURCE_VALIDATION_PIN = (2655, "2c934cd4e6abce5f6cd4225be7ed42e4afba0d73ab719a32a0df02f7100ab234")
 MANAGED_SELECTION = "NEXAWEAVE_W81_MANAGED_READINESS"
 MANAGED_ADDRESS = "NEXAWEAVE_W81_MANAGED_TEMPORAL_ADDRESS"
 MANAGED_FIXTURE = "127.0.0.1:17233"
@@ -100,7 +103,7 @@ def _verify_pin(path, size, digest):
         raise ValueError("W8.1 source pin mismatch")
 
 
-def _installed_bootstrap():
+def _installed_bootstrap(*, retained_ocr=False):
     """Confirm the isolated interpreter uses the reviewed wheel inputs."""
     distribution = importlib.metadata.distribution("nexaweave-knowledge")
     locator = json.loads(distribution.read_text("direct_url.json") or "{}")
@@ -131,6 +134,10 @@ def _installed_bootstrap():
             names.append("legacy_report.py")
         if package == "nexaweave_knowledge":
             names.extend(("read_bootstrap.py", "source_bootstrap.py", "source_library.py"))
+            if retained_ocr:
+                name = "source_validation.py"
+                _verify_pin(source / name, *OCR_SOURCE_VALIDATION_PIN)
+                names.append(name)
         if package == "nexaweave_execution":
             names.append("operator_bootstrap.py")
         for name in names:
@@ -175,7 +182,7 @@ def _managed_requested():
     return True
 
 
-def _child(*, managed_requested):
+def _child(*, managed_requested, retained_ocr=False):
     if not sys.flags.isolated:
         return 1
     from tools.run_unit_tests import LoopbackOnlySockets
@@ -185,7 +192,11 @@ def _child(*, managed_requested):
     try:
         if _managed_requested() != managed_requested:
             raise ValueError("managed readiness selection did not reach the child")
-        ready = _installed_bootstrap()
+        if os.environ.get(RETAINED_OCR_SELECTION, "0") != ("1" if retained_ocr else "0"):
+            raise ValueError("retained OCR selection did not reach the child")
+        if retained_ocr and (os.name != "nt" or managed_requested):
+            raise ValueError("retained OCR requires the ordinary Windows launcher")
+        ready = _installed_bootstrap(retained_ocr=retained_ocr)
         from psycopg.conninfo import make_conninfo
         import pytest
 
@@ -217,9 +228,10 @@ def _child(*, managed_requested):
         # Pytest owns the new leaf. Its parent is exclusive even for direct
         # isolated child invocation from a directory with existing fixtures.
         case_root = Path(tempfile.mkdtemp(prefix="nexaweave-readiness-cases-"))
+        case = RETAINED_OCR_CASE if retained_ocr else CASE
         status = int(pytest.main([
             "-q", "-o", "markers=postgres: approved disposable PostgreSQL",
-            "--basetemp", str(case_root / "cases"), f"{TEST}::{CASE}",
+            "--basetemp", str(case_root / "cases"), f"{TEST}::{case}",
         ], plugins=[results]))
     except (OSError, ValueError, KeyError, importlib.metadata.PackageNotFoundError):
         print("installed_readiness_preflight_refused", file=sys.stderr)
@@ -239,15 +251,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--managed-child", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--retained-ocr", action="store_true", help="qualify the ordinary Windows OCR launcher")
     args = parser.parse_args()
     if args.child:
-        return _child(managed_requested=args.managed_child)
+        return _child(managed_requested=args.managed_child, retained_ocr=args.retained_ocr)
     if args.managed_child:
         parser.error("managed child flag requires isolated child mode")
     try:
         managed = _managed_requested()
     except ValueError as error:
         parser.error(str(error))
+    if args.retained_ocr and (os.name != "nt" or managed):
+        parser.error("--retained-ocr requires the ordinary Windows launcher")
 
     from tools.run_unit_tests import _unit_environment
 
@@ -260,11 +275,13 @@ def main():
     env = _unit_environment(directory)
     for key in list(env):
         upper = key.upper()
-        if (upper in {MANAGED_SELECTION, MANAGED_ADDRESS}
+        if (upper in {MANAGED_SELECTION, MANAGED_ADDRESS, RETAINED_OCR_SELECTION}
                 or upper.startswith(("PG", "KNOWLEDGE_", "LLM_", "OPENAI_", "DEEPSEEK_", "ZEP_", "TEMPORAL_"))):
             env.pop(key)
     if managed:
         env.update({MANAGED_SELECTION: "1", MANAGED_ADDRESS: MANAGED_FIXTURE})
+    if args.retained_ocr:
+        env[RETAINED_OCR_SELECTION] = "1"
     env.update(
         PROJECT_STORE_TEST_PASSWORD=password,
         NEXAWEAVE_WORKBENCH_BACKEND_PYTHON=str(backend),
@@ -276,6 +293,8 @@ def main():
         command = [sys.executable, "-I", "-u", str(Path(__file__).resolve()), "--child"]
         if managed:
             command.append("--managed-child")
+        if args.retained_ocr:
+            command.append("--retained-ocr")
         with owned_process(command, cwd=directory, env=env, stdin=subprocess.DEVNULL) as process:
             result = process.wait(timeout=360)
     except subprocess.TimeoutExpired:
