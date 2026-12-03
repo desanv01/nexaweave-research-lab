@@ -17,7 +17,9 @@ import pytest
 from nexaweave_storage import Conflict, NotFound, ProjectStore, SourceStore, StorageError
 from nexaweave_storage.research_bundle import canonical, decode, export_bundle, inspect_bundle
 from nexaweave_storage.research_bundle_cli import parse_request
-from nexaweave_storage.research_import import ImportError, ResearchImportStore, remap_id
+from nexaweave_storage.research_import import (
+    ImportError, ResearchImportStore, prepare_import, remap_id, verify_persisted_retained_lineage,
+)
 from test_project_store import snapshot
 from test_research_bundle_postgres import _CHILD as _BUNDLE_CHILD
 from test_source_store_postgres import factory
@@ -444,6 +446,25 @@ def test_v3_owned_original_pdf_restores_and_replays(factory, tmp_path, monkeypat
     assert restored.source.text == retained.text and restored.source.text_sha256 == retained.text_sha256
     assert restored.content == original and restored.sha256 == original_sha
     assert restored.byte_length == len(original) and restored.media_type == "application/pdf"
+
+    plan = prepare_import(raw, OWNER, project, current.revision, digest)
+    ready_project = {"workspace_id": str(origin.workspace_id), "project_id": str(origin.project_id),
+                     "revision": origin.revision, "project_sha256": origin.digest}
+    ready_sources = [{"source_revision": str(retained.source_revision), "text_sha256": retained.text_sha256,
+                      "byte_length": retained.byte_length, "codepoint_length": retained.codepoint_length,
+                      "passages": [{"evidence_id": str(cited.evidence_id), "start": cited.start, "end": cited.end,
+                                    "page": cited.page, "excerpt_sha256": cited.excerpt_sha256}]}]
+    with factory() as conn, conn.transaction():
+        lineage = verify_persisted_retained_lineage(
+            conn, plan, ready_project=ready_project, ready_sources=ready_sources)
+        assert lineage.target_workspace_id == current.workspace_id and lineage.target_revision == current.revision
+        assert lineage.receipt == receipt
+        assert lineage.sources == ((str(retained.source_revision), str(revision)),)
+        assert lineage.evidence == ((str(cited.evidence_id), str(evidence)),)
+        with pytest.raises(Conflict):
+            verify_persisted_retained_lineage(
+                conn, plan, ready_project=dict(ready_project, project_sha256="0" * 64),
+                ready_sources=ready_sources)
     resolved = sources.resolve_evidence(OWNER, project, evidence)
     assert resolved.source_revision == revision and resolved.evidence_id == evidence
     assert (resolved.start, resolved.end, resolved.declared_page) == (cited.start, cited.end, cited.page)
@@ -462,6 +483,9 @@ def test_v3_owned_original_pdf_restores_and_replays(factory, tmp_path, monkeypat
         conn.execute("UPDATE mf_app.source_binaries SET original_bytes=%s,sha256=%s "
                      "WHERE project_id=%s AND source_revision=%s",
                      (replacement, hashlib.sha256(replacement).hexdigest(), project, revision))
+    with factory() as conn, conn.transaction(), pytest.raises(StorageError):
+        verify_persisted_retained_lineage(
+            conn, plan, ready_project=ready_project, ready_sources=ready_sources)
     with pytest.raises(StorageError):
         ResearchImportStore(factory).import_bundle(raw, OWNER, project, current.revision, digest)
     assert counts(factory, project) == (1, 1, 1)
