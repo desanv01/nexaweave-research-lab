@@ -10,6 +10,9 @@ from nexaweave_storage.portable_ready_bundle import export_ready_bundle
 from nexaweave_storage.portable_ready_graph_transfer import (
     export_ready_graph_transfer, verify_ready_graph_transfer,
 )
+from nexaweave_storage.portable_ready_graph_rehydration import (
+    export_ready_graph_attributes, verify_ready_graph_attributes,
+)
 from nexaweave_storage.portable_ready_material import export_ready_material
 from nexaweave_storage.research_bundle import BundleError, canonical, decode
 from test_portable_ready_bundle import ready, sha, uid
@@ -26,7 +29,8 @@ def test_owned_directed_graph_transfer_binds_incidence_and_exact_evidence(ready,
     grounding = decode(blobs["source_grounding.json"])
     actor = grounding[uid(7)]
     incoming = {"uuid": uid(10), "name": "SUPPORTS", "source_node_uuid": uid(9), "target_node_uuid": uid(7),
-                "fact": "Direct support", "episodes": [uid(8)], "evidence_ids": [uid(6)], "attributes": {}}
+                "fact": "Direct support", "episodes": [uid(8)], "evidence_ids": [uid(6)],
+                "attributes": {"strength": 2, "qualifiers": ["direct"]}}
     actor["facts"] = [{"edge_uuid": incoming["uuid"], "fact": incoming["fact"],
                        "episode_ids": incoming["episodes"], "evidence_ids": incoming["evidence_ids"]}]
     blobs["source_grounding.json"] = canonical(grounding)
@@ -37,7 +41,8 @@ def test_owned_directed_graph_transfer_binds_incidence_and_exact_evidence(ready,
 
     selected = {"uuid": uid(7), "name": "Mira", "labels": actor["labels"], "summary": actor["summary"],
                 "episodes": actor["episode_ids"], "evidence_ids": actor["evidence_ids"], "attributes": actor["attributes"]}
-    neighbor = dict(selected, uuid=uid(9), name="Mira", evidence_ids=[uid(6), uid(90)], attributes={})
+    neighbor = dict(selected, uuid=uid(9), name="Mira", evidence_ids=[uid(6), uid(90)],
+                    attributes={"role": "neighbor", "active": True})
     unrelated = dict(selected, uuid=uid(11), name="Unselected isolated node")
     graph = {"graph_id": ready.row.display_graph_id, "node_count": 3, "edge_count": 1,
              "nodes": [neighbor, unrelated, selected], "edges": [incoming]}
@@ -88,11 +93,37 @@ def test_owned_directed_graph_transfer_binds_incidence_and_exact_evidence(ready,
     assert (edge["uuid"], edge["source_node_uuid"], edge["target_node_uuid"]) == (uid(10), uid(9), uid(7))
     assert edge["episode_ids"] == [uid(8)] and edge["evidence_ids"] == [uid(6)]
 
+    reads.clear()
+    graph_inputs = dict(proof=raw, proof_sha256=proof_sha, **transfer)
+    attributes = export_ready_graph_attributes(*stores, **ready.request, **graph_inputs)
+    assert len(reads) == 2
+    restored = verify_ready_graph_attributes(attributes, sha(attributes), **graph_inputs)
+    assert restored == {
+        "proof_sha256": proof_sha, "material_sha256": transfer["material_sha256"],
+        "nodes": [{"uuid": uid(7), "attributes": actor["attributes"]},
+                  {"uuid": uid(9), "attributes": neighbor["attributes"]}],
+        "edges": [{"uuid": uid(10), "attributes": incoming["attributes"]}],
+    }
+    restored["nodes"][1]["attributes"]["role"] = "changed"
+    assert verify_ready_graph_attributes(attributes, sha(attributes), **graph_inputs)["nodes"][1]["attributes"] == neighbor["attributes"]
+    for path, bad in (("proof_sha256", "0" * 64), ("material_sha256", "0" * 64),
+                      ("edges", [{"uuid": uid(10), "attributes": {"strength": 3}}]),
+                      ("nodes", [*decode(attributes)["payload"]["nodes"], {"uuid": uid(11), "attributes": {}}])):
+        tampered = decode(attributes)
+        tampered["payload"][path] = bad
+        resealed = _reseal(tampered)
+        with pytest.raises(BundleError):
+            verify_ready_graph_attributes(resealed, sha(resealed), **graph_inputs)
+
     swapped = decode(raw)
     swapped_edge = swapped["payload"]["edges"][0]
     swapped_edge["source_node_uuid"], swapped_edge["target_node_uuid"] = uid(7), uid(9)
     with pytest.raises(BundleError):
         verify_ready_graph_transfer(_reseal(swapped), proof_sha, **transfer)
+    resealed = _reseal(swapped)
+    # Material alone has no edge direction. The owned exporter still refuses it.
+    with pytest.raises(BundleError, match="^bundle_denied$"):
+        export_ready_graph_attributes(*stores, **ready.request, proof=resealed, proof_sha256=sha(resealed), **transfer)
     bad_evidence = decode(raw)
     bad_evidence["payload"]["edges"][0]["evidence_ids"] = []
     modified = _reseal(bad_evidence)
@@ -115,3 +146,6 @@ def test_owned_directed_graph_transfer_binds_incidence_and_exact_evidence(ready,
     reads.clear()
     with pytest.raises(BundleError, match="^bundle_denied$"):
         export_ready_graph_transfer(SimpleNamespace(get=change_on_recheck), *stores[1:], **ready.request, **transfer)
+    reads.clear()
+    with pytest.raises(BundleError, match="^bundle_denied$"):
+        export_ready_graph_attributes(SimpleNamespace(get=change_on_recheck), *stores[1:], **ready.request, **graph_inputs)
