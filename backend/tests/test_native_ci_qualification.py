@@ -551,7 +551,7 @@ def test_actual_generated_offline_timing_control_stops_before_work_admission(tmp
     generated, _ = ci._write_scripts(plan, Path(sys.executable), 'offline-control-token')
     expected_commands = [
         ('native-imports', 'check_engine_imports.py', None),
-        ('native-engine-64', 'run_engine_tests.py', None),
+        ('native-engine-64', 'run_engine_tests.py', '--hosted-windows-partitions'),
         ('read-boundary', 'run_read_boundary_tests.py', None),
         ('preparation-unit', 'run_preparation_tests.py', '--unit'),
         ('native-launch-unit', 'run_native_launch_tests.py', '--unit'),

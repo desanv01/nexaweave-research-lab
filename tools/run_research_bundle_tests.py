@@ -13,7 +13,8 @@ from tools.run_unit_tests import LoopbackOnlySockets, _unit_environment
 
 def child(integration):
     import pytest
-    targets = ['test_research_bundle.py']
+    targets = ['test_research_bundle.py', 'test_portable_ready_bundle.py', 'test_portable_ready_material.py',
+               'test_portable_ready_graph_transfer.py']
     if integration:
         targets.append('test_research_bundle_postgres.py')
     guard = LoopbackOnlySockets()

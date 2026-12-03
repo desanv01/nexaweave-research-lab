@@ -21,6 +21,7 @@ const members = computed(() => ensemble.value?.members ?? [null, null])
 const eligible = computed(() => {
   const { connected, source, ready, displayGraphId } = props
   return !!(connected && source && ready?.state === 'ready' && ready.model_calls_started && ready.receipt &&
+    !ready.options?.reddit_checkpoint &&
     ready.display_graph_id === displayGraphId && ready.scope?.project_id === source.project_id &&
     ready.source?.source_revision === source.source_revision && ready.source?.source_sha256 === source.text_sha256 &&
     ready.source?.source_name === source.source_name)

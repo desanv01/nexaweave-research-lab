@@ -34,6 +34,21 @@ PREPARED_FILES = ("state.json", "simulation_config.json", "source_grounding.json
                   "twitter_profiles.csv", "reddit_profiles.json")
 
 
+def paired_round_horizon(config, max_rounds):
+    clock = config.get("time_config")
+    if type(clock) is not dict:
+        raise ValueError("invalid paired checkpoint clock")
+    hours = clock.get("total_simulation_hours")
+    minutes = clock.get("minutes_per_round")
+    if (type(hours) is not int or not 1 <= hours <= 168
+            or type(minutes) is not int or not 1 <= minutes <= 1440):
+        raise ValueError("invalid paired checkpoint clock")
+    logical_rounds = hours * 60 // minutes
+    if max_rounds > logical_rounds:
+        raise ValueError("paired checkpoint round limit exceeds the prepared clock")
+    return minutes, logical_rounds
+
+
 def prepared_digest(root):
     return _manifest(root, PREPARED_FILES, _INPUT_LIMIT)
 

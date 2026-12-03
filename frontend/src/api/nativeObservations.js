@@ -2,6 +2,7 @@
 import { WorkbenchError, uniqueJson } from './workbench.js'
 import { nativeLaunchIdentity, observableNativeLaunch, validateNativeLaunchResult } from './nativeLaunch.js'
 import { sha256 } from './sourceLibrary.js'
+import { redditCheckpointText } from './simulationPreparation.js'
 const encoder = new TextEncoder()
 const fail = (code = 'invalid_reply') => { throw new WorkbenchError(code) }
 const fields = (v, keys) => { if (!v || Object.getPrototypeOf(v) !== Object.prototype || Object.keys(v).sort().join('|') !== keys.split(' ').sort().join('|')) fail() }
@@ -21,11 +22,17 @@ function detach(v, depth = 0) {
   return Object.fromEntries(Object.entries(v).map(([k, x]) => { validText(k); return [k, detach(x, depth + 1)] }))
 }
 export const OBSERVATION_ERROR_STATUS = Object.freeze({ invalid_request: 400, not_found: 404, unauthorized: 401, origin_denied: 403, conflict: 409, tombstoned: 410, busy: 503, result_too_large: 413, observations_unavailable: 503, evidence_invalid: 502, invalid_reply: 502, internal_error: 500 })
+const REDDIT_VERSION = 4
+const PAIRED_VERSION = 5
+const REDDIT_TRACE_RECORDS = 10
+const REDDIT_TRACE_BYTES = 4 * 1024 * 1024
 export function nativeObservationsPayload(value) {
   try {
     fields(value, 'schema_version launch_id launch_sha256 platform offset limit')
-    if (![1, 2].includes(value.schema_version) || typeof value.launch_id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value.launch_id) || !(value.schema_version === 2 ? ['twitter'] : ['twitter', 'reddit']).includes(value.platform)) fail()
-    hash(value.launch_sha256); integer(value.offset, 10000); integer(value.limit, 20, 1)
+    const reddit = value.schema_version === REDDIT_VERSION
+    const platforms = reddit ? ['reddit'] : value.schema_version === 2 ? ['twitter'] : ['twitter', 'reddit']
+    if (![1, 2, REDDIT_VERSION, PAIRED_VERSION].includes(value.schema_version) || !canonicalUuid(value.launch_id) || !platforms.includes(value.platform)) fail()
+    hash(value.launch_sha256); integer(value.offset, reddit ? REDDIT_TRACE_RECORDS : 10000); integer(value.limit, 20, 1)
     const raw = JSON.stringify(value); if (encoder.encode(raw).length > 4096) fail()
     return raw
   } catch { fail('invalid_request') }
@@ -38,6 +45,23 @@ export async function nativeObservationSelection(value, graph) {
     return { launch, preparation: value.preparation }
   } catch { fail() }
 }
+// Scan original JSON number tokens outside strings after syntax admission.
+function checkNumberTokens(raw, accepts) {
+  const number = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === '"') {
+      for (i++; i < raw.length; i++) {
+        if (raw[i] === '\\') i++
+        else if (raw[i] === '"') break
+      }
+    } else if (raw[i] === '-' || /[0-9]/.test(raw[i])) {
+      number.lastIndex = i
+      const token = number.exec(raw)?.[0]
+      if (!token || !accepts(token)) fail()
+      i = number.lastIndex - 1
+    }
+  }
+}
 // JSON syntax/duplicate admission is independent from the byte digest. Large
 // finite numeric lexemes remain literal evidence; convenience labels use strings.
 export function parseObservationRecord(raw) {
@@ -46,17 +70,7 @@ export function parseObservationRecord(raw) {
   let value
   try { value = uniqueJson(raw) } catch { fail() }
   if (!value || Object.getPrototypeOf(value) !== Object.prototype) fail()
-  // Every numeric token must decode to a finite IEEE754 double. Unsafe finite
-  // convenience values are omitted below; original evidence is never rewritten.
-  // Scan only tokens outside strings after complete syntax admission.
-  for (let i = 0; i < raw.length; i++) {
-    if (raw[i] === '"') { for (i++; i < raw.length; i++) { if (raw[i] === '\\') i++; else if (raw[i] === '"') break } }
-    else if (raw[i] === '-' || /[0-9]/.test(raw[i])) {
-      const token = raw.slice(i).match(/^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/)?.[0]
-      if (!token || !Number.isFinite(Number(token))) fail()
-      i += token.length - 1
-    }
-  }
+  checkNumberTokens(raw, token => Number.isFinite(Number(token)))
   function inspect(v, depth) {
     if (v && typeof v === 'object') {
       if (depth > 8) fail()
@@ -66,6 +80,61 @@ export function parseObservationRecord(raw) {
   inspect(value, 1)
   return value
 }
+function validateRedditRecord(record, index, actorCount, preparation) {
+  fields(record, 'index trace_id actor_id action simulated_at data')
+  integer(record.index, index, index)
+  integer(record.trace_id, index + 1, index + 1)
+  integer(record.actor_id, actorCount - 1)
+  const at = record.simulated_at
+  if (typeof at !== 'string' || !/^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$/.test(at)
+      || at.length !== 19 || at.startsWith('0000')) fail()
+  // Check the calendar exactly and retain the original simulated wall time.
+  const iso = at.replace(' ', 'T') + '.000Z'
+  const time = new Date(iso)
+  if (!Number.isFinite(time.getTime()) || time.toISOString() !== iso) fail()
+  const action = index < actorCount ? 'sign_up' : index === actorCount ? 'create_post' : 'create_comment'
+  if (record.action !== action) fail()
+  if (action === 'sign_up') {
+    if (record.actor_id !== index || !record.data || Object.getPrototypeOf(record.data) !== Object.prototype
+        || Object.keys(record.data).length !== 0) fail()
+    return
+  }
+  const { seed, reddit_checkpoint: checkpoint } = preparation.options
+  const post = action === 'create_post'
+  const id = post ? 'post_id' : 'comment_id'
+  fields(record.data, id + ' content')
+  integer(record.data[id], 1, 1)
+  redditCheckpointText(record.data.content)
+  if (record.actor_id !== (post ? checkpoint.seed_post.poster_agent_id : seed % actorCount)
+      || record.data.content !== (post ? checkpoint.seed_post.content : checkpoint.comment)) fail()
+}
+
+function validateRedditPage(value, launch, preparation, knownPage) {
+  fields(value.evidence, 'kind file')
+  const { kind, file } = value.evidence
+  fields(file, 'name sha256 size')
+  if (kind !== 'reddit_sqlite_trace_v1' || file.name !== 'native.sqlite3'
+      || file.sha256 !== launch.receipt.evidence_sha256) fail()
+  hash(file.sha256); integer(file.size, REDDIT_TRACE_BYTES, 512)
+  const total = value.total_records
+  integer(total, REDDIT_TRACE_RECORDS, 4)
+  const actorCount = total - 2
+  if (actorCount !== preparation.actors.length) fail()
+  const end = Math.min(total, value.offset + value.limit)
+  if (value.offset > total || !Array.isArray(value.records) || value.records.length !== end - value.offset
+      || value.next_offset !== (end < total ? end : null)) fail()
+  for (const [i, record] of value.records.entries()) validateRedditRecord(record, value.offset + i, actorCount, preparation)
+  if (!knownPage) return
+  if (knownPage.schema_version !== REDDIT_VERSION || knownPage.platform !== value.platform
+      || knownPage.total_records !== total || ascii(knownPage.evidence) !== ascii(value.evidence)
+      || !knownPage.launch || ascii(nativeLaunchIdentity(knownPage.launch)) !== ascii(nativeLaunchIdentity(launch))
+      || ascii(knownPage.launch.receipt) !== ascii(launch.receipt) || !Array.isArray(knownPage.records)) fail()
+  for (const record of value.records) {
+    const previous = knownPage.records.find(item => item?.index === record.index)
+    if (previous && ascii(record) !== ascii(previous)) fail()
+  }
+}
+
 export async function validateNativeObservationsResult(value, { graph, payload, selection, knownPage = null } = {}) {
   try {
     value = detach(value); payload = detach(payload); selection = detach(selection); if (knownPage) knownPage = detach(knownPage)
@@ -73,10 +142,15 @@ export async function validateNativeObservationsResult(value, { graph, payload, 
     const selected = await nativeObservationSelection(selection, graph)
     if (payload.schema_version !== selected.launch.schema_version || payload.launch_id !== selected.launch.request.run_id || payload.launch_sha256 !== selected.launch.launch_sha256 || !selected.launch.request.platforms.includes(payload.platform)) fail()
     if (encoder.encode(JSON.stringify(value)).length > 262144) fail()
-    fields(value, 'schema_version launch manifest platform offset limit total_records next_offset counts records')
+    const reddit = payload.schema_version === REDDIT_VERSION
+    fields(value, 'schema_version launch platform offset limit total_records next_offset records' + (reddit ? ' evidence' : ' manifest counts'))
     if (value.schema_version !== payload.schema_version || value.platform !== payload.platform || value.offset !== payload.offset || value.limit !== payload.limit) fail()
     const launch = await validateNativeLaunchResult(value.launch, { graph, payload: nativeLaunchIdentity(selected.launch), preparation: selected.preparation, known: selected.launch })
     if (!observableNativeLaunch(launch) || ascii(launch.receipt) !== ascii(selected.launch.receipt)) fail()
+    if (reddit) {
+      validateRedditPage(value, launch, selected.preparation, knownPage)
+      return value
+    }
     fields(value.manifest, 'schema_version files')
     const restored = launch.schema_version === 2
     const names = restored ? ['native.sqlite3', 'actions.jsonl'] : launch.request.platforms.flatMap(p => [p + '_simulation.db', p + '/actions.jsonl'])
@@ -114,6 +188,15 @@ export async function validateNativeObservationsResult(value, { graph, payload, 
     const minimumLogSize = value.total_records === 0 ? 0 : 3 * value.total_records - 1 + value.records.reduce((n, r) => n + encoder.encode(r.raw_json).length - 2, 0)
     if (value.total_records === 0 && log.size !== 0 || value.total_records > 0 && log.size < minimumLogSize) fail()
     if (knownPage && (knownPage.platform !== value.platform || ascii(knownPage.manifest) !== ascii(value.manifest) || knownPage.total_records !== value.total_records || ascii(knownPage.counts) !== ascii(value.counts) || ascii(knownPage.launch.receipt) !== ascii(value.launch.receipt))) fail()
+    if (knownPage && launch.schema_version === PAIRED_VERSION) {
+      if (knownPage.schema_version !== PAIRED_VERSION ||
+          ascii(nativeLaunchIdentity(knownPage.launch)) !== ascii(nativeLaunchIdentity(launch)) ||
+          ascii(knownPage.launch.workflow) !== ascii(launch.workflow) || !Array.isArray(knownPage.records)) fail()
+      for (const record of value.records) {
+        const prior = knownPage.records.find(item => item?.index === record.index)
+        if (prior && prior.record_sha256 !== record.record_sha256) fail()
+      }
+    }
     return value
   } catch { fail() }
 }
@@ -229,7 +312,7 @@ export function createNativeObservationsChannel({ fetchImpl, deadlineMs, connect
       payload = JSON.parse(raw); selection = detach(selection); if (knownPage) knownPage = detach(knownPage)
       const admitted = await guarded(nativeObservationSelection(selection, current.graph)); owned()
       if (event) {
-        if (!knownPage) fail('invalid_request')
+        if (!knownPage || [REDDIT_VERSION, PAIRED_VERSION].includes(admitted.launch.schema_version)) fail('invalid_request')
         const pagePayload = { ...nativeLaunchIdentity(admitted.launch), platform: 'twitter',
           offset: knownPage.offset, limit: knownPage.limit }
         const page = await guarded(validateNativeObservationsResult(knownPage, {
@@ -262,7 +345,11 @@ export function createNativeObservationsChannel({ fetchImpl, deadlineMs, connect
         fail(value.error.code)
       }
       fields(value, 'success data')
-      if (event && response.status !== 200) fail()
+      const reddit = !event && payload.schema_version === REDDIT_VERSION
+      const paired = !event && payload.schema_version === PAIRED_VERSION
+      if ((event || reddit || paired) && response.status !== 200) fail()
+      // V4 and V5 envelopes use integers. Raw numbers inside literal action-log strings are untouched.
+      if (reddit || paired) checkNumberTokens(body, token => !/[.eE]/.test(token))
       const result = await guarded(event
         ? validateEventStatusResult(value.data, payload, admitted)
         : validateNativeObservationsResult(value.data, { graph: current.graph, payload, selection: admitted, knownPage }))

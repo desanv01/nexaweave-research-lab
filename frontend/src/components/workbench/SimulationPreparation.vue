@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { configurationIdentity, preparationIdentity, preparationInteger, preparationOptions, preparationSource, newPreparationId, validatePreparationResult } from '../../api/simulationPreparation.js'
+import { configurationIdentity, preparationIdentity, preparationInteger, preparationOptions, preparationSource, redditCheckpointText, newPreparationId, validatePreparationResult } from '../../api/simulationPreparation.js'
 import { populationTypeLabels } from '../../api/populationWorkbench.js'
 import { preparationCopyFor, preparationError } from '../../i18n/simulationPreparation.js'
 const props = defineProps({ methods: { type: Object, required: true }, connected: Boolean, busy: Boolean, resetVersion: { type: Number, default: 0 }, locale: { type: String, default: 'en' }, source: { type: Object, default: null }, sourceCatalog: { type: Array, default: null }, displayGraphId: { type: String, default: '' }, typeLabels: { type: Array, default: () => [] } })
@@ -8,6 +8,20 @@ const emit = defineEmits(['ready', 'cleared'])
 const copy = computed(() => preparationCopyFor(props.locale)), labels = computed(() => populationTypeLabels(props.typeLabels))
 const selected = ref([]), maximum = ref('10'), seed = ref('0'), rounds = ref('10'), requirement = ref(''), twitter = ref(true), reddit = ref(false)
 const selectedExtras = ref([])
+const redditCheckpoint = ref(false), poster = ref('0'), seedPost = ref(''), comment = ref('')
+const checkpointReviewed = ref(false), reviewForm = ref(null)
+const checkpointInvalid = computed(() => {
+  if (!redditCheckpoint.value) return {}
+  let max, posterId
+  try { max = preparationInteger(maximum.value, 8, 2) } catch { /* invalid actor bound */ }
+  try { posterId = preparationInteger(poster.value, 7) } catch { /* invalid poster index */ }
+  const invalid = { maximum: max === undefined, poster: posterId === undefined || max !== undefined && posterId >= max }
+  for (const [field, value] of [['post', seedPost.value], ['comment', comment.value]]) {
+    try { redditCheckpointText(value) } catch { invalid[field] = true }
+  }
+  return invalid
+})
+const checkpointError = field => checkpointReviewed.value && !!checkpointInvalid.value[field]
 const additionalSources = computed(() => {
   const anchor = props.source, seen = new Set(anchor ? [anchor.source_revision] : [])
   return (props.sourceCatalog || []).filter(source => {
@@ -58,7 +72,8 @@ const locked = computed(() => !props.connected || props.busy || pending.value)
 const canStart = computed(() => !locked.value && plan.value?.state === 'planned' && plan.value.authorization.model_calls_enabled && !!plan.value.authorization.ceiling_microusd && !(attempted.value && durable.value?.operation_id === plan.value.operation_id))
 const records = computed(() => [plan.value && { key: 'plan', value: plan.value }, durable.value && durable.value.operation_id !== plan.value?.operation_id && { key: 'durable', value: durable.value }].filter(Boolean))
 function changed() { clearProfile(); clearConfiguration(); reviewEpoch++; if (plan.value) notice.value = 'changed'; plan.value = null; error.value = ''; suggestion.value = ''; emit('ready', null) }
-watch([selected, maximum, seed, rounds, requirement, twitter, reddit], changed, { deep: true, flush: 'sync' })
+watch([selected, maximum, seed, rounds, requirement, twitter, reddit, redditCheckpoint, poster, seedPost, comment], changed, { deep: true, flush: 'sync' })
+watch(redditCheckpoint, () => { checkpointReviewed.value = false }, { flush: 'sync' })
 watch(selectedExtras, () => { if (!updatingCatalog) changed() }, { deep: true, flush: 'sync' })
 watch(() => props.source, () => { selectedExtras.value = []; changed() }, { deep: true, flush: 'sync' })
 watch(() => props.sourceCatalog, () => {
@@ -84,6 +99,7 @@ function clear() {
   clearConfiguration()
   lifetime++; reviewEpoch++; plan.value = null; durable.value = null; attempted.value = false; pending.value = false
   selected.value = []; selectedExtras.value = []; maximum.value = '10'; seed.value = '0'; rounds.value = '10'; requirement.value = ''; twitter.value = true; reddit.value = false
+  redditCheckpoint.value = false; poster.value = '0'; seedPost.value = ''; comment.value = ''; checkpointReviewed.value = false
   error.value = ''; notice.value = ''; suggestion.value = ''
   emit('ready', null); emit('cleared')
 }
@@ -122,7 +138,7 @@ function suggestedPlatforms(goal) {
 }
 
 function suggest() {
-  if (locked.value || !props.source || !requirement.value.trim()) return
+  if (locked.value || !props.source || !requirement.value.trim() || redditCheckpoint.value) return
   const platforms = suggestedPlatforms(requirement.value)
   if (platforms) {
     twitter.value = platforms.has('twitter')
@@ -131,21 +147,45 @@ function suggest() {
   suggestion.value = platforms ? 'suggested' : 'suggestionUnclear'
 }
 
-function options() { return preparationOptions({ types: selected.value.length ? [...selected.value] : null, max_agents: preparationInteger(maximum.value, 100, 1), seed: preparationInteger(seed.value, 4294967295), platforms: [...(twitter.value ? ['twitter'] : []), ...(reddit.value ? ['reddit'] : [])], max_rounds: preparationInteger(rounds.value, 24, 1), simulation_requirement: requirement.value }) }
+function options(version) {
+  const checkpoint = redditCheckpoint.value
+  const draft = {
+    types: selected.value.length ? [...selected.value] : null,
+    max_agents: preparationInteger(maximum.value, checkpoint ? 8 : 100, checkpoint ? 2 : 1),
+    seed: preparationInteger(seed.value, 4294967295),
+    platforms: checkpoint ? ['reddit'] : [...(twitter.value ? ['twitter'] : []), ...(reddit.value ? ['reddit'] : [])],
+    max_rounds: checkpoint ? 1 : preparationInteger(rounds.value, 24, 1),
+    simulation_requirement: requirement.value,
+  }
+  if (checkpoint) draft.reddit_checkpoint = {
+    seed_post: { poster_agent_id: preparationInteger(poster.value, draft.max_agents - 1), content: seedPost.value },
+    comment: comment.value,
+  }
+  return preparationOptions(draft, version)
+}
 async function review() {
   if (locked.value) return
+  if (redditCheckpoint.value) {
+    checkpointReviewed.value = true
+    if (Object.values(checkpointInvalid.value).some(Boolean)) {
+      await nextTick()
+      reviewForm.value?.querySelector('[aria-invalid="true"]')?.focus()
+      return
+    }
+  }
   clearProfile()
   clearConfiguration()
   const life = lifetime, epoch = ++reviewEpoch
   plan.value = null; error.value = ''; notice.value = ''; suggestion.value = ''; pending.value = true
   emit('ready', null)
   try {
-    const anchor = preparationSource(props.source), payload = { schema_version: 1, operation_id: newPreparationId(), source_revision: anchor.source_revision, options: options() }
+    const version = redditCheckpoint.value || selectedExtras.value.length ? 2 : 1
+    const anchor = preparationSource(props.source), payload = { schema_version: version, operation_id: newPreparationId(), source_revision: anchor.source_revision, options: options(version) }
     let source = anchor
-    if (selectedExtras.value.length) {
+    if (version === 2) {
       const extras = additionalSources.value.filter(item => selectedExtras.value.includes(item.source_revision)).map(preparationSource)
       if (extras.length !== selectedExtras.value.length || extras.length > 99) throw { code: 'invalid_request' }
-      source = [anchor, ...extras]; payload.schema_version = 2; payload.source_revisions = source.map(item => item.source_revision)
+      source = [anchor, ...extras]; payload.source_revisions = source.map(item => item.source_revision)
     }
     const value = await props.methods.plan(JSON.parse(JSON.stringify(payload)), JSON.parse(JSON.stringify(source)))
     const admitted = await validatePreparationResult(value, { graph: props.displayGraphId, payload, source, planning: true })
@@ -158,7 +198,8 @@ async function durableRequest(starting) {
   if (locked.value || starting && !canStart.value || !starting && !durable.value) return
   clearProfile()
   clearConfiguration()
-  const life = lifetime, known = JSON.parse(JSON.stringify(starting ? plan.value : durable.value)), payload = preparationIdentity(known)
+  const life = lifetime, epoch = reviewEpoch
+  const known = JSON.parse(JSON.stringify(starting ? plan.value : durable.value)), payload = preparationIdentity(known)
   if (starting) { durable.value = known; attempted.value = true }
   pending.value = true; error.value = ''; notice.value = ''
   try {
@@ -167,7 +208,10 @@ async function durableRequest(starting) {
     if (life !== lifetime) return
     durable.value = admitted
     if (plan.value?.operation_id === admitted.operation_id) plan.value = admitted
-    if (admitted.state === 'ready') emit('ready', JSON.parse(JSON.stringify(admitted)))
+    if (admitted.state === 'ready' && (!admitted.options.reddit_checkpoint ||
+        (epoch === reviewEpoch && props.source?.project_id === admitted.scope.project_id &&
+          props.source?.source_revision === admitted.source.source_revision &&
+          props.source?.text_sha256 === admitted.source.source_sha256))) emit('ready', JSON.parse(JSON.stringify(admitted)))
   } catch (e) {
     if (life === lifetime) {
       if (['unauthorized', 'origin_denied', 'disconnected'].includes(e?.code)) { clear(); error.value = e.code }
@@ -233,14 +277,38 @@ async function inspectConfiguration(event) {
   <section class="preparation-workbench" :lang="locale" aria-labelledby="preparation-title">
     <h2 id="preparation-title">{{ copy.title }}</h2><p>{{ copy.intro }}</p>
     <p v-if="source" class="source"><strong>{{ copy.source }}</strong>: {{ source.source_name }}<br><span class="mono">{{ source.source_revision }}</span></p><p v-else>{{ copy.selectSource }}</p>
-    <form @submit.prevent="review">
+    <form ref="reviewForm" @submit.prevent="review">
       <fieldset :disabled="locked || !source"><legend>{{ copy.review }}</legend>
         <fieldset class="preparation-sources" aria-describedby="preparation-sources-help"><legend>{{ copy.additionalSources }}</legend><p id="preparation-sources-help" class="limitations">{{ copy.sourcesHint }}</p><p v-if="!additionalSources.length" class="limitations">{{ copy.noAdditionalSources }}</p><label v-for="item in additionalSources" :key="item.source_revision" class="source-choice"><input v-model="selectedExtras" class="preparation-source-checkbox" type="checkbox" :value="item.source_revision" :disabled="selectedExtras.length >= 99 && !selectedExtras.includes(item.source_revision)"><span>{{ item.source_name }}<br><span class="mono">{{ item.source_revision }}</span></span></label></fieldset>
         <fieldset class="type-choices"><legend>{{ copy.types }}</legend><label v-for="name in labels" :key="name"><input v-model="selected" type="checkbox" :value="name">{{ name }}</label></fieldset>
-        <div class="options"><label for="preparation-maximum">{{ copy.maximum }} (1–100)<input id="preparation-maximum" v-model="maximum" inputmode="numeric" type="text" required maxlength="3"></label><label for="preparation-seed">{{ copy.seed }} (0–4294967295)<input id="preparation-seed" v-model="seed" inputmode="numeric" type="text" required maxlength="10"></label><label for="preparation-rounds">{{ copy.rounds }} (1–24)<input id="preparation-rounds" v-model="rounds" inputmode="numeric" type="text" required maxlength="2"></label></div>
-        <fieldset class="platforms"><legend>{{ copy.platforms }}</legend><label><input v-model="twitter" type="checkbox">Twitter</label><label><input v-model="reddit" type="checkbox">Reddit</label></fieldset>
+        <label class="checkpoint-choice" for="preparation-reddit-checkpoint"><input id="preparation-reddit-checkpoint" v-model="redditCheckpoint" type="checkbox"> {{ copy.redditCheckpoint.label }}</label>
+        <p v-if="redditCheckpoint" id="preparation-reddit-help" class="limitations">{{ copy.redditCheckpoint.help }}</p>
+        <div class="options">
+          <label for="preparation-maximum">{{ copy.maximum }} ({{ redditCheckpoint ? '2–8' : '1–100' }})
+            <input id="preparation-maximum" v-model="maximum" inputmode="numeric" type="text" :required="!redditCheckpoint" maxlength="3" :aria-invalid="checkpointError('maximum') || undefined" :aria-describedby="checkpointError('maximum') ? 'preparation-reddit-maximum-error' : undefined">
+            <span v-if="checkpointError('maximum')" id="preparation-reddit-maximum-error" class="feedback">{{ copy.redditCheckpoint.maximumError }}</span>
+          </label>
+          <label for="preparation-seed">{{ copy.seed }} (0–4294967295)<input id="preparation-seed" v-model="seed" inputmode="numeric" type="text" required maxlength="10"></label>
+          <label v-if="!redditCheckpoint" for="preparation-rounds">{{ copy.rounds }} (1–24)<input id="preparation-rounds" v-model="rounds" inputmode="numeric" type="text" required maxlength="2"></label>
+        </div>
+        <fieldset v-if="!redditCheckpoint" class="platforms"><legend>{{ copy.platforms }}</legend><label><input v-model="twitter" type="checkbox">Twitter</label><label><input v-model="reddit" type="checkbox">Reddit</label></fieldset>
+        <fieldset v-else class="reddit-checkpoint" aria-describedby="preparation-reddit-help">
+          <legend>{{ copy.redditCheckpoint.label }}</legend>
+          <label for="preparation-reddit-poster">{{ copy.redditCheckpoint.poster }}
+            <input id="preparation-reddit-poster" v-model="poster" type="text" inputmode="numeric" maxlength="1" :aria-invalid="checkpointError('poster') || undefined" :aria-describedby="checkpointError('poster') ? 'preparation-reddit-poster-error' : undefined">
+            <span v-if="checkpointError('poster')" id="preparation-reddit-poster-error" class="feedback">{{ copy.redditCheckpoint.posterError }}</span>
+          </label>
+          <label for="preparation-reddit-post">{{ copy.redditCheckpoint.post }}
+            <input id="preparation-reddit-post" v-model="seedPost" type="text" maxlength="512" :aria-invalid="checkpointError('post') || undefined" :aria-describedby="checkpointError('post') ? 'preparation-reddit-post-error' : undefined">
+            <span v-if="checkpointError('post')" id="preparation-reddit-post-error" class="feedback">{{ copy.redditCheckpoint.textError }}</span>
+          </label>
+          <label for="preparation-reddit-comment">{{ copy.redditCheckpoint.comment }}
+            <input id="preparation-reddit-comment" v-model="comment" type="text" maxlength="512" :aria-invalid="checkpointError('comment') || undefined" :aria-describedby="checkpointError('comment') ? 'preparation-reddit-comment-error' : undefined">
+            <span v-if="checkpointError('comment')" id="preparation-reddit-comment-error" class="feedback">{{ copy.redditCheckpoint.textError }}</span>
+          </label>
+        </fieldset>
         <label for="preparation-requirement">{{ copy.requirement }}<textarea id="preparation-requirement" v-model="requirement" rows="3" required maxlength="16384" aria-describedby="preparation-assumptions"></textarea></label>
-        <div class="actions"><button class="primary review" type="submit">{{ copy.review }}</button><button class="suggest" type="button" :disabled="!requirement.trim()" @click="suggest">{{ copy.suggest }}</button></div>
+        <div class="actions"><button class="primary review" type="submit">{{ copy.review }}</button><button v-if="!redditCheckpoint" class="suggest" type="button" :disabled="!requirement.trim()" @click="suggest">{{ copy.suggest }}</button></div>
       </fieldset>
     </form>
     <p id="preparation-assumptions" class="limitations">{{ copy.assumptions }}</p><p class="limitations">{{ copy.snapshot }}</p><p class="limitations">{{ copy.reservation }}</p><p class="limitations">{{ copy.disconnected }}</p>
@@ -251,6 +319,11 @@ async function inspectConfiguration(event) {
       <dl><dt>{{ copy.project }}</dt><dd class="mono">{{ record.value.scope.project_id }}</dd><dt>{{ copy.revision }}</dt><dd>{{ record.value.project_revision }}</dd><dt>{{ copy.source }}</dt><dd>{{ record.value.source.source_name }}<br><span class="mono">{{ record.value.source.source_revision }}<br>{{ record.value.source.source_sha256 }}</span></dd><dt>{{ copy.operation }}</dt><dd class="mono">{{ record.value.operation_id }}</dd><dt>{{ copy.projection }}</dt><dd class="mono">{{ record.value.projection_sha256 }}</dd><dt>{{ copy.digest }}</dt><dd class="mono">{{ record.value.plan_sha256 }}</dd><dt>{{ copy.ceiling }}</dt><dd>{{ record.value.authorization.ceiling_microusd || '—' }}</dd></dl>
       <p>{{ copy.progress }}: {{ copy.stages[record.value.progress.stage] }} · {{ record.value.progress.completed }} / {{ record.value.progress.total }}</p>
       <dl><dt>{{ copy.maximum }}</dt><dd>{{ record.value.options.max_agents }}</dd><dt>{{ copy.seed }}</dt><dd>{{ record.value.options.seed }}</dd><dt>{{ copy.platforms }}</dt><dd>{{ record.value.options.platforms.join(', ') }}</dd><dt>{{ copy.rounds }}</dt><dd>{{ record.value.options.max_rounds }}</dd><dt>{{ copy.requirement }}</dt><dd>{{ record.value.options.simulation_requirement }}</dd></dl>
+       <dl v-if="record.value.options.reddit_checkpoint" class="reddit-checkpoint-inputs">
+         <dt>{{ copy.redditCheckpoint.poster }}</dt><dd>{{ record.value.options.reddit_checkpoint.seed_post.poster_agent_id }}</dd>
+         <dt>{{ copy.redditCheckpoint.post }}</dt><dd>{{ record.value.options.reddit_checkpoint.seed_post.content }}</dd>
+         <dt>{{ copy.redditCheckpoint.comment }}</dt><dd>{{ record.value.options.reddit_checkpoint.comment }}</dd>
+       </dl>
       <p v-if="record.value.error_code">{{ preparationError(copy, record.value.error_code) }}</p>
       <details><summary>{{ copy.actors }} ({{ record.value.actors.length }})</summary><ol><li v-for="actor in record.value.actors" :key="actor.source_entity_uuid"><strong>{{ actor.name }}</strong><p>{{ actor.labels.join(', ') }}</p><p class="mono">{{ actor.source_entity_uuid }}</p></li></ol></details>
       <template v-if="record.value.receipt"><p class="ready">{{ copy.ready }}</p><dl><dt>{{ copy.simulation }}</dt><dd class="mono">{{ record.value.receipt.simulation_id }}</dd><dt>{{ copy.artifact }}</dt><dd class="mono">{{ record.value.receipt.artifact_sha256 }}</dd></dl><h4>{{ copy.files }}</h4><ul class="manifest"><li v-for="file in record.value.receipt.files" :key="file.name"><strong>{{ file.name }}</strong> · {{ file.size }} {{ copy.bytes }}<p class="mono">{{ file.sha256 }}</p></li></ul></template>
@@ -333,6 +406,8 @@ async function inspectConfiguration(event) {
 <style scoped>
 .preparation-workbench{background:var(--surface,#fff);color:var(--ink,#172638);border:1px solid var(--border,#b9c4d2);border-radius:8px;padding:24px;margin-bottom:24px;min-width:0;overflow-wrap:anywhere;font:16px/1.5 system-ui,sans-serif}.preparation-workbench *{box-sizing:border-box}h2{font-size:1.25rem;margin:0 0 16px}h3{font-size:1.1rem}p{margin:8px 0}fieldset{border:0;padding:0;margin:16px 0;min-width:0}legend{color:var(--muted,#526174)}label{display:flex;flex-direction:column;gap:6px;font-weight:550;min-width:0}.options{display:grid;gap:12px}.type-choices,.platforms{display:flex;flex-wrap:wrap;gap:8px 16px}.type-choices label,.platforms label{flex-direction:row;align-items:center;min-height:44px}input,textarea{min-width:0;width:100%;border:1px solid var(--control-border,#7b8797);border-radius:5px;min-height:44px;padding:10px 12px;font:inherit;background:var(--surface,#fff);color:inherit}input[type=checkbox]{width:20px;min-height:20px}textarea{resize:vertical}button{min-height:44px;padding:10px 16px;border:1px solid var(--border,#b9c4d2);border-radius:5px;font:inherit;color:var(--primary,#174d96);background:var(--surface,#fff);cursor:pointer;max-width:100%;overflow-wrap:anywhere}.primary{color:white;background:var(--primary,#174d96);border-color:var(--primary,#174d96)}button:disabled{opacity:.65;cursor:default}button:hover:not(:disabled){filter:brightness(.92)}:is(button,input,textarea,summary,.feedback):focus-visible{outline:3px solid var(--primary,#174d96);outline-offset:3px}.actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}.limitations{color:var(--muted,#526174);font-size:.875rem}.source,.plan{border-top:1px solid var(--border,#b9c4d2);padding-top:16px;margin-top:16px}.feedback{border-left:3px solid var(--primary,#174d96);padding:8px 12px}.feedback:empty{display:none}.mono{font:.875rem/1.6 ui-monospace,Consolas,monospace}dl{display:grid;gap:4px 16px}dt{font-weight:550}dd{margin:0 0 8px;min-width:0}summary{min-height:44px;padding:10px 0;cursor:pointer}li{margin:12px 0}.ready{border-left:3px solid var(--primary,#174d96);padding:8px 12px}@media(min-width:768px){.options{grid-template-columns:repeat(3,minmax(0,1fr))}dl{grid-template-columns:minmax(140px,1fr) minmax(0,3fr)}}@media(max-width:480px){.preparation-workbench{padding:16px}}
 .source-choice{flex-direction:row;align-items:center;gap:12px;min-height:44px;margin:8px 0}.source-choice input{flex-shrink:0}.source-choice span{min-width:0}
+.checkpoint-choice{flex-direction:row;align-items:center;min-height:44px}.checkpoint-choice input{flex-shrink:0}
+.reddit-checkpoint label + label{margin-top:12px}.reddit-checkpoint-inputs dd{white-space:pre-wrap}
 .prepared-configuration,.prepared-profiles{border-top:1px solid var(--border,#b9c4d2);margin-top:16px;padding-top:16px}.prepared-profiles select{min-width:0;max-width:100%;width:100%;border:1px solid var(--control-border,#7b8797);border-radius:5px;min-height:44px;padding:8px 12px;font:inherit;background:var(--surface,#fff);color:inherit}.prepared-profiles select:focus-visible{outline:3px solid var(--primary,#174d96);outline-offset:3px}.profile-description,.profile-persona,.profile-summary{white-space:pre-wrap}
 .configuration-goal,.proposed-hot-topics li{white-space:pre-wrap}
 .prepared-configuration h5{font-size:1rem;margin:16px 0 8px}

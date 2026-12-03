@@ -191,6 +191,168 @@ test('mounted restored observations request version two and render the bound out
     assert.equal(m.root.textContent.includes(f.selection.launch.checkpoint.checkpoint_sha256), false)
   } finally { m.cleanup() }
 })
+test('mounted paired Inspect loads and refreshes only the explicitly selected platform', async () => {
+  const twitter = [
+    JSON.stringify({ round: 2, event_type: 'round_start' }),
+    JSON.stringify({ round: 2, action_type: 'CREATE_POST', success: true, content: hostile }),
+    JSON.stringify({ round: 2, event_type: 'round_end' }),
+  ]
+  const reddit = redditLines.slice(0, 2)
+  const f = fixture(false, { twitter, reddit }), { launch, preparation } = f.selection
+  Object.assign(preparation.options, { max_agents: 2, max_rounds: 2, seed: 7 })
+  preparation.actors.push({ source_entity_uuid: uid(8), name: 'Second actor', labels: ['Person'] })
+  preparation.plan_sha256 = digest(pick(preparation, 'schema_version display_graph_id scope project_revision operation_id source options actors projection_sha256'))
+  launch.preparation.plan_sha256 = preparation.plan_sha256
+  launch.schema_version = 5
+  launch.checkpoint = { mode: 'continue', source_run_id: uid(20), checkpoint_sha256: 'c'.repeat(64) }
+  Object.assign(launch.request, { schema_version: 5, max_rounds: 2, seed: 7,
+    source_run_id: launch.checkpoint.source_run_id, checkpoint_sha256: launch.checkpoint.checkpoint_sha256 })
+  launch.launch_sha256 = digest(pick(launch, 'schema_version display_graph_id scope preparation request limits ceiling_microusd model_label checkpoint'))
+  launch.receipt.request_fingerprint = digest(launch.request)
+  launch.workflow = { workflow_id: 'mf-native-v1-' + launch.request.run_id.replaceAll('-', '') + '-' + launch.receipt.request_fingerprint,
+    temporal_run_id: uid(11), native_run_id: launch.request.run_id }
+  const calls = []
+  const m = mount({ selection: f.selection, methods: {
+    page: async (payload, selection, knownPage) => {
+      calls.push({ payload, knownPage })
+      assert.deepEqual(selection, f.selection)
+      return page(payload, f)
+    },
+    eventStatus: () => assert.fail('Paired pages must not expose graph event status or timing'),
+  } })
+  try {
+    await admitted(m)
+    const select = m.root.querySelector('select')
+    assert.deepEqual([...select.options].map(option => option.value), ['twitter', 'reddit'])
+    assert.equal(m.root.querySelector('.records'), null)
+    for (const locale of ['zh', 'ms', 'en']) {
+      m.props.locale = locale; await nextTick()
+      assert.ok(m.root.textContent.includes(nativeObservationsCopy[locale].pairedIntro))
+    }
+    assert.deepEqual(calls, [])
+    const read = async name => { m.root.querySelector('.' + name).click(); await finished(m) }
+    const records = () => [...m.root.querySelectorAll('.records li details pre')].map(node => node.textContent)
+    await read('load')
+    assert.deepEqual(records(), twitter)
+    assert.equal(m.root.querySelector('.records img, .records script, .event-status-read, .event-timing-read'), null)
+    assert.equal(m.root.querySelectorAll('.manifest li').length, 4)
+    select.value = 'reddit'
+    select.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+    await nextTick()
+    assert.equal(calls.length, 1)
+    assert.equal(m.root.querySelector('.records'), null)
+    assert.equal(m.root.querySelector('.refresh').disabled, true)
+    await read('load')
+    assert.deepEqual(records(), reddit)
+    await read('refresh')
+    assert.deepEqual(records(), reddit)
+    assert.deepEqual(calls.map(({ payload }) => payload), ['twitter', 'reddit', 'reddit'].map(platform => ({
+      schema_version: 5, launch_id: launch.request.run_id, launch_sha256: launch.launch_sha256, platform, offset: 0, limit: 20,
+    })))
+    assert.deepEqual(calls.map(({ knownPage }) => knownPage?.platform ?? null), [null, null, 'reddit'])
+    assert.equal(m.root.querySelector('.event-status-read, .event-timing-read'), null)
+  } finally { m.cleanup() }
+})
+
+function redditTraceFixture() {
+  const { launch, preparation } = fixture(true).selection
+  const opening = hostile, reply = 'Continued <strong>as plain text</strong>'
+  preparation.schema_version = 2
+  preparation.sources = [clone(preparation.source)]
+  Object.assign(preparation.options, { platforms: ['reddit'], max_agents: 2, max_rounds: 1, seed: 7,
+    reddit_checkpoint: { seed_post: { poster_agent_id: 0, content: opening }, comment: reply } })
+  preparation.actors.push({ source_entity_uuid: uid(8), name: 'Private participant profile', labels: ['Person'] })
+  preparation.receipt.files.at(-1).name = 'reddit_profiles.json'
+  preparation.receipt.artifact_sha256 = digest({ schema_version: 1, files: preparation.receipt.files })
+  preparation.plan_sha256 = digest(pick(preparation, 'schema_version display_graph_id scope project_revision operation_id source sources options actors projection_sha256'))
+  launch.schema_version = 4
+  Object.assign(launch.preparation, { plan_sha256: preparation.plan_sha256, artifact_sha256: preparation.receipt.artifact_sha256 })
+  Object.assign(launch.request, { schema_version: 4, platforms: ['reddit'], seed: 7, artifact_sha256: preparation.receipt.artifact_sha256 })
+  launch.launch_sha256 = digest(pick(launch, 'schema_version display_graph_id scope preparation request limits ceiling_microusd model_label checkpoint'))
+  const requestFingerprint = digest(launch.request)
+  launch.workflow = { workflow_id: 'mf-native-v1-' + launch.request.run_id.replaceAll('-', '') + '-' + requestFingerprint,
+    temporal_run_id: uid(11), native_run_id: launch.request.run_id }
+  const file = { name: 'native.sqlite3', sha256: 'd'.repeat(64), size: 8192 }
+  Object.assign(launch.receipt, { request_fingerprint: requestFingerprint, evidence_sha256: file.sha256 })
+  const records = [
+    { index: 0, trace_id: 1, actor_id: 0, action: 'sign_up', simulated_at: '2026-01-01 00:00:00', data: {} },
+    { index: 1, trace_id: 2, actor_id: 1, action: 'sign_up', simulated_at: '2026-01-01 00:00:00', data: {} },
+    { index: 2, trace_id: 3, actor_id: 0, action: 'create_post', simulated_at: '2026-01-01 00:01:00',
+      data: { post_id: 1, content: opening } },
+    { index: 3, trace_id: 4, actor_id: 1, action: 'create_comment', simulated_at: '2026-01-01 00:02:00',
+      data: { comment_id: 1, content: reply } },
+  ]
+  const evidence = { kind: 'reddit_sqlite_trace_v1', file }
+  return { selection: { launch, preparation }, page(offset, limit) {
+    const end = Math.min(records.length, offset + limit)
+    return { schema_version: 4, launch: clone(launch), evidence: clone(evidence), platform: 'reddit',
+      offset, limit, total_records: records.length, next_offset: end < records.length ? end : null,
+      records: clone(records.slice(offset, end)) }
+  } }
+}
+
+test('mounted Reddit Inspect selection shows two validated SQLite trace pages without profile or event controls', async () => {
+  const trace = redditTraceFixture(), requests = []
+  const credentials = { origin: 'http://127.0.0.1:5001', graph: 'graph_1', token: 'fixture-observation-token' }
+  let reject = false
+  const client = createWorkbenchClient({ fetchImpl: async (url, options) => {
+    const success = data => new Response(JSON.stringify({ success: true, data }), {
+      headers: { 'Content-Type': 'application/json' },
+    })
+    if (url.endsWith('/api/graph/data/graph_1')) return success({ graph_id: 'graph_1', nodes: [], edges: [], node_count: 0, edge_count: 0 })
+    assert.equal(url, credentials.origin + '/api/native-observations/page/graph_1')
+    assert.equal(options.headers.Authorization, 'Bearer ' + credentials.token)
+    const request = JSON.parse(options.body)
+    requests.push(request)
+    const reply = trace.page(request.offset, request.limit)
+    if (reject) reply.evidence.file.sha256 = hash
+    return success(reply)
+  } })
+  await client.connect(credentials)
+  const m = mount({ selection: trace.selection, methods: {
+    page: client.nativeObservationsPage, eventStatus: client.nativeObservationsEventStatus, clear: client.clearNativeObservations,
+  } })
+  try {
+    await admitted(m)
+    assert.deepEqual(requests, [])
+    const root = m.root
+    const rows = () => [...root.querySelectorAll('.records li')]
+    const labels = () => rows().map(row => row.querySelector('.event-label').textContent)
+    const button = name => root.querySelector('.' + name)
+    button('load').click(); await finished(m)
+    const en = nativeObservationsCopy.en.redditTrace
+    assert.deepEqual(labels(), [en.actions.sign_up, en.actions.sign_up, en.actions.create_post])
+    assert.equal(rows()[2].querySelector('pre').textContent, hostile)
+    assert.equal(root.querySelector('.records img, .records script, .records a, .records details'), null)
+    assert.equal(root.textContent.includes('Private participant profile'), false)
+    assert.ok(root.querySelector('.manifest').textContent.includes('native.sqlite3'))
+    assert.ok(root.querySelector('.feedback').textContent.includes(en.ready))
+    assert.equal(button('previous').disabled, true)
+    assert.equal(button('next').disabled, false)
+    button('next').click(); await finished(m)
+    assert.deepEqual(requests.map(({ schema_version, platform, offset, limit }) => [schema_version, platform, offset, limit]),
+      [[4, 'reddit', 0, 3], [4, 'reddit', 3, 3]])
+    assert.ok(requests.every(request => request.launch_sha256 === trace.selection.launch.launch_sha256))
+    assert.deepEqual(labels(), [en.actions.create_comment])
+    assert.equal(rows()[0].querySelector('time').dateTime, '2026-01-01T00:02:00')
+    assert.equal(rows()[0].querySelector('pre').textContent, 'Continued <strong>as plain text</strong>')
+    assert.equal(root.querySelector('.event-status-read, .event-timing-read, .records strong'), null)
+    assert.equal(button('next').disabled, true)
+    assert.equal(button('previous').disabled, false)
+    reject = true
+    button('refresh').click(); await finished(m)
+    assert.deepEqual(requests.at(-1), requests[0])
+    assert.deepEqual(labels(), [en.actions.create_comment])
+    for (const locale of ['zh', 'ms']) {
+      m.props.locale = locale; await nextTick()
+      const copy = nativeObservationsCopy[locale].redditTrace
+      assert.deepEqual(labels(), [copy.actions.create_comment])
+      assert.ok(root.querySelector('.feedback').textContent.includes(copy.stale))
+    }
+    assert.equal(requests.length, 3)
+  } finally { m.cleanup(); client.disconnect() }
+})
+
 test('mounted restored event status verifies the receipt, bounded absence and late reply refusal', async () => {
   const twitter = [
     JSON.stringify({ round: 2, event_type: 'round_start' }),
