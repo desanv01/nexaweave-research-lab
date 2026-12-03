@@ -88,6 +88,85 @@ test('preparation explicitly selects same-project documents in catalog order and
   } finally { m.cleanup() }
 })
 
+test('selected preparation passages invalidate only changed plans', async () => {
+  const text = 'a😀雪b', byte_length = Buffer.byteLength(text)
+  const sources = catalog().slice(0, 2).map(item => ({ ...item, byte_length }))
+  const [anchor, extra] = sources
+  const inspected = (source, id, page) => ({ source, text, passages: [{ evidence_id: id, start: 1, end: 3, page }] })
+  const loads = [], reviews = [], starts = [], statuses = [], handoffs = []
+  let known
+  const m = mount({ source: anchor, inspected: inspected(anchor, uid(80), 2), sourceCatalog: sources,
+    onReady: value => handoffs.push(value), methods: {
+      sourceGet: async payload => { loads.push(payload); return inspected(extra, uid(81), null) },
+      plan: async (payload, context) => {
+        reviews.push({ payload, context })
+        return known = payload.schema_version === 2 ? multiplePlan(payload, context) : planned(payload)
+      },
+      start: async identity => { starts.push(identity); return ready(known) },
+      status: async identity => { statuses.push(identity); return ready(known) },
+    },
+  })
+  try {
+    const disclosure = m.root.querySelector('.preparation-passage-context')
+    const start = () => m.root.querySelector('.start')
+    const groups = () => [...m.root.querySelectorAll('.preparation-passage-group')]
+    const passage = group => group.querySelector('.preparation-passage-checkbox')
+    begin(m.root); await settle()
+    assert.equal(reviews[0].payload.schema_version, 1)
+    assert.equal(start().disabled, false)
+    const ordinary = known.operation_id
+    disclosure.open = true; await nextTick()
+    disclosure.open = false; await nextTick()
+    assert.equal(start().disabled, false)
+    assert.ok(m.root.querySelector('.plan').textContent.includes(ordinary))
+    assert.deepEqual(loads, [])
+
+    disclosure.open = true
+    disclosure.querySelector('input[value="selected"]').click(); await nextTick()
+    assert.equal(start(), null)
+    checked(m.root, extra.source_revision); await nextTick()
+    passage(groups()[0]).click(); await nextTick()
+    assert.equal(groups()[0].querySelector('.preparation-passage-preview p').textContent, '😀雪')
+    submit(m.root); await settle()
+    assert.equal(document.activeElement, groups()[1])
+    assert.equal(groups()[1].getAttribute('aria-invalid'), 'true')
+    assert.equal(m.root.querySelector('#' + groups()[1].getAttribute('aria-describedby')).textContent.trim(), preparationCopy.en.passageContext.required)
+    assert.equal(reviews.length, 1)
+    assert.deepEqual(loads, [])
+    groups()[1].querySelector('.preparation-load-passages').click(); await settle()
+    assert.deepEqual(loads, [{ source_revision: extra.source_revision, project_id: extra.project_id }])
+    passage(groups()[1]).click(); await nextTick()
+    submit(m.root); await settle()
+    const { payload, context } = reviews[1]
+    assert.equal(payload.schema_version, 2)
+    assert.notEqual(payload.operation_id, ordinary)
+    assert.deepEqual(payload.source_revisions, sources.map(item => item.source_revision))
+    assert.deepEqual(context, sources)
+    assert.deepEqual(payload.options.source_context, { schema_version: 1, kind: 'selected_passages',
+      sources: [{ source_revision: anchor.source_revision, evidence_ids: [uid(80)] },
+        { source_revision: extra.source_revision, evidence_ids: [uid(81)] }] })
+    assert.ok(m.root.querySelector('.frozen-passages').textContent.includes(uid(81)))
+    assert.equal(start().disabled, false)
+    m.root.querySelector('.preparation-passage-preview').open = true
+    m.props.locale = 'zh'; m.props.sourceCatalog = clone(sources); await settle()
+    assert.equal(start().disabled, false)
+    assert.ok(m.root.querySelector('.plan').textContent.includes(payload.operation_id))
+    assert.equal(reviews.length, 2)
+    assert.deepEqual(starts, [])
+
+    start().click(); await settle()
+    assert.equal(handoffs.at(-1).operation_id, payload.operation_id)
+    const identity = { schema_version: 1, operation_id: payload.operation_id, plan_sha256: known.plan_sha256 }
+    assert.deepEqual(starts, [identity])
+    passage(groups()[1]).click(); await nextTick()
+    assert.equal(start(), null)
+    assert.equal(handoffs.at(-1), null)
+    m.root.querySelector('.refresh').click(); await settle()
+    assert.deepEqual(statuses, [identity])
+    assert.equal(handoffs.at(-1), null)
+  } finally { m.cleanup() }
+})
+
 test('mounted preparation opts into Reddit V2 with labelled bounds and no implicit Start', async () => {
   const reviewed = [], starts = [], readyHandoffs = []
   let known

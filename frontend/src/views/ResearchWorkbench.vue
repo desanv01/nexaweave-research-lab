@@ -87,6 +87,7 @@ const nativeMethods = Object.freeze({
   clear: () => client.clearNativeLaunch()
 })
 const preparationMethods = Object.freeze({
+  sourceGet: payload => operation(() => client.sourceReadForDossierReview(payload), false, true, '', false, true),
   plan: (payload, source) => operation(() => client.preparationPlan(payload, source), false, true),
   start: payload => operation(() => client.preparationStart(payload), false, true),
   status: payload => operation(() => client.preparationStatus(payload), false, true),
@@ -251,7 +252,7 @@ onBeforeUnmount(disconnect)
       <SourceIngestion :methods="ingestionMethods" :inspected="inspectedSource" :connected="connected" :busy="busy" :reset-version="sourceReset" :locale="locale" />
       <ExperimentComparison :methods="experimentMethods" :connected="connected" :busy="busy" :reset-version="sourceReset" :cancel-version="experimentCancel" :locale="locale" />
       <PopulationWorkbench :methods="populationMethods" :connected="connected" :busy="busy" :reset-version="populationReset" :locale="locale" :type-labels="populationTypes" />
-      <SimulationPreparation :methods="preparationMethods" :connected="connected" :busy="busy" :reset-version="preparationReset" :locale="locale" :source="inspectedSource?.source || null" :source-catalog="sourceCatalog" :display-graph-id="graphData?.graph_id || ''" :type-labels="populationTypes" @ready="nativeReady = $event" @cleared="nativeReset++" />
+      <SimulationPreparation :methods="preparationMethods" :connected="connected" :busy="busy" :reset-version="preparationReset" :locale="locale" :source="inspectedSource?.source || null" :inspected="inspectedSource" :source-catalog="sourceCatalog" :display-graph-id="graphData?.graph_id || ''" :type-labels="populationTypes" @ready="nativeReady = $event" @cleared="nativeReset++" />
       <NativeLaunch :methods="nativeMethods" :ready="nativeReady" :connected="connected" :busy="busy" :reset-version="nativeReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" @inspect="observationSelection = $event" @report="reportSelection = $event" @cleared="clearNativeViews" />
       <details class="ensemble-panel" @toggle="openEnsemble">
         <summary>{{ ensembleCopy.title }}</summary>

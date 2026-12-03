@@ -65,6 +65,50 @@ function nativePlanFor(ready, request) {
   value.launch_sha256 = createHash('sha256').update(producerAscii(identity), 'ascii').digest('hex')
   return value
 }
+test('selected preparation replies bind exact evidence order', async () => {
+  const request = selectedPayload(), sources = selectedSources()
+  assert.equal(Object.hasOwn(JSON.parse(preparationPayload(request, true)).options, 'source_context'), false)
+  request.options.source_context = { schema_version: 1, kind: 'selected_passages', sources: [
+    { source_revision: request.source_revisions[0], evidence_ids: [uid(80), uid(81)] },
+    { source_revision: request.source_revisions[1], evidence_ids: [uid(82)] },
+    { source_revision: request.source_revisions[2], evidence_ids: [uid(83)] },
+  ] }
+  assert.deepEqual(JSON.parse(preparationPayload(request, true)), request)
+  for (const mutate of [
+    context => context.sources.reverse(),
+    context => context.sources[1].evidence_ids[0] = uid(80),
+    context => context.sources[0].evidence_ids.length = 0,
+    context => context.sources[0].evidence_ids[0] = 'FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF',
+  ]) {
+    const forged = clone(request)
+    mutate(forged.options.source_context)
+    assert.throws(() => preparationPayload(forged, true), code('invalid_request'))
+  }
+  const planned = selectedFixture()
+  planned.options = clone(request.options)
+  planned.plan_sha256 = producerPlanSha(planned)
+  const context = { graph: 'graph_1', payload: request, source: sources, planning: true }
+  assert.deepEqual(await validatePreparationResult(planned, context), planned)
+  for (const mutate of [
+    options => options.source_context.sources[0].evidence_ids.reverse(),
+    options => options.source_context.sources[1].evidence_ids[0] = uid(84),
+    options => delete options.source_context,
+  ]) {
+    const changed = clone(planned)
+    mutate(changed.options)
+    changed.plan_sha256 = producerPlanSha(changed)
+    await assert.rejects(validatePreparationResult(changed, context), code('invalid_reply'))
+  }
+  const ready = selectedFixture('ready')
+  ready.options = clone(planned.options)
+  ready.plan_sha256 = producerPlanSha(ready)
+  const status = { graph: 'graph_1', payload: preparationIdentity(planned), known: planned }
+  assert.deepEqual(await validatePreparationResult(ready, status), ready)
+  ready.options.source_context.sources[0].evidence_ids.reverse()
+  ready.plan_sha256 = producerPlanSha(ready)
+  await assert.rejects(validatePreparationResult(ready, status), code('invalid_reply'))
+})
+
 test('V2 plan request and selected metadata admit exact ordered unique sources while V1 remains exact', () => {
   const request = selectedPayload(), metadata = selectedSources(), original = clone(metadata)
   assert.deepEqual(JSON.parse(preparationPayload(request, true)), request)
