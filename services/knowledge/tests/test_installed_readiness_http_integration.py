@@ -725,7 +725,8 @@ def _host(directory, scope, display, pg, *, managed=None, refused=False, shutdow
                             raise
             assert process.returncode == 0
     events = _events(output)
-    source_calls = 1 if ocr_parser_calls is None else 2
+    # Upload adds the persisted authority read before the OCR probe and commit.
+    source_calls = 1 if ocr_parser_calls is None else 2 + ocr_parser_calls
     assert [event for event in events if event["event"] == "spawn"] == [
         {"event": "spawn", "safe": True}
     ] * source_calls
