@@ -210,6 +210,104 @@ def test_v2_preparation_complete_envelope_reaches_inherited_config_and_recovery(
         host.bind_native(status_request(planned), run_id=uuid4(), runtime_sha256='a' * 64, model_factory=dict)
 
 
+def test_v2_selected_passages_keep_long_source_and_graph_within_owned_evidence(tmp_path, monkeypatch):
+    from nexaweave_execution.preparation_contracts import selected_document_envelope
+
+    host, chat, _, _ = offline_host(tmp_path)
+    scope = KnowledgeScope.model_validate_json(json.dumps(SCOPE))
+    project = SimpleNamespace(principal='owner', project_id=scope.project_id, workspace_id=scope.workspace_id,
+                              revision=1)
+    binding = SimpleNamespace(principal='owner', display_graph_id=host.display_graph_id, scope=scope)
+    revision = uuid4()
+    first, other, second, foreign = map(uid, (911, 912, 913, 914))
+    omitted = 'Unselected window marker'
+    content = '保留😀第一段' + '长' * 17000 + omitted + '长' * 17000 + '批准猫第二段'
+
+    def passage(evidence, excerpt, page):
+        offset = content.index(excerpt)
+        return SimpleNamespace(evidence_id=UUID(evidence), project_id=scope.project_id, source_revision=revision,
+                               start=offset, end=offset + len(excerpt), page=page, excerpt=excerpt,
+                               excerpt_sha256=hashlib.sha256(excerpt.encode('utf-8')).hexdigest())
+
+    first_window = passage(first, '保留😀第一段', 1)
+    second_window = passage(second, '批准猫第二段', 3)
+    retained = SimpleNamespace(project_id=scope.project_id, source_revision=revision, name='Long retained document',
+                               text=content, text_sha256=hashlib.sha256(content.encode('utf-8')).hexdigest(),
+                               byte_length=len(content.encode('utf-8')), codepoint_length=len(content),
+                               passages=(first_window, passage(other, omitted, 2), second_window))
+    assert retained.codepoint_length > 32768
+    host.bindings = SimpleNamespace(resolve=lambda *_: binding)
+    host.projects = SimpleNamespace(get=lambda *_: project)
+
+    def get_sources(principal, project_id, revisions, *, validate_record):
+        assert (principal, project_id, tuple(revisions)) == ('owner', scope.project_id, (revision,))
+        validate_record(0, retained)
+        return (retained,)
+
+    host.sources = SimpleNamespace(get_sources=get_sources)
+    graph = validate_graph(host.reader.graph_data(host.display_graph_id), host.display_graph_id)
+    actor, = [node for node in graph['nodes'] if node['uuid'] == uid(10)]
+    neighbor = next(node for node in graph['nodes'] if node is not actor)
+    actor.update(evidence_ids=[first, second], episodes=[uid(921), uid(923)])
+    neighbor.update(evidence_ids=[first], episodes=[uid(921)])
+    admitted = dict(graph['edges'][0], source_node_uuid=neighbor['uuid'], target_node_uuid=actor['uuid'],
+                    evidence_ids=[first], episodes=[uid(921)])
+    graph['nodes'] += [dict(neighbor, uuid=uid(930 + i), labels=['Entity', 'Organization'],
+                            evidence_ids=[evidence], episodes=[uid(940 + i)], summary=marker)
+                       for i, (evidence, marker) in enumerate(((other, omitted), (foreign, 'Foreign graph marker')))]
+    graph['edges'] = [admitted, dict(admitted, uuid=uid(950), evidence_ids=[first, other],
+                                   episodes=[uid(921), uid(940)], fact=omitted)]
+    graph.update(node_count=len(graph['nodes']), edge_count=len(graph['edges']))
+    monkeypatch.setattr(host.reader, 'graph_data', lambda _: graph)
+    payload = dict(plan_request(str(revision)), schema_version=2, source_revisions=[str(revision)])
+    selection = dict(schema_version=1, kind='selected_passages',
+                     sources=[dict(source_revision=str(revision), evidence_ids=[second, first])])
+    payload['options']['source_context'] = selection
+
+    invalid = deepcopy(payload)
+    invalid['options']['source_context']['sources'][0]['evidence_ids'].append(foreign)
+    with pytest.raises(PreparationError, match='^invalid_request$'):
+        host.plan(invalid)
+    unsupported = deepcopy(payload)
+    unsupported['options']['source_context']['sources'][0]['evidence_ids'] = [other]
+    with pytest.raises(PreparationError, match='^empty_selection$'):
+        host.plan(unsupported)
+    large = deepcopy(payload)
+    large['options']['simulation_requirement'] = 'x' * 8000
+    with pytest.raises(PreparationError, match='^result_too_large$'):
+        host.plan(large)
+    assert not host.store.rows and not host.budget.rows and not chat.calls
+
+    planned = host.plan(payload)
+    row = host.store.get('owner', planned['operation_id'])
+    assert planned['options']['source_context'] == selection
+    assert row.frozen['request']['options']['source_context'] == selection
+    assert planned['projection_sha256'] == digest(row.frozen['graph'])
+    snapshot, = row.frozen['sources']
+    assert 'text' not in snapshot and snapshot['source_sha256'] == retained.text_sha256
+    assert (snapshot['byte_length'], snapshot['codepoint_length']) == (retained.byte_length, retained.codepoint_length)
+    assert [(item['evidence_id'], item['start'], item['end'], item['excerpt']) for item in snapshot['passages']] == [
+        (str(item.evidence_id), item.start, item.end, item.excerpt) for item in (second_window, first_window)
+    ]
+    assert row.frozen['source_text'] == selected_document_envelope([snapshot])
+    assert set(node['uuid'] for node in row.frozen['graph']['nodes']) == {actor['uuid'], neighbor['uuid']}
+    assert row.frozen['graph']['edges'] == [admitted]
+    assert host.plan(payload) == planned
+    reopened = status_request(planned)
+    host.start(reopened)
+    host.generate(host.store.get('owner', planned['operation_id']).dispatch.to_wire())
+    ready = host.status(reopened)
+    assert ready['state'] == 'ready' and ready['options']['source_context'] == selection
+    assert host.budget.starts == host.budget.settles == 1
+    prompts = [call['messages'][-1]['content'] for call in chat.calls]
+    assert any(row.frozen['source_text'] in prompt for prompt in prompts)
+    assert all(omitted not in prompt and 'Foreign graph marker' not in prompt for prompt in prompts)
+    second_window.page = 4
+    for read in (host.status, host.start):
+        with pytest.raises(PreparationError, match='^conflict$'):
+            read(reopened)
+
+
 def test_v2_request_and_fingerprint_preserve_explicit_anchor_and_source_order(tmp_path):
     host, _, _, _, records, payload = multisource_host(tmp_path)
     planned = host.plan(payload)

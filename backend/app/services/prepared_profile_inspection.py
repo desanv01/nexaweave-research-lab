@@ -9,11 +9,11 @@ from uuid import UUID
 
 if __package__:
     from .knowledge_transport import _json_object
-    from .preparation_client import (PreparationError, RESULT_BYTES, encoded, file_names,
+    from .preparation_client import (PreparationError, RESULT_BYTES, digest, encoded, file_names,
                                      integer, sha, text, uuid_string, validate_payload, validate_receipt)
 else:
     from knowledge_transport import _json_object
-    from preparation_client import (PreparationError, RESULT_BYTES, encoded, file_names,
+    from preparation_client import (PreparationError, RESULT_BYTES, digest, encoded, file_names,
                                     integer, sha, text, uuid_string, validate_payload, validate_receipt)
 
 _SELECTOR = 'source_entity_uuid'
@@ -74,7 +74,7 @@ class PreparationReadAuthority:
             raise PreparationError('conflict')
         return binding, project
 
-    def _owned_sources(self, revisions, *, expected_revision=None, check=None, validate_record=None):
+    def _owned_sources(self, revisions, *, expected_revision=None, check=None, validate_record=None, selected=False):
         """Return ordered records bracketed by fresh binding and project reads for a set."""
         from nexaweave_knowledge.operations import Tombstoned, NotFound, StorageError
         from nexaweave_storage.store import NotFound as AppNotFound, StorageError as AppError
@@ -89,14 +89,14 @@ class PreparationReadAuthority:
                 if check is not None:
                     check()
                 if (retained.project_id != scope.project_id or str(retained.source_revision) != revisions[index]
-                        or not retained.passages or retained.codepoint_length > 32768):
+                        or not retained.passages or (not selected and retained.codepoint_length > 32768)):
                     raise PreparationError('invalid_request')
                 if validate_record is not None:
                     validate_record(scope, project, index, retained)
 
             if check is not None:
                 check()
-            if len(revisions) == 1:
+            if len(revisions) == 1 and not selected:
                 retained = self.sources.get_source(self.principal, scope.project_id, UUID(revisions[0]))
                 admit(0, retained)
                 return scope, project, (retained,)
@@ -159,6 +159,31 @@ class PreparationReadAuthority:
         check()
         return json.loads(encoded(snapshot))
 
+    @staticmethod
+    def _selected_source_snapshot(retained, evidence_ids, check):
+        """Copy the named excerpts in request order from the owned source."""
+        check()
+        named = {str(passage.evidence_id): passage for passage in retained.passages}
+        if len(named) != len(retained.passages) or not set(evidence_ids) <= named.keys():
+            raise PreparationError('invalid_request')
+        passages = []
+        for evidence_id in evidence_ids:
+            check()
+            passage = named[evidence_id]
+            if (passage.project_id != retained.project_id or passage.source_revision != retained.source_revision
+                    or not 0 <= passage.start < passage.end <= retained.codepoint_length):
+                raise PreparationError('invalid_request')
+            excerpt = retained.text[passage.start:passage.end]
+            if (excerpt != passage.excerpt
+                    or hashlib.sha256(excerpt.encode('utf-8')).hexdigest() != passage.excerpt_sha256):
+                raise PreparationError('invalid_request')
+            passages.append(dict(evidence_id=evidence_id, start=passage.start, end=passage.end,
+                                 page=passage.page, excerpt=excerpt, excerpt_sha256=passage.excerpt_sha256))
+        check()
+        return dict(source_revision=str(retained.source_revision), source_name=retained.name,
+                    source_sha256=retained.text_sha256, byte_length=retained.byte_length,
+                    codepoint_length=retained.codepoint_length, passages=passages)
+
     def _owned_row(self, row, *, expected_revision=None, deadline=None, check=None):
         """Reauthorize all frozen documents; status may use current project revision."""
         from nexaweave_execution.preparation_contracts import validate_preparation_sources
@@ -169,15 +194,33 @@ class PreparationReadAuthority:
         try:
             validate_preparation_sources(row.frozen, check)
             sources = row.frozen['sources']
+            public = row.frozen['public']
+            selection = public['options'].get('source_context')
+            if selection is not None:
+                if (expected_revision is not None and expected_revision != row.project_revision
+                        or digest(row.frozen['graph']) != public['projection_sha256']):
+                    raise PreparationError('conflict')
+                expected_revision = row.project_revision
 
             def verify(scope, project, index, retained):
-                if (scope.model_dump(mode='json') != row.frozen['public']['scope']
-                        or str(project.project_id) != row.frozen['public']['scope']['project_id']
-                        or self._source_snapshot(retained, check) != sources[index]):
+                if (scope.model_dump(mode='json') != public['scope']
+                        or str(project.project_id) != public['scope']['project_id']):
+                    raise PreparationError('conflict')
+                if selection is None:
+                    snapshot = self._source_snapshot(retained, check)
+                else:
+                    try:
+                        snapshot = self._selected_source_snapshot(retained, selection['sources'][index]['evidence_ids'], check)
+                    except PreparationError as error:
+                        if error.code != 'invalid_request':
+                            raise
+                        raise PreparationError('conflict') from None
+                if snapshot != sources[index]:
                     raise PreparationError('conflict')
 
+            read_options = {'selected': True} if selection is not None else {}
             scope, project, records = self._owned_sources(tuple(source['source_revision'] for source in sources),
-                expected_revision=expected_revision, check=check, validate_record=verify)
+                expected_revision=expected_revision, check=check, validate_record=verify, **read_options)
             check()
             return scope, project, records[0]
         except (ValueError, TypeError, KeyError, UnicodeError, AttributeError):
