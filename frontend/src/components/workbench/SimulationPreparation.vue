@@ -381,8 +381,8 @@ async function inspectConfiguration(event) {
           <summary>{{ copy.passageContext.title }} · {{ copy.passageContext[sourceMode] }}</summary>
           <fieldset class="preparation-passage-modes">
             <legend>{{ copy.passageContext.title }}</legend>
-            <label class="source-choice"><input v-model="sourceMode" type="radio" name="preparation-source-mode" value="whole">{{ copy.passageContext.whole }}</label>
-            <label class="source-choice"><input v-model="sourceMode" type="radio" name="preparation-source-mode" value="selected">{{ copy.passageContext.selected }}</label>
+            <label class="source-choice" for="preparation-source-mode-whole"><input id="preparation-source-mode-whole" v-model="sourceMode" type="radio" name="preparation-source-mode" value="whole">{{ copy.passageContext.whole }}</label>
+            <label class="source-choice" for="preparation-source-mode-selected"><input id="preparation-source-mode-selected" v-model="sourceMode" type="radio" name="preparation-source-mode" value="selected">{{ copy.passageContext.selected }}</label>
           </fieldset>
           <template v-if="sourceMode === 'selected'">
             <p class="limitations" role="status">{{ copy.passageContext.count(passageTotal, MAX_SELECTED_PREPARATION_EVIDENCE) }}</p>
