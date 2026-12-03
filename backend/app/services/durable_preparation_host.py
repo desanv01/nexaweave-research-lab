@@ -21,7 +21,8 @@ import time
 from types import SimpleNamespace
 from uuid import NAMESPACE_URL, UUID, uuid5
 from nexaweave_execution.preparation_contracts import (
-    document_envelope, seed_ensemble_ids, validate_preparation_sources, validate_source_snapshots)
+    document_envelope, seed_ensemble_ids, selected_document_envelope, validate_preparation_sources,
+    validate_selected_snapshots, validate_source_snapshots)
 from nexaweave_execution.native_seed_contracts import (SEED_BRIDGE_INDEX, seed_bridge_index,
     validate_native_seed_plan)
 
@@ -124,6 +125,22 @@ def validate_graph(graph, graph_id):
         raise PreparationError('invalid_reply') from None
 
 
+def _selected_graph(graph, snapshots, check):
+    admitted = {passage['evidence_id'] for source in snapshots for passage in source['passages']}
+
+    def supported(row):
+        check()
+        episodes, evidence = row['episodes'], row['evidence_ids']
+        return (bool(episodes) and len(set(episodes)) == len(episodes)
+                and bool(evidence) and len(set(evidence)) == len(evidence) and admitted.issuperset(evidence))
+
+    nodes = [node for node in graph['nodes'] if supported(node)]
+    node_ids = {node['uuid'] for node in nodes}
+    edges = [edge for edge in graph['edges'] if supported(edge)
+             and edge['source_node_uuid'] in node_ids and edge['target_node_uuid'] in node_ids]
+    return dict(graph_id=graph['graph_id'], nodes=nodes, edges=edges, node_count=len(nodes), edge_count=len(edges))
+
+
 class DurablePreparationHost(PreparationReadAuthority):
     def __init__(self, *, settings, connection_factory, read_facade, artifact_root,
                  account_id=None, ceiling_microusd=None, authorize=None,
@@ -219,10 +236,8 @@ class DurablePreparationHost(PreparationReadAuthority):
                     graph_snapshot_atomic=False, model_calls_started=row.model_calls_started, simulation_executed=False)
         return validate_result(data, self.display_graph_id, self.scope_dto, payload, method)
 
-    def _plan_sources(self, payload):
-        from nexaweave_execution.preparation_contracts import PreparationAuthorityError
-        check = self._source_check()
-        snapshots, metadata = [], []
+    def _whole_plan_sources(self, payload, check):
+        snapshots = []
         characters = passage_count = 0
         scope = project = None
         for revision in payload['source_revisions']:
@@ -242,12 +257,54 @@ class DurablePreparationHost(PreparationReadAuthority):
             if snapshot['source_revision'] != revision or retained.project_id != scope.project_id:
                 raise PreparationError('conflict')
             snapshots.append(snapshot)
-            metadata.append({k: snapshot[k] for k in ('source_revision', 'source_name', 'source_sha256')})
         try:
             validate_source_snapshots(snapshots, check)
             source_text = document_envelope(snapshots)
         except (ValueError, TypeError, KeyError, UnicodeError):
             raise PreparationError('invalid_request') from None
+        return project_revision, snapshots, source_text
+
+    def _selected_plan_sources(self, payload, selection, check):
+        snapshots = []
+
+        def admit(_scope, _project, index, retained):
+            snapshots.append(self._selected_source_snapshot(retained, selection['sources'][index]['evidence_ids'], check))
+
+        _, project, _ = self._owned_sources(payload['source_revisions'], check=check,
+                                          validate_record=admit, selected=True)
+        try:
+            validate_selected_snapshots(snapshots, selection, check)
+            source_text = selected_document_envelope(snapshots)
+        except (ValueError, TypeError, KeyError, UnicodeError):
+            raise PreparationError('invalid_request') from None
+        return project.revision, snapshots, source_text
+
+    def _check_selected_model_context(self, frozen):
+        public = frozen['public']
+        if 'source_context' not in public['options']:
+            return
+        from .simulation_config_generator import SimulationConfigGenerator
+
+        nodes = {node['uuid']: node for node in frozen['graph']['nodes']}
+        # The strict configuration context builder uses these three entity values.
+        entities = [SimpleNamespace(name=actor['name'], summary=nodes[actor['source_entity_uuid']]['summary'],
+                    get_entity_type=lambda label=actor['labels'][0]: label) for actor in public['actors']]
+        generator = SimulationConfigGenerator(chat_client=object(), model_name=self.model_name, base_url=self.base_url,
+                                              strict_generation=True, require_complete_document=True)
+        try:
+            generator._build_context(public['options']['simulation_requirement'], frozen['source_text'], entities)
+        except ValueError:
+            raise PreparationError('result_too_large') from None
+
+    def _plan_sources(self, payload):
+        from nexaweave_execution.preparation_contracts import PreparationAuthorityError
+        check = self._source_check()
+        selection = payload['options'].get('source_context')
+        if selection is None:
+            project_revision, snapshots, source_text = self._whole_plan_sources(payload, check)
+        else:
+            project_revision, snapshots, source_text = self._selected_plan_sources(payload, selection, check)
+        metadata = [{k: snapshot[k] for k in ('source_revision', 'source_name', 'source_sha256')} for snapshot in snapshots]
         check()
         try:
             prior = self.store.get(self.principal, payload['operation_id'])
@@ -263,6 +320,8 @@ class DurablePreparationHost(PreparationReadAuthority):
             return result
         check()
         graph = validate_graph(self.reader.graph_data(self.display_graph_id), self.display_graph_id)
+        if selection is not None:
+            graph = _selected_graph(graph, snapshots, check)
         check()
         allowed = set(payload['options']['types'] or [])
         selected = []
@@ -288,6 +347,7 @@ class DurablePreparationHost(PreparationReadAuthority):
         public['plan_sha256'] = digest(identity)
         frozen = dict(public=public, plan_identity=identity, request=payload, source_text=source_text,
             graph=graph, sources=snapshots)
+        self._check_selected_model_context(frozen)
         candidate = SimpleNamespace(frozen=frozen, project_revision=project_revision, state='planned', stage='planned',
             completed=0, model_calls_started=False, receipt=None, error_code=None)
         self._owned_row(candidate, expected_revision=project_revision, check=check)
@@ -347,6 +407,7 @@ class DurablePreparationHost(PreparationReadAuthority):
             raise PreparationError('conflict')
         if row.state != 'planned':
             return self._dto(row, 'start', payload)
+        self._check_selected_model_context(row.frozen)
         if not self.authorization()['model_calls_enabled']:
             raise PreparationError('model_calls_disabled')
         if not callable(self.scheduler):
@@ -709,6 +770,7 @@ class DurablePreparationHost(PreparationReadAuthority):
             if (row.frozen['public']['schema_version'] == 1 and retained.text != row.frozen['source_text']
                     or not self.authorization()['model_calls_enabled']):
                 raise PreparationError('model_calls_disabled')
+            self._check_selected_model_context(row.frozen)
             checkpoint()
             if not _safe_ancestors(self.root) or self.root.resolve(strict=True) != self.root or not self.root.is_dir():
                 raise PreparationError('preparation_unavailable')

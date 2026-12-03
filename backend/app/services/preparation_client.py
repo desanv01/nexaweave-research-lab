@@ -72,11 +72,11 @@ def labels(value):
     return value
 
 
-def options(value, schema_version):
+def options(value, schema_version, *, revisions=None):
     from .native_reddit_preparation import REDDIT_CHECKPOINT, reddit_checkpoint_option
 
     bridge_key = 'twitter_to_reddit_seed_index'
-    optional = {bridge_key, REDDIT_CHECKPOINT} if schema_version == 2 else {bridge_key}
+    optional = {bridge_key, REDDIT_CHECKPOINT, 'source_context'} if schema_version == 2 else {bridge_key}
     if type(value) is not dict or set(value) - optional != {'types', 'max_agents', 'seed', 'platforms', 'max_rounds', 'simulation_requirement'}:
         raise ValueError
     if value['types'] is not None:
@@ -89,6 +89,9 @@ def options(value, schema_version):
     if bridge_key in value:
         from nexaweave_execution.native_seed_contracts import seed_bridge_index
         seed_bridge_index(value, value['platforms'])
+    if 'source_context' in value:
+        from nexaweave_execution.preparation_contracts import selected_context
+        selected_context(value['source_context'], revisions)
     reddit_checkpoint_option(value)
     text(value['simulation_requirement'], 8192, 32768)
     return value
@@ -132,10 +135,11 @@ def validate_payload(method, value):
         uuid_string(value['operation_id'])
         if method == 'plan':
             uuid_string(value['source_revision'])
-            options(value['options'], value['schema_version'])
+            revisions = None
             if value['schema_version'] == 2:
                 from nexaweave_execution.preparation_contracts import source_revisions
-                source_revisions(value['source_revisions'], value['source_revision'])
+                revisions = source_revisions(value['source_revisions'], value['source_revision'])
+            options(value['options'], value['schema_version'], revisions=revisions)
         else:
             sha(value['plan_sha256'])
             if method == 'configuration':
@@ -257,6 +261,7 @@ def validate_result(value, graph_id, scope, payload, method):
         if type(source) is not dict or set(source) != {'source_revision', 'source_name', 'source_sha256'}:
             raise ValueError
         uuid_string(source['source_revision']); text(source['source_name'], 256); sha(source['source_sha256'])
+        revisions = None
         if value['schema_version'] == 2:
             from nexaweave_execution.preparation_contracts import source_revisions, source_metadata
             sources = value['sources']
@@ -264,10 +269,10 @@ def validate_result(value, graph_id, scope, payload, method):
                 raise ValueError
             for item in sources:
                 source_metadata(item)
-            source_revisions([item['source_revision'] for item in sources], source['source_revision'])
+            revisions = source_revisions([item['source_revision'] for item in sources], source['source_revision'])
             if sources[0] != source:
                 raise ValueError
-        options(value['options'], value['schema_version'])
+        options(value['options'], value['schema_version'], revisions=revisions)
         if method == 'plan':
             if (value['schema_version'] != payload['schema_version'] or source['source_revision'] != payload['source_revision']
                     or value['options'] != payload['options']
