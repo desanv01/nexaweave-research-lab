@@ -59,7 +59,12 @@ def observe(frame,event,arg):
             safe=((len(args)==4 or ontology) and args[1:3]==['-I','-u']
                 and Path(args[3]).name=='source_bootstrap.py' and 'site-packages' in Path(args[3]).parts
                 and not set(env)-allowed)
-            emit({'event':'spawn','pid':child.pid,'safe':safe,'ontology':ontology})
+            parser=len(args)==4 and Path(args[3]).name=='parser_worker.py'
+            if parser:
+                safe=(args[1:3]==['-I','-u'] and Path(args[3]).resolve()==
+                      Path(root)/'backend/app/utils/parser_worker.py'
+                      and not set(env)-{'HOME','TMPDIR','TMP','TEMP','PATH','LANG','SystemRoot','WINDIR','USERPROFILE'})
+            emit({'event':'spawn','pid':child.pid,'safe':safe,'ontology':ontology,'parser':parser})
     if event=='return' and module=='app.services.knowledge_transport' and name=='_stop_owned':
         owner=frame.f_locals.get('owner');child=getattr(owner,'process',None)
         threads=frame.f_locals.get('threads',[])
@@ -67,6 +72,14 @@ def observe(frame,event,arg):
             and (os.name!='nt' or (owner.tree_empty and owner.job is None))
             and child is not None and child.poll() is not None
             and child.stdin.closed and child.stdout.closed and all(not t.is_alive() for t in threads)})
+    if event=='return' and module=='app.utils.parser_process' and name=='_stop_and_reap':
+        owner=frame.f_locals['owner'];child=owner.process
+        threads=frame.f_locals['threads']
+        memory=owner.terminal_job_memory
+        emit({'event':'cleanup','parser':True,'closed':owner.closed and owner.tree_empty and owner.job is None
+            and child is not None and child.poll()==0 and child.stdin.closed and child.stdout.closed
+            and all(not t.is_alive() for t in threads)
+            and memory is not None and memory[0]==268435456 and 0<memory[1]<=memory[2]<=memory[0]})
 sys.setprofile(observe);threading.setprofile(observe)
 from app import create_app
 from werkzeug.serving import make_server
@@ -100,6 +113,30 @@ if discard_revision is not None:
         raise KnowledgeTransportFailure(outcome_unknown=True)
 
     KnowledgeOntologyProcessClient.call = call_with_reply_loss
+
+if os.environ.pop('SOURCE_HTTP_TEST_DISCARD_BLANK_PROBE', None) == '1':
+    from app.services.knowledge_source_client import KnowledgeSourceProcessClient
+    from app.services.knowledge_transport import KnowledgeTransportFailure, _json_object
+
+    transport_call = KnowledgeSourceProcessClient.call
+    pending_blank = True
+
+    def call_with_blank_reply_loss(client, raw):
+        global pending_blank
+        response = transport_call(client, raw)
+        if _json_object(raw)['method'] != 'retain_pdf_binary_probe':
+            return response
+        reply = _json_object(response)
+        if reply['ok'] is True and reply['result'].get('kind') == 'single_page_blank':
+            with lock:
+                if not pending_blank:
+                    return response
+                pending_blank = False
+            emit({'event': 'blank_probe_reply_discarded'})
+            raise KnowledgeTransportFailure(outcome_unknown=True)
+        return response
+
+    KnowledgeSourceProcessClient.call = call_with_blank_reply_loss
 
 server=make_server('127.0.0.1',0,create_app(),threaded=True)
 emit({'event':'ready','port':server.server_port})
@@ -141,7 +178,7 @@ def _exchange(port, method, route, payload=None, *, token=None, origin=None):
 
 @contextmanager
 def _host(tmp_path, scope, display, *, mode='research_local', allow_ontology=False,
-          discard_save_revision=None, principal='owner'):
+          discard_save_revision=None, principal='owner', allow_ocr=False, discard_blank_probe=False):
     from tools.run_unit_tests import _unit_environment
     backend=os.environ.get('NEXAWEAVE_WORKBENCH_BACKEND_PYTHON')
     python=os.environ.get('KNOWLEDGE_PYTHON');bootstrap=os.environ.get('KNOWLEDGE_BOOTSTRAP_SCRIPT')
@@ -167,6 +204,11 @@ def _host(tmp_path, scope, display, *, mode='research_local', allow_ontology=Fal
         KNOWLEDGE_NEO4J_URI='bolt://127.0.0.1:17687',KNOWLEDGE_NEO4J_USER='neo4j',
         KNOWLEDGE_NEO4J_PASSWORD='unused-owned-source-fixture')
     env.pop('SOURCE_HTTP_TEST_DISCARD_SAVE_REVISION', None)
+    if allow_ocr:
+        env['NEXAWEAVE_SCANNED_PDF_OCR_ENABLED'] = '1'
+    if discard_blank_probe:
+        assert allow_ocr
+        env['SOURCE_HTTP_TEST_DISCARD_BLANK_PROBE'] = '1'
     if discard_save_revision is not None:
         assert allow_ontology
         env['SOURCE_HTTP_TEST_DISCARD_SAVE_REVISION'] = str(discard_save_revision)
@@ -201,6 +243,8 @@ def _host(tmp_path, scope, display, *, mode='research_local', allow_ontology=Fal
     cleaned=[event for event in events if event.get('event')=='cleanup']
     assert spawned and len(spawned)==len(cleaned) and all(event['safe'] for event in spawned)
     assert allow_ontology or not any(event['ontology'] for event in spawned)
+    assert allow_ocr or not any(event['parser'] for event in spawned)
+    assert sum(event['parser'] for event in spawned) == sum(event.get('parser', False) for event in cleaned)
     assert all(event['closed'] for event in cleaned)
     assert {'event':'shutdown','loopback_blocked':0} in events
 
@@ -410,9 +454,44 @@ def test_actual_http_pdf_fixed_child_pg_pages_restart_and_private_denials(factor
         assert status==200 and library['data']['sources']==[first['source']]
 
 
+def _owned_scan_pdf():
+    import pymupdf
+
+    with pymupdf.open() as document:
+        page = document.new_page(width=432, height=216)
+        page.insert_text((36, 80), "PUBLIC LIBRARY NOTICE", fontsize=24)
+        page.insert_text((36, 135), "MEETING AT 10 AM", fontsize=24)
+        pixmap = page.get_pixmap(dpi=200, colorspace=pymupdf.csGRAY, alpha=False)
+        assert (pixmap.width, pixmap.height, pixmap.n) == (1200, 600, 1)
+        samples = pixmap.samples
+    # Match the admitted one-page, raw grayscale fixture framing.
+    content = b"q 432 0 0 216 0 0 cm /Im0 Do Q\n"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 432 216]"
+        b" /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>",
+        (b"<< /Type /XObject /Subtype /Image /Width 1200 /Height 600"
+         b" /ColorSpace /DeviceGray /BitsPerComponent 8 /Length %d >>\nstream\n"
+         % len(samples)) + samples + b"\nendstream",
+        (b"<< /Length %d >>\nstream\n" % len(content)) + content + b"\nendstream",
+    ]
+    pdf = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = []
+    for index, value in enumerate(objects, start=1):
+        offsets.append(len(pdf))
+        pdf.extend(f"{index} 0 obj\n".encode("ascii") + value + b"\nendobj\n")
+    xref = len(pdf)
+    pdf.extend(b"xref\n0 6\n0000000000 65535 f \n")
+    for offset in offsets:
+        pdf.extend(f"{offset:010d} 00000 n \n".encode("ascii"))
+    pdf.extend(f"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode("ascii"))
+    return bytes(pdf)
+
+
 def test_actual_http_v2_original_bytes_after_restart(factory, tmp_path):
     from test_pdf_source import pdf_bytes
-    from nexaweave_storage.pdf import extract_pdf
+    from nexaweave_storage.pdf import extract_pdf, PdfAllBlank
     scope, display, _ = _seed(factory)
     from tools.run_unit_tests import _unit_environment
 
@@ -464,7 +543,17 @@ def test_actual_http_v2_original_bytes_after_restart(factory, tmp_path):
     retained = '/api/source/retain-original/' + display
     metadata_route = f'/api/source/original-metadata/{display}/{revision}'
     read_route = f'/api/source/original/{display}/{revision}'
-    with _host(tmp_path, scope, display) as (port, token, _):
+    allow_ocr = os.environ.get("NEXAWEAVE_TEST_SCANNED_OCR") == "1"
+    if allow_ocr:
+        assert os.name == "nt", "qualified retained OCR requires the Windows Job profile"
+        scan = _owned_scan_pdf()
+        with pytest.raises(PdfAllBlank) as blank:
+            extract_pdf(scan)
+        assert blank.value.page_count == 1
+        scan_revision = uuid4()
+        scan_request = dict(_payload(scan_revision, 'owned scan.pdf', scan, 'pdf'), schema_version=2)
+    with _host(tmp_path, scope, display, allow_ocr=allow_ocr,
+               discard_blank_probe=allow_ocr) as (port, token, events):
         assert _exchange(port, 'POST', retained, payload)[0] == 401
         assert _exchange(port, 'POST', retained, payload, token=token,
                          origin='http://denied.example')[0] == 403
@@ -475,10 +564,41 @@ def test_actual_http_v2_original_bytes_after_restart(factory, tmp_path):
         assert receipt['schema_version'] == 2 and receipt['binary_retained'] is True
         assert receipt['binary']['sha256'] == hashlib.sha256(binary).hexdigest()
         assert receipt['extraction']['ocr_performed'] is False
+        assert receipt['extraction']['page_count'] == 3
+        assert receipt['extraction']['page_text'][1] == ''
+        assert [passage['page'] for passage in receipt['passages']] == [1, 3]
         assert _exchange(port, 'POST', retained, payload, token=token)[2]['data'] == receipt
         assert _exchange(port, 'POST', retained, dict(payload, source_name='changed'), token=token)[0] == 409
         assert_original_report(port, token)
         assert _exchange(port, 'GET', report_route)[0] == 401
+        if allow_ocr:
+            assert _exchange(port, 'POST', retained, scan_request)[0] == 401
+            status, _, uncertain = _exchange(port, 'POST', retained, scan_request, token=token)
+            assert status == 503 and uncertain == {'success': False, 'error': {'code': 'outcome_unknown'}}
+            assert {'event': 'blank_probe_reply_discarded'} in _events(events)
+            assert not any(event.get('parser') for event in _events(events))
+            assert _exchange(port, 'GET', f'/api/source/item/{display}/{scan_revision}', token=token)[0] == 404
+            assert _exchange(port, 'GET', f'/api/source/original/{display}/{scan_revision}', token=token)[0] == 404
+            bad_revision = uuid4()
+            bad_scan = dict(_payload(bad_revision, 'blank multipage.pdf', pdf_bytes(['', '']), 'pdf'),
+                            schema_version=2)
+            status, _, refusal = _exchange(port, 'POST', retained, bad_scan, token=token)
+            assert status == 400 and refusal == {'success': False, 'error': {'code': 'invalid_request'}}
+            assert _exchange(port, 'GET', f'/api/source/original/{display}/{bad_revision}', token=token)[0] == 404
+            status, _, recognized = _exchange(port, 'POST', retained, scan_request, token=token)
+            assert status == 200 and recognized['success'] is True
+            scan_receipt = recognized['data']
+            extraction = scan_receipt['extraction']
+            assert extraction['ocr_performed'] is True and extraction['page_count'] == 1
+            text, = extraction['page_text']
+            assert [' '.join(line.split()) for line in text.splitlines() if line.strip()] == [
+                'PUBLIC LIBRARY NOTICE', 'MEETING AT 10 AM',
+            ]
+            passage, = scan_receipt['passages']
+            assert (passage['page'], passage['start'], passage['end']) == (1, 0, len(text))
+            assert passage['excerpt_sha256'] == hashlib.sha256(text.encode('utf-8')).hexdigest()
+            assert scan_receipt['binary']['sha256'] == scan_request['input_sha256']
+            assert sum(event.get('parser', False) for event in _events(events) if event['event'] == 'spawn') == 1
     restart = tmp_path / 'original-restart'; restart.mkdir()
     with _host(restart, scope, display) as (port, token, _):
         status, _, pdf_meta = _exchange(port, 'GET', metadata_route, token=token)
@@ -492,6 +612,13 @@ def test_actual_http_v2_original_bytes_after_restart(factory, tmp_path):
         assert _exchange(port, 'GET', read_route, token=token,
                          origin='http://denied.example')[0] == 403
         assert _exchange(port, 'GET', f'/api/source/item/{display}/{revision}', token=token)[2]['data']['text'] == extract_pdf(binary).text
+        if allow_ocr:
+            status, _, restored = _exchange(port, 'GET', f'/api/source/original/{display}/{scan_revision}', token=token)
+            assert status == 200 and restored['data']['binary'] == scan_receipt['binary']
+            assert base64.b64decode(restored['data']['content_base64'], validate=True) == scan
+            status, _, retained_scan = _exchange(port, 'GET', f'/api/source/item/{display}/{scan_revision}', token=token)
+            assert status == 200 and retained_scan['data']['text'] == text
+            assert retained_scan['data']['passages'] == [passage]
         assert_original_report(port, token)
         with factory() as conn:
             assert conn.execute(

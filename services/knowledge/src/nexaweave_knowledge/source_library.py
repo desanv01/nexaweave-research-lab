@@ -11,7 +11,7 @@ import psycopg
 from .bindings import ScopeBindingStore
 from .contracts import KnowledgeScope
 from .operations import (NotFound as BindingNotFound, Tombstoned, Conflict as BindingConflict)
-from .source_validation import TEXT_BYTES, pdf_input, text_value, uuid_value
+from .source_validation import TEXT_BYTES, ocr_page_text, pdf_input, text_value, uuid_value
 from .stdio import _object, PipeProtocolError
 from nexaweave_storage import ProjectStore, SourceStore, NotFound, Conflict
 
@@ -109,8 +109,13 @@ def validate_payload(method, payload):
         text_value(payload["source_name"], name=True)
         text_value(payload["text"])
         declarations(payload["source_revision"], payload["text"], payload["blocks"])
-    elif method in {"retain_pdf", "retain_pdf_binary"}:
-        pdf_input(payload, version=2 if method == "retain_pdf_binary" else 1)
+    elif method in {"retain_pdf", "retain_pdf_binary", "retain_pdf_binary_probe"}:
+        pdf_input(payload, version=1 if method == "retain_pdf" else 2)
+    elif method == "retain_pdf_binary_ocr":
+        if set(payload) != {"upload", "ocr"}:
+            raise ValueError
+        pdf_input(payload["upload"], version=2)
+        ocr_page_text(payload["ocr"])
     else:
         raise ValueError
 
@@ -245,18 +250,36 @@ class SourceLibrary:
             if len(encoded(result)) > MAX_BYTES:
                 raise SourceError("result_too_large")
             return result
-        if method == "retain_pdf_binary":
-            from nexaweave_storage.pdf import extract_pdf, PdfError
+        if method in {"retain_pdf_binary", "retain_pdf_binary_probe", "retain_pdf_binary_ocr"}:
+            from nexaweave_storage.pdf import extract_pdf, PdfAllBlank, PdfError, PdfExtraction
+            ocr = payload["ocr"] if method == "retain_pdf_binary_ocr" else None
+            if ocr is not None:
+                payload = payload["upload"]
             binary = pdf_input(payload, version=2)
             try:
                 extracted = extract_pdf(binary)
+            except PdfAllBlank as error:
+                if error.page_count != 1 or method == "retain_pdf_binary":
+                    raise SourceError(error.code) from None
+                if method == "retain_pdf_binary_probe":
+                    self.authorize()
+                    return {"schema_version": 1, "kind": "single_page_blank",
+                            "source_revision": payload["source_revision"],
+                            "input_sha256": payload["input_sha256"], "page_count": 1}
+                text = ocr_page_text(ocr)
+                page = {"page": 1, "start": 0, "end": len(text), "empty": False,
+                        "excerpt_sha256": ocr["text_sha256"]}
+                extracted = PdfExtraction(text, (page,), 1, 0)
             except PdfError as error:
                 raise SourceError(error.code) from None
+            else:
+                if ocr is not None:
+                    raise SourceError("invalid_request")
             passages = extracted.declarations(payload["source_revision"])
             extraction = {"format": "pdf", "input_hash_verified": True,
                 "input_sha256": payload["input_sha256"], "input_digest_persisted": True,
                 "blocks_persisted": False, "original_document_verified": True,
-                "binary_persistently_bound": True, "ocr_performed": False,
+                "binary_persistently_bound": True, "ocr_performed": ocr is not None,
                 "page_layout": "unknown", "semantic_quality": "unknown", "coverage": ["page_text"],
                 "page_text": [extracted.text[p["start"]:p["end"]] for p in extracted.pages],
                 "pages": list(extracted.pages), "page_count": extracted.page_count,

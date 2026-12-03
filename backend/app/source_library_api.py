@@ -4,6 +4,7 @@ import threading
 from flask import Response, request
 from werkzeug.exceptions import BadRequest
 
+from .config import Config
 from .services.knowledge_source_client import (MAX_BYTES, ENVELOPE_OVERHEAD, ONTOLOGY_METHODS,
     encoded, legacy_report_id, validate_ontology_payload, validate_ontology_result)
 from .services.knowledge_source_facade import (KnowledgeSourceFacade, validate_upload,
@@ -72,7 +73,8 @@ def register_source_routes(app, settings, *, source_facade=None):
             if method in ONTOLOGY_METHODS:
                 validate_ontology_result(method, data, settings.scope, payload)
             elif method in {"retain_pdf_binary", "binary_metadata", "binary_read"}:
-                validate_original_public_result(method, data, settings.scope, payload)
+                validate_original_public_result(method, data, settings.scope, payload,
+                    allow_ocr=source_facade is None and Config.SCANNED_PDF_OCR_ENABLED)
             else:
                 validate_public_result(method, data, settings.scope, payload)
             body = encoded({"success": True, "data": data})
