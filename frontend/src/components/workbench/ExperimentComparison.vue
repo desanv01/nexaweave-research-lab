@@ -11,11 +11,12 @@ const pairCopy = computed(() => experimentPairwiseCopyFor(props.locale))
 const catalog = ref(null), selected = ref([]), title = ref(''), result = ref(null), pending = ref(false), message = ref(''), error = ref('')
 const pairIndex = ref(0)
 const feedback = ref(null), resultsPanel = ref(null)
-const downloadPending = ref(false), downloadFeedback = ref('')
-const downloadButton = ref(null)
+const reportPending = ref(''), downloadFeedback = ref(''), citationFeedback = ref(''), citedReport = ref(null)
+const downloadButton = ref(null), citationButton = ref(null)
+const conclusion = computed(() => citedReport.value?.pairs[pairIndex.value]?.conclusion)
 let comparisonRequest = null, downloadOwner = null, ownedUrl = null, cleanupTimer = null
 let generation = 0
-const disabled = computed(() => !props.connected || props.busy || pending.value || downloadPending.value)
+const disabled = computed(() => !props.connected || props.busy || pending.value || reportPending.value !== '')
 const bytes = computed(() => new TextEncoder().encode(title.value).length)
 const titleInvalid = computed(() => title.value !== '' && (bytes.value > 160 || !title.value.trim() || /[\u0000-\u001f\u007f]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(title.value)))
 const ordered = computed(() => catalog.value?.members.filter(m => selected.value.includes(m.member_id)).map(m => m.member_id) || [])
@@ -59,17 +60,20 @@ function revokeDownload() {
 }
 function clearDownload() {
   downloadOwner?.abort()
-  downloadOwner = null; downloadPending.value = false; downloadFeedback.value = ''
+  downloadOwner = null; reportPending.value = ''; downloadFeedback.value = ''; citationFeedback.value = ''
   revokeDownload()
 }
-function clearResult() { clearDownload(); comparisonRequest = null; result.value = null; pairIndex.value = 0 }
+function clearResult() { clearDownload(); comparisonRequest = null; result.value = null; citedReport.value = null; pairIndex.value = 0 }
 function clear() { generation++; clearResult(); catalog.value = null; selected.value = []; title.value = ''; pending.value = false; message.value = ''; error.value = '' }
 watch(() => [props.connected, props.resetVersion], clear, { flush: 'sync' })
 watch([title, selected], () => { generation++; clearResult(); error.value = ''; message.value = catalog.value ? 'loaded' : ''; pending.value = false }, { deep: true, flush: 'sync' })
 watch(() => props.cancelVersion, () => {
-  const wasPending = downloadPending.value || downloadFeedback.value === 'cancelled'
+  const previous = reportPending.value
+  const downloadCancelled = previous === 'download' || downloadFeedback.value === 'cancelled'
+  const citationsCancelled = previous === 'citations' || citationFeedback.value === 'cancelled'
   clearDownload()
-  if (wasPending) downloadFeedback.value = 'cancelled'
+  if (downloadCancelled) downloadFeedback.value = 'cancelled'
+  if (citationsCancelled) citationFeedback.value = 'cancelled'
 }, { flush: 'sync' })
 onBeforeUnmount(clear)
 function errorKey(code) {
@@ -111,21 +115,30 @@ async function compare() {
     if (epoch === generation && props.connected) { error.value = errorKey(e.code); await nextTick(); feedback.value?.focus() }
   } finally { if (epoch === generation) pending.value = false }
 }
-async function download() {
-  if (disabled.value || !result.value || !comparisonRequest || !props.methods.download) return
+async function requestReport(kind) {
+  const method = props.methods[kind]
+  if (disabled.value || !result.value || !comparisonRequest || !method) return
+  const cited = kind === 'citations'
   clearDownload()
+  if (cited) citedReport.value = null
   const displayed = result.value, epoch = generation
-  const restoreFocus = document.activeElement === downloadButton.value
+  const button = cited ? citationButton.value : downloadButton.value
+  const restoreFocus = document.activeElement === button
   const owner = new AbortController()
-  downloadOwner = owner; downloadPending.value = true
+  downloadOwner = owner; reportPending.value = kind
   const current = () => props.connected && generation === epoch &&
     downloadOwner === owner && result.value === displayed && !owner.signal.aborted
   let anchor
   try {
     const { payload, catalog } = experimentSelection(comparisonRequest.payload, comparisonRequest.catalog)
     const known = JSON.parse(JSON.stringify(displayed))
-    const bytes = await props.methods.download(payload, catalog, known, owner.signal)
+    const report = await method(payload, catalog, known, owner.signal)
     if (!current()) return
+    if (cited) {
+      citedReport.value = report
+      return
+    }
+    const bytes = report
     if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > comparisonReportBytes) {
       downloadFeedback.value = 'invalidReply'
       return
@@ -141,14 +154,15 @@ async function download() {
   } catch (e) {
     if (current()) {
       revokeDownload()
-      downloadFeedback.value = errorKey(e?.code)
+      const status = cited ? citationFeedback : downloadFeedback
+      status.value = errorKey(e?.code)
     }
   } finally {
     anchor?.remove()
     if (downloadOwner === owner) {
-      downloadPending.value = false
+      reportPending.value = ''
       await nextTick()
-      if (current() && restoreFocus && document.activeElement === document.body) downloadButton.value?.focus()
+      if (current() && restoreFocus && document.activeElement === document.body) button?.focus()
       if (downloadOwner === owner) downloadOwner = null
     }
   }
@@ -231,6 +245,22 @@ async function download() {
             </option>
           </select>
         </label>
+        <button v-if="methods.citations" ref="citationButton" class="citation-request" type="button" :disabled="disabled" @click="requestReport('citations')">{{ pairCopy.loadCitations }}</button>
+        <p v-if="reportPending === 'citations' || citationFeedback" class="citation-feedback" role="status" aria-live="polite">{{ reportPending === 'citations' ? copy.working : copy[citationFeedback] }}</p>
+        <section v-if="conclusion" class="cited-conclusion" aria-labelledby="experiment-cited-conclusion">
+          <h5 id="experiment-cited-conclusion">{{ pairCopy.conclusion }}</h5>
+          <p class="citation-direction">{{ pairCopy.directions[conclusion.direction] }}</p>
+          <ul v-if="conclusion.citations.length">
+            <li v-for="citation in conclusion.citations" :key="citation.platform + ':' + citation.run_id" class="recording-citation">
+              <strong>{{ citation.platform }} · {{ copy.loggedTotal }}</strong>
+              <dl>
+                <dt>{{ copy.run }}</dt><dd class="mono citation-run">{{ citation.run_id }}</dd>
+                <dt>{{ copy.recordingRevision }}</dt><dd class="mono citation-revision">{{ citation.recording_revision }}</dd>
+                <dt>{{ copy.loggedTotal }}</dt><dd class="citation-value">{{ citation.value }}</dd>
+              </dl>
+            </li>
+          </ul>
+        </section>
         <div class="pairwise-members">
           <dl v-for="(member, index) in pairwise.members" :key="member.member_id">
             <dt>{{ index === 0 ? pairCopy.left : pairCopy.right }}</dt><dd><bdi>{{ member.member_label }}</bdi> · <bdi class="mono">{{ member.member_id }}</bdi></dd>
@@ -260,8 +290,8 @@ async function download() {
       <details class="comparability"><summary>{{ copy.comparability }}</summary><p>{{ copy.comparabilityHint }}</p><p v-if="!result.comparability_matrix.length">{{ copy.singleMember }}</p><details v-for="pair in result.comparability_matrix" :key="pair.left_member_id + '|' + pair.right_member_id"><summary>{{ pair.left_member_id }} / {{ pair.right_member_id }}</summary><dl><div v-for="(cell, field) in pair.fields" :key="field"><dt>{{ copy.fieldLabels[field] }}</dt><dd>{{ cell.equal === null ? copy.unavailable : cell.equal ? copy.same : copy.different }}</dd></div></dl></details></details>
       <details class="result-provenance"><summary>{{ copy.resultProvenance }}</summary><dl><dt>{{ copy.cohortDigest }}</dt><dd class="mono">{{ result.cohort_manifest_digest }}</dd><dt>{{ copy.nativeDigest }}</dt><dd class="mono">{{ result.native_result_digest }}</dd><dt>{{ copy.publicDigest }}</dt><dd class="mono">{{ result.public_projection_digest }}</dd></dl><p>{{ copy.fingerprints }}</p><p>{{ copy.coverage }}</p></details>
       <footer v-if="methods.download" class="comparison-download">
-        <button ref="downloadButton" type="button" :disabled="disabled" @click="download">{{ exportCopy.json }}</button>
-        <p role="status" aria-live="polite">{{ downloadPending ? copy.working : downloadFeedback && (downloadFeedback === 'requested' || downloadFeedback === 'failed' ? exportCopy[downloadFeedback] : copy[downloadFeedback]) }}</p>
+        <button ref="downloadButton" type="button" :disabled="disabled" @click="requestReport('download')">{{ exportCopy.json }}</button>
+        <p role="status" aria-live="polite">{{ reportPending === 'download' ? copy.working : downloadFeedback && (downloadFeedback === 'requested' || downloadFeedback === 'failed' ? exportCopy[downloadFeedback] : copy[downloadFeedback]) }}</p>
       </footer>
     </section>
   </section>

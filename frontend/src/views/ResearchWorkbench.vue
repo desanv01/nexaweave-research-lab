@@ -129,7 +129,8 @@ const sourceMethods = Object.freeze({
 const experimentMethods = Object.freeze({
   catalog: () => operation(() => client.experimentCatalog(), false, true),
   compare: (payload, catalog) => operation(() => client.experimentCompare(payload, catalog), false, true),
-  download: (payload, catalog, known, signal) => operation(() => client.experimentDownload(payload, catalog, known, signal), false, true)
+  download: (payload, catalog, known, signal) => operation(() => client.experimentDownload(payload, catalog, known, signal), false, true),
+  citations: (payload, catalog, known, signal) => operation(() => client.experimentCitedReport(payload, catalog, known, signal), false, true)
 })
 const populationMethods = Object.freeze({
   preview: options => operation(() => client.populationPreview(options), false, true, '', true),

@@ -6,7 +6,11 @@ const experimentPairwiseCopy = {
     left: 'Left',
     right: 'Right',
     delta: 'Right minus left',
-    noSharedPlatform: 'No platform is shared by these members.'
+    noSharedPlatform: 'No platform is shared by these members.',
+    loadCitations: 'Load recording citations',
+    conclusion: 'Cited comparison',
+    directions: { mixed_direction: 'Changes in both directions', increase: 'Increase', decrease: 'Decrease',
+      unchanged: 'Unchanged', unavailable: 'Comparison unavailable' }
   },
   zh: {
     title: '成对观察报告',
@@ -15,7 +19,11 @@ const experimentPairwiseCopy = {
     left: '左侧',
     right: '右侧',
     delta: '右侧减左侧',
-    noSharedPlatform: '这两个成员没有共同平台。'
+    noSharedPlatform: '这两个成员没有共同平台。',
+    loadCitations: '加载运行记录引证',
+    conclusion: '带引证的比较',
+    directions: { mixed_direction: '有增有减', increase: '增加', decrease: '减少',
+      unchanged: '无变化', unavailable: '无法比较' }
   },
   ms: {
     title: 'Laporan pemerhatian berpasangan',
@@ -24,7 +32,11 @@ const experimentPairwiseCopy = {
     left: 'Kiri',
     right: 'Kanan',
     delta: 'Kanan tolak kiri',
-    noSharedPlatform: 'Kedua-dua ahli ini tiada platform bersama.'
+    noSharedPlatform: 'Kedua-dua ahli ini tiada platform bersama.',
+    loadCitations: 'Muatkan rujukan rakaman',
+    conclusion: 'Perbandingan dengan rujukan',
+    directions: { mixed_direction: 'Perubahan dalam kedua-dua arah', increase: 'Peningkatan', decrease: 'Penurunan',
+      unchanged: 'Tiada perubahan', unavailable: 'Perbandingan tidak tersedia' }
   }
 }
 

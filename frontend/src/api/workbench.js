@@ -2,7 +2,7 @@
 import { sourcePayload, sourceReadRequest, verifySourceInput, validateSourceResult, sourceOriginalPayload, verifyOriginalPdfInput, validateSourceOriginalResult } from './sourceLibrary.js'
 import { ingestionPassages, ingestionPayload, validateIngestionResult } from './sourceIngestion.js'
 import { reviewedOntologyRequest, validateReviewedOntologyResult, REVIEWED_ONTOLOGY_ERROR_STATUS } from './reviewedOntology.js'
-import { comparisonReportBytes, comparisonReportMedia, experimentSelection, validateComparisonReport,
+import { citedComparisonReportMedia, comparisonReportBytes, comparisonReportMedia, experimentSelection, validateComparisonReport,
   validateExperimentCatalog, validateExperimentComparison } from './experimentComparison.js'
 import { populationOptions, validatePopulationPreview, validatePopulationExport } from './populationWorkbench.js'
 import { preparationPayload, preparationSource, preparationSources, configurationPayload, validateConfigurationResult, validatePreparationResult, PREPARATION_CODES } from './simulationPreparation.js'
@@ -331,7 +331,9 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
         if (!populationAdmission || JSON.stringify(previewOptions) !== JSON.stringify(populationAdmission.options) || JSON.stringify(ingestionContext) !== JSON.stringify(populationAdmission.preview)) fail('invalid_request')
       }
     }
-    const comparisonExport = method === 'experimentDownload'
+    const citedReport = method === 'experimentCitedReport'
+    const comparisonExport = method === 'experimentDownload' || citedReport
+    const reportMedia = citedReport ? citedComparisonReportMedia : comparisonReportMedia
     let experimentRequest, knownComparison
     if (method === 'experimentCompare' || comparisonExport) {
       try {
@@ -394,7 +396,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       if (method === 'preparationStart') preparationStarted.add(payload.operation_id)
       if (method === 'nativeLaunchStart' || method === 'nativeLaunchCancel') nativeStarted.add(payload.launch_id)
       owned()
-      const response = await guarded(fetchImpl(`${current.origin}${path}`, { method: raw === undefined ? 'GET' : 'POST', headers: { Authorization: `Bearer ${current.token}`, ...(raw ? { 'Content-Type': 'application/json' } : {}), ...(comparisonExport ? { Accept: comparisonReportMedia } : {}) }, body: raw, signal: controller.signal, redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' }))
+      const response = await guarded(fetchImpl(`${current.origin}${path}`, { method: raw === undefined ? 'GET' : 'POST', headers: { Authorization: `Bearer ${current.token}`, ...(raw ? { 'Content-Type': 'application/json' } : {}), ...(comparisonExport ? { Accept: reportMedia } : {}) }, body: raw, signal: controller.signal, redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' }))
       responseBody = response.body
       owned()
       if (response.status === 401) { disconnect(); fail('unauthorized') }
@@ -404,7 +406,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       if ((source || ingestion) && response.status === 404 && !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '')) fail('source_unavailable')
       if (population && [404, 501].includes(response.status) && !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '')) fail('population_unavailable')
       const exportOk = method === 'populationExport' && response.ok && (payload.platform === 'twitter' ? /^text\/csv\s*;\s*charset=utf-8$/i : /^application\/json\s*;\s*charset=utf-8$/i).test(response.headers.get('content-type') || '')
-      const reportOk = comparisonExport && response.status === 200 && response.headers.get('content-type') === comparisonReportMedia
+      const reportOk = comparisonExport && response.status === 200 && response.headers.get('content-type') === reportMedia
       if (method === 'populationExport' && response.ok && !exportOk || comparisonExport && response.ok && !reportOk) fail()
       if (response.redirected || response.type === 'opaqueredirect' || (!exportOk && !reportOk && !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '')) || !response.body?.getReader) fail()
       const cap = comparisonExport ? comparisonReportBytes : native ? 65664 : preparation ? 263168 : population ? 2097152 + (method === 'populationPreview' ? 1024 : 0) : experiment ? (method === 'experimentCatalog' ? 32768 : 524288) + 16384 : ingestion ? 263168 : (source || method === 'dossier' ? 4194304 : 2097152) + 1024
@@ -417,7 +419,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
         if (chunk.done) break
         size += chunk.value.byteLength
         if (size > cap) fail('result_too_large')
-        if (exportOk || reportOk) exportChunks.push(new Uint8Array(chunk.value))
+        if (exportOk || (reportOk && !citedReport)) exportChunks.push(new Uint8Array(chunk.value))
         try { body += decoder.decode(chunk.value, { stream: true }) } catch { fail() }
       }
       try { body += decoder.decode() } catch { fail() }
@@ -433,9 +435,11 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       try { value = uniqueJson(body) } catch { fail() }
       if (reportOk) {
         try {
-          await guarded(validateComparisonReport(value, body, knownComparison, experimentRequest.catalog, experimentRequest.payload))
+          value = await guarded(validateComparisonReport(value, body, knownComparison,
+            experimentRequest.catalog, experimentRequest.payload, citedReport ? 2 : 1))
         } catch { fail('invalid_reply') }
         owned()
+        if (citedReport) return value
         const bytes = new Uint8Array(size); let offset = 0
         for (const chunk of exportChunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
         return bytes
@@ -538,6 +542,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     experimentCatalog: () => request('experimentCatalog'),
     experimentCompare: (payload, catalog) => request('experimentCompare', payload, catalog),
     experimentDownload: (payload, catalog, known, signal) => request('experimentDownload', payload, { catalog, known }, { signal }),
+    experimentCitedReport: (payload, catalog, known, signal) => request('experimentCitedReport', payload, { catalog, known }, { signal }),
     populationPreview: options => request('populationPreview', { options }),
     populationExport: (platform, options, preview) => request('populationExport', { platform, options }, preview),
     preparationPlan: (payload, source) => request('preparationPlan', payload, source),
