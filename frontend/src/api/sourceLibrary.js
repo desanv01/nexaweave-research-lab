@@ -268,10 +268,11 @@ export async function validateSourceOriginalResult(method, value, payload, crypt
       const x = value.extraction
       if (x?.input_hash_verified !== true || x.input_digest_persisted !== true ||
           x.original_document_verified !== true || x.binary_persistently_bound !== true ||
-          x.blocks_persisted !== false || x.ocr_performed !== false) bad()
+          x.blocks_persisted !== false || typeof x.ocr_performed !== 'boolean' ||
+          (x.ocr_performed && x.page_count !== 1)) bad()
       const old = { ...value, schema_version: 1, binary_retained: false,
         extraction: { ...x, input_digest_persisted: false, original_document_verified: false,
-          binary_persistently_bound: false } }
+          binary_persistently_bound: false, ocr_performed: false } }
       delete old.binary
       await validateSourceResult('sourceRetain', old, { ...payload, schema_version: 1 }, cryptoImpl)
     }

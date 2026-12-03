@@ -244,7 +244,30 @@ test('V2 original PDF codec binds exact source, digest and canonical bytes while
       media_type: 'application/pdf', byte_length: prepared.inputBytes, sha256: request.input_sha256 },
     extraction: { ...old.extraction, input_digest_persisted: true,
       original_document_verified: true, binary_persistently_bound: true } }
-  await validateSourceOriginalResult('sourceRetainOriginal', v, request)
+  assert.equal((await validateSourceOriginalResult('sourceRetainOriginal', v, request)).extraction.ocr_performed, false)
+
+  const singlePage = await pdfReceipt(request, ['PUBLIC LIBRARY NOTICE\n中😀'])
+  const ocr = { ...v, source: singlePage.source, passages: singlePage.passages,
+    extraction: { ...v.extraction, page_text: singlePage.extraction.page_text,
+      pages: singlePage.extraction.pages, page_count: 1, empty_page_count: 0,
+      declared_passage_count: 1, ocr_performed: true } }
+  const scopedRequest = { ...request, project_id: project }
+  assert.deepEqual(await validateSourceOriginalResult('sourceRetainOriginal', ocr, scopedRequest), ocr)
+  await assert.rejects(validateSourceResult('sourceRetain', {
+    ...singlePage, extraction: { ...singlePage.extraction, ocr_performed: true }
+  }, prepared.payload), code('invalid_reply'))
+
+  for (const altered of [
+    { ...v, extraction: { ...v.extraction, ocr_performed: true } },
+    { ...ocr, extraction: { ...ocr.extraction, ocr_performed: 'true' } },
+    { ...ocr, binary: { ...ocr.binary, sha256: '0'.repeat(64) } },
+    { ...ocr, source: { ...ocr.source, project_id: revision }, binary: { ...ocr.binary, project_id: revision } },
+    { ...ocr, passages: [{ ...ocr.passages[0], evidence_id: ocr.passages[0].evidence_id.replace(/^./,
+      digit => digit === '0' ? '1' : '0') }] }
+  ]) {
+    await assert.rejects(validateSourceOriginalResult('sourceRetainOriginal', altered, scopedRequest), code('invalid_reply'))
+  }
+
   for (const byte_length of [prepared.inputBytes - 1, prepared.inputBytes + 1]) {
     await assert.rejects(validateSourceOriginalResult('sourceRetainOriginal', {
       ...v, binary: { ...v.binary, byte_length }
