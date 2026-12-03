@@ -8,6 +8,7 @@ const copy = computed(() => nativeObservationsCopyFor(props.locale))
 const selected = ref(null), platform = ref(''), page = ref(null), pending = ref(false), error = ref(''), stale = ref(false), feedback = ref(null)
 let epoch = 0
 const eventPending = ref(false), eventStatus = ref(null), eventAbsent = ref(false)
+const timingRequested = ref(false)
 const redditTrace = computed(() => selected.value?.launch.schema_version === 4)
 const pairedContinuation = computed(() => selected.value?.launch.schema_version === 5)
 const evidenceFiles = computed(() => {
@@ -47,6 +48,7 @@ const recordViews = computed(() => {
 })
 function clearEventStatus() {
   eventPending.value = false
+  timingRequested.value = false
   eventStatus.value = null
   eventAbsent.value = false
 }
@@ -95,14 +97,15 @@ async function load(offset = 0) {
     error.value = e?.code || 'invalid_reply'
   } finally { if (life === epoch) { pending.value = false; await announce() } }
 }
-async function readEventStatus(record) {
+async function readEventStatus(record, version = 3) {
   if (locked.value || stale.value || typeof props.methods.eventStatus !== 'function') return
   const currentPage = page.value
-  const payload = nativeObservationEventLocator(currentPage, record)
+  const payload = nativeObservationEventLocator(currentPage, record, version)
   if (!payload) return
   const life = epoch
   const owns = () => life === epoch && page.value === currentPage && props.connected
   clearEventStatus()
+  timingRequested.value = version === 4
   eventPending.value = true
   error.value = ''
   try {
@@ -136,7 +139,17 @@ async function readEventStatus(record) {
       <label for="observations-platform">{{ copy.platform }}<select id="observations-platform" :value="platform" :disabled="locked" @change="changePlatform"><option v-for="name in selected.launch.request.platforms" :key="name" :value="name">{{ name }}</option></select></label>
       <div class="actions"><button class="load" type="button" :disabled="locked" @click="load(0)">{{ copy.load }}</button><button class="refresh" type="button" :disabled="locked || !page" @click="load(0)">{{ copy.refresh }}</button></div>
     </template>
-    <p ref="feedback" class="feedback" role="status" aria-live="polite" aria-atomic="true" tabindex="-1"><span v-if="pending">{{ redditTrace ? copy.redditTrace.pending : copy.pending }}</span><span v-else-if="error">{{ nativeObservationsError(copy, error) }}</span><span v-else-if="eventPending">{{ copy.eventReceipt.loading }}</span><span v-else-if="eventAbsent">{{ copy.eventReceipt.absent }}</span><span v-else-if="eventStatus">{{ copy.eventReceipt.states[eventStatus.state] }}</span><span v-else-if="page">{{ redditTrace ? copy.redditTrace.ready : copy.ready }}</span><span v-else-if="selected">{{ copy.unloaded }}</span><span v-if="stale"> {{ redditTrace ? copy.redditTrace.stale : copy.stale }}</span></p>
+    <p ref="feedback" class="feedback" role="status" aria-live="polite" aria-atomic="true" tabindex="-1">
+      <span v-if="pending">{{ redditTrace ? copy.redditTrace.pending : copy.pending }}</span>
+      <span v-else-if="error">{{ nativeObservationsError(copy, error) }}</span>
+      <span v-else-if="eventPending">{{ timingRequested ? copy.eventTiming.loading : copy.eventReceipt.loading }}</span>
+      <span v-else-if="eventAbsent">{{ copy.eventReceipt.absent }}</span>
+      <span v-else-if="eventStatus">{{ copy.eventReceipt.states[eventStatus.state] }}</span>
+      <span v-else-if="page">{{ redditTrace ? copy.redditTrace.ready : copy.ready }}</span>
+      <span v-else-if="selected">{{ copy.unloaded }}</span>
+      <span v-if="eventStatus?.timing"> {{ eventStatus.timing.status === 'measured' ? copy.eventTiming.measured : copy.eventTiming.reasons[eventStatus.timing.reason] }}</span>
+      <span v-if="stale"> {{ redditTrace ? copy.redditTrace.stale : copy.stale }}</span>
+    </p>
     <template v-if="page">
       <dl class="counts"><dt>{{ redditTrace ? copy.redditTrace.total : copy.total }}</dt><dd>{{ page.total_records }}</dd><template v-for="(count, key) in page.counts" :key="key"><dt>{{ copy[key] }}</dt><dd>{{ count }}</dd></template></dl>
       <p v-if="!page.total_records" class="empty">{{ copy.empty }}</p>
@@ -164,10 +177,10 @@ async function readEventStatus(record) {
               <dt>{{ copy[target.key] }}</dt><dd><pre>{{ target.value }}</pre></dd>
             </dl>
             <details><summary>{{ copy.literal }}</summary><pre>{{ record.raw_json }}</pre><p>{{ copy.recordHash }}<br><span class="mono">{{ record.record_sha256 }}</span></p></details>
-            <button v-if="methods.eventStatus && nativeObservationEventLocator(page, record)"
-              class="event-status-read" type="button" :disabled="locked || stale" @click="readEventStatus(record)">
-              {{ copy.eventReceipt.read }}
-            </button>
+            <template v-if="methods.eventStatus && nativeObservationEventLocator(page, record)">
+              <button class="event-status-read" type="button" :disabled="locked || stale" @click="readEventStatus(record)">{{ copy.eventReceipt.read }}</button>
+              <button class="event-timing-read" type="button" :disabled="locked || stale" @click="readEventStatus(record, 4)">{{ copy.eventTiming.read }}</button>
+            </template>
           </template>
         </li>
       </ol>
@@ -178,6 +191,11 @@ async function readEventStatus(record) {
           <dt>{{ copy.eventReceipt.episode }}</dt><dd class="mono">{{ eventStatus.receipt.episode_id }}</dd>
           <dt>{{ copy.eventReceipt.evidence }}</dt><dd class="mono">{{ eventStatus.receipt.evidence_ids[0] }}</dd>
         </template>
+      </dl>
+      <dl v-if="eventStatus?.timing?.status === 'measured'" class="provenance event-timing-result">
+        <dt>{{ copy.eventTiming.lag }}</dt><dd class="mono">{{ eventStatus.timing.lag_microseconds }}</dd>
+        <dt>{{ copy.eventTiming.eventAt }}</dt><dd class="mono"><time :datetime="eventStatus.timing.event_at">{{ eventStatus.timing.event_at }}</time></dd>
+        <dt>{{ copy.eventTiming.completedAt }}</dt><dd class="mono"><time :datetime="eventStatus.timing.completed_at">{{ eventStatus.timing.completed_at }}</time></dd>
       </dl>
       <nav class="actions" :aria-label="copy.title"><button class="previous" type="button" :disabled="locked || page.offset === 0" @click="load(Math.max(0, page.offset - page.limit))">{{ copy.previous }}</button><button class="next" type="button" :disabled="locked || page.next_offset === null" @click="load(page.next_offset)">{{ copy.next }}</button></nav>
       <details class="manifest"><summary>{{ redditTrace ? copy.redditTrace.files : copy.files }}</summary><ul><li v-for="file in evidenceFiles" :key="file.name">{{ file.name }} · {{ copy.size }}: {{ file.size }}<br><span class="mono">{{ file.sha256 }}</span></li></ul></details>
