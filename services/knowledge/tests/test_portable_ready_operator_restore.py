@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Thread
+from time import monotonic, sleep
 from uuid import uuid4
 
 from neo4j import GraphDatabase
@@ -319,7 +320,8 @@ def _installed_restore_python():
     return python
 
 
-def _installed_operator(python, parent, module, *args, environment, request=None, expected_rc=0, program=None):
+def _installed_operator(python, parent, module, *args, environment, request=None, expected_rc=0,
+                        program=None, on_parked=None):
     from app.utils.owned_process import OwnedProcess
     from tools.run_unit_tests import _unit_environment
 
@@ -356,7 +358,19 @@ def _installed_operator(python, parent, module, *args, environment, request=None
                     reader = Thread(target=capture, args=(index, stream), daemon=True)
                     threads.append(reader)
                     reader.start()
-                code = process.wait(timeout=45)
+                if on_parked is None:
+                    code = process.wait(timeout=45)
+                else:
+                    deadline = monotonic() + 35
+                    while not (cwd / "before-target-graph").is_file():
+                        assert process.poll() is None, "installed restore exited before the graph boundary"
+                        assert monotonic() < deadline, "installed restore never reached the graph boundary"
+                        sleep(0.025)
+                    assert process.poll() is None
+                    parked_state = on_parked()
+                    assert process.poll() is None
+                    process.kill()
+                    code = process.wait(timeout=5)
             finally:
                 owner.stop(threads)
     finally:
@@ -365,6 +379,10 @@ def _installed_operator(python, parent, module, *args, environment, request=None
     assert os.name != "nt" or owner.tree_empty
     assert process.stdout.closed and process.stderr.closed and not Path(directory.name).exists()
     stdout, stderr = output
+    if on_parked is not None:
+        assert code != 0 and stdout == stderr == b""
+        assert all(not thread.is_alive() for thread in threads)
+        return parked_state
     if not isinstance(stdout, bytes) or not 0 < len(stdout) <= limit or stderr != b"":
         pytest.fail(f"{module} emitted unexpected output (exit {code})", pytrace=False)
     value = decode(stdout)
@@ -378,6 +396,33 @@ def _installed_operator(python, parent, module, *args, environment, request=None
             category = "unexpected_response"
         pytest.fail(f"{module} exited with {code} ({category})", pytrace=False)
     return value
+
+
+_INSTALLED_RESTORE_PARK = r"""
+from pathlib import Path
+import sys
+from sysconfig import get_path
+from threading import Event
+
+from app.services import portable_ready_restore, portable_ready_restore_cli
+
+site = Path(get_path("purelib")).resolve(strict=True)
+assert sys.flags.isolated and site.is_relative_to(Path(sys.prefix).resolve(strict=True))
+for module in (portable_ready_restore, portable_ready_restore_cli):
+    installed = site / "app" / "services" / (module.__name__.rsplit(".", 1)[1] + ".py")
+    assert Path(module.__file__).resolve(strict=True) == installed
+
+
+def park_before_graph(*args, **kwargs):
+    with Path("before-target-graph").open("xb"):
+        pass
+    Event().wait()
+    raise AssertionError("parked restore resumed")
+
+
+portable_ready_restore.write_target_ready_graph = park_before_graph
+raise SystemExit(portable_ready_restore_cli.main())
+"""
 
 
 _INSTALLED_READY_HTTP = r"""
@@ -499,6 +544,13 @@ async def test_installed_selected_ready_operator_restore(retained_graph, ready, 
     await _run_installed_ready_operator_restore(retained_graph, ready, tmp_path, monkeypatch, selected_windows=True)
 
 
+@pytest.mark.asyncio
+async def test_installed_abrupt_portable_ready_operator_restore(retained_graph, ready, tmp_path, monkeypatch):
+    await _run_installed_ready_operator_restore(
+        retained_graph, ready, tmp_path, monkeypatch, selected_windows=False, abrupt=True,
+    )
+
+
 def _assert_installed_cli_source(python, tracked, module):
     prefix = python.parent.parent.resolve()
     sites = [prefix / "Lib" / "site-packages", *prefix.glob("lib/python*/site-packages")]
@@ -567,7 +619,8 @@ async def _installed_selected_exports(python, private, origin, origin_root, inpu
     return artifacts
 
 
-async def _run_installed_ready_operator_restore(retained_graph, ready, tmp_path, monkeypatch, *, selected_windows):
+async def _run_installed_ready_operator_restore(retained_graph, ready, tmp_path, monkeypatch, *,
+                                                selected_windows, abrupt=False):
     from app.services.durable_preparation_host import DurablePreparationHost
     from app.services.knowledge_preparation_facade import KnowledgePreparationFacade
     from app.services.knowledge_read_facade import KnowledgeReadFacade
@@ -616,6 +669,28 @@ async def _run_installed_ready_operator_restore(retained_graph, ready, tmp_path,
     )
 
     restore_attempt = 0
+    if abrupt:
+        account = uuid4()
+        budget = BudgetLedger(connect)
+        budget.create_account(OWNER, project, account, 10)
+        balance = budget.status(OWNER, account)
+
+    def assert_no_budget_effect(operation):
+        assert budget.status(OWNER, account) == balance
+        with connect() as conn:
+            assert conn.execute(
+                "SELECT count(*) FROM mf_execution.reservations WHERE account_id=%s OR operation_id=%s",
+                (account, operation),
+            ).fetchone() == (0,)
+
+    async def physical_graph():
+        rows, _, _ = await writer.execute_query(
+            "MATCH (node {group_id:$group}) OPTIONAL MATCH (node)-[edge]->() "
+            "RETURN collect(DISTINCT elementId(node)) AS nodes, collect(elementId(edge)) AS edges",
+            parameters_={"group": scope.group_id},
+        )
+        row, = rows
+        return tuple(sorted(row["nodes"])), tuple(sorted(row["edges"]))
 
     async def command(request, *, offline=False, expected_rc=0):
         nonlocal restore_attempt
@@ -693,6 +768,39 @@ async def _run_installed_ready_operator_restore(retained_graph, ready, tmp_path,
                     "MATCH (n {group_id:$group}) RETURN count(n) AS count", parameters_={"group": scope.group_id},
                 )
                 assert nodes[0]["count"] == 0
+            elif abrupt:
+                source_id = remap_id(project, "source", request["retained_sha256"], origin.revision)
+                pins = {key: value for key, value in request.items() if key.endswith("_sha256")}
+                identity = canonical(dict(principal=OWNER, display_graph_id=display, scope=scope_wire,
+                                          expected_revision=current.revision, **pins))
+                loop = asyncio.get_running_loop()
+
+                def observe_parked_restore():
+                    partial = _target_restore_state(connect, project)
+                    (claim,), (retention,), (source,), plans, authorities = partial
+                    assert claim == (operation, scope.graph_id, current.revision, request["retained_sha256"],
+                                     request["material_sha256"], request["reconstruction_sha256"], sha(identity))
+                    assert retention[0] == request["retained_sha256"]
+                    assert source == (source_id, origin.source["source_sha256"])
+                    retained = SourceStore(connect).get_source(OWNER, project, source_id)
+                    assert retained.text == origin.source["text"]
+                    assert not plans and not authorities and not list(root.iterdir())
+                    assert_no_budget_effect(operation)
+                    graph_check = asyncio.run_coroutine_threadsafe(physical_graph(), loop)
+                    try:
+                        assert graph_check.result(timeout=8) == ((), ())
+                    finally:
+                        graph_check.cancel()
+                    return partial
+
+                interrupted = await asyncio.to_thread(
+                    _installed_operator, python, private, "parked installed restore",
+                    environment=environment, request=restore, program=_INSTALLED_RESTORE_PARK,
+                    on_parked=observe_parked_restore,
+                )
+                assert _target_restore_state(connect, project) == interrupted
+                assert await physical_graph() == ((), ()) and not list(root.iterdir())
+                assert_no_budget_effect(operation)
             else:
                 # Hold the ordinary reader fence while the installed CLI reaches the graph write.
                 # The retained import and operation claim can commit under the compatible read fence.
@@ -724,9 +832,10 @@ async def _run_installed_ready_operator_restore(retained_graph, ready, tmp_path,
             destination = root / simulation
             assert list(root.iterdir()) == [destination]
             before = destination.stat()
-            assert await command(restore) == published
-            assert _target_restore_state(connect, project) == state
-            assert os.path.samestat(before, destination.stat())
+            if not abrupt:
+                assert await command(restore) == published
+                assert _target_restore_state(connect, project) == state
+                assert os.path.samestat(before, destination.stat())
 
             host = DurablePreparationHost(
                 settings=settings, connection_factory=connect, read_facade=KnowledgeReadFacade(settings),
@@ -785,6 +894,19 @@ async def _run_installed_ready_operator_restore(retained_graph, ready, tmp_path,
                 episode = mapped("episode", origin.episode)
                 assert directed["episodes"] == [episode] and directed["evidence_ids"] == evidence
                 assert grounding["episode_ids"] == [episode] and grounding["evidence_ids"] == evidence
+
+            if abrupt:
+                rebuilt_graph = await physical_graph()
+                assert rebuilt_graph[0] and rebuilt_graph[1]
+                assert_no_budget_effect(operation)
+                assert await command(restore) == published
+                assert _target_restore_state(connect, project) == state
+                assert await physical_graph() == rebuilt_graph
+                assert await asyncio.to_thread(host.reader.graph_data, display) == graph
+                assert list(root.iterdir()) == [destination] and os.path.samestat(before, destination.stat())
+                assert _artifacts(destination, status["receipt"]) == blobs
+                assert await cold_http() == {"ready_sha256": sha(canonical(status))}
+                assert_no_budget_effect(operation)
 
             changed = decode(artifacts["reconstruction"])
             changed["payload"]["edge_clocks"][0]["valid_at"] = "2026-01-02T04:05:07.654321+00:00"
