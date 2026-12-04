@@ -134,14 +134,31 @@ def options(value):
     return value
 
 
+def _event_selection(value):
+    exact(value, ('schema_version', 'platform', 'record_index', 'record_sha256', 'expected_fingerprint'))
+    integer(value['schema_version'], 1, 1)
+    if value['platform'] != 'twitter':
+        raise ValueError
+    integer(value['record_index'], 1, 9998)
+    sha(value['record_sha256']); sha(value['expected_fingerprint'])
+    return value
+
+
+def _event_window(selection):
+    return [dict(platform='twitter', offset=selection['record_index'], count=1)]
+
+
 def validate_payload(method, value):
     try:
         if method not in ('plan', 'start', 'status', 'cancel', 'read', 'download'):
             raise ValueError
         keys = {'schema_version', 'report_id'}
         keys |= {'launch_id', 'launch_sha256', 'requirement', 'output_language', 'native_windows'} if method == 'plan' else {'plan_sha256'}
-        if method == 'plan' and type(value) is dict and value.get('schema_version') == 2:
-            keys.add('source_revisions')
+        if method == 'plan' and type(value) is dict:
+            if value.get('schema_version') == 2:
+                keys.add('source_revisions')
+            if 'native_event' in value:
+                keys.add('native_event')
         if method == 'download':
             keys |= {'kind', 'section_index'}
         exact(value, keys); scalar_tree(value)
@@ -149,6 +166,8 @@ def validate_payload(method, value):
         if method == 'plan':
             uuid_string(value['launch_id']); sha(value['launch_sha256'])
             options({k: value[k] for k in ('requirement', 'output_language', 'native_windows')})
+            if 'native_event' in value and value['native_windows'] != _event_window(_event_selection(value['native_event'])):
+                raise ValueError
             if value['schema_version'] == 2:
                 revisions = value['source_revisions']
                 if type(revisions) is not list or not 1 <= len(revisions) <= 100:
@@ -187,11 +206,33 @@ def reference_key(value):
     return value
 
 
+def _event_binding(event, scope, native, refs):
+    exact(event, ('selection', 'scope', 'operation_id', 'attempt_id', 'receipt', 'projection_sha256'))
+    selection = _event_selection(event['selection'])
+    run_id = native['run_id']
+    event_scope = dict(scope, layer='simulation', run_id=run_id)
+    if native['platforms'] != ['twitter'] or event['scope'] != event_scope:
+        raise ValueError
+    integer(event['scope']['schema_version'], 1, 1)
+    index = selection['record_index']
+    operation = uuid5(UUID(run_id), f'mirofish:restored-twitter-action:v1:{index}')
+    group = 'mf1_' + digest({k: v for k, v in event_scope.items() if k != 'schema_version'})
+    evidence = uuid5(operation, 'mirofish:restored-twitter-action-evidence:v1')
+    episode = uuid5(NAMESPACE_URL, f'mirofish:episode:v1:{group}:{operation}')
+    receipt = dict(group_id=group, episode_id=str(episode), fingerprint=selection['expected_fingerprint'],
+                   evidence_ids=[str(evidence)])
+    if (event['operation_id'] != str(operation) or event['receipt'] != receipt
+            or [key for key in refs if key.startswith('native:')] != [
+                f"native:twitter:{index}:{selection['record_sha256']}"]):
+        raise ValueError
+    uuid_string(event['attempt_id']); sha(event['projection_sha256'])
+
+
 def validate_binding(value):
     keys = ('display_graph_id', 'principal', 'scope', 'project_revision', 'source',
             'preparation', 'native', 'coverage', 'reference_keys')
-    if type(value) is dict and 'source_set' in value:
-        keys += ('source_set',)
+    if type(value) is dict:
+        keys += tuple(key for key in ('source_set', 'native_event') if key in value)
     exact(value, keys)
     text(value['display_graph_id'], 200)
     if type(value['principal']) is not str or not re.fullmatch(r'[\x20-\x7e]{1,128}', value['principal']) or not value['principal'].strip():
@@ -250,6 +291,13 @@ def validate_binding(value):
         raise ValueError
     for key in refs:
         reference_key(key)
+    if 'native_event' in value:
+        event = value['native_event']
+        _event_binding(event, scope, native, refs)
+        index = event['selection']['record_index']
+        coverage = value['coverage'][0]
+        if coverage['total_records'] != index + 2 or coverage['windows'] != [dict(offset=index, count=1)]:
+            raise ValueError
     return value
 
 
@@ -259,6 +307,9 @@ def validate_identity(value):
     validate_binding(value['binding']); options(value['options'])
     declared = value['options']['native_windows']
     native = value['binding']['native']
+    event = value['binding'].get('native_event')
+    if event is not None and declared != _event_window(event['selection']):
+        raise ValueError
     if declared is not None and any(w['platform'] not in native['platforms'] for w in declared):
         raise ValueError
     for coverage in value['binding']['coverage']:
@@ -314,6 +365,9 @@ def validate_result(value, graph_id, scope, payload, method, principal=None, kno
                 if binding.get('source_set') != dict(schema_version=1, source_revisions=selected):
                     raise ValueError
             elif 'source_set' in binding:
+                raise ValueError
+            event = binding.get('native_event')
+            if (event['selection'] if event is not None else None) != payload.get('native_event'):
                 raise ValueError
         elif value['plan_sha256'] != payload['plan_sha256']:
             raise ValueError

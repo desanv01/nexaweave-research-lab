@@ -1,5 +1,6 @@
 """Trusted default-off composition and a fixed owned event child."""
 from dataclasses import dataclass, field
+from functools import partial
 import hashlib
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import queue
 import subprocess
 import tempfile
 import threading
+import time
 
 from .knowledge_transport import (_json_object, _private_environment, _read_response,
                                   _stop_owned, _trusted_environment, _trusted_file, _write_request)
@@ -100,16 +102,43 @@ class EventRuntime:
     def verify(self, value):
         return self._call(value, ['--verify-uncertain'])
 
-    def read_completed(self, value):
-        return self._call(value, ['--read-completed'])
+    def read_completed(self, value, *, deadline=None):
+        return self._call(value, ['--read-completed'], deadline=deadline)
 
-    def _call(self, value, arguments):
+    def completed_report_event(self, settings, launch, payload, *, deadline):
+        from nexaweave_execution.native_owned_binding import _safe_ancestors
+        from .native_observations_host import NativeObservationsHost
+
+        authority_keys = ('KNOWLEDGE_PRINCIPAL', 'KNOWLEDGE_DISPLAY_GRAPH_ID',
+                          'KNOWLEDGE_BOUND_SCOPE_JSON', *('KNOWLEDGE_PG_' + field for field in _PG_FIELDS))
+        try:
+            if (launch.preparation.root != self.root or launch.runtime_sha256 != self.runtime_sha256
+                    or not _safe_ancestors(self.root) or self.root.resolve(strict=True) != self.root
+                    or not self.root.is_dir() or any(key.upper().startswith('PG') for key in os.environ)
+                    or any(self.environment[key] != settings.child_environment[key] for key in authority_keys)):
+                raise ValueError
+        except (KeyError, OSError, ValueError):
+            raise NativeObservationsError('observations_unavailable') from None
+        observations = NativeObservationsHost(launch_host=launch,
+            completed_event_reader=partial(self.read_completed, deadline=deadline))
+        return observations.completed_event_graph(payload)
+
+    def _call(self, value, arguments, *, deadline=None):
         from ..utils.owned_process import OwnedProcess
 
         raw = encoded(value)
         if not 0 < len(raw) <= _WIRE_BYTES:
             raise ValueError
+        def remaining(cap):
+            if deadline is None:
+                return cap
+            seconds = deadline - time.monotonic()
+            if seconds <= 0:
+                raise TimeoutError
+            return min(cap, seconds)
+
         self._check_script()
+        remaining(20)
         owner = OwnedProcess()
         directory = tempfile.TemporaryDirectory(prefix='nexaweave-native-event-')
         owner.bind_private_directory(directory)
@@ -126,9 +155,9 @@ class EventRuntime:
             ))
             for thread in threads:
                 thread.start()
-            if process.wait(timeout=20) != 0:
+            if process.wait(timeout=remaining(20)) != 0:
                 raise ValueError
-            first, second = events.get(timeout=1), events.get(timeout=1)
+            first, second = events.get(timeout=remaining(1)), events.get(timeout=remaining(1))
             result = dict((first, second))
             if result.keys() != {'writer_done', 'reader_done'}:
                 raise ValueError

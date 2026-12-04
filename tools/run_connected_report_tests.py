@@ -43,7 +43,7 @@ MARKERS = ('postgres: approved disposable PostgreSQL authority\n'
            'native_launch_engine: inherited actual generated-preparation owned OASIS native launch')
 
 # Reviewed Group1 input sizes are read caps, not new application allowances.
-FRESH_SOURCES = (('nexaweave_execution', 'report_contracts.py', 24865),
+FRESH_SOURCES = (('nexaweave_execution', 'report_contracts.py', 27615),
                  ('nexaweave_knowledge', 'source_library.py', 20579),
                  ('nexaweave_knowledge', 'source_validation.py', 2655))
 

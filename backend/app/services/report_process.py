@@ -10,7 +10,7 @@ import pickle
 import signal
 import time
 from types import SimpleNamespace
-from .connected_report_client import (ReportError, BASE_NAMES, FILE_BYTES, TOTAL_BYTES, digest,
+from .connected_report_client import (ReportError, BASE_NAMES, DEFAULT_LIMITS, FILE_BYTES, RESULT_BYTES, TOTAL_BYTES, digest,
     artifact_name, encoded, strict_json, validate_identity, validate_manifest)
 from .connected_report_context import validate_context, validate_references
 from .report_models import BoundedReportModelFactory
@@ -275,15 +275,26 @@ class ProcessOutcome:
     manifest: dict | None
 
 
+def _managed_windows_factory(factory):
+    if os.name != 'nt' or type(factory) is not BoundedReportModelFactory:
+        return False
+    import sys
+    managed = sys.modules.get(__package__ + '.managed_research_startup')
+    return type(factory.transport_factory) is getattr(managed, '_LocalReportTransportFactory', None)
+
+
 class ReportProcess:
     """One local owner; never restarted or resumed after lost owner state."""
     def __init__(self, *, frozen, model_factory, operation_root):
         self.frozen, self.factory, self.root = frozen, model_factory, Path(operation_root)
 
     def run(self, *, checkpoint, first_call, progress, cancelled, heartbeat=None, reauthorize=None, deadline=None):
-        import psutil
         ceiling_deadline = time.monotonic() + self.frozen['identity']['limits']['max_run_seconds']
         deadline = ceiling_deadline if deadline is None else min(deadline, ceiling_deadline)
+        if _managed_windows_factory(self.factory):
+            return self._run_managed_windows(checkpoint, first_call, progress, cancelled, heartbeat,
+                                             reauthorize, deadline)
+        import psutil
         ctx = multiprocessing.get_context('spawn')
         parent, child = ctx.Pipe(duplex=True)
         event = ctx.Event()
@@ -445,6 +456,234 @@ class ReportProcess:
                 if state == 'completed' and process.exitcode != 0:
                     state, code = 'uncertain', 'report_uncertain'
                 process.close()
+        cleanup = dict(known=True, pending=not closed, owner_thread_alive=not closed)
+        if not closed:
+            return ProcessOutcome('uncertain', cleanup, 'report_uncertain', None)
+        return ProcessOutcome(state, cleanup, code, manifest if state == 'completed' else None)
+
+    def _run_managed_windows(self, checkpoint, first_call, progress, cancelled, heartbeat, reauthorize, deadline):
+        import queue
+        import subprocess
+        import sys
+        import tempfile
+        import threading
+        from uuid import UUID
+
+        from ..utils.owned_process import OwnedProcess
+        from .native_observation_reader import _safe
+        from .report_windows_child import BOOTSTRAP_BYTES, CONTROL_BYTES, receive, send
+
+        owner = OwnedProcess()
+        directory = None
+        threads = []
+        outgoing, incoming = queue.Queue(8), queue.Queue(64)
+        writer_fault, reader_fault, reader_done = threading.Event(), threading.Event(), threading.Event()
+        stop_io = threading.Event()
+        state, code, manifest = 'uncertain', 'report_uncertain', None
+        process = None
+        writer_started = ending = False
+        terminal_at = None
+
+        def admission_checkpoint():
+            if cancelled():
+                raise ReportError('report_cancelled')
+            if time.monotonic() >= deadline:
+                raise ReportError('timeout')
+            checkpoint()
+            if time.monotonic() >= deadline:
+                raise ReportError('timeout')
+
+        def write_pipe(bootstrap):
+            try:
+                with process.stdin as stream:
+                    if stop_io.is_set():
+                        return
+                    send(stream, bootstrap, BOOTSTRAP_BYTES)
+                    while True:
+                        try:
+                            frame = outgoing.get(timeout=0.1)
+                        except queue.Empty:
+                            if stop_io.is_set():
+                                return
+                            continue
+                        if frame is None:
+                            return
+                        if not stop_io.is_set() or frame == ('cancel',):
+                            send(stream, frame, CONTROL_BYTES)
+            except Exception:
+                writer_fault.set()
+
+        def read_pipe():
+            try:
+                while True:
+                    frame = receive(process.stdout, RESULT_BYTES)
+                    if frame is None:
+                        return
+                    if type(frame) is not list:
+                        raise ValueError
+                    while not stop_io.is_set():
+                        try:
+                            incoming.put(tuple(frame), timeout=0.1)
+                            break
+                        except queue.Full:
+                            continue
+                    if stop_io.is_set():
+                        return
+            except Exception:
+                reader_fault.set()
+            finally:
+                reader_done.set()
+
+        try:
+            admission_checkpoint()
+            identity = validate_identity(self.frozen['identity'])
+            pinned = self.frozen['configuration']['factory_sha256']
+            port = self.factory.transport_factory.port
+            if (type(port) is not int or not 1 <= port <= 65535 or self.factory.limits != DEFAULT_LIMITS
+                    or identity['limits'] != DEFAULT_LIMITS or not self.factory.configured()
+                    or hashlib.sha256(pickle.dumps(self.factory)).hexdigest() != pinned):
+                raise ReportError('conflict')
+            if (not self.root.is_absolute() or self.root.resolve(strict=True) != self.root
+                    or self.root.name != UUID(identity['report_id']).hex):
+                raise ReportError('conflict')
+            for ancestor in (self.root, *self.root.parents):
+                _safe(ancestor, True)
+            bootstrap = dict(version=1, operation=str(self.root), deadline=float(deadline),
+                             port=port, model=self.factory.model_name,
+                             frozen=dict(identity=identity, context=self.frozen['context'],
+                                         configuration=dict(factory_sha256=pinned)))
+            if len(encoded(bootstrap)) > BOOTSTRAP_BYTES:
+                raise ReportError('result_too_large')
+
+            script = Path(__file__).resolve(strict=True).with_name('report_windows_child.py')
+            _safe(script, False)
+            executable = Path(sys.executable)
+            if not executable.is_absolute() or not executable.is_file():
+                raise ReportError('report_uncertain')
+            system_root = Path(os.environ['SystemRoot'])
+            if not system_root.is_absolute() or system_root.resolve(strict=True) != system_root:
+                raise ReportError('report_uncertain')
+            directory = tempfile.TemporaryDirectory(prefix='')
+            owner.bind_private_directory(directory)
+            env = dict.fromkeys(('HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TMP', 'TEMP', 'TMPDIR'),
+                                directory.name)
+            env.update(SystemRoot=str(system_root), WINDIR=str(system_root), PATH=str(system_root / 'System32'),
+                       NEXAWEAVE_APP_MODE='research_local', PYTHON_DOTENV_DISABLED='1', FLASK_SKIP_DOTENV='1')
+            admission_checkpoint()
+            process = owner.start(
+                subprocess.Popen, [str(executable), '-I', '-B', '-u', str(script)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                cwd=directory.name, env=env, shell=False, close_fds=True, bufsize=0,
+            )
+            if process is not owner.process or owner.job is None or not owner.started:
+                raise ReportError('report_uncertain')
+            handshake = min(deadline, time.monotonic() + 10)
+            writer = threading.Thread(target=write_pipe, args=(bootstrap,), daemon=True, name='mf-report-writer')
+            reader = threading.Thread(target=read_pipe, daemon=True, name='mf-report-reader')
+            threads.extend((reader, writer))
+            reader.start()
+            writer.start()
+            writer_started = True
+            ready = first_admitted = False
+            terminal = None
+            while True:
+                if terminal is None:
+                    if heartbeat is not None:
+                        heartbeat()
+                    admission_checkpoint()
+                if reader_fault.is_set() or writer_fault.is_set():
+                    raise ReportError('report_uncertain')
+                limit = deadline if ready else handshake
+                if terminal_at is not None:
+                    limit = min(deadline, terminal_at + 1)
+                remaining = limit - time.monotonic()
+                if remaining <= 0:
+                    raise ReportError('timeout')
+                try:
+                    message = incoming.get(timeout=min(0.1, remaining))
+                except queue.Empty:
+                    # Once EOF is observed the reader can no longer enqueue.
+                    # Consume a terminal frame already queued behind the poll.
+                    if not reader_done.is_set() or not incoming.empty():
+                        continue
+                    if reader_fault.is_set() or writer_fault.is_set() or terminal is None:
+                        raise ReportError('report_uncertain')
+                    state, code, manifest = terminal
+                    break
+                if terminal is not None:
+                    raise ReportError('invalid_reply')
+                if message == ('ready',) and not ready:
+                    outgoing.put_nowait(('checking', 'go'))
+                    if reauthorize is not None:
+                        reauthorize()
+                    admission_checkpoint()
+                    outgoing.put_nowait(('go',))
+                    ready = True
+                elif message == ('first',) and ready and not first_admitted:
+                    outgoing.put_nowait(('checking', 'admitted'))
+                    if reauthorize is not None:
+                        reauthorize()
+                    admission_checkpoint()
+                    first_call()
+                    admission_checkpoint()
+                    outgoing.put_nowait(('admitted',))
+                    first_admitted = True
+                elif len(message) == 2 and message[0] == 'progress' and ready:
+                    progress(message[1])
+                elif len(message) == 2 and message[0] == 'done' and ready and first_admitted:
+                    terminal = 'completed', None, validate_manifest(message[1])
+                elif len(message) == 2 and message[0] == 'failed':
+                    error = message[1]
+                    if error not in ('report_failed', 'report_cancelled', 'timeout', 'conflict',
+                                     'result_too_large', 'report_uncertain'):
+                        error = 'report_uncertain'
+                    terminal = ('cancelled' if error == 'report_cancelled' else
+                                'uncertain' if error in ('timeout', 'report_uncertain') else 'failed'), error, None
+                else:
+                    raise ReportError('invalid_reply')
+                if terminal is not None:
+                    terminal_at = time.monotonic()
+                    outgoing.put_nowait(None)
+                    ending = True
+        except BaseException as error:
+            code = getattr(error, 'code', 'report_uncertain')
+            if code not in ('conflict', 'unauthorized', 'report_cancelled', 'timeout', 'result_too_large'):
+                code = 'report_uncertain'
+            state = 'cancelled' if code == 'report_cancelled' else 'uncertain'
+        finally:
+            cleanup_start = time.monotonic() if terminal_at is None else terminal_at
+            cleanup_deadline = cleanup_start + 20
+            stop_io.set()
+            if writer_started and not ending:
+                try:
+                    outgoing.put_nowait(('cancel',))
+                    outgoing.put_nowait(None)
+                except queue.Full:
+                    pass
+            try:
+                if process is not None and process.poll() is None:
+                    process.wait(timeout=max(0, cleanup_start + 1 - time.monotonic()))
+            except BaseException:
+                pass  # The Job owner still has to stop and prove closure.
+            closed = False
+            try:
+                if process is not None and state == 'completed' and process.returncode != 0:
+                    state, code = 'uncertain', 'report_uncertain'
+                if not owner.closed:
+                    owner.stop(threads, timeout=max(0, cleanup_deadline - time.monotonic()))
+                closed = (owner.closed and owner.job is None and (owner.tree_empty or not owner.started)
+                          and not any(thread.is_alive() for thread in threads))
+                if owner.process is not None:
+                    closed = (closed and owner.process.returncode is not None
+                              and owner.process.stdin.closed and owner.process.stdout.closed)
+                if directory is not None and closed:
+                    owner.cleanup_private_directory(directory)
+                    closed = not os.path.lexists(directory.name)
+            except BaseException:
+                closed = False
+            if directory is not None and not closed:
+                # Do not let the CPython finalizer remove an uncertain owner's CWD.
+                directory._finalizer.detach()
         cleanup = dict(known=True, pending=not closed, owner_thread_alive=not closed)
         if not closed:
             return ProcessOutcome('uncertain', cleanup, 'report_uncertain', None)

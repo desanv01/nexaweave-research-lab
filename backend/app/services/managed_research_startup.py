@@ -7,6 +7,7 @@ import hashlib
 import importlib.metadata as metadata
 import importlib.util
 import os
+import pickle
 from pathlib import Path
 import re
 import signal
@@ -14,6 +15,7 @@ import socket
 import sys
 from threading import Lock
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from uuid import UUID
 
 from .knowledge_read_facade import KnowledgeReadFacade, ReadHostSettings
@@ -136,6 +138,67 @@ def _bounded_temporal_settings():
             or re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", queue) is None):
         raise ValueError("invalid managed Temporal settings")
     return address, namespace, queue
+
+
+@dataclass(frozen=True)
+class _LocalReportTransportFactory:
+    port: int
+
+    def __call__(self, *, max_retries, timeout):
+        import httpx
+        from openai import OpenAI
+
+        client = httpx.Client(timeout=timeout, trust_env=False, follow_redirects=False)
+        try:
+            return OpenAI(
+                base_url=f"http://127.0.0.1:{self.port}/v1",
+                api_key="local", timeout=timeout, max_retries=max_retries, http_client=client,
+            )
+        except BaseException:
+            client.close()
+            raise
+
+
+def _managed_report_settings(settings, preparation_root, runtime):
+    enabled = os.environ.get(_PREFIX + "REPORT_ENABLED", "0")
+    if enabled == "0":
+        return None
+    if enabled != "1":
+        raise ValueError("invalid managed report mode")
+
+    from nexaweave_execution.native_owned_binding import _safe_ancestors
+    from .connected_report_client import DEFAULT_LIMITS
+    from .native_observations_event_runtime import EventRuntime
+    from .report_models import BoundedReportModelFactory
+
+    artifact_root = Path(os.environ[_PREFIX + "REPORT_ARTIFACT_ROOT"])
+    if (not artifact_root.is_absolute() or not _safe_ancestors(artifact_root)
+            or not artifact_root.is_dir() or artifact_root.resolve(strict=True) != artifact_root
+            or artifact_root.parent == artifact_root
+            or artifact_root.is_relative_to(preparation_root) or preparation_root.is_relative_to(artifact_root)):
+        raise ValueError("distinct owned report artifact root required")
+    port_raw = os.environ[_PREFIX + "REPORT_PORT"]
+    ceiling_raw = os.environ[_PREFIX + "REPORT_CEILING_MICROUSD"]
+    if (re.fullmatch(r"[1-9][0-9]{0,4}", port_raw) is None or int(port_raw) > 65535
+            or re.fullmatch(r"[1-9][0-9]{0,18}", ceiling_raw) is None or int(ceiling_raw) > 2**63 - 1):
+        raise ValueError("invalid managed report port or ceiling")
+    model = BoundedReportModelFactory(
+        _LocalReportTransportFactory(int(port_raw)), os.environ[_PREFIX + "REPORT_MODEL"], dict(DEFAULT_LIMITS),
+    )
+    if not model.configured() or len(pickle.dumps(model)) > 65536:
+        raise ValueError("invalid managed report model")
+    events = EventRuntime.capture(settings)
+    if (events is None or events.root != preparation_root or events.runtime_sha256 != runtime
+            or any(events.environment[key] != settings.child_environment[key] for key in (
+                "KNOWLEDGE_NEO4J_URI", "KNOWLEDGE_NEO4J_USER", "KNOWLEDGE_NEO4J_PASSWORD",
+            ))):
+        raise ValueError("matching managed report event authority required")
+    events._check_script()
+    return artifact_root, int(ceiling_raw), model, events
+
+
+def _managed_report_allowed():
+    return os.environ.get(_PREFIX + "REPORT_ENABLED", "0") == "1"
 
 
 def _operator_store(settings):
@@ -313,7 +376,8 @@ async def _serve(app, host, port):
         signal.signal(signal.SIGTERM, previous_term)
 
 
-async def _run_workers(config_class, settings, host, port, connect, account, root, runtime, temporal_config):
+async def _run_workers(config_class, settings, host, port, connect, account, root, runtime, temporal_config,
+                       report_settings):
     from temporalio.client import Client
     from nexaweave_execution.temporal_native_host import TemporalNativeHost
     from nexaweave_execution.temporal_preparation_host import TemporalPreparationHost
@@ -333,7 +397,18 @@ async def _run_workers(config_class, settings, host, port, connect, account, roo
         account_id=account,
     )
     address, namespace, queue = temporal_config
+    report_facade = None
     async with AsyncExitStack() as workers:
+        async def drain_native(_exc_type, primary_error, _traceback):
+            try:
+                drained = await native_worker.drain_retained()
+                if not drained.complete:
+                    raise RuntimeError("managed native owner drain incomplete")
+            except BaseException:
+                if primary_error is None:
+                    raise
+                primary_error.add_note("managed native owner drain failed")
+
         async with asyncio.timeout(15):
             client = await Client.connect(address, namespace=namespace)
             prep_worker = TemporalPreparationHost(
@@ -348,26 +423,33 @@ async def _run_workers(config_class, settings, host, port, connect, account, roo
             launch.attach_temporal(native_worker, _native_bridge(loop, native_worker))
             await workers.enter_async_context(prep_worker.worker())
             await workers.enter_async_context(native_worker.worker())
+            workers.push_async_exit(drain_native)
+            if report_settings is not None:
+                from nexaweave_execution.temporal_report import TemporalReportHost
+                from .connected_report_facade import ConnectedReportFacade
+                from .durable_report_host import DurableReportHost
 
-        async def drain_native(_exc_type, primary_error, _traceback):
-            try:
-                drained = await native_worker.drain_retained()
-                if not drained.complete:
-                    raise RuntimeError("managed native owner drain incomplete")
-            except BaseException:
-                if primary_error is None:
-                    raise
-                primary_error.add_note("managed native owner drain failed")
+                report_root, ceiling, model, events = report_settings
+                reports = DurableReportHost(
+                    settings, connect, reader, launch, report_root, account_id=account,
+                    ceiling_microusd=ceiling, authorize=_managed_report_allowed, model_factory=model,
+                    model_label=model.model_name, limits=model.limits, event_runtime=events,
+                )
+                report_worker = TemporalReportHost(
+                    client=client, task_queue=queue + "-report", trusted_host=reports,
+                    allow_dispatch=_managed_report_allowed,
+                )
+                reports.scheduler = report_worker.scheduler_for(loop)
+                await workers.enter_async_context(report_worker.worker())
+                report_facade = ConnectedReportFacade(settings, host=reports)
 
-        # The stack drains on this loop after _serve unwinds and before either worker exits.
-        workers.push_async_exit(drain_native)
         app = create_app(
             config_class, read_facade=reader,
             preparation_facade=KnowledgePreparationFacade(settings, host=preparation),
             native_launch_facade=NativeLaunchFacade(settings, host=launch),
+            connected_report_facade=report_facade,
         )
-        # No model factory, authorizer, or Temporal dispatch permit is installed.
-        # These workers cannot create a managed native owner in this profile.
+        # Report authorization does not authorize preparation or native launch.
         await _serve(app, host, port)
 
 
@@ -384,7 +466,9 @@ def run_managed(*, config_class, host, port):
     if not root.is_absolute() or root.resolve(strict=True) != root or not root.is_dir() or root.parent == root:
         raise ValueError("owned preparation artifact root required")
     connect, account = _operator_store(settings)
+    report_settings = _managed_report_settings(settings, root, runtime)
     try:
-        asyncio.run(_run_workers(config_class, settings, host, port, connect, account, root, runtime, temporal_config))
+        asyncio.run(_run_workers(config_class, settings, host, port, connect, account, root, runtime,
+                                 temporal_config, report_settings))
     except KeyboardInterrupt:
         pass

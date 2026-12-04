@@ -25,6 +25,10 @@ MANAGED_SELECTION = "NEXAWEAVE_W81_MANAGED_READINESS"
 MANAGED_ADDRESS = "NEXAWEAVE_W81_MANAGED_TEMPORAL_ADDRESS"
 MANAGED_FIXTURE = "127.0.0.1:17233"
 MANAGED_WITNESS = "installed_managed_readiness_passed"
+MANAGED_REPORT_CASE = "test_installed_managed_selected_event_report"
+MANAGED_REPORT_WITNESS = "installed_managed_selected_event_report_passed"
+MANAGED_REPORT_SELECTION = "NEXAWEAVE_W21_MANAGED_SELECTED_EVENT_REPORT"
+MANAGED_REPORT_CONTRACT_PIN = (27615, "d0e7959bb7e2c3eb63dbce9f0c85839253c356531663d43588419148d35c26db")
 
 MIGRATIONS = {
     "nexaweave_storage": (
@@ -83,7 +87,7 @@ DRIVERS = {
 }
 STARTUP = (
     ("backend/run.py", 2562, "07e6dd51ac86f117ab9f84e8468c1c7b2ac694ea1cd9041a405f829753f6833c"),
-    ("backend/app/services/managed_research_startup.py", 17516, "05e52df4b4e114e8ebd569d2e2148c6c6acc70f5ca1541a5defbccc95e0f06c3"),
+    ("backend/app/services/managed_research_startup.py", 21556, "f22d73e85f2ccaf6fb52a7a9300ec1ade4d2eb6d0a7afef37dbd505572c0a708"),
     ("backend/app/config.py", 4021, "af4cc31f93e9ba5a3c2a195d7e443d36df9fcb821228067260c8737420d723e6"),
     ("backend/app/services/knowledge_read_facade.py", 8858,
      "259a6169b16a13182931776971766bde546eda3c04ab1f11d05bef9a22739039"),
@@ -103,7 +107,7 @@ def _verify_pin(path, size, digest):
         raise ValueError("W8.1 source pin mismatch")
 
 
-def _installed_bootstrap(*, retained_ocr=False):
+def _installed_bootstrap(*, retained_ocr=False, managed_report=False):
     """Confirm the isolated interpreter uses the reviewed wheel inputs."""
     distribution = importlib.metadata.distribution("nexaweave-knowledge")
     locator = json.loads(distribution.read_text("direct_url.json") or "{}")
@@ -134,12 +138,17 @@ def _installed_bootstrap(*, retained_ocr=False):
             names.append("legacy_report.py")
         if package == "nexaweave_knowledge":
             names.extend(("read_bootstrap.py", "source_bootstrap.py", "source_library.py"))
+            if managed_report:
+                names.append("native_observation_event_bootstrap.py")
             if retained_ocr:
                 name = "source_validation.py"
                 _verify_pin(source / name, *OCR_SOURCE_VALIDATION_PIN)
                 names.append(name)
         if package == "nexaweave_execution":
             names.append("operator_bootstrap.py")
+            if managed_report:
+                _verify_pin(source / "report_contracts.py", *MANAGED_REPORT_CONTRACT_PIN)
+                names.append("report_contracts.py")
         for name in names:
             pin = MIGRATION_PINS.get((package, name))
             if pin is not None:
@@ -182,7 +191,7 @@ def _managed_requested():
     return True
 
 
-def _child(*, managed_requested, retained_ocr=False):
+def _child(*, managed_requested, retained_ocr=False, managed_report=False):
     if not sys.flags.isolated:
         return 1
     from tools.run_unit_tests import LoopbackOnlySockets
@@ -196,7 +205,11 @@ def _child(*, managed_requested, retained_ocr=False):
             raise ValueError("retained OCR selection did not reach the child")
         if retained_ocr and (os.name != "nt" or managed_requested):
             raise ValueError("retained OCR requires the ordinary Windows launcher")
-        ready = _installed_bootstrap(retained_ocr=retained_ocr)
+        if (os.environ.get(MANAGED_REPORT_SELECTION, "0") != ("1" if managed_report else "0")
+                or managed_report and (not managed_requested or retained_ocr
+                                        or not os.environ.get("KNOWLEDGE_TEST_PASSWORD"))):
+            raise ValueError("managed selected event report requires owned Windows Temporal and Neo4j")
+        ready = _installed_bootstrap(retained_ocr=retained_ocr, managed_report=managed_report)
         from psycopg.conninfo import make_conninfo
         import pytest
 
@@ -221,14 +234,15 @@ def _child(*, managed_requested, retained_ocr=False):
             def pytest_runtest_logreport(self, report):
                 if report.when == "call" and report.passed:
                     self.passed += 1
-                    self.managed_passed += report.user_properties.count((MANAGED_WITNESS, "passed"))
+                    witness = MANAGED_REPORT_WITNESS if managed_report else MANAGED_WITNESS
+                    self.managed_passed += report.user_properties.count((witness, "passed"))
                 self.skipped += int(report.skipped)
 
         results = Results()
         # Pytest owns the new leaf. Its parent is exclusive even for direct
         # isolated child invocation from a directory with existing fixtures.
         case_root = Path(tempfile.mkdtemp(prefix="nexaweave-readiness-cases-"))
-        case = RETAINED_OCR_CASE if retained_ocr else CASE
+        case = MANAGED_REPORT_CASE if managed_report else RETAINED_OCR_CASE if retained_ocr else CASE
         status = int(pytest.main([
             "-q", "-o", "markers=postgres: approved disposable PostgreSQL",
             "--basetemp", str(case_root / "cases"), f"{TEST}::{case}",
@@ -252,9 +266,12 @@ def main():
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--managed-child", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--retained-ocr", action="store_true", help="qualify the ordinary Windows OCR launcher")
+    parser.add_argument("--managed-selected-event-report", action="store_true",
+                        help="qualify the enabled managed report for one restored event")
     args = parser.parse_args()
     if args.child:
-        return _child(managed_requested=args.managed_child, retained_ocr=args.retained_ocr)
+        return _child(managed_requested=args.managed_child, retained_ocr=args.retained_ocr,
+                      managed_report=args.managed_selected_event_report)
     if args.managed_child:
         parser.error("managed child flag requires isolated child mode")
     try:
@@ -263,6 +280,12 @@ def main():
         parser.error(str(error))
     if args.retained_ocr and (os.name != "nt" or managed):
         parser.error("--retained-ocr requires the ordinary Windows launcher")
+
+    neo4j_password = None
+    if args.managed_selected_event_report:
+        neo4j_password = os.environ.get("KNOWLEDGE_TEST_PASSWORD")
+        if not managed or args.retained_ocr or not neo4j_password:
+            parser.error("--managed-selected-event-report requires owned Windows Temporal and Neo4j")
 
     from tools.run_unit_tests import _unit_environment
 
@@ -275,13 +298,15 @@ def main():
     env = _unit_environment(directory)
     for key in list(env):
         upper = key.upper()
-        if (upper in {MANAGED_SELECTION, MANAGED_ADDRESS, RETAINED_OCR_SELECTION}
+        if (upper in {MANAGED_SELECTION, MANAGED_ADDRESS, RETAINED_OCR_SELECTION, MANAGED_REPORT_SELECTION}
                 or upper.startswith(("PG", "KNOWLEDGE_", "LLM_", "OPENAI_", "DEEPSEEK_", "ZEP_", "TEMPORAL_"))):
             env.pop(key)
     if managed:
         env.update({MANAGED_SELECTION: "1", MANAGED_ADDRESS: MANAGED_FIXTURE})
     if args.retained_ocr:
         env[RETAINED_OCR_SELECTION] = "1"
+    if args.managed_selected_event_report:
+        env.update({MANAGED_REPORT_SELECTION: "1", "KNOWLEDGE_TEST_PASSWORD": neo4j_password})
     env.update(
         PROJECT_STORE_TEST_PASSWORD=password,
         NEXAWEAVE_WORKBENCH_BACKEND_PYTHON=str(backend),
@@ -295,6 +320,8 @@ def main():
             command.append("--managed-child")
         if args.retained_ocr:
             command.append("--retained-ocr")
+        if args.managed_selected_event_report:
+            command.append("--managed-selected-event-report")
         with owned_process(command, cwd=directory, env=env, stdin=subprocess.DEVNULL) as process:
             result = process.wait(timeout=360)
     except subprocess.TimeoutExpired:
@@ -303,7 +330,7 @@ def main():
     if result:
         print(f"Installed readiness private diagnostics retained in {directory}", file=sys.stderr)
     elif managed:
-        print(MANAGED_WITNESS, flush=True)
+        print(MANAGED_REPORT_WITNESS if args.managed_selected_event_report else MANAGED_WITNESS, flush=True)
     return result
 
 
