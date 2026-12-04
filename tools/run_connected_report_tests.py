@@ -32,6 +32,7 @@ REDDIT_CHECKPOINT_NODE = 'test_owned_reddit_checkpoint_browser_journey'
 SINGLE_BROWSER_NODES = {
     'twitter': 'test_twitter_only_suggest_ready_and_native_workbench',
     'twitter-fork': 'test_twitter_capture_and_fixed_fork_workbench',
+    'twitter-checkpoint': 'test_twitter_capture_continue_and_inspect_workbench',
     'reddit': 'test_reddit_only_suggest_ready_and_native_workbench',
 }
 MARKERS = ('postgres: approved disposable PostgreSQL authority\n'
@@ -336,6 +337,8 @@ def main() -> int:
                                   help='Select the single ordinary Reddit Workbench case')
     platform_browser.add_argument('--twitter-fork-browser', dest='single_browser', action='store_const',
                                   const='twitter-fork', help='Select the single owned Twitter capture and fork case')
+    platform_browser.add_argument('--twitter-checkpoint-browser', dest='single_browser', action='store_const',
+                                  const='twitter-checkpoint', help='Select the owned Twitter Capture, Continue and Inspect case')
     platform_browser.add_argument('--paired-checkpoint-browser', dest='single_browser', action='store_const',
                                   const='paired-checkpoint', help='Select the owned paired capture, continue and Inspect case')
     platform_browser.add_argument('--reddit-checkpoint-browser', dest='single_browser', action='store_const',

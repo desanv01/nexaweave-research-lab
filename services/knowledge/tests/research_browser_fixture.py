@@ -90,6 +90,8 @@ def failure_reply(reply, stage):
 
 class ResearchBrowserSession:
     """Same Flask/PG/Temporal hosts; only the actual UI dispatches mutations."""
+    _fork_result = staticmethod(fork_result)
+
     def __init__(self, directory, prep, native_host, reports, selected, report_log, *,
                  single_platform=None, fork=False, paired=False, reddit_checkpoint=False):
         configure_browser_mode(self, single_platform, fork, paired, reddit_checkpoint, require)
@@ -640,7 +642,7 @@ class ResearchBrowserSession:
                     and not any(self.profile_root.iterdir()))
             result = reply['proof']
         elif stage.startswith('native-fork-'):
-            result = fork_result(self, stage, events, reply, require)
+            result = self._fork_result(self, stage, events, reply, require)
         elif stage.startswith(('paired-', 'reddit-')):
             result = paired_result(self, stage, events, reply, require)
         else:

@@ -84,8 +84,58 @@ async def test_twitter_capture_and_fixed_fork_workbench(factory, tmp_path, monke
     await _run_single_platform_workbench(factory, tmp_path, monkeypatch, 'twitter', fork=True)
 
 
-async def _run_single_platform_workbench(factory, tmp_path, monkeypatch, platform, *, fork=False):
-    mode = 'twitter-fork' if fork else platform
+@pytest.mark.asyncio
+async def test_twitter_capture_continue_and_inspect_workbench(factory, tmp_path, monkeypatch):
+    await _run_single_platform_workbench(factory, tmp_path, monkeypatch, 'twitter', continuation=True)
+
+
+class TwitterCheckpointBrowser(ResearchBrowserSession):
+    """Reuse the fork harness's two-launch stage and mutation limits."""
+
+    def _spawn(self, args, *, protocol=False):
+        if protocol:
+            assert args[-1] == '--twitter-fork'
+            args = [*args[:-1], '--twitter-checkpoint']
+        return super()._spawn(args, protocol=protocol)
+
+    @staticmethod
+    def _fork_result(session, stage, events, reply, require):
+        graph = session.prep.display_graph_id
+        suffix = {'native-fork-review': 'plan', 'native-fork-start': 'start', 'native-fork-ready': 'status'}[stage]
+        route = f'/api/native-launch/{suffix}/{graph}'
+        launches = [data for _, path, data in events if path == route]
+        ready = suffix == 'status'
+        require(len(launches) == (2 if ready else 1))
+        continued = launches[0]
+        require(continued['schema_version'] == 2
+                and continued['checkpoint']['mode'] == 'continue'
+                and reply['reference'] == dict(launch_id=continued['request']['run_id'],
+                                               launch_sha256=continued['launch_sha256']))
+        proof = reply['proof']
+        if not ready:
+            require(proof == ({'dispatches': 1} if suffix == 'start' else {})
+                    and not any('/fork-preview/' in path for _, path, _ in events))
+            return continued
+        pages = [data for _, path, data in events if path == f'/api/native-observations/page/{graph}']
+        require(len(pages) == 1)
+        page = pages[0]
+        require(page['schema_version'] == 2 and page['platform'] == 'twitter'
+                and page['offset'] == 0 and page['limit'] == 20
+                and page['launch']['request'] == continued['request']
+                and page['launch']['checkpoint'] == continued['checkpoint']
+                and page['launch']['launch_sha256'] == continued['launch_sha256']
+                and page['launch']['receipt'] == continued['receipt'])
+        records = [record for record in page['records'] if record['index'] == proof.get('observed_index')]
+        require(len(records) == 1)
+        selected = records[0]
+        require(proof == dict(observed_index=selected['index'], record_sha256=selected['record_sha256'],
+                              evidence_sha256=continued['receipt']['evidence_sha256']))
+        return continued, launches[1], selected
+
+
+async def _run_single_platform_workbench(factory, tmp_path, monkeypatch, platform, *, fork=False, continuation=False):
+    mode = 'twitter-checkpoint' if continuation else 'twitter-fork' if fork else platform
+    checkpoint = fork or continuation
     assert _single_browser_platform == mode, f'select this case through --{mode}-browser'
     monkeypatch.setattr(shared, '_actual_graph_journey', True)
     monkeypatch.setattr(shared, '_research_browser_journey', True)
@@ -97,7 +147,7 @@ async def _run_single_platform_workbench(factory, tmp_path, monkeypatch, platfor
     temporal = await loopback_client()
     input_artifacts = tmp_path / 'native-inputs'
     input_artifacts.mkdir()
-    chat = CheckpointConnectedChat() if fork else RichConnectedChat()
+    chat = CheckpointConnectedChat() if checkpoint else RichConnectedChat()
     prep, source_scope, _, _, _, _ = real_host(factory, input_artifacts, cap=12, chat=chat, ceiling=2)
     with shared._actual_graph_sources(factory, tmp_path, monkeypatch, prep, source_scope) as selected:
         loop = asyncio.get_running_loop()
@@ -105,7 +155,7 @@ async def _run_single_platform_workbench(factory, tmp_path, monkeypatch, platfor
                                               trusted_host=prep, allow_dispatch=lambda: True)
         prep.scheduler = preparation.scheduler_for(loop)
         platform_backends = twitter_backends if platform == 'twitter' else reddit_backends
-        if fork:
+        if checkpoint:
             from native_twitter_fresh_fixture import _scripted_checkpoint_twitter_backends
             platform_backends = _scripted_checkpoint_twitter_backends
         model = BoundedNativeModelFactory((platform,), dict(LIMITS), platform_backends, cooperative_transport=True)
@@ -130,11 +180,12 @@ async def _run_single_platform_workbench(factory, tmp_path, monkeypatch, platfor
                 dispatches.append(request.run_id)
             return temporal_call(method, request, ref)
 
-        native_host.attach_temporal(native, record_dispatch if fork else temporal_call)
+        native_host.attach_temporal(native, record_dispatch if checkpoint else temporal_call)
         launched = []
         report_log = tmp_path / 'actual-report-sdk-requests.jsonl'
-        browser = ResearchBrowserSession(tmp_path, prep, native_host, None, selected, report_log,
-                                         single_platform=platform, fork=fork)
+        session_type = TwitterCheckpointBrowser if continuation else ResearchBrowserSession
+        browser = session_type(tmp_path, prep, native_host, None, selected, report_log,
+                               single_platform=platform, fork=checkpoint)
         try:
             phases.end('setup')
             async with preparation.worker(), native.worker(), browser:
@@ -208,7 +259,7 @@ async def _run_single_platform_workbench(factory, tmp_path, monkeypatch, platfor
                 phases.start('native-result')
                 receipt = await asyncio.wait_for(native.result(native_row.request, NativeWorkflowRef(**native_row.workflow)), 180)
                 assert receipt.outcome == 'completed' and len(owners) == 1
-                if fork:
+                if checkpoint:
                     await _require_native_closed(native, native_row.request)
                 final = await asyncio.to_thread(browser.perform, 'native-ready')
                 assert final['state'] == 'completed' and final['receipt'] == receipt.to_wire()
@@ -229,7 +280,7 @@ async def _run_single_platform_workbench(factory, tmp_path, monkeypatch, platfor
                 assert reservation.receipt.fingerprint == reservation.fingerprint
                 assert reservation.attempt_id == settled.budget_attempt_id
                 shared._assert_accounted(prep, 8)
-                _check_outputs(root, inputs, platform, capture=fork)
+                _check_outputs(root, inputs, platform, capture=checkpoint)
                 assert prep.store.get('owner', planned['operation_id']).frozen['sources'] == selected.snapshots
                 sources = SourceStore(factory)
                 for record in selected.records:
@@ -238,11 +289,13 @@ async def _run_single_platform_workbench(factory, tmp_path, monkeypatch, platfor
                 assert original.source == selected.records[0] and original.content == selected.pdf
                 assert not report_log.exists()
                 phases.end('native-result')
-                if fork:
-                    phases.start('native-fork')
-                    await _browser_fork(browser, native, native_host, owners, dispatches, launched, root, final)
+                if checkpoint:
+                    phase = 'native-continuation' if continuation else 'native-fork'
+                    phases.start(phase)
+                    await _browser_checkpoint(browser, native, native_host, owners, dispatches, launched, root, final,
+                                              continuation=continuation)
                     shared._assert_accounted(prep, 10)
-                    phases.end('native-fork')
+                    phases.end(phase)
             assert browser.closed and browser.last_proof == dict(
                 context_closed=True, browser_closed=True, private_tree_removed=True)
         finally:
@@ -258,7 +311,7 @@ async def _require_native_closed(native, request):
     assert not local.cleanup_pending and not local.owner_thread_alive
 
 
-async def _browser_fork(browser, native, host, owners, dispatches, launched, root, parent):
+async def _browser_checkpoint(browser, native, host, owners, dispatches, launched, root, parent, *, continuation):
     from native_twitter_fresh_fixture import (
         _DB_LIMIT, _LOG_LIMIT, _PREPARED, _PROFILE_LIMIT, _RECEIPT_LIMIT, _RESTORE_OUTPUTS, _captured_checkpoint,
     )
@@ -296,11 +349,17 @@ async def _browser_fork(browser, native, host, owners, dispatches, launched, roo
     reviewed = await asyncio.to_thread(browser.perform, 'native-fork-review')
     child_id = UUID(reviewed['request']['run_id'])
     assert child_id != parent_id and reviewed['launch_sha256'] != parent['launch_sha256']
-    assert reviewed['checkpoint']['intervention'] == {
-        'kind': 'swap_active_actor_v1',
-        'manifest_sha256': pins[checkpoint / 'manifest.json'][1],
-        'runner_state_sha256': manifest['runner_state']['sha256'],
-    }
+    if continuation:
+        assert reviewed['schema_version'] == reviewed['request']['schema_version'] == 2
+        assert reviewed['checkpoint'] == dict(mode='continue', source_run_id=str(parent_id),
+                                              checkpoint_sha256=parent_run.receipt.evidence_sha256)
+        assert reviewed['preparation'] == parent['preparation']
+    else:
+        assert reviewed['checkpoint']['intervention'] == {
+            'kind': 'swap_active_actor_v1',
+            'manifest_sha256': pins[checkpoint / 'manifest.json'][1],
+            'runner_state_sha256': manifest['runner_state']['sha256'],
+        }
     planned = host.store.get('owner', child_id)
     assert planned.state == 'planned' and not planned.dispatch_claimed
     assert planned.workflow is None and planned.budget_attempt_id is None
@@ -320,7 +379,8 @@ async def _browser_fork(browser, native, host, owners, dispatches, launched, roo
     assert row.dispatch_claimed and row.workflow is not None and row.budget_attempt_id is not None
     receipt = await asyncio.wait_for(native.result(row.request, NativeWorkflowRef(**row.workflow)), 180)
     await _require_native_closed(native, row.request)
-    child, reread = await asyncio.to_thread(browser.perform, 'native-fork-ready')
+    observed = await asyncio.to_thread(browser.perform, 'native-fork-ready')
+    child, reread = observed[:2]
     child_run = host.native.get('owner', child_id)
     child_launch = host.store.get('owner', child_id)
     assert dispatches == [parent_id, child_id] and len(owners) == 2
@@ -329,7 +389,8 @@ async def _browser_fork(browser, native, host, owners, dispatches, launched, roo
     assert child['checkpoint'] == reviewed['checkpoint'] and child['cleanup'] == parent['cleanup']
     assert child_run.request == planned.request == row.request and child_run.receipt == receipt
     assert child_run.child.process_id != parent_run.child.process_id
-    assert child_run.request.source_run_id == parent_id and child_run.request.schema_version == 3
+    assert child_run.request.source_run_id == parent_id
+    assert child_run.request.schema_version == (2 if continuation else 3)
     assert receipt.instance_id == child_run.child.instance_id != parent_run.child.instance_id
     assert receipt.evidence_sha256 != parent_run.receipt.evidence_sha256
     driver = owners[1].coordinator.driver
@@ -340,6 +401,18 @@ async def _browser_fork(browser, native, host, owners, dispatches, launched, roo
     child_size = _artifact(child_db, _DB_LIMIT)[0] + _artifact(child_log, _LOG_LIMIT)[0]
     assert sum(size for size, _ in pins.values()) + child_size <= 160 * 1024 * 1024
     assert _manifest(child_root, _RESTORE_OUTPUTS, _DB_LIMIT) == receipt.evidence_sha256
+    if continuation:
+        selected = observed[2]
+        prefix = _read_bounded(root / 'twitter' / 'actions.jsonl', _LOG_LIMIT).splitlines()
+        lines = _read_bounded(child_log, _LOG_LIMIT).splitlines()
+        index = selected['index']
+        assert lines[:len(prefix)] == prefix
+        assert index >= len(prefix) and index == len(lines) - 2
+        assert lines[index] == selected['raw_json'].encode('utf-8')
+        assert sha256(lines[index]).hexdigest() == selected['record_sha256']
+        action = json.loads(lines[index])
+        assert action['action_type'] == 'CREATE_POST' and action['success'] is True
+        assert child_run.request.checkpoint_sha256 == parent_run.receipt.evidence_sha256
     reservation = host.budget.native_reservation('owner', host.account_id, row.request, row.launch_sha256)
     assert reservation.state == ReservationState.settled and reservation.attempt_id == row.budget_attempt_id
     assert reservation.receipt.native_receipt == receipt
