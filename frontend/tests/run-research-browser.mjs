@@ -8,7 +8,7 @@ import { inspectPreparedProfiles } from './research-browser-prepared-profiles.mj
 import { browserMode, inspectReadyConfiguration, nativeStages, suggestPlatforms } from './research-browser-ready-configuration.mjs'
 import { inspectDossierSupport } from './research-browser-support-review.mjs'
 import { checkConnectSources, retainBrowserFiles } from './research-browser-intake.mjs'
-import { runResearchBrowserRestart } from './research-browser-restart.mjs'
+import { inspectPdfPages, readOriginalPdf, runResearchBrowserRestart } from './research-browser-restart.mjs'
 
 const WIRE = 7200
 const FRONTEND = 'http://127.0.0.1:4317'
@@ -338,7 +338,8 @@ function boundReport(value) {
   if (report) requireTrue(same(reportReference(value), reportReference(report)))
 }
 async function prepareBrowser(command) {
-  keys(command, ['stage', 'connection', 'profile_root'], ['sources', 'pdf', 'intake'])
+  keys(command, ['stage', 'connection', 'profile_root'], ['sources', 'pdf', 'intake', 'layout_pdf'])
+  requireTrue(!Object.hasOwn(command, 'layout_pdf') || (command.layout_pdf === true && command.intake))
   keys(command.connection, ['api_origin', 'graph_id', 'token'])
   requireTrue(/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(command.connection.api_origin))
   requireTrue(new URL(command.connection.api_origin).port && Number(new URL(command.connection.api_origin).port) <= 65535)
@@ -441,28 +442,10 @@ async function hashDownload(download, name, cap) {
     return { size: total, sha256: hashing.digest('hex') }
   } finally { await file.close(); await download.delete() }
 }
-async function readPdf() {
-  phase = 'pdf-metadata'
-  await page.locator('#source-original-revision').fill(pdf.source_revision)
-  const panel = page.locator('.source-library .source-form').filter({ has: page.locator('#source-original-revision') })
-  const lookupButton = panel.locator('button').nth(0)
-  await enabled(lookupButton)
-  const metadata = await exchange(page, sourceRoute('original-metadata', pdf.source_revision), 'GET', () => lookupButton.click(), 4195328)
-  requireTrue(metadata.value.source.source_revision === pdf.source_revision && metadata.value.binary.byte_length === pdf.size && metadata.value.binary.sha256 === pdf.sha256)
-  phase = 'pdf-download'
-  // Download is conditional on asynchronous metadata admission and Vue render.
-  // Its fixed second position cannot alias the always-present Lookup button.
-  const downloadButton = panel.locator('button').nth(1)
-  await enabled(downloadButton)
-  const pending = page.waitForEvent('download', { timeout: 15000 }).then(download => ({ download }), () => ({ failed: true }))
-  const content = await exchange(page, sourceRoute('original', pdf.source_revision), 'GET', () => downloadButton.click(), 4195328)
-  requireTrue(content.value.source.source_revision === pdf.source_revision && content.value.binary.byte_length === pdf.size && content.value.binary.sha256 === pdf.sha256)
-  const result = await pending; requireTrue(!result.failed)
-  const proof = await hashDownload(result.download, stage === 'connect' ? 'original-before.pdf' : 'original-after.pdf', 2097152)
-  requireTrue(proof.size === pdf.size && proof.sha256 === pdf.sha256)
-  return proof
-}
-async function inspectSelectedSource() {
+const readPdf = () => readOriginalPdf({ page, pdf, stage, setPhase: value => { phase = value },
+  exchange, sourceRoute, enabled, hashDownload, requireTrue })
+
+async function inspectSelectedSource(layoutPdf) {
   const prior = orderedSources ? sourceProof() : null
   phase = 'source-catalog'
   const catalog = await exchange(page, sourceRoute('library'), 'GET', () => page.locator('.source-library > .source-actions button').first().click(), 4195328)
@@ -487,6 +470,7 @@ async function inspectSelectedSource() {
   const inspected = await exchange(page, sourceRoute('item', pdf.source_revision), 'GET', () => item.locator('button').first().click(), 4195328)
   requireTrue(inspected.value.source.source_revision === pdf.source_revision && inspected.value.source.text_sha256 === orderedSources[0].text_sha256)
   await enabled(page.locator('.preparation-workbench .review'))
+  if (layoutPdf) return inspectPdfPages({ page, item: inspected.value, revision: pdf.source_revision, sha, requireTrue })
 }
 async function connect(command) {
   await prepareBrowser(command); await connectForm(page)
@@ -495,7 +479,8 @@ async function connect(command) {
     const intake = await retainBrowserFiles(command, { page, exchange, sourceRoute, enabled, physical, sha, uuid, digest, requireTrue })
     sources = intake.sources; pdf = intake.pdf; intakeProof = { intake_receipts: intake.receipts }
   }
-  await inspectSelectedSource()
+  const layout = await inspectSelectedSource(command.layout_pdf)
+  if (layout) intakeProof.layout_pdf = layout
   const original = await readPdf()
   return { reference: { display_graph_id: connection.graph_id, project_id: orderedSources[0].project_id, source_revisions: sourceProof().source_revisions }, proof: { ...sourceProof(), ...intakeProof, token_cleared: true, pdf: original } }
 }
@@ -664,10 +649,10 @@ async function checkTwoHop(graph, [start, , end]) {
 }
 
 async function pdfAfterRestart(command) {
-  const { nodes, edges } = commandRequest(command, true)
+  const { nodes, edges, layout_pdf } = commandRequest(command, true)
   const invalid = connection.token === 'research-browser-invalid' ? 'research-browser-invalid-2' : 'research-browser-invalid'
   const restart = await runResearchBrowserRestart({
-    page, context, pdfRevision: pdf.source_revision, notes: orderedSources.find(source => source.source_name === 'notes.md'),
+    page, context, pdfRevision: pdf.source_revision, layoutPdf: layout_pdf, notes: orderedSources.find(source => source.source_name === 'notes.md'),
     connect: (target, status) => connectForm(target, status === 401 ? invalid : undefined, status),
     readPdf, readItem: (revision, action) => exchange(page, sourceRoute('item', revision), 'GET', action, 4195328),
     observe, enabled, sha, requireTrue, setPhase: value => { phase = value },

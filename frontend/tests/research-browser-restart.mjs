@@ -56,7 +56,7 @@ async function recoverRetainedNotes({ page, notes, readItem, enabled, sha, requi
 
 export async function runResearchBrowserRestart({
   page, context, pdfRevision, notes, connect, readPdf, readItem, observe, enabled, sha, requireTrue, setPhase,
-  afterConnect = null, afterRestart = null,
+  afterConnect = null, afterRestart = null, layoutPdf = false,
 }) {
   await page.locator('.connection-form button[type=button]').last().click()
   await enabled(page.locator('.connection-form button[type=submit]'))
@@ -65,6 +65,20 @@ export async function runResearchBrowserRestart({
   const { value: graph } = await connect(page)
   // The recovery must run while no source catalog window exists.
   const recoveredSource = await recoverRetainedNotes({ page, notes, readItem, enabled, sha, requireTrue, setPhase })
+  let layout
+  if (layoutPdf) {
+    setPhase('source-inspect')
+    requireTrue(await page.locator('.source-window').count() === 0)
+    const revision = page.locator('#source-inspect-revision')
+    await enabled(page.locator('#source-revision-inspect'))
+    await revision.fill(pdfRevision)
+    const { request, value } = await readItem(pdfRevision, () => revision.press('Enter'))
+    requireTrue(request === null)
+    layout = await inspectPdfPages({ page, item: value, revision: pdfRevision, sha, requireTrue })
+    await page.locator('#source-inspector').press('Escape')
+    await page.locator('#source-inspector').waitFor({ state: 'hidden' })
+    requireTrue(await page.locator('.source-window').count() === 0)
+  }
   if (afterConnect) { setPhase('graph-connect'); await afterConnect(graph) }
   const original = await readPdf()
   // Use a second ordinary frontend origin to observe actual server refusal.
@@ -81,6 +95,64 @@ export async function runResearchBrowserRestart({
   if (afterRestart) await afterRestart(graph)
   return {
     reference: { source_revision: pdfRevision },
-    proof: { pdf: original, auth_denied: true, origin_denied: true, token_cleared: true, recovered_source: recoveredSource },
+    proof: { pdf: original, auth_denied: true, origin_denied: true, token_cleared: true, recovered_source: recoveredSource,
+      ...(layout ? { layout_pdf: layout } : {}) },
   }
+}
+
+export async function readOriginalPdf({ page, pdf, stage, setPhase, exchange, sourceRoute, enabled, hashDownload, requireTrue }) {
+  setPhase('pdf-metadata')
+  await page.locator('#source-original-revision').fill(pdf.source_revision)
+  const panel = page.locator('.source-library .source-form').filter({ has: page.locator('#source-original-revision') })
+  const lookupButton = panel.locator('button').nth(0)
+  await enabled(lookupButton)
+  const metadata = await exchange(page, sourceRoute('original-metadata', pdf.source_revision), 'GET', () => lookupButton.click(), 4195328)
+  requireTrue(metadata.value.source.source_revision === pdf.source_revision && metadata.value.binary.byte_length === pdf.size && metadata.value.binary.sha256 === pdf.sha256)
+  setPhase('pdf-download')
+  // Download is conditional on asynchronous metadata admission and Vue render.
+  // Its fixed second position cannot alias the always-present Lookup button.
+  const downloadButton = panel.locator('button').nth(1)
+  await enabled(downloadButton)
+  const pending = page.waitForEvent('download', { timeout: 15000 }).then(download => ({ download }), () => ({ failed: true }))
+  const content = await exchange(page, sourceRoute('original', pdf.source_revision), 'GET', () => downloadButton.click(), 4195328)
+  requireTrue(content.value.source.source_revision === pdf.source_revision && content.value.binary.byte_length === pdf.size && content.value.binary.sha256 === pdf.sha256)
+  const result = await pending; requireTrue(!result.failed)
+  const proof = await hashDownload(result.download, stage === 'connect' ? 'original-before.pdf' : 'original-after.pdf', 2097152)
+  requireTrue(proof.size === pdf.size && proof.sha256 === pdf.sha256)
+  return proof
+}
+
+export async function inspectPdfPages({ page, item, revision, sha, requireTrue }) {
+  const { source, text, passages } = item
+  const points = Array.from(text)
+  requireTrue(item.schema_version === 1 && item.binary_retained === false
+    && item.graph_ingestion_executed === false && item.offset_unit === 'unicode_codepoint'
+    && source.source_revision === revision && Buffer.byteLength(text) === source.byte_length
+    && points.length === source.codepoint_length && sha(text) === source.text_sha256
+    && passages.length === 3)
+  const inspector = page.locator('#source-inspector')
+  await inspector.waitFor({ state: 'visible' })
+  requireTrue(await readText(inspector.locator(':scope > .mono'), 36) === revision)
+  const details = inspector.locator('details')
+  if (await details.getAttribute('open') === null) await details.locator('summary').click()
+  const exact = inspector.locator('.exact-text')
+  await exact.waitFor({ state: 'visible' })
+  requireTrue(await readText(exact, 32768) === text)
+  const pages = []
+  for (const [index, passage] of passages.entries()) {
+    const { evidence_id, start, end, page: number, excerpt_sha256 } = passage
+    requireTrue(number === index + 1)
+    const button = inspector.locator('ol button[aria-controls="source-excerpt"]').filter({ hasText: evidence_id })
+    await button.click()
+    const panel = inspector.locator('#source-excerpt')
+    await panel.getByText(evidence_id, { exact: true }).waitFor({ state: 'visible' })
+    const [id, offsets, shownPage, digest] = await panel.locator('dd').allTextContents()
+    const excerpt = await readText(panel.locator('.excerpt-text'), 32768)
+    requireTrue(id === evidence_id && offsets === `${start}–${end}` && shownPage === String(number)
+      && digest === excerpt_sha256 && excerpt === points.slice(start, end).join('') && sha(excerpt) === digest)
+    pages.push({ evidence_id: id, start, end, page: number, excerpt_sha256: digest })
+    await panel.press('Escape')
+    await panel.waitFor({ state: 'hidden' })
+  }
+  return { source_revision: revision, text_sha256: source.text_sha256, pages }
 }

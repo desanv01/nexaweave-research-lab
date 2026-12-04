@@ -24,7 +24,10 @@ from research_browser_stages import (
     FAILURE_PHASES, LAUNCH_ERRORS, ONTOLOGY, browser_args, browser_mutation, browser_route, fork_result,
     checkpoint_request, configure_browser_mode, paired_result,
 )
-from research_browser_intake import bind_intake, connect_sources, guard_intake, intake_mutation_allowed
+from research_browser_intake import (
+    bind_intake, connect_sources, guard_intake, intake_mutation_allowed,
+    verify_layout_browser, verify_restart,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 WIRE_BYTES = 7200
@@ -594,7 +597,8 @@ class ResearchBrowserSession:
             self.origin_events = deque()
         command = dict(stage=stage)
         if request is not None:
-            command['request'] = request
+            command['request'] = dict(request, layout_pdf=True) if (
+                stage == 'pdf-read-after-restart' and getattr(self.selected, 'layout_pdf', None)) else request
         if stage == 'connect':
             command.update(connection=dict(api_origin=f'http://127.0.0.1:{self.port}',
                 graph_id=self.prep.display_graph_id, token=self.token),
@@ -615,6 +619,7 @@ class ResearchBrowserSession:
         self.last_proof = reply['proof']
         if stage == 'connect':
             bind_intake(self, events, reply['proof'])
+            verify_layout_browser(self, events, reply['proof'], require)
             graph = self.prep.display_graph_id
             require(reply['reference'].get('display_graph_id') == graph
                     and reply['reference'].get('project_id') == self.prep.scope_dto['project_id'])
@@ -702,7 +707,8 @@ class ResearchBrowserSession:
                     'research_browser_origin_witness_missing')
                 if self.selected.intake is not None:
                     require(reply['proof'].get('dossier_support_review') is True)
-                self.verify_restart()
+                verify_layout_browser(self, events, reply['proof'], require)
+                verify_restart(self, require)
         self.step += 1
         return result
 
@@ -747,38 +753,6 @@ class ResearchBrowserSession:
             return response.status, dict(response.getheaders()), json.loads(raw)
         finally:
             connection.close()
-
-    def verify_restart(self):
-        from nexaweave_storage import NotFound
-        graph = self.prep.display_graph_id
-        for record, snapshot in zip(self.selected.records, self.selected.snapshots, strict=True):
-            status, _, reply = self._http(f'/api/source/item/{graph}/{record.source_revision}', token=self.token)
-            require(status == 200 and reply['data']['text'] == snapshot['text'])
-            expected = [{key: p[key] for key in ('evidence_id', 'start', 'end', 'page', 'excerpt_sha256')}
-                        for p in snapshot['passages']]
-            require(reply['data']['passages'] == expected)
-            require(self.prep.sources.get_source('owner', record.project_id, record.source_revision) == record)
-        route = '/api/source/original/' + graph + '/' + self.selected.revisions[0]
-        status, headers, reply = self._http(route, token=self.token)
-        require(status == 200 and headers['Cache-Control'] == 'no-store'
-                and headers['X-Content-Type-Options'] == 'nosniff')
-        require(base64.b64decode(reply['data']['content_base64'], validate=True) == self.selected.pdf)
-        require(self._http(route)[0] == 401 and self._http(route, token='foreign-token')[0] == 401)
-        require(self._http(route, token=self.token, origin='http://denied.example')[0] == 403)
-        require(self._http('/api/source/original/foreign_graph/' + self.selected.revisions[0],
-                           token=self.token)[0] == 404)
-        from uuid import uuid4
-        require(self._http('/api/source/original/' + graph + '/' + str(uuid4()), token=self.token)[0] == 404)
-        try:
-            self.prep.sources.get_original('other', self.selected.records[0].project_id,
-                                           self.selected.records[0].source_revision)
-        except NotFound:
-            pass
-        else:
-            raise RuntimeError('research_browser_foreign_original_accepted')
-        for record, receipt in zip(self.selected.records, self.selected.receipts, strict=True):
-            require(hashlib.sha256((self.selected.upload_root / record.name).read_bytes()).hexdigest()
-                    == receipt['extraction']['input_sha256'])
 
     def _process(self, pid):
         require(type(pid) is int and pid > 1)

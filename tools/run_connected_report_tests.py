@@ -343,7 +343,12 @@ def main() -> int:
                                   const='paired-checkpoint', help='Select the owned paired capture, continue and Inspect case')
     platform_browser.add_argument('--reddit-checkpoint-browser', dest='single_browser', action='store_const',
                                   const='reddit-checkpoint', help='Select the owned standalone Reddit V4 checkpoint case')
+    parser.add_argument('--layout-pdf', type=Path, help='Admit the frozen Elmbridge PDF in the ordinary browser case')
+    parser.add_argument('--layout-oracle', type=Path, help='Admit the frozen Elmbridge layout oracle')
     args = parser.parse_args()
+    if (args.layout_pdf or args.layout_oracle) and not (
+            args.layout_pdf and args.layout_oracle and args.browser and not args.single_browser and not args.child):
+        parser.error('layout inputs require both paths and the ordinary browser case')
     mode = 'engine' if args.engine else 'integration' if args.integration else 'unit'
     if args.journey and mode != 'integration':
         parser.error('--journey requires --integration')
@@ -418,6 +423,8 @@ def main() -> int:
             (ROOT / 'frontend/tests/research-browser-restart.mjs', 50000),
             (ROOT / 'frontend/tests/research-browser-ontology.mjs', 16000),
         )
+        if args.layout_pdf:
+            browser_sources += ((ROOT / 'services/knowledge/tests/research_browser_intake.py', 22233),)
         if args.single_browser == 'paired-checkpoint':
             browser_sources += ((PAIRED_BROWSER_TARGET, 50000),
                                 (ROOT / 'frontend/tests/research-browser-paired-checkpoint.mjs', 50000))
@@ -438,6 +445,19 @@ def main() -> int:
         browser_environment = dict(NEXAWEAVE_RESEARCH_BROWSER_NODE=str(node),
             NEXAWEAVE_RESEARCH_BROWSER_CHROME=str(chrome),
             NEXAWEAVE_RESEARCH_BROWSER_ALLOWED='1')
+    if args.layout_pdf:
+        try:
+            pdf = _plain_source_path(str(args.layout_pdf))
+            oracle = _plain_source_path(str(args.layout_oracle))
+            if (_bounded_source_digest(pdf, 3663).hex()
+                    != '0f3b63b7326f8b759215a624bbbd45ed59517c41bc8dd554ab7a000e4dcca9c2'
+                    or _bounded_source_digest(oracle, 8192).hex()
+                    != '4ca9e3f885adf7db78922c18544e611b24f78544ad3796ff7068e8c0e1b7f25d'):
+                raise ValueError('layout_input_mismatch')
+        except (OSError, ValueError):
+            parser.error('bounded regular Elmbridge inputs required')
+        browser_environment.update(NEXAWEAVE_BROWSER_LAYOUT_PDF=str(pdf),
+                                   NEXAWEAVE_BROWSER_LAYOUT_ORACLE=str(oracle))
     spec = importlib.util.spec_from_file_location('_connected_report_owned', ROOT / 'backend/app/utils/owned_process.py')
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)

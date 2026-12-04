@@ -1,0 +1,143 @@
+{
+  "status": "VERIFIED_SYNTHETIC_INPUT_AWAITING_NEXAWEAVE_INTAKE",
+  "document": {
+    "file": "elmbridge-library-layout.pdf",
+    "bytes": 3663,
+    "sha256": "0f3b63b7326f8b759215a624bbbd45ed59517c41bc8dd554ab7a000e4dcca9c2",
+    "pages": 3,
+    "has_text_layer": true,
+    "expected_ocr_performed": false
+  },
+  "reading_order": {
+    "page": 1,
+    "before_columns": [
+      "Intake and pickup"
+    ],
+    "left_column": [
+      "Intake at Eastmere",
+      "Eastmere logged 18 requests on Monday.",
+      "Its review window closes on Friday.",
+      "The yellow folder holds the approvals."
+    ],
+    "right_column": [
+      "Pickup at Westford",
+      "Westford serves the north entrance.",
+      "Its pickup window opens on Thursday.",
+      "The blue shelf holds the returned kits."
+    ],
+    "after_columns": [
+      "This update covers the first pilot week."
+    ]
+  },
+  "tables": [
+    {
+      "page": 2,
+      "caption": "Branch attendance",
+      "layout": "ruled",
+      "rows": [
+        [
+          "Branch",
+          "Visits",
+          "Waitlist"
+        ],
+        [
+          "Eastmere",
+          "47",
+          "12"
+        ],
+        [
+          "Westford",
+          "12",
+          "47"
+        ],
+        [
+          "Southbank",
+          "31",
+          "8"
+        ]
+      ]
+    },
+    {
+      "page": 2,
+      "caption": "Station handovers",
+      "layout": "borderless",
+      "rows": [
+        [
+          "Station",
+          "Morning",
+          "Evening"
+        ],
+        [
+          "Harbour",
+          "9",
+          "14"
+        ],
+        [
+          "Orchard",
+          "14",
+          "9"
+        ],
+        [
+          "Market",
+          "7",
+          "11"
+        ]
+      ]
+    }
+  ],
+  "plain_prose_control": {
+    "page": 3,
+    "lines": [
+      "Catalogue control note",
+      "Library cards remain valid for twelve months.",
+      "A member may renew a card at any library branch."
+    ]
+  },
+  "probes": [
+    {
+      "question": "When does the Eastmere review window close?",
+      "answer": "Friday",
+      "page": 1,
+      "anchor": "Its review window closes on Friday."
+    },
+    {
+      "question": "Which location holds returned kits on a blue shelf?",
+      "answer": "Westford",
+      "page": 1,
+      "heading": "Pickup at Westford",
+      "anchor": "The blue shelf holds the returned kits."
+    },
+    {
+      "question": "How many visits and waitlist entries did Westford have?",
+      "answer": [
+        "12",
+        "47"
+      ],
+      "page": 2,
+      "table": "Branch attendance",
+      "row_label": "Westford"
+    },
+    {
+      "question": "How many morning and evening handovers occurred at Orchard?",
+      "answer": [
+        "14",
+        "9"
+      ],
+      "page": 2,
+      "table": "Station handovers",
+      "row_label": "Orchard"
+    },
+    {
+      "question": "How long does a library card remain valid?",
+      "answer": "twelve months",
+      "page": 3,
+      "anchor": "Library cards remain valid for twelve months."
+    }
+  ],
+  "verification": {
+    "columns": 2,
+    "table_cells": 24,
+    "plain_prose_control_lines": 3,
+    "drawing_order_disagrees_with_visual_reading_order": true
+  }
+}
