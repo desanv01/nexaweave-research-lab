@@ -35,6 +35,7 @@ _DRIVERS = (
 )
 _DSN_FIELDS = {"host", "port", "dbname", "user", "password", "connect_timeout", "application_name",
                "sslmode", "sslrootcert", "sslcert", "sslkey"}
+_RECONSTRUCTION_FLAG = "--restored-ready-reconstruction"
 
 
 class Refused(ValueError):
@@ -74,14 +75,17 @@ def _connection_factory(database, role):
     return connect
 
 
-def _migrate(connect):
+def _migrate(connect, *, restored_ready_reconstruction=False):
     with connect() as conn:
         for schema, driver in _DRIVERS:
             if schema == "mf_native_execution" and conn.execute(
                     "SELECT pg_catalog.to_regclass('mf_app.project_revisions') IS NOT NULL"
             ).fetchone() != (True,):
                 raise Refused("project_revision_authority_missing")
-            driver(conn)
+            if schema == "mf_preparation" and restored_ready_reconstruction:
+                driver(conn, restored_ready_reconstruction=True)
+            else:
+                driver(conn)
     return {"schema_version": 1, "status": "ready", "catalogs": [schema for schema, _ in _DRIVERS]}
 
 
@@ -113,6 +117,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     migrate = commands.add_parser("migrate", help="install or verify the eight catalogs")
+    migrate.add_argument(_RECONSTRUCTION_FLAG, action="store_true",
+                         help="explicitly install or verify restored READY reconstruction authority")
     bind = commands.add_parser("bind-source", help="bind an owned project's source-layer scope")
     register = commands.add_parser("register-legacy-report", help="retain an owned original legacy report pair")
     for name in ("principal", "workspace-id", "project-id", "legacy-report-id", "input-dir"):
@@ -122,11 +128,20 @@ def main(argv=None):
         command.add_argument("--owner-role", required=True)
     for name in ("principal", "workspace-id", "project-id", "graph-id", "display-graph-id"):
         bind.add_argument("--" + name, required=True)
-    args = parser.parse_args(argv)
+    arguments = sys.argv[1:] if argv is None else list(argv)
+    args = parser.parse_args(arguments)
+    if args.command == "migrate":
+        # Argparse keeps the authority-option prefixes but does not retain the
+        # spelling used for a parsed flag. The new opt-in must be exact.
+        abbreviated = [token for token in arguments
+                       if token.startswith("--") and 2 < len(token) < len(_RECONSTRUCTION_FLAG)
+                       and _RECONSTRUCTION_FLAG.startswith(token)]
+        if abbreviated:
+            parser.error("unrecognized arguments: " + " ".join(abbreviated))
     try:
         connect = _connection_factory(args.database, args.owner_role)
         if args.command == "migrate":
-            receipt = _migrate(connect)
+            receipt = _migrate(connect, restored_ready_reconstruction=args.restored_ready_reconstruction)
         elif args.command == "bind-source":
             receipt = _bind_source(connect, args)
         else:

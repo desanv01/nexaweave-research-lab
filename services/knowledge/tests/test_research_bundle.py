@@ -74,7 +74,7 @@ def test_deterministic_unicode_inert_metadata_and_summary():
     assert decode(raw)["payload"]["sources"][0]["passages"][0]["excerpt"] == "😀\r\n猫"
 
 
-def test_project_reference_to_retained_passage_preserves_exact_metadata():
+def test_project_reference_to_retained_passage_preserves_exact_metadata(tmp_path, monkeypatch):
     project, source = fixture_records()
     reference = {"evidence_id": EVIDENCE, "source_revision": SOURCE,
                  "sha256": "0" * 64, "object_key": "inert/original.bin", "byte_length": 42}
@@ -97,6 +97,79 @@ def test_project_reference_to_retained_passage_preserves_exact_metadata():
     value["payload"]["sources"].append(duplicate)
     with pytest.raises(BundleError):
         inspect_bundle(reseal(value))
+
+    second_id, unlinked_id = str(UUID(int=5)), str(UUID(int=6))
+    first = source.passages[0]
+    second = SimpleNamespace(**dict(vars(first), evidence_id=UUID(second_id), start=6, end=8,
+        excerpt=source.text[6:8], excerpt_sha256=hashlib.sha256(source.text[6:8].encode()).hexdigest()))
+    unlinked = SimpleNamespace(**dict(vars(first), evidence_id=UUID(unlinked_id)))
+    source.passages = (first, unlinked, second)
+    other = dict(reference, evidence_id=str(UUID(int=7)), source_revision=str(UUID(int=8)))
+    project.snapshot, project.evidence, project.digest = canonical_payload(
+        project.snapshot, [dict(reference, evidence_id=second_id), other, reference], project.display_id)
+    original = b"%PDF-1.7\n% synthetic\n%%EOF\n"
+
+    def get_original(principal, project_id, revision):
+        assert (principal, project_id, revision) == ("owner", PROJECT, SOURCE)
+        return SimpleNamespace(source=source, content=original, media_type="application/pdf",
+                               byte_length=len(original), sha256=hashlib.sha256(original).hexdigest())
+
+    stores = (SimpleNamespace(get=lambda *args: project),
+              SimpleNamespace(get_source=lambda *args: source, get_original=get_original))
+    args = (*stores, "owner", PROJECT, 1, [SOURCE])
+    raw = export_bundle(*args, schema_version=4)
+    assert raw == export_bundle(*args, schema_version=4, include_original=False)
+    payload = decode(raw)["payload"]
+    links = payload["evidence_links"]
+    assert links == [
+        dict(source_revision=SOURCE, text_sha256=source.text_sha256,
+             evidence_id=str(p.evidence_id), excerpt_sha256=p.excerpt_sha256)
+        for p in (first, second)
+    ]
+    assert [p["evidence_id"] for p in payload["sources"][0]["passages"]] == [EVIDENCE, unlinked_id, second_id]
+    assert payload["project"]["evidence"] == project.evidence
+    pin = hashlib.sha256(raw).hexdigest()
+    summary = inspect_bundle(raw, pin)
+    assert summary["schema_version"] == 4 and summary["passage_count"] == 3
+    assert summary["original_binaries_included"] is False
+    with pytest.raises(BundleError):
+        export_bundle(*args, schema_version=2)
+    for altered in ([], links[:1], links[::-1], [links[0], links[0]],
+                    [*links, dict(links[1], evidence_id=unlinked_id)],
+                    [links[0], dict(links[1], excerpt_sha256="f" * 64)],
+                    [links[0], dict(links[1], text_sha256="f" * 64)]):
+        value = decode(raw)
+        value["payload"]["evidence_links"] = altered
+        with pytest.raises(BundleError):
+            inspect_bundle(reseal(value))
+    with pytest.raises(BundleError):
+        inspect_bundle(raw + b"\n")
+
+    from nexaweave_storage import research_bundle_cli
+    monkeypatch.setattr(research_bundle_cli, "_stores", lambda: stores)
+    path = tmp_path / "multilink-with-original.json"
+    request = dict(operation="export", principal="owner", project_id=PROJECT, revision=1,
+                   source_revisions=[SOURCE], output=str(path), schema_version=4, include_original=True)
+    assert parse_request(canonical(dict(request, include_original=False)))["include_original"] is False
+    for invalid in (dict(request, include_original=1), dict(request, schema_version=3)):
+        with pytest.raises(BundleError, match="invalid_request"):
+            parse_request(canonical(invalid))
+    output = StringIO()
+    assert main(stdin=BytesIO(canonical(request)), stdout=output) == 0
+    with_pdf = path.read_bytes()
+    assert with_pdf == export_bundle(*args, schema_version=4, include_original=True)
+    pdf_pin = hashlib.sha256(with_pdf).hexdigest()
+    assert json.loads(output.getvalue())["result"] == inspect_bundle(with_pdf, pdf_pin)
+    value = decode(with_pdf)
+    assert value["payload"]["evidence_links"] == links
+    assert inspect_bundle(with_pdf, pdf_pin)["original_binaries_included"] is True
+    value["payload"]["original_pdf"]["sha256"] = "f" * 64
+    with pytest.raises(BundleError):
+        inspect_bundle(reseal(value))
+    output = StringIO()
+    assert main(stdin=BytesIO(canonical(dict(operation="inspect", input=str(path),
+                                            expected_sha256=pdf_pin))), stdout=output) == 0
+    assert json.loads(output.getvalue())["result"]["artifact_sha256"] == pdf_pin
 
 
 def test_export_stops_source_reads_immediately_after_actual_utf8_cap(monkeypatch):

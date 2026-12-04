@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from nexaweave_execution.preparation_contracts import digest, document_envelope
+from nexaweave_execution.preparation_contracts import digest, document_envelope, selected_document_envelope
 from nexaweave_storage.portable_ready_bundle import export_ready_bundle
 from nexaweave_storage.portable_ready_graph_transfer import (
     export_ready_graph_transfer, verify_ready_graph_transfer,
@@ -15,7 +15,7 @@ from nexaweave_storage.portable_ready_graph_rehydration import (
 )
 from nexaweave_storage.portable_ready_material import export_ready_material
 from nexaweave_storage.research_bundle import BundleError, canonical, decode
-from test_portable_ready_bundle import ready, sha, uid
+from test_portable_ready_bundle import ready, select_long_ready_source, sha, uid
 from test_portable_ready_material import prepare_files
 
 
@@ -81,6 +81,7 @@ def test_owned_directed_graph_transfer_binds_incidence_and_exact_evidence(ready,
     assert len(reads) == 2
     proof_sha = sha(raw)
     payload = verify_ready_graph_transfer(raw, proof_sha, **transfer)
+    assert payload == decode(raw)["payload"]
     assert payload["actors"] == [uid(7)]
     assert [node["uuid"] for node in payload["nodes"]] == [uid(7), uid(9)]
     assert [node["name"] for node in payload["nodes"]] == ["Mira", "Mira"]
@@ -149,3 +150,46 @@ def test_owned_directed_graph_transfer_binds_incidence_and_exact_evidence(ready,
     reads.clear()
     with pytest.raises(BundleError, match="^bundle_denied$"):
         export_ready_graph_attributes(SimpleNamespace(get=change_on_recheck), *stores[1:], **ready.request, **graph_inputs)
+
+
+def test_selected_ready_graph_material_binds_context(ready, tmp_path):
+    select_long_ready_source(ready)
+    blobs, _ = prepare_files(ready, tmp_path / "selected")
+    support = decode(blobs["source_grounding.json"])[uid(7)]
+    sealed = ready.row.frozen
+    public = sealed["public"]
+    options = dict(public["options"], types=None, max_agents=1, simulation_requirement="Test a local scenario")
+    sources = sealed["sources"]
+    source, = sources
+    metadata = {key: source[key] for key in ("source_revision", "source_name", "source_sha256")}
+    graph = dict(graph_id=ready.row.display_graph_id, node_count=1, edge_count=0, edges=[], nodes=[
+        dict(uuid=uid(7), name="Mira", labels=support["labels"], summary=support["summary"],
+             attributes=support["attributes"], episodes=support["episode_ids"], evidence_ids=support["evidence_ids"]),
+    ])
+    public.update(options=options, source=metadata, sources=[metadata], operation_id=ready.row.operation_id,
+                  display_graph_id=ready.row.display_graph_id, project_revision=ready.row.project_revision,
+                  projection_sha256=digest(graph),
+                  actors=[dict(source_entity_uuid=uid(7), name="Mira", labels=support["labels"])])
+    identity = dict(public)
+    public["plan_sha256"] = ready.row.plan_sha256 = ready.request["plan_sha256"] = digest(identity)
+    request = dict(schema_version=2, operation_id=ready.row.operation_id, options=options,
+                   source_revision=source["source_revision"], source_revisions=[source["source_revision"]])
+    ready.row.request_sha256 = digest(request)
+    sealed.update(plan_identity=identity, request=request, graph=graph, source_text=selected_document_envelope(sources))
+    stores = (SimpleNamespace(get=lambda *_: deepcopy(ready.row)), *ready.stores[1:])
+    material = export_ready_material(lambda: export_ready_bundle(*stores, **ready.request), lambda *_: blobs)
+    pins = dict(material=material, material_sha256=sha(material))
+    raw = export_ready_graph_transfer(*stores, **ready.request, **pins)
+    wire = decode(raw)
+    assert "source_context" not in wire["payload"]
+    checked = verify_ready_graph_transfer(raw, sha(raw), **pins)
+    marker = checked.pop("source_context")
+    assert marker == {"schema_version": 1, "kind": "selected_passages"}
+    assert checked == wire["payload"]
+    marker["kind"] = "changed"
+    assert verify_ready_graph_transfer(raw, sha(raw), **pins)["source_context"]["kind"] == "selected_passages"
+
+    wire["payload"]["source_context"] = {"schema_version": 1, "kind": "selected_passages"}
+    injected = _reseal(wire)
+    with pytest.raises(BundleError):
+        verify_ready_graph_transfer(injected, sha(injected), **pins)

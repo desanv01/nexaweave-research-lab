@@ -2,6 +2,7 @@
 from __future__ import annotations
 from nexaweave_configuration import environment
 
+from hashlib import sha256
 import os
 from pathlib import Path
 import stat
@@ -14,6 +15,15 @@ from .research_bundle import (BundleError, MAX_ARTIFACT_BYTES, canonical, decode
 from .validation import HEX, InvalidProject, principal_id, uuid_value
 
 MAX_REQUEST_BYTES = 32768
+_READY_AUTHORITY_FIELDS = ("principal", "project_id", "revision", "operation_id",
+                           "plan_sha256", "artifact_sha256")
+_GRAPH_INPUTS = {
+    "proof": ("material",),
+    "attributes": ("material", "proof"),
+    "reconstruction": ("material", "proof", "attributes"),
+}
+_GRAPH_EXPORTS = {"export_ready_graph_" + kind: kind for kind in _GRAPH_INPUTS}
+_GRAPH_INSPECTIONS = {"inspect_ready_graph_" + kind: kind for kind in _GRAPH_INPUTS}
 
 
 def _path(value):
@@ -42,12 +52,26 @@ def parse_request(raw):
             if "expected_sha256" in data:
                 if type(data["expected_sha256"]) is not str or not HEX.fullmatch(data["expected_sha256"]):
                     raise ValueError()
-        elif operation in ("export_ready", "export_ready_material"):
-            fields = {"operation", "principal", "project_id", "revision",
-                      "operation_id", "plan_sha256", "artifact_sha256", "output"}
+        elif operation in _GRAPH_INSPECTIONS:
+            dependencies = _GRAPH_INPUTS[_GRAPH_INSPECTIONS[operation]]
+            paths = ("input", *dependencies)
+            digests = ("expected_sha256", *(key + "_sha256" for key in dependencies))
+            if set(data) != {"operation", *paths, *digests}:
+                raise ValueError()
+            for key in paths:
+                _path(data[key])
+            for key in digests:
+                if type(data[key]) is not str or not HEX.fullmatch(data[key]):
+                    raise ValueError()
+        elif operation in ("export_ready", "export_ready_material") or operation in _GRAPH_EXPORTS:
+            paths, digests = ("output",), ("plan_sha256", "artifact_sha256")
             if operation == "export_ready_material":
-                fields.add("artifact_root")
-            if set(data) != fields:
+                paths += ("artifact_root",)
+            elif operation in _GRAPH_EXPORTS:
+                dependencies = _GRAPH_INPUTS[_GRAPH_EXPORTS[operation]]
+                paths += dependencies
+                digests += tuple(key + "_sha256" for key in dependencies)
+            if set(data) != {"operation", *_READY_AUTHORITY_FIELDS, *paths, *digests}:
                 raise ValueError()
             principal_id(data["principal"])
             for key in ("project_id", "operation_id"):
@@ -56,20 +80,23 @@ def parse_request(raw):
                 uuid_value(data[key])
             if type(data["revision"]) is not int or not 1 <= data["revision"] <= 2_147_483_647:
                 raise ValueError()
-            for key in ("plan_sha256", "artifact_sha256"):
+            for key in digests:
                 if type(data[key]) is not str or not HEX.fullmatch(data[key]):
                     raise ValueError()
-            _path(data["output"])
-            if operation == "export_ready_material":
-                _path(data["artifact_root"])
+            for key in paths:
+                _path(data[key])
         elif operation == "export":
             fields = {"operation", "principal", "project_id", "revision", "source_revisions", "output"}
             version = 1
             if "schema_version" in data:
                 version = data["schema_version"]
-                if type(version) is not int or version not in (2, 3):
+                if type(version) is not int or version not in (2, 3, 4):
                     raise ValueError()
                 fields.add("schema_version")
+            if "include_original" in data:
+                if version != 4 or type(data["include_original"]) is not bool:
+                    raise ValueError()
+                fields.add("include_original")
             if set(data) != fields:
                 raise ValueError()
             principal_id(data["principal"])
@@ -216,24 +243,26 @@ def _stores():
     return ProjectStore(connect), SourceStore(connect)
 
 
-def _ready_stores():
+def _ready_stores(connect=None):
     from nexaweave_execution.preparation_store import PreparationStore
     from nexaweave_knowledge.bindings import ScopeBindingStore
     from .store import ProjectStore
     from .source import SourceStore
 
-    connect = _connection_factory()
+    if connect is None:
+        connect = _connection_factory()
     return PreparationStore(connect), ProjectStore(connect), SourceStore(connect), ScopeBindingStore(connect)
 
 
-def _export_ready(request):
+def _export_ready(request, exporter=None, **inputs):
     from nexaweave_execution.preparation_contracts import PreparationAuthorityError
     from nexaweave_knowledge.operations import NotFound as ScopeNotFound, Tombstoned
 
-    arguments = {key: request[key] for key in ("principal", "project_id", "revision",
-                                              "operation_id", "plan_sha256", "artifact_sha256")}
+    arguments = {key: request[key] for key in _READY_AUTHORITY_FIELDS}
+    if exporter is None:
+        exporter = export_ready_bundle
     try:
-        return export_ready_bundle(*_ready_stores(), **arguments)
+        return exporter(*_ready_stores(), **arguments, **inputs)
     except (ScopeNotFound, Tombstoned):
         raise BundleError("bundle_denied") from None
     except PreparationAuthorityError as error:
@@ -262,6 +291,117 @@ def _export_material(request):
     return export_ready_material(lambda: _export_ready(request), read_files)
 
 
+def _reconstruction_settings(request, ready):
+    from nexaweave_knowledge.read_runtime import ReadSettings
+
+    if any(key.upper().startswith("PG") for key in os.environ):
+        raise BundleError("authority_unavailable")
+    try:
+        settings = ReadSettings.from_environment()
+    except ValueError:
+        raise BundleError("authority_unavailable") from None
+    project = ready["project"]
+    scope = settings.scope
+    if (settings.principal != request["principal"] or settings.display_graph_id != project["display_graph_id"]
+            or str(scope.workspace_id) != project["workspace_id"] or str(scope.project_id) != project["project_id"]
+            or str(scope.graph_id) != project["graph_id"] or scope.layer.value != "source"
+            or scope.run_id is not None or scope.branch_id is not None):
+        raise BundleError("bundle_denied")
+    return settings
+
+
+def _export_reconstruction(request, inputs):
+    import asyncio
+
+    from nexaweave_knowledge.operations import Conflict as ScopeConflict, Ledger, NotFound as ScopeNotFound, Tombstoned
+    from nexaweave_knowledge.read_runtime import _DirectPageProvider
+    from .portable_ready_graph_rehydration import export_ready_graph_reconstruction, verify_ready_graph_attributes
+    from .portable_ready_material import verify_ready_material
+
+    # Refuse malformed or unrelated input before looking up any authority.
+    verify_ready_graph_attributes(inputs["attributes"], inputs["attributes_sha256"],
+                                  proof=inputs["proof"], proof_sha256=inputs["proof_sha256"],
+                                  material=inputs["material"], material_sha256=inputs["material_sha256"])
+    ready, _ = verify_ready_material(inputs["material"], inputs["material_sha256"])
+    project, preparation = ready["project"], ready["preparation"]
+    if (request["project_id"] != project["project_id"] or request["revision"] != project["revision"]
+            or request["operation_id"] != preparation["operation_id"]
+            or request["plan_sha256"] != preparation["plan_sha256"]
+            or request["artifact_sha256"] != ready["receipt"]["artifact_sha256"]):
+        raise BundleError("bundle_denied")
+    settings = _reconstruction_settings(request, ready)
+    connect = settings.connection
+    stores = _ready_stores(connect)
+    try:
+        binding = stores[-1].resolve(settings.principal, settings.display_graph_id)
+    except (ScopeConflict, ScopeNotFound, Tombstoned):
+        raise BundleError("bundle_denied") from None
+    if (binding.principal != settings.principal or binding.display_graph_id != settings.display_graph_id
+            or binding.scope != settings.scope):
+        raise BundleError("bundle_denied")
+
+    async def export():
+        async with settings.driver() as driver:
+            async with asyncio.timeout(30):
+                return await export_ready_graph_reconstruction(
+                    *stores, **{key: request[key] for key in _READY_AUTHORITY_FIELDS}, **inputs,
+                    ledger=Ledger(connect), read_rows=_DirectPageProvider(driver)._rows,
+                )
+
+    try:
+        return asyncio.run(export())
+    except OSError:
+        raise BundleError("authority_unavailable") from None
+
+
+def _graph_operation(request):
+    from .portable_ready_graph_transfer import (
+        KIND, MAX_PROOF_BYTES, export_ready_graph_transfer, verify_ready_graph_transfer,
+    )
+    from .portable_ready_graph_rehydration import (
+        KIND as ATTRIBUTES_KIND, MAX_GRAPH_ATTRIBUTE_BYTES, MAX_RECONSTRUCTION_BYTES, RECONSTRUCTION_KIND,
+        export_ready_graph_attributes, verify_ready_graph_attributes, verify_ready_graph_reconstruction,
+    )
+
+    operation = request["operation"]
+    exporting = operation in _GRAPH_EXPORTS
+    kind = (_GRAPH_EXPORTS if exporting else _GRAPH_INSPECTIONS)[operation]
+    limits = {"material": MAX_ARTIFACT_BYTES, "proof": MAX_PROOF_BYTES,
+              "attributes": MAX_GRAPH_ATTRIBUTE_BYTES, "reconstruction": MAX_RECONSTRUCTION_BYTES}
+    inputs = {}
+    for key in _GRAPH_INPUTS[kind]:
+        inputs[key] = _read(_path(request[key]), limit=limits[key], single_link=True)
+        inputs[key + "_sha256"] = request[key + "_sha256"]
+    if exporting:
+        if kind == "reconstruction":
+            raw = _export_reconstruction(request, inputs)
+        else:
+            exporter = export_ready_graph_transfer if kind == "proof" else export_ready_graph_attributes
+            raw = _export_ready(request, exporter, **inputs)
+        expected_sha256 = sha256(raw).hexdigest()
+    else:
+        raw = _read(_path(request["input"]), limit=limits[kind], single_link=True)
+        expected_sha256 = request["expected_sha256"]
+
+    bundle_kind, verifier = {
+        "proof": (KIND, verify_ready_graph_transfer),
+        "attributes": (ATTRIBUTES_KIND, verify_ready_graph_attributes),
+        "reconstruction": (RECONSTRUCTION_KIND, verify_ready_graph_reconstruction),
+    }[kind]
+    verified = verifier(raw, expected_sha256, **inputs)
+    result = {"kind": bundle_kind, "artifact_sha256": expected_sha256, "artifact_byte_length": len(raw)}
+    if kind == "reconstruction":
+        result.update(node_count=len(verified["node_clocks"]), edge_count=len(verified["edge_clocks"]),
+                      episode_count=len(verified["episodes"]))
+    else:
+        result.update(node_count=len(verified["nodes"]), edge_count=len(verified["edges"]))
+        if kind == "proof":
+            result["actor_count"] = len(verified["actors"])
+    if exporting:
+        _write_new(_path(request["output"]), raw)
+    return result
+
+
 def main(*, stdin=None, stdout=None):
     stdin = sys.stdin.buffer if stdin is None else stdin
     binary = stdout is None
@@ -273,6 +413,8 @@ def main(*, stdin=None, stdout=None):
                       "inspect_ready_material": inspect_ready_material}
         if operation in inspectors:
             result = inspectors[operation](_read(_path(request["input"])), request.get("expected_sha256"))
+        elif operation in _GRAPH_EXPORTS or operation in _GRAPH_INSPECTIONS:
+            result = _graph_operation(request)
         elif operation == "export_ready":
             raw = _export_ready(request)
             result = inspect_ready_bundle(raw)
@@ -285,7 +427,8 @@ def main(*, stdin=None, stdout=None):
             project_store, source_store = _stores()
             raw = export_bundle(project_store, source_store, request["principal"],
                                 request["project_id"], request["revision"], request["source_revisions"],
-                                schema_version=request.get("schema_version", 1))
+                                schema_version=request.get("schema_version", 1),
+                                include_original=request.get("include_original", False))
             result = inspect_bundle(raw)
             _write_new(_path(request["output"]), raw)
         reply, status = {"ok": True, "result": result}, 0

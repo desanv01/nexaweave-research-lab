@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pytest
 
-from nexaweave_storage.portable_ready_bundle import export_ready_bundle
+from nexaweave_storage.portable_ready_bundle import SELECTED_SCHEMA_VERSION, export_ready_bundle
 from nexaweave_storage.portable_ready_material import export_ready_material
 from nexaweave_storage.portable_ready_projection import project_ready_material
 from nexaweave_storage.research_bundle import BundleError, canonical, decode
@@ -82,6 +82,7 @@ def test_ready_material_projection_rebinds_exact_target_lineage(ready, tmp_path)
     assert all((pin["size"], pin["sha256"]) == (len(files[pin["name"]]), sha(files[pin["name"]]))
                for pin in receipt["files"])
     provenance = result.provenance
+    assert provenance["schema_version"] == 1 and "source_context" not in provenance
     assert provenance["target"] == target and provenance["transfer_sha256"] == transfer_sha
     assert provenance["retained_artifact_sha256"] == retained_pin
     assert provenance["sources"][0]["source_revision"] == source
@@ -121,3 +122,61 @@ def test_ready_material_projection_rebinds_exact_target_lineage(ready, tmp_path)
     changed = replace_member(raw, "source_grounding.json", canonical(opaque))
     with pytest.raises(BundleError):
         project_ready_material(changed, sha(changed), target=target, provider=provider, lineage=lineage)
+
+
+def test_selected_ready_target_projection_rebinds_exact_windows(ready, tmp_path):
+    blobs, _ = prepare_files(ready, tmp_path / "selected")
+    grounding = decode(blobs["source_grounding.json"])
+    grounding[uid(7)].update(evidence_ids=[uid(6), uid(60)], facts=[])
+    blobs["source_grounding.json"] = canonical(grounding)
+    pins = [{"name": name, "size": len(raw), "sha256": sha(raw)} for name, raw in blobs.items()]
+    artifact_sha256 = sha(canonical({"schema_version": 1, "files": pins}))
+    ready.row.receipt.update(files=pins, artifact_sha256=artifact_sha256)
+    ready.request["artifact_sha256"] = artifact_sha256
+    bundle = decode(export_ready_bundle(*ready.stores, **ready.request))
+
+    text = "a猫" + "x" * 33000 + "éz"
+    first = {"evidence_id": uid(60), "start": 1, "end": 2, "page": 2,
+             "excerpt_sha256": sha("猫".encode("utf-8"))}
+    last = {"evidence_id": uid(6), "start": len(text) - 2, "end": len(text) - 1, "page": 4,
+            "excerpt_sha256": sha("é".encode("utf-8"))}
+    unselected = {"evidence_id": uid(61), "start": 2, "end": 3, "page": None, "excerpt_sha256": sha(b"x")}
+    source_bytes = text.encode("utf-8")
+    source = {"source_revision": uid(5), "text_sha256": sha(source_bytes),
+              "byte_length": len(source_bytes), "codepoint_length": len(text), "passages": [last, first]}
+    context = {"schema_version": 1, "kind": "selected_passages"}
+    bundle["payload"].update(sources=[source], source_context=context)
+    bundle.update(schema_version=SELECTED_SCHEMA_VERSION, payload_sha256=sha(canonical(bundle["payload"])))
+    raw = export_ready_material(lambda: canonical(bundle), lambda simulation, files: blobs)
+
+    operation = uid(14)
+    target_scope = {"workspace_id": uid(11), "project_id": uid(12), "revision": 3,
+                    "graph_id": uid(13), "display_graph_id": "restored_graph"}
+    target = dict(target_scope, operation_id=operation, simulation_id="sim_" + operation.replace("-", ""),
+                  restored_at="2026-11-22T00:00:00+00:00")
+    provider = {"model": "target-model", "base_url": "https://target.invalid/v1"}
+    retained_pin = sha(b"complete retained-source artifact")
+    mapped_source = str(remap_id(target["project_id"], "source", retained_pin, uid(5)))
+    mapped_evidence = {key: str(remap_id(target["project_id"], "passage", retained_pin, key))
+                       for key in (uid(6), uid(60))}
+    lineage = {
+        "origin_scope": {"workspace_id": uid(2), "project_id": uid(1), "revision": 2,
+                         "graph_id": uid(3), "display_graph_id": "source_graph"},
+        "target_scope": target_scope, "retained_artifact_sha256": retained_pin,
+        "retained_selectors": [dict(source, passages=[first, unselected, last])],
+        "graph": {uid(3): target["graph_id"]}, "sources": {uid(5): mapped_source},
+        "evidence": mapped_evidence, "entities": {uid(7): uid(17)},
+        "edges": {}, "episodes": {uid(8): uid(18)},
+    }
+    result = project_ready_material(raw, sha(raw), target=target, provider=provider, lineage=lineage)
+    provenance = result.provenance
+    assert provenance["schema_version"] == 2 and provenance["source_context"] == context
+    assert provenance["sources"] == [dict(source, source_revision=mapped_source, passages=[
+        dict(passage, evidence_id=mapped_evidence[passage["evidence_id"]]) for passage in (last, first)
+    ])]
+    assert result.provenance_sha256 == sha(canonical(provenance))
+    assert decode(dict(result.files)["source_grounding.json"])[uid(17)]["evidence_ids"] == list(mapped_evidence.values())
+    for passages in ([first, unselected], [first, unselected, dict(last, page=5)]):
+        with pytest.raises(BundleError):
+            project_ready_material(raw, sha(raw), target=target, provider=provider,
+                                   lineage=dict(lineage, retained_selectors=[dict(source, passages=passages)]))

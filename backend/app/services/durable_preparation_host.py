@@ -227,12 +227,17 @@ class DurablePreparationHost(PreparationReadAuthority):
         return {'model_calls_enabled': bool(enabled), 'ceiling_microusd': str(self.ceiling) if type(self.ceiling) is int and 1 <= self.ceiling <= 2**63-1 else None}
 
     def _dto(self, row, method, payload):
-        if row.state == 'ready' and not row.model_calls_started:
-            # Detached preparations are read through their ensemble declaration.
-            raise PreparationError('conflict')
         data = json.loads(encoded(row.frozen['public']))
+        origin = None
+        if row.state == 'ready' and not row.model_calls_started:
+            if method not in {'start', 'status'} or data['schema_version'] != 2:
+                raise PreparationError('conflict')
+            origin = self.store.restored_ready_origin(row, self.scope_dto)
+            data['ready_origin'] = origin
         data.update(state=row.state, progress={'stage': row.stage, 'completed': row.completed, 'total': 100},
-                    error_code=row.error_code, authorization=self.authorization(), receipt=row.receipt,
+                    error_code=row.error_code, receipt=row.receipt,
+                    authorization=self.authorization() if origin is None else
+                    {'model_calls_enabled': False, 'ceiling_microusd': None},
                     graph_snapshot_atomic=False, model_calls_started=row.model_calls_started, simulation_executed=False)
         return validate_result(data, self.display_graph_id, self.scope_dto, payload, method)
 
@@ -436,7 +441,8 @@ class DurablePreparationHost(PreparationReadAuthority):
         self._owned_row(row)
         result = self._dto(row, 'status', payload)
         if row.frozen['public']['schema_version'] == 2:
-            self._owned_row(row)
+            revision = row.project_revision if 'ready_origin' in result else None
+            self._owned_row(row, expected_revision=revision)
         return result
 
     def seed_pair(self, payload):
@@ -641,7 +647,7 @@ class DurablePreparationHost(PreparationReadAuthority):
 
     def _artifacts(self, row, root):
         from nexaweave_execution.native_owned_binding import _regular_bound_file, _manifest
-        from .oasis_profile_generator import OasisProfileGenerator
+        from .profile_loader_row import twitter_loader_row
         public = row.frozen['public']
         names = file_names(public['options']['platforms'])
         blobs = {n: _regular_bound_file(root, n, 2097152) for n in names}
@@ -722,7 +728,7 @@ class DurablePreparationHost(PreparationReadAuthority):
                 # CR/LF normalization; no alternative export format or coercion.
                 profile = SimpleNamespace(name=reddit['name'], user_name=reddit['username'],
                                           bio=reddit['bio'], persona=reddit['persona'])
-                expected = [str(value) for value in OasisProfileGenerator.twitter_loader_row(profile, index)]
+                expected = [str(value) for value in twitter_loader_row(profile, index)]
                 if [twitter[key] for key in twitter_header] != expected:
                     raise PreparationError('preparation_failed')
         files = [{'name': n, 'sha256': hashlib.sha256(blobs[n]).hexdigest(), 'size': len(blobs[n])} for n in names]

@@ -7,12 +7,12 @@ import hashlib
 
 from nexaweave_knowledge.bindings import BindingRecord
 from nexaweave_storage.portable_ready_bundle import _validate_sources
-from nexaweave_storage.portable_ready_projection import TargetReadyProjection, _receipt
+from nexaweave_storage.portable_ready_projection import TargetReadyProjection, _rebind_sources, _receipt
 from nexaweave_storage.research_bundle import BundleError, canonical, decode
 from nexaweave_storage.research_import import (
-    MAX_PROVENANCE_BYTES, ImportReceipt, VerifiedRetainedLineage,
+    MAX_PROVENANCE_BYTES, ImportReceipt, VerifiedRetainedLineage, _match_ready_sources,
 )
-from nexaweave_storage.store import ProjectRecord
+from nexaweave_storage.store import Conflict, ProjectRecord
 from nexaweave_storage.validation import principal_id
 
 from .durable_preparation_host import validate_graph
@@ -54,6 +54,29 @@ def _same_ids(left, right):
     return len(left) == len(left_ids) and len(right) == len(right_ids) and left_ids == right_ids
 
 
+def _validate_selected_retained(sources, source_context, prior, origin, retained):
+    _validate_sources(sources, source_context=source_context)
+    reverse = {key: {target: original for original, target in getattr(retained, key)}
+               for key in ("sources", "evidence")}
+    origin_selectors = _rebind_sources(sources, reverse, source_context=source_context)
+    try:
+        ordered = _match_ready_sources({"project": prior["origin_project"], "sources": prior["sources"]},
+                                       origin, origin_selectors, source_context=source_context)
+    except Conflict:
+        raise BundleError() from None
+
+    imported = {source["source_revision"]: source for source in prior["sources"]}
+    source_ids, evidence_ids = [], []
+    for source_id, passage_ids in ordered:
+        source = imported[source_id]
+        source_ids.append((source_id, source["imported_source_revision"]))
+        passages = {passage["evidence_id"]: passage["imported_evidence_id"] for passage in source["passages"]}
+        evidence_ids.extend((evidence_id, passages[evidence_id]) for evidence_id in passage_ids)
+    if tuple(source_ids) != retained.sources or tuple(evidence_ids) != retained.evidence:
+        raise BundleError()
+    return {target for _, target in evidence_ids}
+
+
 def _validate_retained(provenance, retained, project):
     if type(retained) is not VerifiedRetainedLineage or type(retained.receipt) is not ImportReceipt:
         raise BundleError()
@@ -76,6 +99,10 @@ def _validate_retained(provenance, retained, project):
     for key in ("sources", "evidence"):
         if not _same_ids(tuple(lineage[key].items()), getattr(retained, key)):
             raise BundleError()
+
+    source_context = provenance.get("source_context")
+    if source_context is not None:
+        return _validate_selected_retained(provenance["sources"], source_context, prior, origin, retained)
 
     # Import provenance retains source selectors and the exact passage attributes
     # verified under the transaction's source and passage locks.
@@ -181,6 +208,12 @@ def qualify_portable_ready_graph(projection, *, retained, principal, project, bi
             raise BundleError()
         provenance = projection.provenance
         if hashlib.sha256(canonical(provenance)).hexdigest() != projection.provenance_sha256:
+            raise BundleError()
+        version = provenance.get("schema_version")
+        if "source_context" in provenance:
+            if type(version) is not int or version != 2 or provenance["source_context"] is None:
+                raise BundleError()
+        elif version == 2:
             raise BundleError()
         target = provenance["target"]
         _validate_target(target, principal, project, binding)

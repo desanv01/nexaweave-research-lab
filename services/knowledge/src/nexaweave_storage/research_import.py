@@ -245,7 +245,7 @@ class VerifiedRetainedLineage:
     evidence: tuple[tuple[str, str], ...]
 
 
-def _match_ready_sources(payload, ready_project, ready_sources):
+def _match_ready_sources(payload, ready_project, ready_sources, *, source_context=None):
     from .portable_ready_bundle import _validate_sources
     from .store import Conflict
 
@@ -254,12 +254,17 @@ def _match_ready_sources(payload, ready_project, ready_sources):
         matches = (type(ready_project) is dict and type(ready_project["revision"]) is int
                    and all(ready_project[key] == origin[key] for key in ("workspace_id", "project_id", "revision"))
                    and ready_project["project_sha256"] == origin["digest"])
-        _validate_sources(ready_sources)
+        _validate_sources(ready_sources, source_context=source_context)
     except (ValueError, TypeError, KeyError):
         raise ImportError("invalid_request") from None
-    if not matches or len(ready_sources) != len(payload["sources"]):
+    if not matches or (source_context is None and len(ready_sources) != len(payload["sources"])):
         raise Conflict()
 
+    linked = None
+    if source_context is not None and "evidence_links" in payload:
+        # The retained bundle verifier authenticates the complete ordered link list.
+        linked = {(link["source_revision"], link["evidence_id"], link["text_sha256"], link["excerpt_sha256"])
+                  for link in payload["evidence_links"]}
     expected = {}
     for source in payload["sources"]:
         selected = {key: source[key] for key in ("source_revision", "text_sha256", "byte_length", "codepoint_length")}
@@ -273,19 +278,32 @@ def _match_ready_sources(payload, ready_project, ready_sources):
     for item in ready_sources:
         source_id = item["source_revision"]
         matched = expected.get(source_id)
+        if matched is None:
+            raise Conflict()
+        if source_context is not None:
+            retained_passages = {passage["evidence_id"]: passage for passage in matched["passages"]}
+            matched = {**matched, "passages": [
+                retained_passages.get(passage["evidence_id"]) for passage in item["passages"]
+            ]}
         if matched != item:
             raise Conflict()
-        ordered.append((source_id, tuple(passage["evidence_id"] for passage in matched["passages"])))
+        if linked is not None and any(
+                (source_id, passage["evidence_id"], item["text_sha256"], passage["excerpt_sha256"]) not in linked
+                for passage in item["passages"]):
+            raise Conflict()
+        ordered.append((source_id, tuple(passage["evidence_id"] for passage in item["passages"])))
     return tuple(ordered)
 
 
-def verify_persisted_retained_lineage(conn, plan, *, ready_project, ready_sources):
+def verify_persisted_retained_lineage(conn, plan, *, ready_project, ready_sources, source_context=None):
     """Verify an existing import without writing any application records.
 
     The trusted caller supplies a plan from prepare_import with an external
     exact artifact pin, plus selectors from verified READY material. It owns
     the active transaction and must keep it open through publication. The
-    project, receipt, source, passage and v3 original locks stay with it.
+    project, receipt, source, passage and any original binary locks stay with it.
+    A selected context narrows the returned mappings while verification
+    still locks and checks the entire retained import.
     """
     import psycopg
     from psycopg.pq import TransactionStatus
@@ -295,7 +313,7 @@ def verify_persisted_retained_lineage(conn, plan, *, ready_project, ready_source
         raise ImportError("invalid_request")
     payload = plan.payload
     origin = payload["project"]
-    selected = _match_ready_sources(payload, ready_project, ready_sources)
+    selected = _match_ready_sources(payload, ready_project, ready_sources, source_context=source_context)
     if plan.target_project_id == UUID(origin["project_id"]):
         raise Conflict()
     provenance = plan.provenance
