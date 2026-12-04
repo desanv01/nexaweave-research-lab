@@ -83,6 +83,17 @@ const nativeMethods = Object.freeze({
   plan: (payload, ready) => operation(() => client.nativeLaunchPlan(payload, ready), false, true),
   start: payload => operation(() => client.nativeLaunchStart(payload), false, true),
   status: payload => operation(() => client.nativeLaunchStatus(payload), false, true),
+  monitorStatus: async (payload, options) => {
+    if (busy.value) throw new WorkbenchError('busy')
+    try { return await client.nativeLaunchMonitorStatus(payload, options) }
+    catch (e) {
+      if (['unauthorized', 'origin_denied', 'disconnected'].includes(e?.code)) {
+        disconnect()
+        if (e.code !== 'disconnected') { errorCode.value = e.code; status.value = 'denied' }
+      }
+      throw e
+    }
+  },
   cancel: payload => operation(() => client.nativeLaunchCancel(payload), false, true),
   clear: () => client.clearNativeLaunch()
 })
