@@ -173,6 +173,8 @@ report_home_keys = {"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMP", "TE
 direct_report_child = None
 direct_report_owner = None
 direct_report_marks = set()
+direct_report_stop_stage = "unseen"
+direct_report_pre_stop = "unknown"
 allowed = {
     "HOME", "TMPDIR", "TMP", "TEMP", "GRAPHITI_TELEMETRY_ENABLED", "PYTHONNOUSERSITE",
     "PATH", "LANG", "SystemRoot", "WINDIR", "USERPROFILE", "KNOWLEDGE_PRINCIPAL",
@@ -258,7 +260,13 @@ def direct_mark(stage, verified):
         emit({"event": "report_direct_" + stage, "verified": verified})
 
 
+def bounded_report_exit(child):
+    code = child.returncode
+    return code if type(code) is int and -(2**31) <= code < 2**32 else "unknown"
+
+
 def observe_direct_report(frame, event, result, module, name):
+    global direct_report_stop_stage, direct_report_pre_stop
     if report_bootstrap is None or direct_report_child is None or event not in ("call", "return"):
         return
     parent = frame.f_back
@@ -268,6 +276,15 @@ def observe_direct_report(frame, event, result, module, name):
     if (module == "app.utils.owned_process" and name == "start" and event == "return"
             and report_run(parent) and values.get("self") is owner):
         direct_mark("owned", result is child and owner.process is child and owner.started and owner.job is not None)
+    elif (module == "app.utils.owned_process" and name == "stop"
+            and report_run(parent) and values.get("self") is owner):
+        if event == "call":
+            direct_report_pre_stop = bounded_report_exit(child)
+        else:
+            stage = values.get("failure_stage")
+            direct_report_stop_stage = (
+                stage if stage in restart_cleanup_stages else "none" if stage is None else "other"
+            )
     elif (module == "app.services.report_windows_child" and name == "send" and event == "call"
             and parent is not None
             and parent.f_code.co_qualname == "ReportProcess._run_managed_windows.<locals>.write_pipe"
@@ -286,6 +303,16 @@ def observe_direct_report(frame, event, result, module, name):
         direct_mark("eof", values["reader_done"].is_set() and not values["reader_fault"].is_set())
     elif report_run(frame) and event == "return" and values.get("process") is child:
         threads, directory = values["threads"], values["directory"]
+        emit(dict(
+            event="report_custody", stop_stage=direct_report_stop_stage, exit_before_stop=direct_report_pre_stop,
+            exit_code=bounded_report_exit(child), owner_matches=owner.process is child, owner_closed=owner.closed,
+            job_empty=owner.tree_empty, job_released=owner.job is None,
+            stdin_closed=child.stdin.closed, stdout_closed=child.stdout.closed,
+            threads_joined=len(threads) == 2 and all(not thread.is_alive() for thread in threads),
+            directory_removed=directory is not None and not os.path.lexists(directory.name),
+            close_enqueued=values["ending"], writer_fault=values["writer_fault"].is_set(),
+            reader_fault=values["reader_fault"].is_set(),
+        ))
         direct_mark("cleanup", type(result) is frame.f_globals.get("ProcessOutcome")
                     and result.state == "completed"
                     and result.cleanup == {"known": True, "pending": False, "owner_thread_alive": False}

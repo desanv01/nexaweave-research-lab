@@ -155,7 +155,7 @@ def main(protocol):
         reader.start()
         _child(connection, cancelled, frozen, factory, operation, deadline)
         # The parent closes stdin after receiving a terminal report frame.
-        reader.join(timeout=min(1, max(0, deadline - time.monotonic())))
+        reader.join(timeout=max(0, deadline - time.monotonic()))
         return 2 if reader.is_alive() or connection.bad else 0
 
 
