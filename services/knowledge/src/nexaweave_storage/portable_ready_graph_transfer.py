@@ -249,7 +249,12 @@ def verify_ready_graph_transfer(raw, expected_sha256, *, material, material_sha2
         if type(raw) is not bytes or len(raw) > MAX_PROOF_BYTES:
             raise BundleError()
         ready, files = verify_ready_material(material, material_sha256)
-        return _verify(raw, expected_sha256, ready, files, material_sha256)
+        checked = _verify(raw, expected_sha256, ready, files, material_sha256)
+        # The exact material digest already pins this marker. Do not add it
+        # to the raw graph payload or infer it from any graph row.
+        if "source_context" in ready:
+            checked["source_context"] = ready["source_context"]
+        return checked
     except (ValueError, TypeError, KeyError, AttributeError, UnicodeError, RecursionError, OverflowError):
         raise BundleError() from None
 

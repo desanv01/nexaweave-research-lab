@@ -247,8 +247,11 @@ def validate_result(value, graph_id, scope, payload, method):
                 'source', 'options', 'actors', 'projection_sha256', 'plan_sha256', 'state',
                 'progress', 'error_code', 'authorization', 'receipt', 'graph_snapshot_atomic',
                 'model_calls_started', 'simulation_executed'}
+        restored = type(value) is dict and 'ready_origin' in value
         if type(value) is dict and value.get('schema_version') == 2:
             keys.add('sources')
+            if restored and method in {'status', 'start'}:
+                keys.add('ready_origin')
         if type(value) is not dict or set(value) != keys:
             raise ValueError
         integer(value['schema_version'], 1, 2)
@@ -280,6 +283,12 @@ def validate_result(value, graph_id, scope, payload, method):
                 raise ValueError
         elif value['plan_sha256'] != payload['plan_sha256']:
             raise ValueError
+        if restored:
+            origin = value['ready_origin']
+            if (type(origin) is not dict or set(origin) != {'kind', 'provenance_sha256'}
+                    or origin['kind'] != 'portable_restore'):
+                raise ValueError
+            sha(origin['provenance_sha256'])
         actors = value['actors']
         if type(actors) is not list or not 1 <= len(actors) <= value['options']['max_agents']:
             raise ValueError
@@ -291,7 +300,7 @@ def validate_result(value, graph_id, scope, payload, method):
             text(actor['name'], 1024); labels(actor['labels'])
             if not actor['labels'] or (value['options']['types'] and not set(actor['labels']).intersection(value['options']['types'])):
                 raise ValueError
-        if ids != sorted(set(ids)):
+        if len(set(ids)) != len(ids) or (not restored and ids != sorted(ids)):
             raise ValueError
         sha(value['projection_sha256']); sha(value['plan_sha256'])
         identity = {key: value[key] for key in ('schema_version', 'display_graph_id', 'scope',
@@ -320,9 +329,11 @@ def validate_result(value, graph_id, scope, payload, method):
             raise ValueError
         if value['graph_snapshot_atomic'] is not False or value['simulation_executed'] is not False or type(value['model_calls_started']) is not bool:
             raise ValueError
+        if restored and (state != 'ready' or auth != {'model_calls_enabled': False, 'ceiling_microusd': None}):
+            raise ValueError
         if state == 'ready':
             validate_receipt(value['receipt'], value['operation_id'], value['options']['platforms'])
-            if error is not None or progress['completed'] != 100 or not value['model_calls_started']:
+            if error is not None or progress['completed'] != 100 or value['model_calls_started'] == restored:
                 raise ValueError
         elif value['receipt'] is not None:
             raise ValueError

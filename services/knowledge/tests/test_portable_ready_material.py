@@ -1,17 +1,20 @@
 """Actual owned-root file reads and offline READY material verification."""
 import base64
+from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 
+from nexaweave_execution.preparation_contracts import digest, document_envelope
 from nexaweave_storage import research_bundle_cli as cli
-from nexaweave_storage.portable_ready_bundle import inspect_ready_bundle
-from nexaweave_storage.portable_ready_material import KIND, inspect_ready_material, verify_ready_material
+from nexaweave_storage.portable_ready_bundle import export_ready_bundle, inspect_ready_bundle
+from nexaweave_storage.portable_ready_material import KIND, export_ready_material, inspect_ready_material, verify_ready_material
 from nexaweave_storage.research_bundle import BundleError, canonical, decode
 from nexaweave_storage.research_import import ImportError, prepare_import
-from test_portable_ready_bundle import call, ready, sha, uid
+from test_portable_ready_bundle import call, ready, select_long_ready_source, sha, uid
 
 
-def prepare_files(ready, root):
+def prepare_files(ready, root, *, facts=()):
     identity = dict(simulation_id=ready.row.receipt["simulation_id"], project_id=ready.project.project_id,
                     graph_id=ready.row.display_graph_id)
     timestamp = "2026-11-21T00:00:00"
@@ -36,7 +39,7 @@ def prepare_files(ready, root):
     attributes = {"affiliations": [{"name": "研究会", "years": [2025, 2026]}],
                   "profile": {"active": True, "aliases": ["Mira", None]}}
     grounding = {uid(7): dict(source_entity_uuid=uid(7), labels=["Person"], summary="",
-                             attributes=attributes, episode_ids=[uid(8)], evidence_ids=[uid(6)], facts=[])}
+                             attributes=attributes, episode_ids=[uid(8)], evidence_ids=[uid(6)], facts=list(facts))}
     reddit = [dict(user_id=0, username="mira", name="Mira", bio="Bio", persona="Persona", karma=1000,
                    created_at="2026-11-21")]
     blobs = {"state.json": canonical(state),
@@ -118,3 +121,192 @@ def test_local_cli_round_trips_owned_files_and_refuses_unsafe_material(ready, tm
     grounding[uid(7)]["attributes"]["affiliations"][0]["Budget-Attempt_ID"] = uid(99)
     with pytest.raises(BundleError):
         inspect_ready_material(replace_member(raw, "source_grounding.json", canonical(grounding)))
+
+
+def test_selected_ready_material_binds_receipt_variant(ready, tmp_path):
+    blobs, _ = prepare_files(ready, tmp_path / "owned")
+
+    def authorize():
+        return export_ready_bundle(*ready.stores, **ready.request)
+
+    def read_files(simulation, files):
+        assert simulation == ready.row.receipt["simulation_id"] and files == ready.row.receipt["files"]
+        return blobs
+
+    legacy_receipt = authorize()
+    legacy = export_ready_material(authorize, read_files)
+    original_payload = {
+        "scope": "ready_preparation_material_only", "ready": decode(legacy_receipt),
+        "files": [dict(name=name, content_base64=[base64.b64encode(blob).decode("ascii")])
+                  for name, blob in blobs.items()],
+    }
+    original = dict(schema_version=1, kind=KIND, payload=original_payload,
+                    payload_sha256=sha(canonical(original_payload)))
+    assert legacy == canonical(original)
+    assert verify_ready_material(legacy, sha(legacy)) == (decode(legacy_receipt)["payload"], blobs)
+
+    select_long_ready_source(ready)
+    receipt = authorize()
+    raw = export_ready_material(authorize, read_files)
+    envelope = decode(raw)
+    assert envelope["schema_version"] == 2 and envelope["payload"]["ready"] == decode(receipt)
+    summary = inspect_ready_material(raw, sha(raw))
+    assert summary["schema_version"] == 2 and summary["ready_receipt_sha256"] == sha(receipt)
+    assert summary["material_byte_length"] == sum(map(len, blobs.values()))
+    assert verify_ready_material(raw, sha(raw)) == (decode(receipt)["payload"], blobs)
+    assert envelope["payload"]["files"] == original_payload["files"]
+    assert b"unselected original" not in raw
+
+    for wrong_pair in (dict(envelope, schema_version=1), dict(original, schema_version=2),
+                       dict(envelope, schema_version=3)):
+        encoded = canonical(wrong_pair)
+        with pytest.raises(BundleError):
+            verify_ready_material(encoded, sha(encoded))
+    answers = iter((receipt, legacy_receipt))
+    with pytest.raises(BundleError, match="^bundle_denied$"):
+        export_ready_material(lambda: next(answers), read_files)
+
+
+def test_local_cli_exports_and_inspects_pinned_ready_graph(ready, tmp_path, monkeypatch):
+    from nexaweave_knowledge.contracts import KnowledgeScope
+    from nexaweave_knowledge.read_runtime import ReadSettings
+    from nexaweave_storage.portable_ready_graph_rehydration import KIND as ATTRIBUTES_KIND, RECONSTRUCTION_KIND
+
+    actor_id, episode_id, neighbor_id, edge_id = map(uid, (7, 8, 9, 10))
+    episodes, evidence = [episode_id], [uid(6)]
+    edge = dict(uuid=edge_id, name="SUPPORTS", source_node_uuid=neighbor_id, target_node_uuid=actor_id,
+                fact="Direct support", episodes=episodes, evidence_ids=evidence,
+                attributes={"strength": 2, "qualifiers": ["direct"]})
+    root = tmp_path / "owned"
+    blobs, _ = prepare_files(ready, root, facts=[
+        dict(edge_uuid=edge_id, fact=edge["fact"], episode_ids=episodes, evidence_ids=evidence),
+    ])
+    grounding = decode(blobs["source_grounding.json"])[actor_id]
+    actor = dict(uuid=actor_id, name="Mira", labels=grounding["labels"], summary=grounding["summary"],
+                 episodes=episodes, evidence_ids=evidence, attributes=grounding["attributes"])
+    neighbor = dict(actor, uuid=neighbor_id, name="Neighbor", attributes={"active": True})
+    row = ready.row
+    graph = dict(graph_id=row.display_graph_id, node_count=2, edge_count=1,
+                 nodes=[neighbor, actor], edges=[edge])
+    sources = row.frozen["sources"]
+    metadata = [{key: source[key] for key in ("source_revision", "source_name", "source_sha256")}
+                for source in sources]
+    revisions = [source["source_revision"] for source in sources]
+    public = row.frozen["public"]
+    options = dict(public["options"], types=None, max_agents=1, simulation_requirement="Test a local scenario")
+    public.update(options=options, source=metadata[0], sources=metadata, operation_id=row.operation_id,
+                  display_graph_id=row.display_graph_id, project_revision=row.project_revision,
+                  projection_sha256=digest(graph),
+                  actors=[dict(source_entity_uuid=actor_id, name="Mira", labels=actor["labels"])])
+    identity = dict(public)
+    public["plan_sha256"] = ready.request["plan_sha256"] = row.plan_sha256 = digest(identity)
+    plan_request = dict(schema_version=2, operation_id=row.operation_id, options=options,
+                        source_revision=revisions[0], source_revisions=revisions)
+    row.frozen.update(plan_identity=identity, request=plan_request, graph=graph, source_text=document_envelope(sources))
+    row.request_sha256 = digest(plan_request)
+
+    def get_preparation(*selector):
+        assert selector == (row.principal, row.operation_id, row.plan_sha256)
+        return deepcopy(row)
+
+    monkeypatch.setattr(cli, "_ready_stores", lambda: (SimpleNamespace(get=get_preparation), *ready.stores[1:]))
+    monkeypatch.setenv("KNOWLEDGE_PREPARATION_ARTIFACT_ROOT", str(root))
+    material = tmp_path / "material.json"
+    proof = tmp_path / "proof.json"
+    assert call(dict(ready.request, operation="export_ready_material", artifact_root=str(root),
+                     output=str(material)))[0] == 0
+    material_input = dict(material=str(material), material_sha256=sha(material.read_bytes()))
+    proof_request = dict(ready.request, **material_input, operation="export_ready_graph_proof", output=str(proof))
+    bad_pin = "0" * 64
+    invalid_bundle = (2, {"ok": False, "error": "invalid_bundle"})
+    invalid_request = (2, {"ok": False, "error": "invalid_request"})
+    invalid_path = (2, {"ok": False, "error": "invalid_path"})
+    assert call(dict(proof_request, material_sha256=bad_pin)) == invalid_bundle
+    assert not proof.exists()
+    status, proof_reply = call(proof_request)
+    assert status == 0
+    proof_raw = proof.read_bytes()
+    proof_pin = sha(proof_raw)
+    assert proof_reply == {"ok": True, "result": {
+        "kind": "mirofish_ready_directed_graph_proof", "artifact_sha256": proof_pin,
+        "artifact_byte_length": len(proof_raw), "actor_count": 1, "node_count": 2, "edge_count": 1,
+    }}
+    directed, = decode(proof_raw)["payload"]["edges"]
+    assert (directed["source_node_uuid"], directed["target_node_uuid"]) == (neighbor_id, actor_id)
+    assert call(proof_request) == invalid_path
+    assert proof.read_bytes() == proof_raw
+
+    attributes = tmp_path / "attributes.json"
+    proof_input = dict(material_input, proof=str(proof), proof_sha256=proof_pin)
+    export_attributes = dict(ready.request, **proof_input, operation="export_ready_graph_attributes",
+                             output=str(attributes))
+    assert call(dict(export_attributes, proof_sha256=bad_pin)) == invalid_bundle
+    assert not attributes.exists()
+    status, attributes_reply = call(export_attributes)
+    assert status == 0
+    attribute_raw = attributes.read_bytes()
+    attribute_pin = sha(attribute_raw)
+    assert attributes_reply == {"ok": True, "result": {
+        "kind": ATTRIBUTES_KIND, "artifact_sha256": attribute_pin, "artifact_byte_length": len(attribute_raw),
+        "node_count": 2, "edge_count": 1,
+    }}
+    assert call(export_attributes) == invalid_path
+    assert attributes.read_bytes() == attribute_raw
+
+    stamp = "2026-11-21T00:00:00+00:00"
+    payload = dict(
+        material_sha256=material_input["material_sha256"], proof_sha256=proof_pin, attributes_sha256=attribute_pin,
+        episodes=[dict(uuid=episode_id, name=sources[0]["source_name"], source_id="text",
+                       source_revision=revisions[0], selector=dict(kind="whole", source_revision=revisions[0]),
+                       content_sha256=sources[0]["source_sha256"], fingerprint="e" * 64,
+                       evidence_ids=evidence, created_at=stamp, valid_at=stamp, asserted_valid_at=None)],
+        node_clocks=[dict(uuid=node_id, created_at=stamp) for node_id in sorted((actor_id, neighbor_id))],
+        edge_clocks=[dict(uuid=edge_id, created_at=stamp, valid_at=stamp, invalid_at=None, expired_at=None)],
+    )
+    reconstruction = tmp_path / "reconstruction.json"
+    reconstruction_raw = canonical(dict(schema_version=1, kind=RECONSTRUCTION_KIND, payload=payload,
+                                        payload_sha256=sha(canonical(payload))))
+    reconstruction.write_bytes(reconstruction_raw)
+    reconstruction_inputs = dict(proof_input, attributes=str(attributes), attributes_sha256=attribute_pin)
+
+    def forbidden():
+        pytest.fail("graph operation tried to open unapproved settings or stores")
+
+    monkeypatch.setattr(cli, "_ready_stores", lambda *_: forbidden())
+    monkeypatch.setattr(ReadSettings, "from_environment", staticmethod(forbidden))
+    inspect_proof = dict(material_input, operation="inspect_ready_graph_proof",
+                         input=str(proof), expected_sha256=proof_pin)
+    assert call(inspect_proof) == (0, proof_reply)
+    for pin in ("expected_sha256", "material_sha256"):
+        assert call(dict(inspect_proof, **{pin: bad_pin})) == invalid_bundle
+        assert call({key: value for key, value in inspect_proof.items() if key != pin}) == invalid_request
+    assert call(dict(inspect_proof, extra=True)) == invalid_request
+
+    inspect_attributes = dict(proof_input, operation="inspect_ready_graph_attributes", input=str(attributes),
+                              expected_sha256=attribute_pin)
+    assert call(inspect_attributes) == (0, attributes_reply)
+    reconstruction_pin = sha(reconstruction_raw)
+    inspect_reconstruction = dict(reconstruction_inputs, operation="inspect_ready_graph_reconstruction",
+                                  input=str(reconstruction), expected_sha256=reconstruction_pin)
+    assert call(inspect_reconstruction) == (0, {"ok": True, "result": {
+        "kind": RECONSTRUCTION_KIND, "artifact_sha256": reconstruction_pin,
+        "artifact_byte_length": len(reconstruction_raw), "node_count": 2, "edge_count": 1, "episode_count": 1,
+    }})
+    for request in (inspect_attributes, inspect_reconstruction):
+        for pin in (key for key in request if key.endswith("_sha256")):
+            assert call(dict(request, **{pin: bad_pin})) == invalid_bundle
+            assert call({key: value for key, value in request.items() if key != pin}) == invalid_request
+
+    denied = tmp_path / "denied.json"
+    export_reconstruction = dict(ready.request, **reconstruction_inputs,
+                                 operation="export_ready_graph_reconstruction", output=str(denied))
+    assert call(dict(export_reconstruction, attributes_sha256=bad_pin)) == invalid_bundle
+    assert call(dict(export_reconstruction, neo4j_uri="bolt://invalid.invalid")) == invalid_request
+    bound = KnowledgeScope.model_validate_json(canonical(public["scope"]))
+    wrong_scope = bound.model_copy(update={"graph_id": bound.project_id})
+    monkeypatch.setattr(ReadSettings, "from_environment", staticmethod(lambda: SimpleNamespace(
+        principal=ready.request["principal"], display_graph_id=row.display_graph_id, scope=wrong_scope,
+        connection=forbidden, driver=forbidden,
+    )))
+    assert call(export_reconstruction) == (2, {"ok": False, "error": "bundle_denied"})
+    assert not denied.exists()

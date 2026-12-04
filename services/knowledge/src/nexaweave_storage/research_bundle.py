@@ -112,16 +112,20 @@ def decode(raw):
         raise BundleError() from None
 
 
-def _evidence_link(project, source):
+def _evidence_links(project, source):
     revision = source["source_revision"]
     references = {item["evidence_id"] for item in project["evidence"]
                   if item["source_revision"] == revision}
-    linked = [passage for passage in source["passages"] if passage["evidence_id"] in references]
+    return [{"source_revision": revision, "evidence_id": passage["evidence_id"],
+             "text_sha256": source["text_sha256"], "excerpt_sha256": passage["excerpt_sha256"]}
+            for passage in source["passages"] if passage["evidence_id"] in references]
+
+
+def _evidence_link(project, source):
+    linked = _evidence_links(project, source)
     if len(linked) != 1:
         raise BundleError()
-    passage = linked[0]
-    return {"source_revision": revision, "evidence_id": passage["evidence_id"],
-            "text_sha256": source["text_sha256"], "excerpt_sha256": passage["excerpt_sha256"]}
+    return linked[0]
 
 
 def _original_pdf(value, source_revision):
@@ -156,13 +160,18 @@ def _pack_original(original, source_revision):
 def _validate(value):
     _fields(value, "schema_version kind payload payload_sha256")
     version = value["schema_version"]
-    if type(version) is not int or version not in (1, 2, 3) or value["kind"] != "mirofish_retained_sources":
+    if type(version) is not int or version not in (1, 2, 3, 4) or value["kind"] != "mirofish_retained_sources":
         raise BundleError()
     payload = value["payload"]
+    if type(payload) is not dict:
+        raise BundleError()
     fields = "scope project sources"
-    if version >= 2:
+    if version in (2, 3):
         fields += " evidence_link"
-    if version == 3:
+    if version == 4:
+        fields += " evidence_links"
+    has_original = version == 3 or (version == 4 and "original_pdf" in payload)
+    if has_original:
         fields += " original_pdf"
     _fields(payload, fields)
     if payload["scope"] != "selected_sources_only":
@@ -227,9 +236,13 @@ def _validate(value):
                 raise BundleError()
             _digest(passage["excerpt_sha256"], excerpt_bytes)
             passage_count += 1
-    if version >= 2 and payload["evidence_link"] != _evidence_link(project, sources[0]):
+    if version in (2, 3) and payload["evidence_link"] != _evidence_link(project, sources[0]):
         raise BundleError()
-    original = _original_pdf(payload["original_pdf"], sources[0]["source_revision"]) if version == 3 else None
+    if version == 4:
+        links = _evidence_links(project, sources[0])
+        if not links or payload["evidence_links"] != links:
+            raise BundleError()
+    original = _original_pdf(payload["original_pdf"], sources[0]["source_revision"]) if has_original else None
     _digest(value["payload_sha256"], canonical(payload))
     summary = {"schema_version": version, "scope": payload["scope"],
             "project_id": project_id, "project_revision": project["revision"],
@@ -247,6 +260,8 @@ def _read_bundle(raw, expected_sha256=None):
         if expected_sha256 is not None:
             _digest(expected_sha256, raw)
         summary, original = _validate(value)
+        if summary["schema_version"] == 4 and canonical(value) != raw:
+            raise BundleError()
         summary.update(artifact_sha256=hashlib.sha256(raw).hexdigest(), artifact_byte_length=len(raw))
         return value["payload"], summary, original
     except (InvalidProject, ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
@@ -258,13 +273,15 @@ def inspect_bundle(raw, expected_sha256=None):
     return summary
 
 
-def export_bundle(project_store, source_store, principal, project_id, revision, source_revisions, *, schema_version=1):
+def export_bundle(project_store, source_store, principal, project_id, revision, source_revisions, *,
+                  schema_version=1, include_original=False):
     """Stores resolve persisted ownership for every read before any file creation."""
     try:
         principal = principal_id(principal)
         project_id = _uuid(project_id)
         _int(revision, 1, 2_147_483_647)
-        if type(schema_version) is not int or schema_version not in (1, 2, 3):
+        if (type(schema_version) is not int or schema_version not in (1, 2, 3, 4)
+                or type(include_original) is not bool or (include_original and schema_version != 4)):
             raise BundleError("invalid_request")
         if type(source_revisions) is not list or not 1 <= len(source_revisions) <= (1 if schema_version >= 2 else 16):
             raise BundleError("invalid_request")
@@ -279,7 +296,7 @@ def export_bundle(project_store, source_store, principal, project_id, revision, 
         total_text_bytes = 0
         # Selection is a set; canonical order makes caller ordering irrelevant.
         for selected_revision in sorted(selected):
-            if schema_version == 3:
+            if schema_version == 3 or include_original:
                 original = source_store.get_original(principal, project_id, selected_revision)
                 source = original.source
             else:
@@ -304,8 +321,10 @@ def export_bundle(project_store, source_store, principal, project_id, revision, 
             "display_id": project.display_id, "revision": project.revision,
             "snapshot": project.snapshot, "evidence": list(project.evidence), "digest": project.digest},
             "sources": sources}
-        if schema_version >= 2:
+        if schema_version in (2, 3):
             payload["evidence_link"] = _evidence_link(payload["project"], sources[0])
+        if schema_version == 4:
+            payload["evidence_links"] = _evidence_links(payload["project"], sources[0])
         if original is not None:
             payload["original_pdf"] = _pack_original(original, selected[0])
         raw = canonical({"schema_version": schema_version, "kind": "mirofish_retained_sources", "payload": payload,

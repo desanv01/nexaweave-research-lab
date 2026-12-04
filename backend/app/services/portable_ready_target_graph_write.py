@@ -277,7 +277,8 @@ def _restore_target(connect, driver, *, binding, import_plan, operation_id, reco
                 if bindings.resolve_for_write(conn, principal, display, scope) != binding:
                     raise BundleError('bundle_denied')
                 retained = verify_persisted_retained_lineage(
-                    conn, import_plan, ready_project=checked['project'], ready_sources=checked['sources'])
+                    conn, import_plan, ready_project=checked['project'], ready_sources=checked['sources'],
+                    source_context=checked.get('source_context'))
                 project = ProjectStore(lambda: nullcontext(conn)).get(principal, scope.project_id)
                 mapped = _derive_target_mapping(checked, proof_sha256, retained, principal, project, binding,
                                                 operation, import_plan.expected_revision)

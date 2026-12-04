@@ -246,6 +246,24 @@ def _record(row):
     return result
 
 
+def _restored_projection_context(projection, options):
+    from nexaweave_storage.research_bundle import canonical
+
+    fields = {'schema_version', 'kind', 'transfer_sha256', 'retained_artifact_sha256',
+              'origin', 'target', 'target_artifact_sha256', 'lineage', 'sources', 'native_controls'}
+    if type(projection) is not dict or type(projection.get('schema_version')) is not int:
+        raise ValueError
+    if projection['schema_version'] == 1 and set(projection) == fields and 'source_context' not in options:
+        return None
+    if projection['schema_version'] == 2 and set(projection) == fields | {'source_context'}:
+        marker = {'schema_version': 1, 'kind': 'selected_passages'}
+        selection = options['source_context']
+        if (canonical(projection['source_context']) == canonical(marker)
+                and canonical({key: selection[key] for key in marker}) == canonical(marker)):
+            return marker
+    raise ValueError
+
+
 def _restored_candidate(plan, ready, transfer_sha256, projection, frozen):
     from nexaweave_storage.portable_ready_bundle import MAX_FILE_BYTES, _validate_receipt
     from nexaweave_storage.portable_ready_material import MAX_MATERIAL_BYTES
@@ -265,12 +283,12 @@ def _restored_candidate(plan, ready, transfer_sha256, projection, frozen):
             raise ValueError
         operation = identifier(public['operation_id'])
         receipt, provenance = projection.receipt, projection.provenance
+        options = public['options']
+        source_context = _restored_projection_context(provenance, options)
         if (len(projection._provenance_json) > MAX_PROVENANCE_BYTES
                 or hashlib.sha256(canonical(provenance)).hexdigest() != sha(projection.provenance_sha256)
-                or set(provenance) != {'schema_version', 'kind', 'transfer_sha256',
-                    'retained_artifact_sha256', 'origin', 'target', 'target_artifact_sha256',
-                    'lineage', 'sources', 'native_controls'}
-                or type(provenance['schema_version']) is not int or provenance['schema_version'] != 1
+                or ('source_context' in ready) != (source_context is not None)
+                or canonical(ready.get('source_context')) != canonical(source_context)
                 or provenance['kind'] != 'mirofish_restored_ready_projection'
                 or provenance['transfer_sha256'] != sha(transfer_sha256)
                 or provenance['retained_artifact_sha256'] != plan.artifact_sha256
@@ -301,7 +319,6 @@ def _restored_candidate(plan, ready, transfer_sha256, projection, frozen):
                 or public['project_revision'] != target['revision']
                 or public['display_graph_id'] != target['display_graph_id']):
             raise ValueError
-        options = public['options']
         controls = {key: options[key] for key in ('platforms', 'seed', 'max_rounds')}
         if 'twitter_to_reddit_seed_index' in options:
             controls['twitter_to_reddit_seed_index'] = options['twitter_to_reddit_seed_index']
@@ -327,17 +344,57 @@ def _restored_candidate(plan, ready, transfer_sha256, projection, frozen):
         row = _record((operation, plan.principal, plan.target_project_id, target['revision'],
                        target['display_graph_id'], digest(frozen['request']), public['plan_sha256'],
                        frozen, 'ready', 'ready', 100, None, None, False, receipt, None))
-        return row, provenance
+        return row, provenance, source_context
     except (KeyError, TypeError, ValueError, UnicodeError, OverflowError, RecursionError):
         raise PreparationAuthorityError('conflict') from None
 
 
-def _verify_restored_sources(row, provenance, admitted, verified):
+def _verify_selected_restored_sources(row, projection, retained):
+    from nexaweave_storage.research_bundle import canonical
+
+    by_target = {source['imported_source_revision']: source for source in retained['sources']}
+    selection = row.frozen['request']['options']['source_context']['sources']
+    sources, evidence, selectors = {}, {}, []
+    for selected, snapshot in zip(selection, row.frozen['sources']):
+        revision = selected['source_revision']
+        source = by_target[revision]
+        if (snapshot['source_name'] != source['name'] or snapshot['source_sha256'] != source['text_sha256']
+                or snapshot['byte_length'] != source['byte_length']
+                or snapshot['codepoint_length'] != source['codepoint_length']):
+            raise ValueError
+        sources[source['source_revision']] = revision
+        by_evidence = {item['imported_evidence_id']: item for item in source['passages']}
+        passages = []
+        fields = ('start', 'end', 'page', 'excerpt_sha256')
+        for evidence_id, window in zip(selected['evidence_ids'], snapshot['passages']):
+            item = by_evidence[evidence_id]
+            passage = {key: item[key] for key in fields}
+            if canonical(passage) != canonical({key: window[key] for key in fields}):
+                raise ValueError
+            evidence[item['evidence_id']] = evidence_id
+            passages.append(dict(passage, evidence_id=evidence_id))
+        selectors.append({
+            'source_revision': revision, 'text_sha256': source['text_sha256'],
+            'byte_length': source['byte_length'], 'codepoint_length': source['codepoint_length'],
+            'passages': passages,
+        })
+    if (projection['lineage']['sources'] != sources or projection['lineage']['evidence'] != evidence
+            or canonical(projection['sources']) != canonical(selectors)):
+        raise ValueError
+    return tuple(sources.items()), tuple(evidence.items())
+
+
+def _verify_restored_sources(row, provenance, admitted, verified, *, source_context):
     sources, evidence = dict(verified.sources), dict(verified.evidence)
     if (str(verified.target_workspace_id) != provenance['target']['workspace_id']
             or row.project_revision != verified.target_revision
             or provenance['lineage']['sources'] != sources or provenance['lineage']['evidence'] != evidence):
         raise PreparationAuthorityError('conflict')
+    if source_context is not None:
+        ordered = _verify_selected_restored_sources(row, provenance, verified.receipt.provenance)
+        if ordered != (verified.sources, verified.evidence):
+            raise ValueError
+        return
     retained = {source['source_revision']: source for source in admitted.payload['sources']}
     snapshots, selectors = [], []
     for source_id, target_id in verified.sources:
@@ -390,10 +447,9 @@ def _restored_origin(row, saved):
                 or hashlib.sha256(authority_raw).hexdigest() != sha(provenance_sha256)):
             raise ValueError
         projection = authority['projection']
-        if (type(projection) is not dict or set(projection) != {'schema_version', 'kind', 'transfer_sha256',
-                'retained_artifact_sha256', 'origin', 'target', 'target_artifact_sha256', 'lineage',
-                'sources', 'native_controls'}
-                or type(projection['schema_version']) is not int or projection['schema_version'] != 1
+        options = public['options']
+        source_context = _restored_projection_context(projection, options)
+        if ((source_context is not None and authority['schema_version'] != 2)
                 or projection['kind'] != 'mirofish_restored_ready_projection'
                 or hashlib.sha256(canonical(projection)).hexdigest() != sha(authority['projection_sha256'])
                 or projection['transfer_sha256'] != sha(transfer)
@@ -410,7 +466,6 @@ def _restored_origin(row, saved):
             'display_graph_id': row.display_graph_id, 'restored_at': stamp,
         } or type(target['revision']) is not int or datetime.fromisoformat(stamp).utcoffset() != timezone.utc.utcoffset(None):
             raise ValueError
-        options = public['options']
         controls = {key: options[key] for key in ('platforms', 'seed', 'max_rounds')}
         if 'twitter_to_reddit_seed_index' in options:
             controls['twitter_to_reddit_seed_index'] = options['twitter_to_reddit_seed_index']
@@ -432,6 +487,9 @@ def _restored_origin(row, saved):
         if (type(lineage) is not dict or set(lineage) != {'graph', 'sources', 'evidence', 'entities', 'edges', 'episodes'}
                 or lineage['graph'] != {origin['graph_id']: scope['graph_id']}):
             raise ValueError
+        if source_context is not None:
+            _verify_selected_restored_sources(row, projection, imported)
+            return {'kind': 'portable_restore', 'provenance_sha256': provenance_sha256}
         retained_sources = {item['source_revision']: item['imported_source_revision'] for item in imported['sources']}
         retained_evidence = {p['evidence_id']: p['imported_evidence_id']
                              for item in imported['sources'] for p in item['passages']}
@@ -646,7 +704,9 @@ class PreparationStore:
         if (conn.info.transaction_status != TransactionStatus.INTRANS
                 or reconstruction_sha256 is not None and not _valid_reconstruction_pin(reconstruction_sha256)):
             raise PreparationAuthorityError('invalid_request')
-        row, provenance = _restored_candidate(import_plan, ready, transfer_sha256, projection, frozen)
+        row, provenance, source_context = _restored_candidate(import_plan, ready, transfer_sha256, projection, frozen)
+        if source_context is not None and reconstruction_sha256 is None:
+            raise PreparationAuthorityError('conflict')
         operation = row.operation_id
         try:
             with conn.transaction():
@@ -654,8 +714,9 @@ class PreparationStore:
                 if reconstruction_sha256 is None and _reserved_restore_operation(conn, (operation,)):
                     raise PreparationAuthorityError('conflict')
                 verified = verify_persisted_retained_lineage(
-                    conn, import_plan, ready_project=ready['project'], ready_sources=ready['sources'])
-                _verify_restored_sources(row, provenance, import_plan, verified)
+                    conn, import_plan, ready_project=ready['project'], ready_sources=ready['sources'],
+                    source_context=source_context)
+                _verify_restored_sources(row, provenance, import_plan, verified, source_context=source_context)
                 authority = {'schema_version': 1, 'kind': 'mirofish_restored_ready_authority',
                              'projection': provenance, 'projection_sha256': projection.provenance_sha256,
                              'target_principal': row.principal, 'target_plan_sha256': row.plan_sha256,

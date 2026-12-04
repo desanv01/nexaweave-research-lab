@@ -155,3 +155,85 @@ def test_ready_inspection_refuses_rehashed_unsafe_or_mixed_receipts(ready, culpr
     artifact["payload_sha256"] = sha(canonical(payload))
     with pytest.raises(BundleError):
         inspect_ready_bundle(canonical(artifact))
+
+
+def select_long_ready_source(ready):
+    text = "A猫😀" + "unselected original " * 1900 + "e\u0301終"
+    assert len(text) > 32768
+    snapshot, = ready.row.frozen["sources"]
+    revision = snapshot["source_revision"]
+    passages = []
+    for evidence_id, start, end, page in (
+        (uid(6), 1, 3, 2), (uid(18), 3, 13, None), (uid(19), len(text) - 3, len(text), 9),
+    ):
+        excerpt = text[start:end]
+        passages.append(dict(evidence_id=evidence_id, start=start, end=end, page=page,
+                             excerpt=excerpt, excerpt_sha256=sha(excerpt.encode("utf-8"))))
+    selected = [passages[2], passages[0]]
+    del snapshot["text"]
+    snapshot.update(source_sha256=sha(text.encode("utf-8")), byte_length=len(text.encode("utf-8")),
+                    codepoint_length=len(text), passages=deepcopy(selected))
+    ready.retained.text = text
+    ready.retained.text_sha256 = snapshot["source_sha256"]
+    ready.retained.byte_length, ready.retained.codepoint_length = snapshot["byte_length"], len(text)
+    ready.retained.passages = [SimpleNamespace(project_id=ready.request["project_id"],
+                                               source_revision=revision, **passage) for passage in passages]
+    ready.row.frozen["public"]["options"]["source_context"] = dict(
+        schema_version=1, kind="selected_passages",
+        sources=[dict(source_revision=revision, evidence_ids=[item["evidence_id"] for item in selected])],
+    )
+    return text, selected
+
+
+def test_selected_ready_receipt_preserves_long_original_and_exact_windows(ready):
+    legacy = export_ready_bundle(*ready.stores, **ready.request)
+    assert decode(legacy)["schema_version"] == inspect_ready_bundle(legacy)["schema_version"] == 1
+    assert "source_context" not in decode(legacy)["payload"]
+    text, passages = select_long_ready_source(ready)
+    raw = export_ready_bundle(*ready.stores, **ready.request)
+    assert raw == export_ready_bundle(*ready.stores, **ready.request)
+    envelope = decode(raw)
+    assert envelope["schema_version"] == 2
+    payload = envelope["payload"]
+    assert payload["source_context"] == {"schema_version": 1, "kind": "selected_passages"}
+    assert payload["sources"] == [{
+        "source_revision": ready.retained.source_revision, "text_sha256": sha(text.encode("utf-8")),
+        "byte_length": len(text.encode("utf-8")), "codepoint_length": len(text),
+        "passages": [{key: value for key, value in passage.items() if key != "excerpt"} for passage in passages],
+    }]
+    assert b"unselected original" not in raw and b"private title" not in raw and uid(18).encode() not in raw
+    summary = inspect_ready_bundle(raw, sha(raw))
+    assert summary["schema_version"] == 2 and summary["passage_count"] == 2
+    with pytest.raises(BundleError):
+        inspect_ready_bundle(raw, sha(legacy))
+
+    for edited in (dict(envelope, schema_version=1), dict(envelope, payload=dict(payload, source_context=None)),
+                   dict(envelope, payload={key: value for key, value in payload.items() if key != "source_context"})):
+        edited["payload_sha256"] = sha(canonical(edited["payload"]))
+        with pytest.raises(BundleError):
+            inspect_ready_bundle(canonical(edited))
+    for invalid_sources in (
+        [dict(payload["sources"][0], byte_length=1024 * 1024 + 1)],
+        [dict(payload["sources"][0], passages=[dict(payload["sources"][0]["passages"][0], start=0)])],
+    ):
+        edited_payload = dict(payload, sources=invalid_sources)
+        edited = dict(envelope, payload=edited_payload, payload_sha256=sha(canonical(edited_payload)))
+        with pytest.raises(BundleError):
+            inspect_ready_bundle(canonical(edited))
+
+    actual = ready.retained.passages[2]
+    for key, changed in (("page", 10), ("excerpt_sha256", "0" * 64), ("project_id", uid(99)),
+                         ("source_revision", uid(99))):
+        original = getattr(actual, key)
+        setattr(actual, key, changed)
+        try:
+            with pytest.raises(BundleError, match="^bundle_denied$"):
+                export_ready_bundle(*ready.stores, **ready.request)
+        finally:
+            setattr(actual, key, original)
+
+    original = deepcopy(ready.project)
+    reads = iter((original, SimpleNamespace(**dict(vars(original), revision=original.revision + 1))))
+    ready.stores[1].get = lambda *args: next(reads)
+    with pytest.raises(BundleError, match="^bundle_denied$"):
+        export_ready_bundle(*ready.stores, **ready.request)

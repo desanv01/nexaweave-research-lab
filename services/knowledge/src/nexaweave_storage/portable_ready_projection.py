@@ -106,8 +106,8 @@ def _check_inert_attributes(value):
         raise BundleError()
 
 
-def _verify_retained_selectors(transferred, retained):
-    _validate_sources(retained)
+def _verify_retained_selectors(transferred, retained, *, source_context=None):
+    _validate_sources(retained, source_context=source_context)
     by_revision = {source["source_revision"]: source for source in retained}
     for source in transferred:
         prior = by_revision.get(source["source_revision"])
@@ -129,7 +129,8 @@ def _mappings(ready, grounding, target_scope, lineage):
             raise BundleError()
     retained_pin = lineage["retained_artifact_sha256"]
     _sha(retained_pin)
-    _verify_retained_selectors(ready["sources"], lineage["retained_selectors"])
+    _verify_retained_selectors(ready["sources"], lineage["retained_selectors"],
+                               source_context=ready.get("source_context"))
 
     sources = {source["source_revision"] for source in ready["sources"]}
     evidence = {p["evidence_id"] for source in ready["sources"] for p in source["passages"]}
@@ -175,14 +176,14 @@ def _rebind_grounding(grounding, mapped):
     return result
 
 
-def _rebind_sources(sources, mapped):
+def _rebind_sources(sources, mapped, *, source_context=None):
     result = []
     for source in sources:
         passages = [dict(passage, evidence_id=mapped["evidence"][passage["evidence_id"]])
                     for passage in source["passages"]]
         result.append(dict(source, source_revision=mapped["sources"][source["source_revision"]],
                            passages=passages))
-    _validate_sources(result)
+    _validate_sources(result, source_context=source_context)
     return result
 
 
@@ -246,7 +247,8 @@ def _project(raw, expected_sha256, target, provider, lineage):
     controls = {key: preparation[key] for key in ("platforms", "seed", "max_rounds")}
     if SEED_BRIDGE_INDEX in config:
         controls[SEED_BRIDGE_INDEX] = config[SEED_BRIDGE_INDEX]
-    provenance = canonical({
+    source_context = ready.get("source_context")
+    provenance = {
         "schema_version": 1, "kind": "mirofish_restored_ready_projection",
         "transfer_sha256": expected_sha256, "retained_artifact_sha256": retained_pin,
         "origin": {"project": origin, "operation_id": preparation["operation_id"],
@@ -254,14 +256,17 @@ def _project(raw, expected_sha256, target, provider, lineage):
                    "projection_sha256": preparation["projection_sha256"],
                    "artifact_sha256": ready["receipt"]["artifact_sha256"]},
         "target": target, "target_artifact_sha256": receipt["artifact_sha256"],
-        "lineage": mapped, "sources": _rebind_sources(ready["sources"], mapped),
+        "lineage": mapped, "sources": _rebind_sources(ready["sources"], mapped, source_context=source_context),
         "native_controls": controls,
-    })
-    if len(provenance) > MAX_PROVENANCE_BYTES:
+    }
+    if source_context is not None:
+        provenance.update(schema_version=2, source_context=source_context)
+    raw_provenance = canonical(provenance)
+    if len(raw_provenance) > MAX_PROVENANCE_BYTES:
         raise BundleError()
 
-    return TargetReadyProjection(tuple(blobs.items()), canonical(receipt), provenance,
-                                 hashlib.sha256(provenance).hexdigest())
+    return TargetReadyProjection(tuple(blobs.items()), canonical(receipt), raw_provenance,
+                                 hashlib.sha256(raw_provenance).hexdigest())
 
 
 def project_ready_material(raw, expected_sha256, *, target, provider, lineage):
