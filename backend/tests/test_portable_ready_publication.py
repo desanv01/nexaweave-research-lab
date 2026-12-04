@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from copy import deepcopy
+from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 import sys
@@ -14,10 +15,113 @@ from app.services import portable_ready_publication as publication
 from app.services.durable_preparation_host import DurablePreparationHost, validate_graph
 from app.services.preparation_client import PreparationError, digest
 from nexaweave_execution.preparation_contracts import selected_document_envelope
+from nexaweave_knowledge.bindings import BindingRecord
+from nexaweave_knowledge.contracts import KnowledgeScope, Layer
+from nexaweave_storage.portable_ready_projection import TargetReadyProjection, _receipt
 from nexaweave_storage.research_bundle import canonical, decode
-from nexaweave_storage.research_import import ImportPlan
+from nexaweave_storage.research_import import ImportPlan, ImportReceipt, VerifiedRetainedLineage, remap_id
 from nexaweave_storage.source import PassageRecord, SourceRecord
-from test_portable_ready_graph import candidate, inputs
+from nexaweave_storage.store import ProjectRecord
+
+
+def uid(number):
+    return str(UUID(int=number))
+
+
+def sha(raw):
+    return sha256(raw).hexdigest()
+
+
+def candidate(files, provenance):
+    target = provenance["target"]
+    receipt = _receipt(files, target["operation_id"], target["simulation_id"],
+                       provenance["native_controls"]["platforms"])
+    raw = canonical(dict(provenance, target_artifact_sha256=receipt["artifact_sha256"]))
+    return TargetReadyProjection(tuple(files.items()), canonical(receipt), raw, sha(raw))
+
+
+def node(uid_number, summary, episodes, evidence):
+    return {"uuid": uid(uid_number), "name": "Mira", "labels": ["Person", "Entity", "Resident"],
+            "summary": summary, "attributes": {"active": True},
+            "episodes": episodes, "evidence_ids": evidence}
+
+
+def edge(uid_number, source, target, text, episodes, evidence):
+    return {"uuid": uid(uid_number), "source_node_uuid": uid(source), "target_node_uuid": uid(target),
+            "fact": text, "episodes": episodes, "evidence_ids": evidence}
+
+
+def support(graph_node, edges):
+    return {"source_entity_uuid": graph_node["uuid"], "labels": graph_node["labels"],
+            "summary": graph_node["summary"], "attributes": graph_node["attributes"],
+            "episode_ids": graph_node["episodes"], "evidence_ids": graph_node["evidence_ids"],
+            "facts": [{"edge_uuid": row["uuid"], "fact": row["fact"], "episode_ids": row["episodes"],
+                       "evidence_ids": row["evidence_ids"]} for row in edges]}
+
+
+@pytest.fixture
+def inputs():
+    now = datetime(2026, 11, 22, tzinfo=timezone.utc)
+    principal = "owner"
+    project = ProjectRecord(principal, UUID(uid(11)), UUID(uid(12)), "project_display", 3,
+                            "{}", "[]", sha(b"target revision"), now)
+    scope = KnowledgeScope(workspace_id=project.workspace_id, project_id=project.project_id,
+                           graph_id=UUID(uid(13)), layer=Layer.source)
+    binding = BindingRecord(principal, "target_graph", scope, now)
+    target = {"workspace_id": uid(11), "project_id": uid(12), "graph_id": uid(13),
+              "display_graph_id": binding.display_graph_id, "revision": 3,
+              "operation_id": uid(14), "simulation_id": "sim_" + UUID(uid(14)).hex,
+              "restored_at": now.isoformat()}
+    origin = {"workspace_id": uid(1), "project_id": uid(2), "graph_id": uid(3),
+              "display_graph_id": "origin_graph", "revision": 2,
+              "project_sha256": sha(b"origin revision")}
+    pin = sha(b"retained artifact")
+    source_id = str(remap_id(project.project_id, "source", pin, uid(5)))
+    evidence_ids = [str(remap_id(project.project_id, "passage", pin, uid(number))) for number in (6, 7)]
+    source_fields = {"text_sha256": sha(b"AB"), "byte_length": 2, "codepoint_length": 2}
+    passages = [dict(evidence_id=evidence, start=index, end=index + 1, page=None,
+                    excerpt_sha256=sha(char))
+                for index, (evidence, char) in enumerate(zip(evidence_ids, (b"A", b"B")))]
+    lineage = {
+        "graph": {uid(3): uid(13)}, "sources": {uid(5): source_id},
+        "evidence": dict(zip((uid(6), uid(7)), evidence_ids)),
+        "entities": {uid(50): uid(17), uid(51): uid(27)},
+        "episodes": {uid(60): uid(18), uid(61): uid(28)},
+        "edges": {uid(70): uid(19), uid(71): uid(29), uid(72): uid(39)},
+    }
+    retained_provenance = {"schema_version": 1, "origin_project": dict(origin, digest=origin["project_sha256"]),
+                           "sources": [dict(source_fields, source_revision=uid(5), imported_source_revision=source_id,
+                                            passages=[dict(item, evidence_id=old, imported_evidence_id=item["evidence_id"],
+                                                           ordinal=index)
+                                                      for index, (old, item) in enumerate(zip(lineage["evidence"], passages))])]}
+    retained_receipt = ImportReceipt(project.project_id, pin, sha(b"retained payload"),
+                                    UUID(origin["project_id"]), 2, 3, now, sha(b"retained provenance"),
+                                    canonical(retained_provenance).decode("utf-8"))
+    retained = VerifiedRetainedLineage(project.workspace_id, project.revision, retained_receipt,
+                                      tuple(lineage["sources"].items()), tuple(lineage["evidence"].items()))
+    provenance = {"schema_version": 1, "kind": "mirofish_restored_ready_projection",
+                  "origin": {"project": origin, "projection_sha256": sha(b"origin graph")},
+                  "target": target, "retained_artifact_sha256": pin, "lineage": lineage,
+                  "sources": [dict(source_fields, source_revision=source_id, passages=passages)],
+                  "native_controls": {"platforms": ["reddit"], "seed": 5, "max_rounds": 3}}
+
+    first = node(17, "First actor", [uid(18), uid(28)], evidence_ids)
+    second = node(27, "Second actor", [uid(28)], evidence_ids[:1])
+    neighbor = node(37, "Unselected neighbor", [uid(28)], [uid(99)])
+    shared = edge(19, 17, 27, "Shared fact", [uid(18), uid(28)], evidence_ids)
+    outside = edge(29, 37, 17, "Neighbor fact", [uid(18)], evidence_ids[:1])
+    loop = edge(39, 17, 17, "Loop fact", [uid(18)], evidence_ids[1:])
+    graph = {"graph_id": binding.display_graph_id, "nodes": [neighbor, second, first],
+             "edges": [loop, outside, shared], "node_count": 3, "edge_count": 3}
+    grounding = {uid(17): support(first, [shared, outside, loop]), uid(27): support(second, [shared])}
+    actors = [{"entity_uuid": actor["uuid"], "entity_name": actor["name"], "entity_type": "Person"}
+              for actor in (first, second)]
+    # These records represent the input already validated by the material
+    # projector. Only the file fields consumed by this qualifier are exercised.
+    files = {"state.json": b"{}", "simulation_config.json": canonical({"agent_configs": actors}),
+             "source_grounding.json": canonical(grounding), "reddit_profiles.json": b"[]"}
+    return {"projection": candidate(files, provenance), "retained": retained, "principal": principal,
+            "project": project, "binding": binding, "graph": graph}
 
 
 def test_portable_ready_publication_preserves_graph_fence_through_commit_and_replay(
@@ -264,6 +368,8 @@ def test_selected_ready_publication_refuses_crossed_context_and_freezes_exact_wi
     files = dict(legacy.files)
     config = decode(files['simulation_config.json'])
     config['simulation_requirement'] = 'Restore the exact selected Unicode windows'
+    config['llm_model'] = 'fixture-local'
+    config['llm_base_url'] = 'http://127.0.0.1:18080/v1'
     files['simulation_config.json'] = canonical(config)
     projection = candidate(files, provenance)
     ready = dict(project=provenance['origin']['project'], sources=[], source_context=marker)
@@ -278,7 +384,17 @@ def test_selected_ready_publication_refuses_crossed_context_and_freezes_exact_wi
     host.display_graph_id = binding.display_graph_id
     host.store = SimpleNamespace(_connect=forbidden, require_restored_ready_reconstruction=forbidden)
     monkeypatch.setattr(publication, 'verify_ready_material', lambda *args: (ready, {}))
-    monkeypatch.setattr(publication, 'project_ready_material', lambda *args, **kwargs: projection)
+    projector_calls = []
+
+    def project_material(transfer, transfer_sha256, *, target, lineage, provider):
+        assert transfer == b'exact transfer' and transfer_sha256 == 'd' * 64
+        assert target == provenance['target']
+        assert lineage['retained_artifact_sha256'] == retained.receipt.artifact_sha256
+        assert provider == {'model': config['llm_model'], 'base_url': config['llm_base_url']}
+        projector_calls.append(target['operation_id'])
+        return projection
+
+    monkeypatch.setattr(publication, 'project_ready_material', project_material)
     for submitted, reconstruction in (
         (candidate(files, dict(provenance, source_context=dict(marker, schema_version=2))),
          dict(reconstruction_sha256='f' * 64, verify_reconstruction=forbidden)),
@@ -289,6 +405,8 @@ def test_selected_ready_publication_refuses_crossed_context_and_freezes_exact_wi
                 host, transfer=b'exact transfer', transfer_sha256='d' * 64, import_plan=plan,
                 projection=submitted, **reconstruction,
             )
+
+    assert projector_calls == [provenance['target']['operation_id']]
 
     connection = object()
 
