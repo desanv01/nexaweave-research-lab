@@ -178,3 +178,51 @@ def test_missing_profile_is_fixed_unavailable(monkeypatch):
     with pytest.raises(PdfError) as error:
         extract_pdf(b"%PDF-1.7\n%%EOF")
     assert str(error.value) == "source_unavailable"
+
+
+def test_actual_pdf_columns_and_tables_keep_page_passages_and_plain_text():
+    left = ["Eastmere intake", "Requests arrived Monday.", "Review closes Friday."]
+    right = ["Westford pickup", "Use the north entrance.", "Pickup begins Thursday."]
+    table = [
+        ("Branch", "Visits", "Waitlist"),
+        ("Eastmere", "47", "12"),
+        ("Westford", "12", "47"),
+        ("Southbank", "31", "8"),
+    ]
+    equipment = [("Station", "Room", "Duty"), ("Harbour", "Oak", "Intake"),
+                 ("Orchard", "Ash", "Pickup"), ("Market", "Elm", "Returns")]
+    with pymupdf.open() as document:
+        columns = document.new_page(width=612, height=792)
+        columns.insert_text((54, 65), "Pilot notice")
+        for y, a, b in zip((118, 144, 170), left, right, strict=True):
+            columns.insert_text((54, y), a)
+            columns.insert_text((330, y), b)
+        counts = document.new_page(width=612, height=792)
+        counts.insert_text((54, 65), "Branch attendance")
+        for col in (2, 1, 0):
+            for row, cells in enumerate(table):
+                counts.insert_text(((54, 240, 392)[col], 118 + 27 * row), cells[col])
+        ruled = document.new_page(width=612, height=792)
+        ruled.insert_text((54, 65), "Station handovers")
+        for y in (100, 127, 154, 181, 208):
+            ruled.draw_line((48, y), (556, y))
+        for x in (48, 224, 377, 556):
+            ruled.draw_line((x, 100), (x, 208))
+        for col in (2, 1, 0):
+            for row, cells in enumerate(equipment):
+                ruled.insert_text(((54, 240, 392)[col], 118 + 27 * row), cells[col])
+        plain = document.new_page()
+        plain.insert_text((54, 65), "Library cards remain valid for twelve months.")
+        original_plain = plain.get_text()
+        bundle = document.tobytes()
+
+    result = extract_pdf(bundle, ordered=True)
+    passages = result.declarations(str(uuid4()))
+    assert [part["page"] for part in passages] == [1, 2, 3, 4]
+    texts = [result.text[part["start"]:part["end"]] for part in passages]
+    assert texts[0].splitlines() == ["Pilot notice", *left, *right]
+    assert texts[1].splitlines() == ["Branch attendance", *("\t".join(row) for row in table)]
+    assert texts[2].splitlines() == ["Station handovers", *("\t".join(row) for row in equipment)]
+    assert texts[3] == original_plain
+    for page, text in zip(result.pages, texts, strict=True):
+        assert page["excerpt_sha256"] == hashlib.sha256(text.encode()).hexdigest()
