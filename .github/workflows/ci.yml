@@ -324,15 +324,24 @@ jobs:
             browser_binary="$browser_provider_dir/chrome-headless-shell-linux64/chrome-headless-shell"
             if [ -f "$browser_binary" ]; then
               command -v fuser >/dev/null
-              if fuser -s -- "$browser_binary"; then
+              test ! -L "$browser_binary"
+              test "$(realpath "$browser_binary")" = "$browser_binary"
+              probe_status=0
+              probe_output="$(timeout --kill-after=2s 5s fuser -s "$browser_binary" 2>&1)" || probe_status=$?
+              if [ "$probe_status" -eq 0 ]; then
                 printf '%s\n' 'bundled_browser_still_owned_open' >&2
                 exit 1
-              else
-                test "$?" = '1'
+              fi
+              if [ "$probe_status" -ne 1 ] || [ -n "$probe_output" ]; then
+                printf '%s\n' 'bundled_browser_owner_probe_failed' >&2
+                exit 1
               fi
             fi
             timeout --kill-after=5s 10s rm -r -- "$browser_provider_dir"
           fi
+          test ! -e "$browser_provider_dir"
+          test ! -L "$browser_provider_dir"
+          printf '%s\n' 'bundled_browser_cleanup_verified'
 
   knowledge-operations:
     name: knowledge-operations
