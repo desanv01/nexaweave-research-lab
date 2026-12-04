@@ -1,4 +1,5 @@
 // The guarded driver owns the browser, authenticated exchanges and time budget.
+import { createHash } from 'node:crypto'
 const scopeKeys = ['schema_version', 'workspace_id', 'project_id', 'graph_id', 'run_id', 'branch_id', 'layer']
 const timeFields = ['total_simulation_hours', 'minutes_per_round', 'agents_per_hour_min', 'agents_per_hour_max']
 const periods = ['peak', 'off_peak', 'morning', 'work']
@@ -6,7 +7,7 @@ const platformFields = ['viral_threshold', 'recency_weight', 'popularity_weight'
 const platformNames = { twitter: 'Twitter', reddit: 'Reddit' }
 
 export function browserMode(args) {
-  if (args.length > 1 || (args.length && !['--twitter-only', '--reddit-only', '--twitter-fork', '--paired-checkpoint', '--reddit-checkpoint'].includes(args[0]))) {
+  if (args.length > 1 || (args.length && !['--twitter-only', '--reddit-only', '--twitter-fork', '--twitter-checkpoint', '--paired-checkpoint', '--reddit-checkpoint'].includes(args[0]))) {
     throw new Error('research_browser_mode_refused')
   }
   if (args[0] === '--reddit-checkpoint') return { redditCheckpoint: true, singlePlatform: 'reddit',
@@ -20,7 +21,7 @@ export function browserMode(args) {
       'paired-capture-review', 'paired-capture-start', 'paired-capture-ready',
       'paired-continue-review', 'paired-continue-start', 'paired-continue-ready',
       'paired-inspect-twitter', 'paired-inspect-reddit', 'close'] }
-  const fork = args[0] === '--twitter-fork'
+  const fork = args[0] === '--twitter-checkpoint' ? 'continue' : args[0] === '--twitter-fork'
   const singlePlatform = fork ? 'twitter' : args.length ? args[0].slice(2, -5) : null
   const stages = ['connect', 'ontology-review', 'ontology-plan', 'ontology-execute', 'ontology-recover',
     'preparation-plan', 'preparation-start', 'preparation-ready', 'native-start', 'native-ready']
@@ -139,6 +140,7 @@ export function nativeStages({
   exchange, nativeRoute, prepReference, launchReference, sourceProof, boundLaunch, state, setLaunch,
 }) {
   let child = null
+  const continuing = fork === 'continue'
 
   function controls(page, value) {
     const refresh = page.locator('#native-refresh-' + value.request.run_id)
@@ -194,6 +196,25 @@ export function nativeStages({
     commandRequest(command)
     const { page, launch, origin } = state()
     const { article } = controls(page, launch)
+    if (continuing) {
+      requireComplete(launch)
+      requireTrue(launch.schema_version === 2 && same(launch.checkpoint, { mode: 'capture' }))
+      requireTrue(await article.locator('.inspect').count() === 0)
+      const review = article.locator('.review-continuation')
+      await enabled(review)
+      const plan = await exchange(page, nativeRoute('plan'), 'POST', () => review.click(), 65664)
+      child = plan.value
+      const source = { source_run_id: launch.request.run_id, checkpoint_sha256: launch.receipt.evidence_sha256 }
+      requireTrue(same(plan.request, { schema_version: 2, launch_id: child.request.run_id,
+        preparation: prepReference(state().preparation), checkpoint: { mode: 'continue', ...source } }))
+      requireTrue(child.schema_version === 2 && child.state === 'planned' && !child.receipt
+        && child.request.run_id !== source.source_run_id && child.launch_sha256 !== launch.launch_sha256
+        && same(child.checkpoint, plan.request.checkpoint) && same(child.preparation, launch.preparation)
+        && Object.entries(source).every(([key, value]) => child.request[key] === value))
+      boundLaunch(child, null)
+      await enabled(controls(page, child).article.locator('.start'))
+      return { reference: launchReference(child), proof: {} }
+    }
     const review = article.locator('.review-fork')
     const previewUrl = origin + nativeRoute('fork-preview')
     let selector = null, previewCount = 0
@@ -234,7 +255,7 @@ export function nativeStages({
     const start = article.locator('.start')
     await enabled(start)
     const observed = await exchange(page, nativeRoute('start'), 'POST', () => start.click(), 65664)
-    requireTrue(same(observed.request, { schema_version: 3, ...launchReference(child) }))
+    requireTrue(same(observed.request, { schema_version: continuing ? 2 : 3, ...launchReference(child) }))
     requireTrue(!['planned', 'failed', 'cancelled', 'uncertain'].includes(observed.value.state))
     boundLaunch(observed.value, child)
     child = observed.value
@@ -259,7 +280,47 @@ export function nativeStages({
     requireTrue(same(parent.request, launch.request) && same(parent.receipt, launch.receipt))
     requireTrue(finished.receipt.instance_id !== parent.receipt.instance_id
       && finished.receipt.evidence_sha256 !== parent.receipt.evidence_sha256)
-    return { reference: launchReference(finished), proof: {} }
+    const proof = continuing ? await inspectContinuation(page, finished) : {}
+    return { reference: launchReference(finished), proof }
+  }
+
+  async function inspectContinuation(page, finished) {
+    const { origin, graph } = state()
+    const route = '/api/native-observations/page/' + graph
+    let requests = 0
+    const count = request => { if (request.url() === origin + route && request.method() === 'POST') requests++ }
+    page.on('request', count)
+    try {
+      const inspect = controls(page, finished).article.locator('.inspect')
+      await enabled(inspect)
+      await inspect.click()
+      const scope = page.locator('.native-observations')
+      const load = scope.locator('.load')
+      await enabled(load)
+      requireTrue(requests === 0 && await scope.locator('.records li').count() === 0)
+      const observed = await exchange(page, route, 'POST', () => load.click(), 262272)
+      requireTrue(same(observed.request, { schema_version: 2, ...launchReference(finished),
+        platform: 'twitter', offset: 0, limit: 20 }))
+      const value = observed.value
+      requireTrue(value.schema_version === 2 && value.platform === 'twitter' && value.offset === 0
+        && value.limit === 20 && same(launchReference(value.launch), launchReference(finished))
+        && same(value.launch.checkpoint, finished.checkpoint) && same(value.launch.receipt, finished.receipt))
+      const record = value.records.find(item => item.index === value.total_records - 2)
+      requireTrue(record && requests === 1
+        && createHash('sha256').update(record.raw_json).digest('hex') === record.record_sha256)
+      const action = JSON.parse(record.raw_json)
+      requireTrue(action.action_type === 'CREATE_POST' && action.success === true)
+      const row = scope.locator('.records li[data-index="' + record.index + '"]')
+      const details = row.locator('details')
+      await enabled(details.locator('summary'))
+      await details.locator('summary').click()
+      requireTrue(await details.locator('pre').isVisible() && await details.locator('pre').textContent() === record.raw_json
+        && await details.locator('.mono').textContent() === record.record_sha256)
+      return { observed_index: record.index, record_sha256: record.record_sha256,
+        evidence_sha256: finished.receipt.evidence_sha256 }
+    } finally {
+      page.off('request', count)
+    }
   }
 
   return {

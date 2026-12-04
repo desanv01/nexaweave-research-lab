@@ -16,6 +16,11 @@ on:
         type: boolean
         required: false
         default: false
+      twitter_checkpoint_browser:
+        description: Run only the standalone Twitter checkpoint browser witness
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -27,7 +32,7 @@ concurrency:
 jobs:
   baseline-manifest:
     name: baseline-manifest
-    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -41,7 +46,7 @@ jobs:
 
   python-unit:
     name: python-unit
-    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -61,7 +66,7 @@ jobs:
 
   frontend-build:
     name: frontend-build
-    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -92,7 +97,7 @@ jobs:
 
   knowledge-compatibility:
     name: knowledge-compatibility
-    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true) }}
     # Supported browser base; migrate before runner retirement on 2027-04-17.
     runs-on: ubuntu-22.04
     timeout-minutes: 15
@@ -239,10 +244,13 @@ jobs:
         env:
           PAIRED_CHECKPOINT_BROWSER: ${{ github.event_name == 'workflow_dispatch' && inputs.paired_checkpoint_browser == true }}
           REDDIT_CHECKPOINT_BROWSER: ${{ github.event_name == 'workflow_dispatch' && inputs.reddit_checkpoint_browser == true }}
+          TWITTER_CHECKPOINT_BROWSER: ${{ github.event_name == 'workflow_dispatch' && inputs.twitter_checkpoint_browser == true }}
         shell: bash
         run: |
           set -euo pipefail
-          if [ "$PAIRED_CHECKPOINT_BROWSER" = 'true' ] && [ "$REDDIT_CHECKPOINT_BROWSER" = 'true' ]; then
+          if { [ "$PAIRED_CHECKPOINT_BROWSER" = 'true' ] && [ "$REDDIT_CHECKPOINT_BROWSER" = 'true' ]; } ||
+             { [ "$TWITTER_CHECKPOINT_BROWSER" = 'true' ] &&
+               { [ "$PAIRED_CHECKPOINT_BROWSER" = 'true' ] || [ "$REDDIT_CHECKPOINT_BROWSER" = 'true' ]; }; }; then
             printf '%s\n' 'checkpoint_browser_selectors_conflict' >&2
             exit 1
           fi
@@ -287,6 +295,10 @@ jobs:
             backend/.venv/bin/python tools/run_connected_report_tests.py --integration --journey --actual-graph --browser --reddit-checkpoint-browser
             exit 0
           fi
+          if [ "$TWITTER_CHECKPOINT_BROWSER" = 'true' ]; then
+            backend/.venv/bin/python tools/run_connected_report_tests.py --integration --journey --actual-graph --browser --twitter-checkpoint-browser
+            exit 0
+          fi
           backend/.venv/bin/python tools/run_connected_report_tests.py --integration --journey --actual-graph --browser
           backend/.venv/bin/python tools/run_connected_followup_tests.py --integration --browser-journey
           backend/.venv/bin/python tools/run_connected_report_tests.py --integration --caller-cancel
@@ -296,7 +308,7 @@ jobs:
           backend/.venv/bin/python tools/run_connected_report_tests.py --integration --journey --actual-graph --browser --reddit-browser
           backend/.venv/bin/python tools/run_connected_report_tests.py --integration --journey --actual-graph --browser --twitter-fork-browser
       - name: Qualify restored event dispatch through installed HTTP and graph writer
-        if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true) }}
+        if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true) }}
         env:
           KNOWLEDGE_PYTHON: ${{ github.workspace }}/services/knowledge/.venv/bin/python
         run: backend/.venv/bin/python tools/run_workbench_evidence_tests.py --event-dispatch
@@ -345,7 +357,7 @@ jobs:
 
   knowledge-operations:
     name: knowledge-operations
-    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -418,7 +430,7 @@ jobs:
 
   temporal-execution:
     name: temporal-execution
-    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -481,7 +493,7 @@ jobs:
 
   native-engine-windows-core:
     name: native-engine-windows-core
-    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true) }}
     runs-on: windows-latest
     timeout-minutes: 20
     outputs:
@@ -548,7 +560,7 @@ jobs:
 
   native-engine-windows-connected:
     name: native-engine-windows-connected
-    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true) }}
     runs-on: windows-latest
     timeout-minutes: 20
     outputs:
@@ -611,7 +623,7 @@ jobs:
 
   native-engine-windows:
     name: native-engine-windows
-    if: ${{ always() && (github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true)) }}
+    if: ${{ always() && (github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true)) }}
     needs: [native-engine-windows-core, native-engine-windows-connected]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -650,7 +662,7 @@ jobs:
 
   project-store:
     name: project-store
-    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
