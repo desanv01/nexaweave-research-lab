@@ -11,6 +11,8 @@ from time import monotonic
 from datetime import datetime, timezone
 from uuid import uuid4
 
+import pytest
+
 
 _PLATFORMS = ("twitter", "reddit")
 _PREPARED = (
@@ -123,7 +125,8 @@ def _events(raw):
     return events
 
 
-def test_owned_paired_checkpoint_matches_uninterrupted_round(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rounds", (2, 3))
+def test_owned_paired_checkpoint_matches_uninterrupted_round(tmp_path, monkeypatch, rounds):
     from native_twitter_fresh_fixture import _run_child
     from nexaweave_execution.native_owned_binding import NativeOwnedSessionFactory, _manifest, _regular_bound_file
     from nexaweave_execution.native_paired_checkpoint_binding import NativePairedCheckpointFactory
@@ -137,10 +140,11 @@ def test_owned_paired_checkpoint_matches_uninterrupted_round(tmp_path, monkeypat
     control = _prepared(tmp_path)
     config_path = control / "simulation_config.json"
     config = json.loads(config_path.read_bytes())
-    config["time_config"].update(total_simulation_hours=2, minutes_per_round=60,
+    config["time_config"].update(total_simulation_hours=rounds, minutes_per_round=60,
                                  agents_per_hour_min=1, agents_per_hour_max=1)
+    # The same actor acts before the cut and on every resumed round.
     for actor in config["agent_configs"]:
-        actor["active_hours"] = [0, 1] if actor["agent_id"] == 0 else [2]
+        actor["active_hours"] = list(range(rounds)) if actor["agent_id"] == 0 else [rounds]
     config_path.write_bytes(json.dumps(config).encode("utf-8"))
     originals = {name: (control / name).read_bytes() for name in _PREPARED}
     producer, restored, checkpoint = (tmp_path / name for name in ("producer", "restored", "checkpoint"))
@@ -149,12 +153,12 @@ def test_owned_paired_checkpoint_matches_uninterrupted_round(tmp_path, monkeypat
     artifact = _manifest(control, _PREPARED, 2 * _MIB)
     prepared = NativeOwnedSessionFactory(
         str(control), "graph-fixture", "sim-fixture", "owner", str(project), 1,
-        _PLATFORMS, 7, 2, "b" * 64, _paired_models,
+        _PLATFORMS, 7, rounds, "b" * 64, _paired_models,
     )
     request = NativeRunRequest.from_wire(dict(
         schema_version=1, principal="owner", project_id=project, project_revision=1,
         simulation_id="sim-fixture", run_id=uuid4(), artifact_sha256=artifact,
-        runtime_sha256=prepared.runtime_sha256, platforms=_PLATFORMS, seed=7, max_rounds=2,
+        runtime_sha256=prepared.runtime_sha256, platforms=_PLATFORMS, seed=7, max_rounds=rounds,
     ))
     instances = set()
     deadline = monotonic() + 150
@@ -184,7 +188,7 @@ def test_owned_paired_checkpoint_matches_uninterrupted_round(tmp_path, monkeypat
     bundle = _read_bundle(checkpoint)
     assert sha256(bundle["manifest.json"]).hexdigest() == digest
     manifest = json.loads(bundle["manifest.json"])
-    assert manifest["completed_round"] == 1
+    assert manifest["completed_round"] == 1 and manifest["anchors"]["round_limit"] == rounds
     assert set(manifest["runtime_state"]["platforms"]) == set(_PLATFORMS)
     assert manifest["members"] == {
         name: {"bytes": len(raw), "sha256": sha256(raw).hexdigest()}
@@ -213,7 +217,8 @@ def test_owned_paired_checkpoint_matches_uninterrupted_round(tmp_path, monkeypat
         db_name = f"{platform}_simulation.db"
         log_name = f"{platform}/actions.jsonl"
         reference_db, reference_trace, recommendations = _native_db(control / db_name)
-        assert _native_db(restored / db_name) == (reference_db, reference_trace, recommendations)
+        restored_db, restored_trace, restored_recommendations = _native_db(restored / db_name)
+        assert (restored_db, restored_trace, restored_recommendations) == (reference_db, reference_trace, recommendations)
         cut_path = checkpoint / f"{platform}.sqlite3"
         cut_db = _native_db(cut_path)
         assert cut_db == _native_db(producer / db_name)
@@ -222,7 +227,11 @@ def test_owned_paired_checkpoint_matches_uninterrupted_round(tmp_path, monkeypat
         cut_state = manifest["runtime_state"]["platforms"][platform]
         assert cut_trace and cut_state["cursor"] == cut_trace[-1][0]
         assert reference_trace[:len(cut_trace)] == cut_trace
-        next_post, = [row for row in reference_trace[len(cut_trace):] if row[2] == "create_post"]
+        resumed_posts = [row for row in restored_trace[len(cut_trace):] if row[2] == "create_post"]
+        assert len(resumed_posts) == rounds - 1
+        memory = cut_state["memory"]
+        assert len(memory) == 2 and len({item["agent_id"] for item in memory}) == 2
+        assert all(type(item["frame"]) is str and item["frame"] for item in memory)
 
         prefix = bundle[f"{platform}.jsonl"]
         cut_events = _events(prefix)
@@ -232,9 +241,15 @@ def test_owned_paired_checkpoint_matches_uninterrupted_round(tmp_path, monkeypat
         assert restored_log.startswith(prefix)
         reference_events = _events(_regular_bound_file(control, log_name, 8 * _MIB))
         assert reference_events[:len(cut_events)] == cut_events
-        assert _events(restored_log[len(prefix):]) == reference_events[len(cut_events):]
-        next_event, = [event for event in reference_events[len(cut_events):]
-                       if event.get("round") == 2 and event.get("action_type") == "CREATE_POST"]
-        assert next_event["agent_id"] == next_post[1]
-        post = json.loads(next_post[3])["content"]
-        assert post.startswith(f"Paired {platform} checkpoint post") and post.endswith(" memory=1")
+        restored_events = _events(restored_log[len(prefix):])
+        assert restored_events == reference_events[len(cut_events):]
+        round_ends = [event["round"] for event in cut_events + restored_events if event.get("event_type") == "round_end"]
+        assert round_ends == list(range(1, rounds + 1))
+        resumed_events = [event for event in restored_events
+                          if event.get("action_type") == "CREATE_POST"]
+        assert [event["round"] for event in resumed_events] == list(range(2, rounds + 1))
+        assert len({event["agent_id"] for event in resumed_events}) == 1
+        for event, row in zip(resumed_events, resumed_posts, strict=True):
+            assert event["agent_id"] == row[1]
+            post = json.loads(row[3])["content"]
+            assert post.startswith(f"Paired {platform} checkpoint post") and post.endswith(" memory=1")
