@@ -8,7 +8,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from nexaweave_execution.preparation_contracts import (
-    PreparationAuthorityError, digest, document_envelope,
+    PreparationAuthorityError, digest, document_envelope, selected_document_envelope,
 )
 from nexaweave_execution.preparation_store import PreparationStore, migrate
 from nexaweave_knowledge.bindings import ScopeBindingStore
@@ -29,13 +29,15 @@ pytestmark = pytest.mark.postgres
 
 
 def _candidate(raw, retained_pin, origin, retained, current, material_fixture, tmp_path, *,
-               display_graph_id="target_graph"):
+               display_graph_id="target_graph", selected=False):
     acquired = decode(raw)["payload"]["sources"][0]
+    windows = retained.passages[::2] if selected else retained.passages
+    window_ids = {str(p.evidence_id) for p in windows}
     source_selectors = [{key: acquired[key] for key in (
         "source_revision", "text_sha256", "byte_length", "codepoint_length")}]
     source_selectors[0]["passages"] = [
         {key: p[key] for key in ("evidence_id", "start", "end", "page", "excerpt_sha256")}
-        for p in acquired["passages"]
+        for p in acquired["passages"] if p["evidence_id"] in window_ids
     ]
     origin_graph, origin_operation, graph, operation = (uuid4() for _ in range(4))
     origin_scope = {"workspace_id": str(origin.workspace_id), "project_id": str(origin.project_id),
@@ -59,7 +61,9 @@ def _candidate(raw, retained_pin, origin, retained, current, material_fixture, t
         "sources": source_selectors,
         "receipt": dict(simulation_id=origin_sim, artifact_sha256=origin_artifact, files=files),
     }
-    companion = canonical(dict(schema_version=1, kind=KIND, payload=ready_payload,
+    if selected:
+        ready_payload["source_context"] = dict(schema_version=1, kind="selected_passages")
+    companion = canonical(dict(schema_version=2 if selected else 1, kind=KIND, payload=ready_payload,
                                payload_sha256=sha(canonical(ready_payload))))
     transfer = export_ready_material(lambda: companion, lambda simulation, manifest: blobs)
     transfer_pin = sha(transfer)
@@ -70,7 +74,7 @@ def _candidate(raw, retained_pin, origin, retained, current, material_fixture, t
                   restored_at="2026-11-22T00:00:00+00:00")
     source = str(remap_id(current.project_id, "source", retained_pin, retained.source_revision))
     evidence = {str(p.evidence_id): str(remap_id(current.project_id, "passage", retained_pin, p.evidence_id))
-                for p in retained.passages}
+                for p in windows}
     entity, episode = str(uuid4()), str(uuid4())
     lineage = dict(origin_scope=origin_scope, target_scope=target_scope, retained_artifact_sha256=retained_pin,
                    retained_selectors=source_selectors, graph={str(origin_graph): str(graph)},
@@ -84,11 +88,16 @@ def _candidate(raw, retained_pin, origin, retained, current, material_fixture, t
                     text=retained.text, passages=[
                         dict(evidence_id=evidence[str(p.evidence_id)], start=p.start, end=p.end,
                              page=p.page, excerpt=p.excerpt, excerpt_sha256=p.excerpt_sha256)
-                        for p in retained.passages])]
+                        for p in windows])]
     scope = dict(schema_version=1, workspace_id=target["workspace_id"], project_id=target["project_id"],
                  graph_id=target["graph_id"], layer="source", run_id=None, branch_id=None)
     options = dict(types=None, max_agents=1, seed=9, platforms=["twitter", "reddit"], max_rounds=5,
                    simulation_requirement="Test a local scenario")
+    if selected:
+        sources[0].update(byte_length=acquired["byte_length"], codepoint_length=acquired["codepoint_length"])
+        del sources[0]["text"]
+        options["source_context"] = dict(ready_payload["source_context"], sources=[
+            dict(source_revision=source, evidence_ids=list(evidence.values()))])
     graph_projection = dict(graph_id=display_graph_id, nodes=[
         dict(uuid=entity, name="Mira", labels=["Person"], summary="", attributes=grounding[uid(7)]["attributes"],
              episodes=[episode], evidence_ids=list(evidence.values()))], edges=[])
@@ -100,7 +109,9 @@ def _candidate(raw, retained_pin, origin, retained, current, material_fixture, t
     request = dict(schema_version=2, operation_id=str(operation), options=options,
                    source_revision=source, source_revisions=[source])
     frozen = dict(public=dict(identity, plan_sha256=digest(identity)), plan_identity=identity,
-                  request=request, source_text=document_envelope(sources), graph=graph_projection, sources=sources)
+                  request=request,
+                  source_text=selected_document_envelope(sources) if selected else document_envelope(sources),
+                  graph=graph_projection, sources=sources)
     return ready_payload, transfer_pin, projection, frozen
 
 
@@ -302,3 +313,79 @@ def test_restored_ready_retains_cold_authority_and_fences_replay(factory, ready,
         ProjectStore(lambda: nullcontext(conn)).update(OWNER, project, current.revision, snapshot())
         with pytest.raises(PreparationAuthorityError, match="^conflict$"):
             store.publish_restored_ready(conn, import_plan=plan, **arguments)
+
+
+def test_selected_restored_ready_publishes_replays_and_validates_cold_authority(factory, ready, tmp_path):
+    raw, retained_pin, origin, retained = fixture_bundle(factory)
+    project, _, current = make_target(factory)
+    plan = prepare_import(raw, OWNER, project, current.revision, retained_pin)
+    ready_payload, transfer_pin, projection, frozen = _candidate(
+        raw, retained_pin, origin, retained, current, ready, tmp_path,
+        display_graph_id="target_graph_selected", selected=True,
+    )
+    public = frozen["public"]
+    operation, scope = public["operation_id"], public["scope"]
+    reconstruction_pin = "e" * 64
+    identity_pin = sha(canonical(dict(
+        principal=OWNER, display_graph_id=public["display_graph_id"], scope=scope,
+        expected_revision=current.revision, retained_sha256=retained_pin, material_sha256=transfer_pin,
+        proof_sha256="a" * 64, attributes_sha256="b" * 64, reconstruction_sha256=reconstruction_pin,
+    )))
+    arguments = dict(import_plan=plan, ready=ready_payload, transfer_sha256=transfer_pin,
+                     projection=projection, frozen=frozen, reconstruction_sha256=reconstruction_pin)
+
+    with factory() as conn, conn.transaction(force_rollback=True):
+        migrate(conn, restored_ready_reconstruction=True)
+        connect = lambda: nullcontext(conn)
+        store = PreparationStore(connect)
+        ScopeBindingStore(connect).bind(
+            OWNER, public["display_graph_id"], KnowledgeScope.model_validate_json(canonical(scope)),
+        )
+        store.claim_restored_ready_reconstruction(
+            conn, import_plan=plan, operation_id=operation, graph_id=scope["graph_id"],
+            material_sha256=transfer_pin, reconstruction_sha256=reconstruction_pin, identity_sha256=identity_pin,
+        )
+        imported = ResearchImportStore(connect).import_bundle(raw, OWNER, project, current.revision, retained_pin)
+
+        altered = deepcopy(frozen)
+        window = altered["sources"][0]["passages"][0]
+        window["page"] = 2 if window["page"] == 1 else 1
+        altered["source_text"] = selected_document_envelope(altered["sources"])
+        crossed_marker = {key: value for key, value in ready_payload.items() if key != "source_context"}
+        for changed in (dict(frozen=altered), dict(ready=crossed_marker),
+                        dict(reconstruction_sha256=None), dict(reconstruction_sha256="f" * 64)):
+            with pytest.raises(PreparationAuthorityError, match="^conflict$"):
+                store.publish_restored_ready(conn, **dict(arguments, **changed))
+        assert conn.execute("SELECT 1 FROM mf_preparation.plans WHERE operation_id=%s", (operation,)).fetchone() is None
+
+        row = store.publish_restored_ready(conn, **arguments)
+        assert row.state == "ready" and row.model_calls_started is False
+        assert store.publish_restored_ready(conn, **arguments) == row
+        authority, authority_pin = conn.execute(
+            "SELECT provenance,provenance_sha256 FROM mf_preparation.restored_ready WHERE operation_id=%s", (operation,),
+        ).fetchone()
+        assert authority["schema_version"] == authority["projection"]["schema_version"] == 2
+        assert authority["projection"]["source_context"] == ready_payload["source_context"]
+        assert authority["retained_import_provenance_sha256"] == imported.provenance_sha256
+        assert authority["reconstruction_sha256"] == reconstruction_pin
+        assert authority_pin == sha(canonical(authority))
+        cold = PreparationStore(connect)
+        assert cold.get(OWNER, operation, row.plan_sha256) == row
+        assert cold.restored_ready_origin(row, scope) == {
+            "kind": "portable_restore", "provenance_sha256": authority_pin,
+        }
+        conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
+
+        # Exercise cold revalidation with consistent hashes but a different retained window.
+        changed = deepcopy(authority)
+        changed["projection"]["sources"][0]["passages"][0]["page"] = window["page"]
+        changed["projection_sha256"] = sha(canonical(changed["projection"]))
+        with conn.transaction(force_rollback=True):
+            conn.execute("ALTER TABLE mf_preparation.restored_ready DISABLE TRIGGER restored_ready_authority_guard")
+            conn.execute(
+                "UPDATE mf_preparation.restored_ready SET provenance=%s,provenance_sha256=%s WHERE operation_id=%s",
+                (Jsonb(changed), sha(canonical(changed)), operation),
+            )
+            with pytest.raises(PreparationAuthorityError, match="^preparation_uncertain$"):
+                cold.restored_ready_origin(row, scope)
+        assert cold.restored_ready_origin(row, scope)["provenance_sha256"] == authority_pin

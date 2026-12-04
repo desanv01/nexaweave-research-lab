@@ -238,7 +238,7 @@ async def export_ready_graph_reconstruction(preparations, projects, sources, bin
                             for item in directed[category]]
         async with read_ready_episodes(
             ledger, read_rows, sources, principal=principal, scope=binding.scope, snapshots=row.frozen["sources"],
-            selectors=ready["sources"], episode_ids=episode_ids,
+            selectors=ready["sources"], episode_ids=episode_ids, source_context=ready.get("source_context"),
         ) as episodes:
             payload["episodes"] = episodes
             raw = canonical({"schema_version": VERSION, "kind": RECONSTRUCTION_KIND, "payload": payload,

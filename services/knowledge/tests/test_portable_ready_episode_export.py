@@ -7,12 +7,13 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from nexaweave_execution.preparation_contracts import digest, document_envelope
+from nexaweave_execution.preparation_contracts import digest, document_envelope, selected_document_envelope
 from nexaweave_execution.native_owned_binding import _regular_bound_file
 from nexaweave_execution.preparation_store import PreparationStore
 from nexaweave_knowledge.bindings import ScopeBindingStore
 from nexaweave_knowledge.contracts import KnowledgeScope
 from nexaweave_knowledge.operations import CompletionReceipt, Ledger
+from nexaweave_knowledge.portable_ready_episode_read import read_ready_episodes
 from nexaweave_storage import ProjectStore, SourceStore
 from nexaweave_storage.portable_ready_bundle import export_ready_bundle
 from nexaweave_storage.portable_ready_graph_rehydration import (
@@ -27,7 +28,8 @@ from test_portable_ready_material import prepare_files
 
 
 @asynccontextmanager
-async def _owned_episode_export(retained_graph, ready, tmp_path, *, attributes=None, persist_ready=False):
+async def _owned_episode_export(retained_graph, ready, tmp_path, *, attributes=None, persist_ready=False,
+                                selected_windows=False):
     f = retained_graph
     ready = deepcopy(ready)
     projects, sources = ProjectStore(f["factory"]), SourceStore(f["factory"])
@@ -56,6 +58,15 @@ async def _owned_episode_export(retained_graph, ready, tmp_path, *, attributes=N
     source, = frozen_sources
     revision = uuid4()
     source["source_revision"] = str(revision)
+    if selected_windows:
+        chunks = ("猫😀", "x" * 17000, "y" * 17000, "e\u0301終")
+        content, windows, start = "".join(chunks), [], 0
+        for page, excerpt in enumerate(chunks, 1):
+            end = start + len(excerpt)
+            windows.append(dict(start=start, end=end, page=page, excerpt=excerpt,
+                                excerpt_sha256=sha(excerpt.encode("utf-8"))))
+            start = end
+        source.update(text=content, source_sha256=sha(content.encode("utf-8")), passages=windows)
     for passage in source["passages"]:
         passage["evidence_id"] = str(uuid4())
     references = [
@@ -72,20 +83,40 @@ async def _owned_episode_export(retained_graph, ready, tmp_path, *, attributes=N
         for passage in source["passages"]
     ]
     sources.ingest_text(owner, scope.project_id, revision, source["source_name"], source["text"], selected_passages)
-    evidence = [passage["evidence_id"] for passage in source["passages"]]
-    operation = uuid4()
-    episode = str(scope.episode_uuid(operation))
-    fingerprint = "b" * 64
-    ledger.admit(scope, operation, fingerprint)
-    claim = ledger.claim(scope, operation)
-    ledger.complete(scope, operation, claim.attempt_id,
-                    CompletionReceipt(scope.group_id, UUID(episode), fingerprint, tuple(map(UUID, evidence))))
+    excluded_episode = None
+
+    def completed_episode(content, content_pin, evidence):
+        operation = uuid4()
+        uuid = scope.episode_uuid(operation)
+        fingerprint = sha(canonical({"operation_id": str(operation), "evidence_ids": evidence}))
+        ledger.admit(scope, operation, fingerprint)
+        claim = ledger.claim(scope, operation)
+        ledger.complete(scope, operation, claim.attempt_id,
+                        CompletionReceipt(scope.group_id, uuid, fingerprint, tuple(map(UUID, evidence))))
+        return dict(episode=str(uuid), text=content, sha256=content_pin, fingerprint=fingerprint, evidence=evidence)
+
+    if selected_windows:
+        passages = [source["passages"][-1], source["passages"][0]]
+        evidence = [window["evidence_id"] for window in passages]
+        completed = [completed_episode(window["excerpt"], window["excerpt_sha256"], [window["evidence_id"]])
+                     for window in passages]
+        excluded = source["passages"][1]
+        excluded_episode = completed_episode(excluded["excerpt"], excluded["excerpt_sha256"], [excluded["evidence_id"]])
+        frozen_source = {key: source[key] for key in ("source_revision", "source_name", "source_sha256")}
+        frozen_source.update(byte_length=len(source["text"].encode("utf-8")), codepoint_length=len(source["text"]),
+                             passages=passages)
+        frozen_sources = row.frozen["sources"] = [frozen_source]
+    else:
+        evidence = [passage["evidence_id"] for passage in source["passages"]]
+        completed = [completed_episode(source["text"], source["source_sha256"], evidence)]
+    episodes = [item["episode"] for item in completed]
+    episode, fingerprint = episodes[0], completed[0]["fingerprint"]
 
     blobs, directory = prepare_files(ready, tmp_path / "owned")
     grounding = decode(blobs["source_grounding.json"])
     support = grounding[uid(7)]
-    support.update(episode_ids=[episode], evidence_ids=evidence,
-                   facts=[dict(edge_uuid=uid(10), fact="Direct support", episode_ids=[episode], evidence_ids=evidence)])
+    support.update(episode_ids=episodes, evidence_ids=evidence,
+                   facts=[dict(edge_uuid=uid(10), fact="Direct support", episode_ids=episodes, evidence_ids=evidence)])
     if attributes is not None:
         support["attributes"] = attributes
     if persist_ready:
@@ -97,14 +128,17 @@ async def _owned_episode_export(retained_graph, ready, tmp_path, *, attributes=N
     row.receipt.update(files=pins, artifact_sha256=artifact_sha256)
     ready.request["artifact_sha256"] = artifact_sha256
     actor = dict(uuid=uid(7), name="Mira", labels=support["labels"], summary=support["summary"],
-                 attributes=support["attributes"], episodes=[episode], evidence_ids=evidence, created_at=saved_at)
+                 attributes=support["attributes"], episodes=episodes, evidence_ids=evidence, created_at=saved_at)
     neighbor = dict(actor, uuid=uid(9), name="Neighbor", attributes={})
     edge = dict(uuid=uid(10), name="SUPPORTS", source_node_uuid=uid(9), target_node_uuid=uid(7),
-                fact="Direct support", episodes=[episode], evidence_ids=evidence, attributes={},
+                fact="Direct support", episodes=episodes, evidence_ids=evidence, attributes={},
                 created_at=saved_at, valid_at=valid_at, invalid_at=None, expired_at=None)
     graph = dict(graph_id=display, node_count=2, edge_count=1, nodes=[actor, neighbor], edges=[edge])
     metadata = {key: source[key] for key in ("source_revision", "source_name", "source_sha256")}
     options = dict(public["options"], types=None, max_agents=1, simulation_requirement="Test a local scenario")
+    if selected_windows:
+        options["source_context"] = dict(schema_version=1, kind="selected_passages",
+                                         sources=[dict(source_revision=str(revision), evidence_ids=evidence)])
     actor_labels = [label for label in actor["labels"] if label not in {"Entity", "Node"}]
     public.update(options=options, source=metadata, sources=[metadata], operation_id=row.operation_id,
                   display_graph_id=display, project_revision=row.project_revision,
@@ -114,7 +148,8 @@ async def _owned_episode_export(retained_graph, ready, tmp_path, *, attributes=N
     public["plan_sha256"] = row.plan_sha256 = ready.request["plan_sha256"] = digest(identity)
     request = dict(schema_version=2, operation_id=row.operation_id, options=options,
                    source_revision=str(revision), source_revisions=[str(revision)])
-    row.frozen.update(plan_identity=identity, request=request, graph=graph, source_text=document_envelope(frozen_sources))
+    envelope = selected_document_envelope if selected_windows else document_envelope
+    row.frozen.update(plan_identity=identity, request=request, graph=graph, source_text=envelope(frozen_sources))
     row.request_sha256 = digest(request)
 
     def get_preparation(*selector):
@@ -130,9 +165,9 @@ async def _owned_episode_export(retained_graph, ready, tmp_path, *, attributes=N
         assert won
         preparations.claim(owner, queued.dispatch)
         preparations.update(owner, queued.dispatch, calls_started=True)
-        completed = preparations.update(owner, queued.dispatch, state="ready", stage="ready",
-                                        completed=100, receipt=row.receipt)
-        assert completed.receipt == row.receipt
+        ready_record = preparations.update(owner, queued.dispatch, state="ready", stage="ready",
+                                           completed=100, receipt=row.receipt)
+        assert ready_record.receipt == row.receipt
     stores = (preparations, projects, sources, bindings)
 
     def read_files(simulation, manifest):
@@ -155,23 +190,24 @@ async def _owned_episode_export(retained_graph, ready, tmp_path, *, attributes=N
             *stores, **ready.request, **inputs, ledger=ledger, read_rows=read_rows,
         )
 
-    parameters = dict(episode=episode, group=scope.group_id, name=source["source_name"], text=source["text"],
-                      sha256=source["source_sha256"], recorded=saved_at, valid=valid_at,
-                      fingerprint=fingerprint, evidence=evidence)
+    rows = completed if excluded_episode is None else [*completed, excluded_episode]
+    parameters = dict(rows=rows, group=scope.group_id, name=source["source_name"], recorded=saved_at, valid=valid_at)
     await f["writer"].execute_query(
-        "CREATE (e:Episodic {uuid:$episode, group_id:$group, name:$name, source:'text', "
-        "content:$text, source_description:$sha256, created_at:datetime($recorded), valid_at:datetime($valid)}) "
-        "CREATE (m:MiroFishIngest {uuid:$episode, group_id:$group, sha256:$sha256, fingerprint:$fingerprint, "
-        "status:'complete', evidence_ids:$evidence})", parameters_=parameters,
+        "UNWIND $rows AS row "
+        "CREATE (e:Episodic {uuid:row.episode, group_id:$group, name:$name, source:'text', "
+        "content:row.text, source_description:row.sha256, created_at:datetime($recorded), valid_at:datetime($valid)}) "
+        "CREATE (m:MiroFishIngest {uuid:row.episode, group_id:$group, sha256:row.sha256, fingerprint:row.fingerprint, "
+        "status:'complete', evidence_ids:row.evidence})", parameters_=parameters,
     )
     try:
         yield SimpleNamespace(project=project, source=source, revision=revision, scope=scope, episode=episode,
                               evidence=evidence, fingerprint=fingerprint, saved_at=saved_at, valid_at=valid_at,
-                              export=export, inputs=inputs)
+                              export=export, inputs=inputs, completed=completed, excluded_episode=excluded_episode,
+                              ledger=ledger, read_rows=read_rows, sources=sources, snapshots=frozen_sources)
     finally:
         await f["writer"].execute_query(
-            "MATCH (n {uuid:$episode, group_id:$group}) WHERE n:Episodic OR n:MiroFishIngest DETACH DELETE n",
-            parameters_=dict(episode=episode, group=scope.group_id),
+            "MATCH (n {group_id:$group}) WHERE n.uuid IN $episodes AND (n:Episodic OR n:MiroFishIngest) DETACH DELETE n",
+            parameters_=dict(episodes=[item["episode"] for item in rows], group=scope.group_id),
         )
 
 
@@ -204,3 +240,38 @@ async def test_portable_ready_episode_export_authority(retained_graph, ready, tm
         )
         with pytest.raises(BundleError, match="^bundle_denied$"):
             await export()
+
+
+@pytest.mark.postgres
+@pytest.mark.neo4j
+@pytest.mark.asyncio
+async def test_selected_ready_reconstruction_uses_only_pinned_origin_episodes(retained_graph, ready, tmp_path):
+    async with _owned_episode_export(retained_graph, ready, tmp_path, selected_windows=True) as origin:
+        raw = await origin.export()
+        payload = verify_ready_graph_reconstruction(raw, sha(raw), **origin.inputs)
+        assert "source_context" not in payload and await origin.export() == raw
+        windows = {item["evidence_id"]: item for item in origin.snapshots[0]["passages"]}
+        expected = {item["episode"]: item for item in origin.completed}
+        assert [row["uuid"] for row in payload["episodes"]] == sorted(expected)
+        for row in payload["episodes"]:
+            episode = expected[row["uuid"]]
+            window = windows[episode["evidence"][0]]
+            assert row["selector"] == {
+                "kind": "passage", "source_revision": str(origin.revision),
+                **{key: window[key] for key in ("evidence_id", "start", "end", "excerpt_sha256")},
+            }
+            assert row["evidence_ids"] == episode["evidence"]
+            assert row["fingerprint"] == episode["fingerprint"]
+            assert row["content_sha256"] == sha(window["excerpt"].encode("utf-8"))
+            assert (row["created_at"], row["valid_at"], row["asserted_valid_at"]) == (origin.saved_at, origin.valid_at, None)
+        assert {item["excerpt"] for item in windows.values()} == {"猫😀", "e\u0301終"}
+        assert len(origin.source["text"]) > 32768
+
+        receipt = decode(origin.inputs["material"])["payload"]["ready"]["payload"]
+        with pytest.raises(BundleError, match="^bundle_denied$"):
+            async with read_ready_episodes(
+                origin.ledger, origin.read_rows, origin.sources, principal=origin.project.principal,
+                scope=origin.scope, snapshots=origin.snapshots, selectors=receipt["sources"],
+                episode_ids=[origin.excluded_episode["episode"]], source_context=receipt["source_context"],
+            ):
+                pytest.fail("completed episode with excluded retained evidence was admitted")

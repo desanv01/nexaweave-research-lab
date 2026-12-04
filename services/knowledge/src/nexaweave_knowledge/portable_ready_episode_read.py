@@ -6,7 +6,7 @@ from datetime import datetime
 from hashlib import sha256
 from uuid import UUID
 
-from nexaweave_storage.portable_ready_bundle import _source_selector
+from nexaweave_storage.portable_ready_bundle import _selected_source_selector, _source_selector, _validate_sources
 from nexaweave_storage.research_bundle import BundleError
 
 from .operations import LedgerError, OperationState, _COLUMNS, _receipt, _row, _transaction
@@ -52,11 +52,11 @@ def _completed_operations(ledger, scope, episode_ids):
     return operations
 
 
-def _retained_sources(sources, principal, project_id, snapshots, selectors):
+def _retained_sources(sources, principal, project_id, snapshots, selectors, select):
     records = []
 
     def validate_record(index, retained):
-        if _source_selector(project_id, snapshots[index], retained) != selectors[index]:
+        if select(project_id, snapshots[index], retained) != selectors[index]:
             raise BundleError("bundle_denied")
         records.append(retained)
 
@@ -83,7 +83,9 @@ def _episode_row(row, group_id, receipt, sources_by_evidence):
             or row["status"] != "complete" or row["source_id"] != "text"
             or row["fingerprint"] != receipt.fingerprint or row["evidence_ids"] != evidence):
         raise BundleError("bundle_denied")
-    retained = sources_by_evidence[evidence[0]]
+    retained = sources_by_evidence.get(evidence[0])
+    if retained is None or any(sources_by_evidence.get(uid) is not retained for uid in evidence):
+        raise BundleError("bundle_denied")
     revision = str(retained.source_revision)
     if retained.codepoint_length <= 32768:
         if evidence != [str(passage.evidence_id) for passage in retained.passages]:
@@ -110,7 +112,8 @@ def _episode_row(row, group_id, receipt, sources_by_evidence):
 
 
 @asynccontextmanager
-async def read_ready_episodes(ledger, read_rows, sources, *, principal, scope, snapshots, selectors, episode_ids):
+async def read_ready_episodes(ledger, read_rows, sources, *, principal, scope, snapshots, selectors, episode_ids,
+                              source_context=None):
     """Hold the existing shared source fence through export and source recheck.
 
     The trusted graph reader accepts the same fixed Cypher and parameter
@@ -118,12 +121,18 @@ async def read_ready_episodes(ledger, read_rows, sources, *, principal, scope, s
     """
     try:
         project_id = str(scope.project_id)
+        select = _source_selector
+        if source_context is not None:
+            _validate_sources(selectors, source_context=source_context)
+            select = _selected_source_selector
         with ledger.read_scope(scope):
-            retained = _retained_sources(sources, principal, project_id, snapshots, selectors)
+            retained = _retained_sources(sources, principal, project_id, snapshots, selectors, select)
             by_evidence = {}
-            for source in retained:
-                for passage in source.passages:
-                    key = str(passage.evidence_id)
+            for source, selector in zip(retained, selectors, strict=True):
+                # Even when the owned record has other passages, only the
+                # receipt's window IDs can support the exported episode.
+                for passage in selector["passages"]:
+                    key = passage["evidence_id"]
                     if key in by_evidence:
                         raise BundleError("bundle_denied")
                     by_evidence[key] = source
@@ -144,7 +153,7 @@ async def read_ready_episodes(ledger, read_rows, sources, *, principal, scope, s
                             raise BundleError("bundle_denied")
                         found[uid] = _episode_row(row, scope.group_id, operations[uid].receipt, by_evidence)
             yield [found[uid] for uid in episode_ids]
-            if (_retained_sources(sources, principal, project_id, snapshots, selectors) != retained
+            if (_retained_sources(sources, principal, project_id, snapshots, selectors, select) != retained
                     or episode_ids and _completed_operations(ledger, scope, episode_ids) != operations):
                 raise BundleError("bundle_denied")
     except BundleError:

@@ -4,15 +4,19 @@ from __future__ import annotations
 import hashlib
 from uuid import UUID
 
+from nexaweave_execution.preparation_contracts import validate_selected_snapshots
+
 from .research_bundle import BundleError, _digest, _fields, _int, _uuid, canonical, decode
 from .validation import HEX, InvalidProject, display_id, principal_id
 
 KIND = "mirofish_ready_preparation_receipt"
 SCHEMA_VERSION = 1
+SELECTED_SCHEMA_VERSION = 2
 SCOPE = "ready_preparation_receipt_only"
 PLATFORMS = (["twitter"], ["reddit"], ["twitter", "reddit"])
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_SOURCE_CODEPOINTS = 32768
+MAX_RETAINED_SOURCE_BYTES = 1024 * 1024
 MAX_SELECTORS = 100
 
 
@@ -45,7 +49,13 @@ def _validate_receipt(receipt, operation_id, platforms):
     _digest(receipt["artifact_sha256"], canonical({"schema_version": 1, "files": files}))
 
 
-def _validate_sources(sources):
+def _validate_sources(sources, *, source_context=None):
+    selected = source_context is not None
+    if selected:
+        _fields(source_context, "schema_version kind")
+        if (type(source_context["schema_version"]) is not int or source_context["schema_version"] != 1
+                or source_context["kind"] != "selected_passages"):
+            raise BundleError()
     if type(sources) is not list or not 1 <= len(sources) <= MAX_SELECTORS:
         raise BundleError()
     source_ids, evidence_ids = set(), set()
@@ -57,10 +67,12 @@ def _validate_sources(sources):
             raise BundleError()
         source_ids.add(revision)
         length = source["codepoint_length"]
-        _int(length, 1, MAX_SOURCE_CODEPOINTS)
-        _int(source["byte_length"], length, 4 * length)
+        _int(length, 1, MAX_RETAINED_SOURCE_BYTES if selected else MAX_SOURCE_CODEPOINTS)
+        byte_limit = min(4 * length, MAX_RETAINED_SOURCE_BYTES) if selected else 4 * length
+        _int(source["byte_length"], length, byte_limit)
         _sha(source["text_sha256"])
-        codepoints += length
+        if not selected:
+            codepoints += length
         passages = source["passages"]
         if codepoints > MAX_SOURCE_CODEPOINTS or type(passages) is not list or not 1 <= len(passages) <= MAX_SELECTORS:
             raise BundleError()
@@ -72,6 +84,10 @@ def _validate_sources(sources):
             evidence_ids.add(evidence_id)
             _int(passage["start"], 0, length - 1)
             _int(passage["end"], passage["start"] + 1, length)
+            if selected:
+                codepoints += passage["end"] - passage["start"]
+                if codepoints > MAX_SOURCE_CODEPOINTS:
+                    raise BundleError()
             if passage["page"] is not None:
                 _int(passage["page"], 1, 2_147_483_647)
             _sha(passage["excerpt_sha256"])
@@ -81,12 +97,16 @@ def _validate_sources(sources):
 def _inspect_ready_bundle(raw, expected_sha256):
     value = decode(raw)
     _fields(value, "schema_version kind payload payload_sha256")
-    if type(value["schema_version"]) is not int or value["schema_version"] != SCHEMA_VERSION or value["kind"] != KIND:
+    version = value["schema_version"]
+    if type(version) is not int or version not in (SCHEMA_VERSION, SELECTED_SCHEMA_VERSION) or value["kind"] != KIND:
         raise BundleError()
     if expected_sha256 is not None:
         _digest(expected_sha256, raw)
     payload = value["payload"]
-    _fields(payload, "scope project preparation sources receipt")
+    selected = version == SELECTED_SCHEMA_VERSION
+    _fields(payload, "scope project preparation sources receipt" + (" source_context" if selected else ""))
+    if selected and payload["source_context"] is None:
+        raise BundleError()
     if payload["scope"] != SCOPE:
         raise BundleError()
     project = payload["project"]
@@ -105,11 +125,11 @@ def _inspect_ready_bundle(raw, expected_sha256):
         raise BundleError()
     _int(preparation["seed"], 0, 4_294_967_295)
     _int(preparation["max_rounds"], 1, 24)
-    passage_count = _validate_sources(payload["sources"])
+    passage_count = _validate_sources(payload["sources"], source_context=payload.get("source_context"))
     receipt = payload["receipt"]
     _validate_receipt(receipt, operation, preparation["platforms"])
     _digest(value["payload_sha256"], canonical(payload))
-    return {"kind": KIND, "schema_version": SCHEMA_VERSION, "scope": SCOPE,
+    return {"kind": KIND, "schema_version": version, "scope": SCOPE,
             "project_id": project["project_id"], "project_revision": project["revision"],
             "operation_id": operation, "source_count": len(payload["sources"]),
             "passage_count": passage_count, "file_count": len(receipt["files"]),
@@ -160,6 +180,30 @@ def _source_selector(project_id, snapshot, retained):
                          for passage in passages]}
 
 
+def _selected_source_selector(project_id, snapshot, retained):
+    metadata = {"source_revision": str(retained.source_revision), "source_name": retained.name,
+                "source_sha256": retained.text_sha256, "byte_length": retained.byte_length,
+                "codepoint_length": retained.codepoint_length}
+    if (str(retained.project_id) != project_id
+            or any(snapshot[key] != value for key, value in metadata.items())):
+        raise BundleError("bundle_denied")
+    by_id = {str(passage.evidence_id): passage for passage in retained.passages}
+    if len(by_id) != len(retained.passages):
+        raise BundleError("bundle_denied")
+    selectors = []
+    for passage in snapshot["passages"]:
+        saved = by_id.get(passage["evidence_id"])
+        if (saved is None or str(saved.project_id) != project_id or saved.source_revision != retained.source_revision
+                or passage != {"evidence_id": str(saved.evidence_id), "start": saved.start, "end": saved.end,
+                                "page": saved.page, "excerpt": saved.excerpt, "excerpt_sha256": saved.excerpt_sha256}
+                or retained.text[saved.start:saved.end] != saved.excerpt):
+            raise BundleError("bundle_denied")
+        selectors.append({key: value for key, value in passage.items() if key != "excerpt"})
+    return {"source_revision": metadata["source_revision"], "text_sha256": metadata["source_sha256"],
+            "byte_length": metadata["byte_length"], "codepoint_length": metadata["codepoint_length"],
+            "passages": selectors}
+
+
 def _ready_export_inputs(preparations, projects, sources, bindings, *, principal, project_id,
                          revision, operation_id, plan_sha256, artifact_sha256):
     principal = principal_id(principal)
@@ -193,10 +237,20 @@ def _ready_export_inputs(preparations, projects, sources, bindings, *, principal
     # PreparationStore.get validates the V2 frozen plan and snapshots. Use the
     # bounded owned batch reader to compare each snapshot with immutable storage.
     frozen = row.frozen["sources"]
+    source_context = None
+    selector = _source_selector
+    if "source_context" in options:
+        selection = options["source_context"]
+        try:
+            validate_selected_snapshots(frozen, selection)
+        except (ValueError, TypeError, KeyError, UnicodeError):
+            raise BundleError("bundle_denied") from None
+        source_context = {"schema_version": selection["schema_version"], "kind": selection["kind"]}
+        selector = _selected_source_selector
     selected = []
 
     def validate_record(index, record):
-        selected.append(_source_selector(project_id, frozen[index], record))
+        selected.append(selector(project_id, frozen[index], record))
 
     sources.get_sources(principal, project_id, [item["source_revision"] for item in frozen],
                         validate_record=validate_record)
@@ -210,6 +264,8 @@ def _ready_export_inputs(preparations, projects, sources, bindings, *, principal
                         "projection_sha256": public["projection_sha256"], "state": row.state,
                         "platforms": platforms, "seed": options["seed"], "max_rounds": options["max_rounds"]},
         "sources": selected, "receipt": row.receipt}
+    if source_context is not None:
+        payload["source_context"] = source_context
     return payload, (project, row, binding)
 
 
@@ -236,7 +292,8 @@ def export_ready_bundle(preparations, projects, sources, bindings, *, principal,
         revision=revision, operation_id=operation_id, plan_sha256=plan_sha256, artifact_sha256=artifact_sha256,
     )
     _recheck_ready_export(preparations, projects, bindings, payload, authority)
-    raw = canonical({"kind": KIND, "schema_version": SCHEMA_VERSION, "payload": payload,
+    version = SELECTED_SCHEMA_VERSION if "source_context" in payload else SCHEMA_VERSION
+    raw = canonical({"kind": KIND, "schema_version": version, "payload": payload,
                      "payload_sha256": hashlib.sha256(canonical(payload)).hexdigest()})
     inspect_ready_bundle(raw)
     return raw

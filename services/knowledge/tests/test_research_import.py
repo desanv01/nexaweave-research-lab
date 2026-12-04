@@ -11,6 +11,7 @@ import nexaweave_storage.research_import as importer
 import nexaweave_storage.research_import_cli as cli
 from nexaweave_storage.research_bundle import canonical, decode, MAX_ARTIFACT_BYTES
 from nexaweave_storage.research_import import ImportError, ResearchImportStore, prepare_import, remap_id
+from nexaweave_storage.store import Conflict
 from nexaweave_storage.validation import canonical_payload
 from test_research_bundle import artifact, reseal, SOURCE, EVIDENCE
 
@@ -64,6 +65,68 @@ def test_inert_metadata_and_original_identity_time_retained():
     assert "https://invalid.example/do-not-dispatch" in plan._provenance_json
     assert "../../private/<script>" in plan._provenance_json
     assert "text" not in source and "excerpt" not in source["passages"][0]
+
+
+def test_selected_ready_lineage_preserves_order_and_exact_pins():
+    payload = prepare(artifact()).payload
+    origin = payload["project"]
+    project = {key: origin[key] for key in ("workspace_id", "project_id", "revision")}
+    project["project_sha256"] = origin["digest"]
+    source_fields = ("source_revision", "text_sha256", "byte_length", "codepoint_length")
+    passage_fields = ("evidence_id", "start", "end", "page", "excerpt_sha256")
+    retained_text = "猫ab猫cd"
+    retained_text_bytes = retained_text.encode("utf-8")
+    retained = []
+    full = []
+    for source_index in range(3):
+        source = dict(payload["sources"][0], source_revision=str(UUID(int=100 + source_index)),
+                      text=retained_text, text_sha256=digest(retained_text_bytes),
+                      byte_length=len(retained_text_bytes), codepoint_length=len(retained_text), passages=[])
+        for ordinal, start in enumerate((0, 2, 4)):
+            excerpt = retained_text[start:start + 1]
+            source["passages"].append({
+                "evidence_id": str(UUID(int=200 + 3 * source_index + ordinal)),
+                "start": start, "end": start + 1, "page": ordinal + 1,
+                "excerpt_sha256": digest(excerpt.encode("utf-8")), "excerpt": excerpt,
+            })
+        retained.append(source)
+        full.append({**{key: source[key] for key in source_fields}, "passages": [
+            {key: passage[key] for key in passage_fields} for passage in source["passages"]
+        ]})
+    payload["sources"] = retained
+    selected = [dict(full[1], passages=[full[1]["passages"][2], full[1]["passages"][0]]),
+                dict(full[0], passages=[full[0]["passages"][1]])]
+    context = {"schema_version": 1, "kind": "selected_passages"}
+    assert importer._match_ready_sources(payload, project, selected, source_context=context) == (
+        (full[1]["source_revision"], (str(UUID(int=205)), str(UUID(int=203)))),
+        (full[0]["source_revision"], (str(UUID(int=201)),)),
+    )
+
+    for field, changed in (("evidence_id", full[2]["passages"][2]["evidence_id"]),
+                           ("start", 3), ("end", 6), ("page", 4), ("excerpt_sha256", "0" * 64)):
+        drifted = deepcopy(selected)
+        drifted[0]["passages"][0][field] = changed
+        with pytest.raises(Conflict):
+            importer._match_ready_sources(payload, project, drifted, source_context=context)
+    for field, changed in (("source_revision", str(UUID(int=999))), ("text_sha256", "0" * 64),
+                           ("byte_length", len(retained_text_bytes) + 1),
+                           ("codepoint_length", len(retained_text) + 1)):
+        drifted = [dict(selected[0], **{field: changed}), selected[1]]
+        with pytest.raises(Conflict):
+            importer._match_ready_sources(payload, project, drifted, source_context=context)
+    with pytest.raises(Conflict):
+        importer._match_ready_sources(payload, dict(project, project_sha256="0" * 64), selected,
+                                      source_context=context)
+    with pytest.raises(ImportError, match="invalid_request"):
+        importer._match_ready_sources(payload, project, selected, source_context=dict(context, schema_version=2))
+
+    assert importer._match_ready_sources(payload, project, list(reversed(full))) == tuple(
+        (item["source_revision"], tuple(passage["evidence_id"] for passage in item["passages"]))
+        for item in reversed(full)
+    )
+    for legacy in (selected, [dict(full[0], passages=list(reversed(full[0]["passages"]))), *full[1:]]):
+        with pytest.raises(Conflict):
+            importer._match_ready_sources(payload, project, legacy)
 
 
 @pytest.mark.parametrize("principal,target,revision,hash_value", [

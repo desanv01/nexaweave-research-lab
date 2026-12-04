@@ -13,6 +13,7 @@ from nexaweave_execution.native_seed_contracts import (
     SEED_BRIDGE_INDEX, seed_bridge_index, validate_native_seed_plan,
 )
 
+from .portable_ready_bundle import SCHEMA_VERSION as READY_VERSION, SELECTED_SCHEMA_VERSION as SELECTED_READY_VERSION
 from .portable_ready_bundle import _sha, inspect_ready_bundle
 from .research_bundle import (
     BundleError, MAX_ARTIFACT_BYTES, MAX_TEXT_BYTES, MAX_TOTAL_TEXT_BYTES,
@@ -21,6 +22,11 @@ from .research_bundle import (
 
 KIND = "mirofish_ready_preparation_material"
 VERSION = 1
+SELECTED_MATERIAL_VERSION = 2
+_RECEIPT_VERSION = {
+    VERSION: READY_VERSION,
+    SELECTED_MATERIAL_VERSION: SELECTED_READY_VERSION,
+}
 SCOPE = "ready_preparation_material_only"
 MAX_MATERIAL_BYTES = MAX_TOTAL_TEXT_BYTES
 _MAX_ATTRIBUTE_DEPTH = 32
@@ -344,8 +350,8 @@ def _manifest(ready):
 def _inspect(raw, expected_sha256):
     value = decode(raw)
     _fields(value, "schema_version kind payload payload_sha256")
-    _int(value["schema_version"], VERSION, VERSION)
-    if value["kind"] != KIND:
+    version = value["schema_version"]
+    if type(version) is not int or version not in _RECEIPT_VERSION or value["kind"] != KIND:
         raise BundleError()
     if expected_sha256 is not None:
         _digest(expected_sha256, raw)
@@ -354,6 +360,8 @@ def _inspect(raw, expected_sha256):
     if payload["scope"] != SCOPE:
         raise BundleError()
     summary = inspect_ready_bundle(canonical(payload["ready"]))
+    if summary["schema_version"] != _RECEIPT_VERSION[version]:
+        raise BundleError()
     ready = payload["ready"]["payload"]
     manifest = _manifest(ready)
     files = payload["files"]
@@ -369,7 +377,7 @@ def _inspect(raw, expected_sha256):
         blobs[pin["name"]] = content
     _validate_files(ready, blobs)
     _digest(value["payload_sha256"], canonical(payload))
-    result = dict(summary, kind=KIND, scope=SCOPE, schema_version=VERSION,
+    result = dict(summary, kind=KIND, scope=SCOPE, schema_version=version,
                   ready_receipt_sha256=summary["artifact_sha256"],
                   payload_sha256=value["payload_sha256"], artifact_sha256=hashlib.sha256(raw).hexdigest(),
                   artifact_byte_length=len(raw), artifact_file_bytes_included=True,
@@ -400,7 +408,7 @@ def verify_ready_material(raw, expected_sha256):
 def export_ready_material(authorize, read_files):
     """Read through a trusted owned-root callback bracketed by live authorization."""
     companion = authorize()
-    inspect_ready_bundle(companion)
+    summary = inspect_ready_bundle(companion)
     ready = decode(companion)
     manifest = _manifest(ready["payload"])
     blobs = read_files(ready["payload"]["receipt"]["simulation_id"], manifest)
@@ -415,7 +423,10 @@ def export_ready_material(authorize, read_files):
         _digest(pin["sha256"], raw)
         files.append({"name": name, "content_base64": _chunk(raw)})
     payload = {"scope": SCOPE, "ready": ready, "files": files}
-    raw = canonical({"schema_version": VERSION, "kind": KIND, "payload": payload,
+    # Preserve the published whole-document bytes and bind selected material
+    # to the selected receipt version.
+    version = SELECTED_MATERIAL_VERSION if summary["schema_version"] == SELECTED_READY_VERSION else VERSION
+    raw = canonical({"schema_version": version, "kind": KIND, "payload": payload,
                      "payload_sha256": hashlib.sha256(canonical(payload)).hexdigest()})
     if len(raw) > MAX_ARTIFACT_BYTES:
         raise BundleError()

@@ -118,7 +118,8 @@ def _map_target_graph(checked, proof_sha256, target, operation_id, retained_pin,
 
 def _expected_target_mapping(checked, proof_sha256, plan, target, operation_id):
     """Derive candidate IDs from admitted bytes, without asserting persisted lineage."""
-    selected = _match_ready_sources(plan.payload, checked['project'], checked['sources'])
+    selected = _match_ready_sources(plan.payload, checked['project'], checked['sources'],
+                                    source_context=checked.get('source_context'))
     retained_pin = plan.artifact_sha256
     sources = {uid: str(remap_id(plan.target_project_id, 'source', retained_pin, uid)) for uid, _ in selected}
     evidence = {uid: str(remap_id(plan.target_project_id, 'passage', retained_pin, uid))
@@ -138,10 +139,15 @@ def _derive_target_mapping(checked, proof_sha256, retained, principal, project, 
     retained_pin = retained.receipt.artifact_sha256
     mapped = _map_target_graph(checked, proof_sha256, target, operation_id, retained_pin,
                                dict(retained.sources), dict(retained.evidence))
-    _validate_retained({
+    source_context = checked.get('source_context')
+    provenance = {
         'origin': {'project': checked['project']}, 'target': target, 'lineage': mapped.lineage,
-        'retained_artifact_sha256': retained_pin, 'sources': _rebind_sources(checked['sources'], mapped.lineage),
-    }, retained, project)
+        'retained_artifact_sha256': retained_pin,
+        'sources': _rebind_sources(checked['sources'], mapped.lineage, source_context=source_context),
+    }
+    if source_context is not None:
+        provenance['source_context'] = source_context
+    _validate_retained(provenance, retained, project)
     return mapped
 
 
