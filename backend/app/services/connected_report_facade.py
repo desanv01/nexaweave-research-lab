@@ -9,6 +9,11 @@ TRANSLATIONS = {'native_run_denied': 'unauthorized', 'native_run_conflict': 'con
     'native_launch_unavailable': 'report_unavailable', 'preparation_unavailable': 'report_unavailable'}
 
 
+def _translated_report_error(error):
+    code = getattr(error, 'code', None)
+    return ReportError(code if code in CODES else TRANSLATIONS.get(code, 'internal_error'))
+
+
 class ConnectedReportFacade:
     def __init__(self, settings, *, host=None):
         self.settings, self.host = settings, host
@@ -28,8 +33,7 @@ class ConnectedReportFacade:
         except ReportError:
             raise
         except Exception as error:
-            code = getattr(error, 'code', None)
-            raise ReportError(code if code in CODES else TRANSLATIONS.get(code, 'internal_error')) from None
+            raise _translated_report_error(error) from None
         finally:
             self.calls.release()
 
@@ -38,5 +42,10 @@ class ConnectedReportFacade:
         validate_payload('download', payload)
         if graph_id != self.settings.display_graph_id or self.host is None:
             raise ReportError('report_unavailable')
-        row = self.host._reauthorize(self.host._row(payload))
-        return self.host._dto(row, payload, 'download')
+        try:
+            row = self.host._reauthorize(self.host._row(payload))
+            return self.host._dto(row, payload, 'download')
+        except ReportError:
+            raise
+        except Exception as error:
+            raise _translated_report_error(error) from None

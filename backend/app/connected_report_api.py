@@ -15,9 +15,15 @@ def _encoded(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
 
 
-def register_connected_report_routes(app, settings, connected_report_facade=None):
+def register_connected_report_routes(app, settings, connected_report_facade=None, *, event_runtime=None):
     facade = connected_report_facade
     facade_lock = threading.Lock()
+    if facade is not None and event_runtime is not None:
+        from .services.connected_report_facade import ConnectedReportFacade
+        from .services.durable_report_host import DurableReportHost
+
+        if isinstance(facade, ConnectedReportFacade) and isinstance(facade.host, DurableReportHost):
+            facade.host.bind_event_runtime(event_runtime)
 
     def trusted_facade():
         nonlocal facade

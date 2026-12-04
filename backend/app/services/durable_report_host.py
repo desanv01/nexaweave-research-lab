@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+from functools import partial
 from pathlib import Path
 import pickle
 import time
@@ -15,7 +16,7 @@ from .report_models import BoundedReportModelFactory
 class DurableReportHost:
     def __init__(self, settings, connection_factory, read_facade, native_launch_host, artifact_root,
                  account_id=None, ceiling_microusd=None, authorize=None, model_factory=None,
-                 model_label=None, limits=None, scheduler=None):
+                 model_label=None, limits=None, scheduler=None, *, event_runtime=None):
         from nexaweave_execution.report_store import ReportStore
         from .native_observations_host import NativeObservationsHost
         if not callable(connection_factory) or not Path(artifact_root).is_absolute():
@@ -34,6 +35,22 @@ class DurableReportHost:
         if model_factory is not None and type(model_factory) is not BoundedReportModelFactory:
             raise ReportError('report_unavailable')
         self.model_factory = model_factory
+        self.event_runtime = event_runtime
+
+    def bind_event_runtime(self, event_runtime):
+        """Supply the configured reader before protected report requests arrive."""
+        if self.event_runtime is None:
+            self.event_runtime = event_runtime
+
+    def _freeze(self, payload, **kwargs):
+        if 'native_event' in payload:
+            from .native_observations_event_runtime import EventRuntime
+
+            if type(self.event_runtime) is not EventRuntime:
+                raise ReportError('report_unavailable')
+            kwargs['completed_event'] = partial(
+                self.event_runtime.completed_report_event, self.settings, self.observations.launch)
+        return freeze_context(self.observations, self.reader, payload, **kwargs)
 
     def _configuration(self):
         raw = pickle.dumps(self.model_factory)
@@ -72,7 +89,7 @@ class DurableReportHost:
         if tick is not None:
             tick()
         validate_context(row.frozen['context'], row.frozen['identity']['binding'])
-        with freeze_context(self.observations, self.reader, row.frozen['declaration'], deadline=deadline, tick=tick) as current:
+        with self._freeze(row.frozen['declaration'], deadline=deadline, tick=tick) as current:
             if current != row.frozen['context'] or digest(current) != row.frozen['identity']['context_sha256']:
                 raise ReportError('conflict')
         if tick is not None:
@@ -91,7 +108,7 @@ class DurableReportHost:
                 raise ReportError('conflict')
             self._reauthorize(prior)
             return self._dto(prior, payload, 'plan')
-        with freeze_context(self.observations, self.reader, payload) as context:
+        with self._freeze(payload) as context:
             identity = dict(schema_version=1, report_id=payload['report_id'], binding=context['binding'],
                 options={k: payload[k] for k in ('requirement', 'output_language', 'native_windows')},
                 context_sha256=digest(context), source_projection_sha256=digest(context['graph']),

@@ -44,7 +44,8 @@ class NativeObservationsHost:
             raise NativeObservationsError('conflict')
         if payload['platform'] not in row.request.platforms:
             raise NativeObservationsError('conflict')
-        if self.event_writer is not None and row.request.runtime_sha256 != self.launch.runtime_sha256:
+        if ((self.event_writer is not None or self.completed_event_reader is not None)
+                and row.request.runtime_sha256 != self.launch.runtime_sha256):
             raise NativeObservationsError('conflict')
         # Existing authorization inspects frozen configuration only; it never constructs
         # providers. Cleanup remains unknown because runtime polling is not a read here.

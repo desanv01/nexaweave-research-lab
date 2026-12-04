@@ -108,7 +108,12 @@ def create_read_app(config_class, *, facade=None, evidence_facade=None, source_f
         from .native_observations_api import register_native_observations_routes
         register_native_observations_routes(app, settings, native_observations_facade=native_observations_facade)
         from .connected_report_api import register_connected_report_routes
-        register_connected_report_routes(app, settings, connected_report_facade=connected_report_facade)
+        event_runtime = None
+        if connected_report_facade is not None:
+            from .services.native_observations_event_runtime import EventRuntime
+            event_runtime = EventRuntime.capture(settings)
+        register_connected_report_routes(app, settings, connected_report_facade=connected_report_facade,
+                                         event_runtime=event_runtime)
         from .connected_followup_api import register_connected_followup_routes
         register_connected_followup_routes(app, settings, followup_facade=connected_followup_facade)
     reader = facade or KnowledgeReadFacade(settings)

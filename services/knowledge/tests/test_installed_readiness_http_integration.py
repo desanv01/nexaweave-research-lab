@@ -26,7 +26,8 @@ from nexaweave_storage import ProjectStore, SourceStore
 from nexaweave_storage.validation import canonical_payload
 from test_project_store import snapshot
 from tools.run_installed_readiness_tests import (
-    MANAGED_ADDRESS, MANAGED_FIXTURE, MANAGED_SELECTION, MANAGED_WITNESS,
+    MANAGED_ADDRESS, MANAGED_FIXTURE, MANAGED_REPORT_SELECTION, MANAGED_REPORT_WITNESS,
+    MANAGED_SELECTION, MANAGED_WITNESS,
     MIGRATIONS, PG_DATABASE, PG_HOST, PG_PORT, PG_USER, RETAINED_OCR_SELECTION, ROOT, owned_process,
 )
 from tools.run_unit_tests import _unit_environment
@@ -62,6 +63,7 @@ sys.path[:0] = [str(root / "backend"), str(root)]
 from tools.run_unit_tests import LoopbackOnlySockets
 
 managed = os.environ.pop("SOURCE_HTTP_TEST_MANAGED", "") == "1"
+observe_report = os.environ.pop("SOURCE_HTTP_TEST_MANAGED_REPORT", "") == "1"
 observe_ocr = os.environ.pop("SOURCE_HTTP_TEST_RETAINED_OCR", "") == "1"
 shutdown_peer = os.environ.pop("SOURCE_HTTP_TEST_SHUTDOWN_PEER", "")
 shutdown_peer = int(shutdown_peer) if managed and shutdown_peer else None
@@ -78,10 +80,12 @@ blocked = ("nexaweave_knowledge", "graphiti_core", "openai", "neo4j", "camel",
            "oasis", "torch", "transformers", "temporalio", "pymupdf", "fitz")
 if managed:
     blocked = tuple(name for name in blocked if name not in {"nexaweave_knowledge", "temporalio"})
+if observe_report:
+    blocked = tuple(name for name in blocked if name != "openai")
 
 
 def mark_shutdown(stage):
-    if shutdown_peer is None:
+    if shutdown_peer is None and not observe_report:
         return
     with shutdown_lock:
         if stage not in shutdown_marks:
@@ -112,8 +116,9 @@ class ObservedWorkerStack(AsyncExitStack):
     worker_count = 0
 
     async def enter_async_context(self, context):
-        if self.worker_count < 2:
-            context = ObservedWorker(context, (b"prep", b"native")[self.worker_count])
+        roles = (b"prep", b"native", b"report") if observe_report else (b"prep", b"native")
+        if self.worker_count < len(roles):
+            context = ObservedWorker(context, roles[self.worker_count])
             self.worker_count += 1
         return await super().enter_async_context(context)
 
@@ -126,7 +131,7 @@ def imports(name, *args, **kwargs):
     if any(name == item or name.startswith(item + ".") for item in blocked):
         raise AssertionError("metadata backend imported a provider or runtime")
     imported = original(name, *args, **kwargs)
-    if shutdown_peer is not None:
+    if shutdown_peer is not None or observe_report:
         if name == "app.services.managed_research_startup":
             sys.modules[name].AsyncExitStack = ObservedWorkerStack
         elif name == "nexaweave_execution.temporal_native_host" and not native_drain_wrapped:
@@ -158,7 +163,16 @@ def emit(event):
 
 
 python = Path(os.environ["KNOWLEDGE_PYTHON"])
-source_bootstrap = Path(os.environ["KNOWLEDGE_BOOTSTRAP_SCRIPT"]).with_name("source_bootstrap.py")
+read_bootstrap = Path(os.environ["KNOWLEDGE_BOOTSTRAP_SCRIPT"])
+source_bootstrap = read_bootstrap.with_name("source_bootstrap.py")
+event_bootstrap = read_bootstrap.with_name("native_observation_event_bootstrap.py")
+read_session_bootstrap = read_bootstrap.with_name("read_session_bootstrap.py")
+report_session_children = set()
+report_bootstrap = (root / "backend/app/services/report_windows_child.py") if observe_report and os.name == "nt" else None
+report_home_keys = {"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMP", "TEMP", "TMPDIR"}
+direct_report_child = None
+direct_report_owner = None
+direct_report_marks = set()
 allowed = {
     "HOME", "TMPDIR", "TMP", "TEMP", "GRAPHITI_TELEMETRY_ENABLED", "PYTHONNOUSERSITE",
     "PATH", "LANG", "SystemRoot", "WINDIR", "USERPROFILE", "KNOWLEDGE_PRINCIPAL",
@@ -233,9 +247,60 @@ def witness_restart_transport(namespace):
     owner_type.start = observed_start
 
 
+def report_run(frame):
+    return (frame is not None and frame.f_globals.get("__name__") == "app.services.report_process"
+            and frame.f_code.co_qualname == "ReportProcess._run_managed_windows")
+
+
+def direct_mark(stage, verified):
+    if stage not in direct_report_marks:
+        direct_report_marks.add(stage)
+        emit({"event": "report_direct_" + stage, "verified": verified})
+
+
+def observe_direct_report(frame, event, result, module, name):
+    if report_bootstrap is None or direct_report_child is None or event not in ("call", "return"):
+        return
+    parent = frame.f_back
+    values = frame.f_locals
+    child = direct_report_child
+    owner = direct_report_owner
+    if (module == "app.utils.owned_process" and name == "start" and event == "return"
+            and report_run(parent) and values.get("self") is owner):
+        direct_mark("owned", result is child and owner.process is child and owner.started and owner.job is not None)
+    elif (module == "app.services.report_windows_child" and name == "send" and event == "call"
+            and parent is not None
+            and parent.f_code.co_qualname == "ReportProcess._run_managed_windows.<locals>.write_pipe"
+            and parent.f_globals.get("__name__") == "app.services.report_process"
+            and values.get("stream") is child.stdin and values.get("limit") == frame.f_globals.get("BOOTSTRAP_BYTES")):
+        direct_mark("bootstrap", "owned" in direct_report_marks and owner.process is child
+                    and owner.started and owner.job is not None)
+    elif (module == "queue" and name == "put_nowait" and event == "call" and report_run(parent)
+            and values.get("self") is parent.f_locals.get("outgoing") and values.get("item", False) is None
+            and parent.f_locals.get("terminal_at") is not None):
+        terminal = parent.f_locals.get("terminal")
+        direct_mark("terminal", type(terminal) is tuple and terminal[:2] == ("completed", None))
+    elif (module == "app.services.report_process" and event == "return"
+            and frame.f_code.co_qualname == "ReportProcess._run_managed_windows.<locals>.read_pipe"
+            and values.get("process") is child and "frame" in values and values["frame"] is None):
+        direct_mark("eof", values["reader_done"].is_set() and not values["reader_fault"].is_set())
+    elif report_run(frame) and event == "return" and values.get("process") is child:
+        threads, directory = values["threads"], values["directory"]
+        direct_mark("cleanup", type(result) is frame.f_globals.get("ProcessOutcome")
+                    and result.state == "completed"
+                    and result.cleanup == {"known": True, "pending": False, "owner_thread_alive": False}
+                    and child.poll() == 0 and owner.process is child and owner.closed
+                    and owner.tree_empty and owner.job is None
+                    and child.stdin.closed and child.stdout.closed
+                    and len(threads) == 2 and all(not thread.is_alive() for thread in threads)
+                    and directory is not None and not os.path.lexists(directory.name))
+
+
 def observe(frame, event, _result):
-    global shutdown_socket
+    global shutdown_socket, direct_report_child, direct_report_owner
     module, name = frame.f_globals.get("__name__", ""), frame.f_code.co_name
+    if observe_report:
+        observe_direct_report(frame, event, _result, module, name)
     if shutdown_peer is not None and module == "app.services.managed_research_startup":
         if event == "call" and name == "_interrupt_http" and shutdown_socket is frame.f_locals["connection"]:
             mark_shutdown(b"socket_interrupt")
@@ -281,7 +346,54 @@ def observe(frame, event, _result):
                 len(args) == 4 and Path(args[0]) == python and args[1:3] == ["-I", "-u"]
                 and Path(args[3]) == source_bootstrap and bool(env) and not set(env) - allowed
             )
-            if (observe_ocr and len(args) == 4 and Path(args[0]) == Path(sys.executable)
+            if observe_report:
+                kind = "other"
+                if report_bootstrap is not None and len(args) == 5 and Path(args[4]) == report_bootstrap:
+                    launch = frame.f_back
+                    parent = launch.f_back if launch is not None else None
+                    owner = launch.f_locals.get("self") if launch is not None else None
+                    cwd = frame.f_locals.get("cwd")
+                    system_root = os.environ.get("SystemRoot")
+                    system_root = str(Path(system_root)) if system_root else None
+                    expected = dict.fromkeys(report_home_keys, cwd)
+                    expected.update(SystemRoot=system_root, WINDIR=system_root,
+                                    PATH=str(Path(system_root) / "System32") if system_root else None,
+                                    NEXAWEAVE_APP_MODE="research_local",
+                                    PYTHON_DOTENV_DISABLED="1", FLASK_SKIP_DOTENV="1")
+                    safe = (
+                        Path(args[0]) == Path(sys.executable) and args[1:4] == ["-I", "-B", "-u"]
+                        and report_run(parent) and launch.f_globals.get("__name__") == "app.utils.owned_process"
+                        and launch.f_code.co_qualname == "OwnedProcess.start"
+                        and owner is parent.f_locals.get("owner")
+                        and direct_report_child is None and bool(cwd) and bool(system_root)
+                        and cwd == parent.f_locals["directory"].name and env == expected
+                        and frame.f_locals.get("stdin") == frame.f_locals.get("stdout") == subprocess.PIPE
+                        and frame.f_locals.get("stderr") == subprocess.DEVNULL
+                        and frame.f_locals.get("shell") is False and frame.f_locals.get("close_fds") is True
+                        and frame.f_locals.get("bufsize") == 0
+                        and frame.f_locals.get("creationflags", 0) & 0x00000004 != 0
+                    )
+                    if safe:
+                        direct_report_child, direct_report_owner = child, owner
+                    emit({"event": "report_spawn", "safe": safe, "kind": "direct_report"})
+                    return
+                if len(args) >= 4 and Path(args[3]) == event_bootstrap:
+                    kind = {(): "write", ("--read-completed",): "completed_read"}.get(
+                        tuple(args[4:]), "other")
+                elif len(args) == 4:
+                    kind = {
+                        read_bootstrap: "graph", source_bootstrap: "source", read_session_bootstrap: "graph_session",
+                    }.get(Path(args[3]), "other")
+                    if kind == "graph_session":
+                        report_session_children.add(child)
+                safe = (
+                    kind != "other" and Path(args[0]) == python and args[1:3] == ["-I", "-u"]
+                    and bool(env) and not set(env) - allowed - {
+                        "KNOWLEDGE_NEO4J_URI", "KNOWLEDGE_NEO4J_USER", "KNOWLEDGE_NEO4J_PASSWORD",
+                    }
+                )
+                emit({"event": "report_spawn", "safe": safe, "kind": kind})
+            elif (observe_ocr and len(args) == 4 and Path(args[0]) == Path(sys.executable)
                     and args[1:3] == ["-I", "-u"] and Path(args[3]) == parser_worker):
                 parser_children.add(child)
                 cwd = frame.f_locals.get("cwd")
@@ -303,6 +415,22 @@ def observe(frame, event, _result):
             and all(not thread.is_alive() for thread in frame.f_locals["threads"])
             and memory is not None and memory[0] == 268435456 and 0 < memory[1] <= memory[2] <= memory[0]
         )})
+    if observe_report and module == "app.services.knowledge_read_session" and name == "_finish":
+        session = frame.f_locals["self"]
+        child = session._process
+        if child in report_session_children and "failure" in frame.f_locals:
+            report_session_children.remove(child)
+            owner = session._owner
+            directory = session._directory
+            emit({"event": "report_session_cleanup", "closed": (
+                owner.process is child and owner.closed
+                and (os.name != "nt" or (owner.tree_empty and owner.job is None))
+                and not frame.f_locals["aborted"] and frame.f_locals["failure"] is None
+                and session._closing and not session.cleanup_failures and not session._protocol_failed
+                and child.poll() == 0 and child.stdin.closed and child.stdout.closed
+                and len(session._threads) == 2 and all(not thread.is_alive() for thread in session._threads)
+                and directory is not None and not Path(directory.name).exists()
+            )})
     if module == "app.services.knowledge_transport" and name == "_stop_owned":
         owner = frame.f_locals.get("owner")
         child = getattr(owner, "process", None)
@@ -340,7 +468,7 @@ def owned_listener(host, port, *args, **kwargs):
     if server.server_address != ("127.0.0.1", server.server_port) or server.server_port <= 0:
         raise RuntimeError("protected listener identity mismatch")
 
-    if shutdown_peer is not None:
+    if shutdown_peer is not None or observe_report:
         shutdown_server, close_server = server.shutdown, server.server_close
 
         def observed_shutdown():
@@ -425,9 +553,9 @@ def mark_managed_failure(error):
                 error = error.__context__
                 trace = error.__traceback__
                 continue
-        elif file == startup and 1 <= line <= 390:
+        elif file == startup and 1 <= line <= 474:
             stage = f"startup:{line}"
-            if line == 109 and frame.f_code.co_name == "_verify_knowledge_child":
+            if line == 111 and frame.f_code.co_name == "_verify_knowledge_child":
                 setting = frame.f_locals.get("setting")
                 if setting == "KNOWLEDGE_PYTHON_SHA256":
                     stage = "child_executable"
@@ -436,7 +564,7 @@ def mark_managed_failure(error):
         elif frame.f_code is imports.__code__ and type(error) is AssertionError:
             stage = "blocked_import"
         trace = trace.tb_next
-    category = temporal_connect_category(error) if stage == "startup:338" else kinds.get(type(error), "other")
+    category = temporal_connect_category(error) if stage == "startup:413" else kinds.get(type(error), "other")
     try:
         with open("source-http-managed-failure.stage", "xb") as stream:
             stream.write(f"{stage}/{category}\n".encode("ascii"))
@@ -577,7 +705,7 @@ def _managed_failure_site(directory):
     if match is None:
         return "invalid_site"
     boundary, line = match.groups()
-    if boundary is not None and int(line) > (88 if boundary == b"launcher" else 377):
+    if boundary is not None and int(line) > (88 if boundary == b"launcher" else 474):
         return "invalid_site"
     return data[:-1].decode("ascii")
 
@@ -586,6 +714,7 @@ _SHUTDOWN_MARKS = frozenset({
     b"stop_read", b"loop_stop_set", b"socket_interrupt", b"socket_finished",
     b"http_shutdown_returned", b"http_drained", b"native_drain_enter", b"native_drain_complete",
     b"native_exit_enter", b"native_exit_return", b"prep_exit_enter", b"prep_exit_return", b"launcher_returned",
+    b"report_exit_enter", b"report_exit_return",
 })
 
 
@@ -633,7 +762,7 @@ def _note_restart_owner(error, directory):
 
 @contextmanager
 def _host(directory, scope, display, pg, *, managed=None, refused=False, shutdown_peer=None,
-          restart_witness=False, ocr_parser_calls=None):
+          restart_witness=False, ocr_parser_calls=None, report_writes=None):
     directory.mkdir()
     env = _unit_environment(directory)
     for key in list(env):
@@ -671,8 +800,16 @@ def _host(directory, scope, display, pg, *, managed=None, refused=False, shutdow
         KNOWLEDGE_NEO4J_USER="neo4j",
         KNOWLEDGE_NEO4J_PASSWORD="unused-owned-source-fixture",
     )
+    env.pop("SOURCE_HTTP_TEST_MANAGED_REPORT", None)
+    if report_writes is not None:
+        for key in list(env):
+            if key.upper().startswith("NEXAWEAVE_OBSERVATION_"):
+                env.pop(key)
     if managed is not None:
         env.update(managed, SOURCE_HTTP_TEST_MANAGED="1")
+    if report_writes is not None:
+        assert managed is not None and not refused
+        env["SOURCE_HTTP_TEST_MANAGED_REPORT"] = "1"
     if ocr_parser_calls is not None:
         assert os.name == "nt" and managed is None and not refused and not restart_witness
         env["SOURCE_HTTP_TEST_RETAINED_OCR"] = "1"
@@ -747,12 +884,36 @@ def _host(directory, scope, display, pg, *, managed=None, refused=False, shutdow
     events = _events(output)
     # Upload adds the persisted authority read before the OCR probe and commit.
     source_calls = 1 if ocr_parser_calls is None else 2 + ocr_parser_calls
+    session_calls = direct_calls = 0
+    if report_writes is not None:
+        observed = [event for event in events if event["event"] == "report_spawn"]
+        source_calls = len(observed)
+        assert 1 <= source_calls <= 128 and all(item["safe"] for item in observed)
+        kinds = [item["kind"] for item in observed]
+        assert kinds.count("write") == report_writes
+        session_calls = kinds.count("graph_session")
+        direct_calls = kinds.count("direct_report")
+        assert direct_calls == (report_writes if os.name == "nt" else 0)
+        expected_direct = ["owned", "bootstrap", "terminal", "eof", "cleanup"] if direct_calls else []
+        direct = [event for event in events if event["event"].startswith("report_direct_")]
+        assert direct == [{"event": "report_direct_" + stage, "verified": True} for stage in expected_direct]
+        assert "completed_read" in kinds and session_calls > 0
+        assert [event for event in events if event["event"] == "report_session_cleanup"] == [
+            {"event": "report_session_cleanup", "closed": True}
+        ] * session_calls
+        stages = (
+            "http_shutdown_returned", "http_drained", "report_exit_enter", "report_exit_return",
+            "native_drain_enter", "native_drain_complete", "native_exit_enter", "native_exit_return",
+            "prep_exit_enter", "prep_exit_return", "launcher_returned",
+        )
+        marks = _managed_shutdown_marks(directory)
+        assert tuple(mark for mark in marks if mark in stages) == stages
     assert [event for event in events if event["event"] == "spawn"] == [
         {"event": "spawn", "safe": True}
-    ] * source_calls
+    ] * (source_calls if report_writes is None else 0)
     assert [event for event in events if event["event"] == "cleanup"] == [
         {"event": "cleanup", "closed": True}
-    ] * source_calls
+    ] * (source_calls - session_calls - direct_calls)
     if ocr_parser_calls is not None:
         assert [event for event in events if event["event"] == "parser_spawn"] == [
             {"event": "parser_spawn", "safe": True}
@@ -782,9 +943,7 @@ def _protected_list(directory, pg, scope, display, *, restart_witness=False):
         raise
 
 
-def _qualify_managed_startup(directory, connect, pg, scope, display, expected):
-    from nexaweave_execution.budget import BudgetLedger
-
+def _managed_settings(artifact, account_id, runtime_sha256):
     assert os.name == "nt"
     temporal = os.environ.get(MANAGED_ADDRESS)
     assert temporal == MANAGED_FIXTURE
@@ -794,29 +953,34 @@ def _qualify_managed_startup(directory, connect, pg, scope, display, expected):
     bootstrap = Path(os.environ["KNOWLEDGE_BOOTSTRAP_SCRIPT"])
     knowledge_python = Path(os.environ["KNOWLEDGE_PYTHON"])
     knowledge_venv = knowledge_python.parent.parent / "pyvenv.cfg"
-    artifact = directory / "managed-artifacts"
-    artifact.mkdir()
-    ledger = BudgetLedger(connect)
-    account = ledger.create_account("owner", scope.project_id, uuid4(), 16)
-    settings = {
+    return {
         "NEXAWEAVE_MANAGED_OVERLAY_RECORD_SHA256": hashlib.sha256(record.read_bytes()).hexdigest(),
         "NEXAWEAVE_MANAGED_KNOWLEDGE_BOOTSTRAP_SHA256": hashlib.sha256(bootstrap.read_bytes()).hexdigest(),
         "NEXAWEAVE_MANAGED_KNOWLEDGE_PYTHON_SHA256": hashlib.sha256(knowledge_python.read_bytes()).hexdigest(),
         "NEXAWEAVE_MANAGED_KNOWLEDGE_PYVENV_SHA256": hashlib.sha256(knowledge_venv.read_bytes()).hexdigest(),
-        "NEXAWEAVE_MANAGED_RUNTIME_SHA256": "a" * 64,
+        "NEXAWEAVE_MANAGED_RUNTIME_SHA256": runtime_sha256,
         "NEXAWEAVE_MANAGED_PROJECT_REVISION": "1",
         "NEXAWEAVE_MANAGED_TEMPORAL_ADDRESS": temporal,
         "NEXAWEAVE_MANAGED_TEMPORAL_NAMESPACE": "default",
         "NEXAWEAVE_MANAGED_QUEUE_PREFIX": "w81-managed-" + uuid4().hex,
-        "NEXAWEAVE_MANAGED_BUDGET_ACCOUNT_ID": str(account.account_id),
+        "NEXAWEAVE_MANAGED_BUDGET_ACCOUNT_ID": str(account_id),
         "KNOWLEDGE_PREPARATION_ARTIFACT_ROOT": str(artifact),
     }
+
+
+def _qualify_managed_startup(directory, connect, pg, scope, display, expected):
+    from nexaweave_execution.budget import BudgetLedger
+
+    artifact = directory / "managed-artifacts"
+    artifact.mkdir()
+    account = BudgetLedger(connect).create_account("owner", scope.project_id, uuid4(), 16)
+    settings = _managed_settings(artifact, account.account_id, "a" * 64)
     refusal_sites = {}
     for name, expected_site, overrides in (
-        ("overlay", "startup:73/value", {"NEXAWEAVE_MANAGED_OVERLAY_RECORD_SHA256": "0" * 64}),
+        ("overlay", "startup:75/value", {"NEXAWEAVE_MANAGED_OVERLAY_RECORD_SHA256": "0" * 64}),
         ("interpreter", "child_executable/value", {"NEXAWEAVE_MANAGED_KNOWLEDGE_PYTHON_SHA256": "0" * 64}),
-        ("routed-bolt", "startup:126/value", {"KNOWLEDGE_NEO4J_URI": "neo4j://127.0.0.1:17687"}),
-        ("nonloopback-bolt", "startup:126/value", {"KNOWLEDGE_NEO4J_URI": "bolt://192.0.2.1:17687"}),
+        ("routed-bolt", "startup:128/value", {"KNOWLEDGE_NEO4J_URI": "neo4j://127.0.0.1:17687"}),
+        ("nonloopback-bolt", "startup:128/value", {"KNOWLEDGE_NEO4J_URI": "bolt://192.0.2.1:17687"}),
     ):
         invalid = dict(settings, **overrides)
         with _host(directory / ("managed-refused-" + name), scope, display, pg,
@@ -841,6 +1005,11 @@ def _qualify_managed_startup(directory, connect, pg, scope, display, expected):
                 status, headers, response = _get(port, route, token, payload=payload)
                 assert status == 404 and headers["Cache-Control"] == "no-store"
                 assert response == {"success": False, "error": {"code": "not_found"}}
+            report_status = "/api/connected-report/status/" + display
+            report = {"schema_version": 1, "report_id": str(uuid4()), "plan_sha256": "a" * 64}
+            status, headers, response = _get(port, report_status, token, payload=report)
+            assert status == 503 and headers["Cache-Control"] == "no-store"
+            assert response == {"success": False, "error": {"code": "report_unavailable"}}
             assert [event["event"] for event in _events(events) if event["event"] != "http_accepted"] == ["ready"]
             status, _, response = _get(port, "/api/source/library/" + display, token)
             assert status == 200 and response == {"success": True, "data": expected}
@@ -871,7 +1040,7 @@ def _qualify_managed_startup(directory, connect, pg, scope, display, expected):
     assert refusal_sites == {}, f"managed refusal sites differed: {refusal_sites}"
 
 
-def _installed_source_binding(tmp_path):
+def _installed_database(tmp_path):
     if os.environ.get("NEXAWEAVE_W81_INSTALLED_READINESS") != "1":
         pytest.skip("requires the guarded installed readiness entry")
     if any(key.upper().startswith("PG") for key in os.environ):
@@ -916,7 +1085,14 @@ def _installed_source_binding(tmp_path):
     receipts = _migration_receipts(connect)
     assert _operator(tmp_path, dsn, bootstrap, "migrate", *authority) == installed
     assert _migration_receipts(connect) == receipts
+    return connect, pg, receipts
 
+
+def _installed_source_binding(tmp_path):
+    connect, pg, receipts = _installed_database(tmp_path)
+    dsn = os.environ["PROJECT_STORE_POSTGRES_TEST_DSN"]
+    bootstrap = "nexaweave_execution.operator_bootstrap"
+    authority = ("--database", PG_DATABASE, "--owner-role", PG_USER)
     workspace, project, graph = uuid4(), uuid4(), uuid4()
     projects, bindings = ProjectStore(connect), ScopeBindingStore(connect)
     project_input = tmp_path / "project.json"
@@ -942,6 +1118,446 @@ def _installed_source_binding(tmp_path):
     _operator(tmp_path, dsn, bootstrap, "bind-source", *bind_args, "--graph-id", str(uuid4()), refused=True)
     binding = bindings.resolve("owner", display)
     return connect, pg, scope, display, before, binding, receipts
+
+
+_RESTORED_EVENT_SEED = r'''
+import json
+import os
+from pathlib import Path
+import sys
+from uuid import UUID
+
+root = Path(os.environ.pop("REPORT_TEST_ROOT"))
+sys.path[:0] = [str(root), str(root / "backend"), str(root / "backend/tests"),
+               str(root / "services/knowledge/tests")]
+from tools.run_unit_tests import LoopbackOnlySockets
+
+guard = LoopbackOnlySockets()
+guard.install()
+try:
+    import psycopg
+    from test_native_observations_authority import seed_receipt_event
+
+    def connect():
+        return psycopg.connect(
+            os.environ["PROJECT_STORE_POSTGRES_TEST_DSN"], autocommit=True,
+            options="-c statement_timeout=10000 -c lock_timeout=5000 -c idle_in_transaction_session_timeout=15000",
+        )
+
+    from app.services.native_observations_client import stage_operation_id
+    from app.services.native_observations_host import NativeObservationsHost
+    from nexaweave_storage import SourceStore
+
+    launch, locator, target, _ = seed_receipt_event(
+        connect, Path.cwd() / "artifacts", recorded_at_utc="2026-01-01T00:00:00.000000+00:00")
+    reference = {key: locator[key] for key in ("schema_version", "launch_id", "launch_sha256", "platform")}
+    reference.update(offset=0, limit=1)
+    _, prepared, _, _ = NativeObservationsHost(launch_host=launch)._authority(reference)
+    revision = prepared.frozen["public"]["source"]["source_revision"]
+    retained = SourceStore(connect).get_source("owner", target.project_id, UUID(revision))
+    if guard.blocked_attempts:
+        raise RuntimeError("seed used a non-loopback socket")
+    print("nexaweave_managed_report_seed=" + json.dumps({"scope": launch.scope_dto, "target": target.model_dump(mode="json"),
+                      "display": launch.display_graph_id, "account": str(launch.preparation.account_id),
+                      "runtime": launch.runtime_sha256, "locator": locator,
+                      "operation_id": str(stage_operation_id(locator["launch_id"], locator["record_index"])),
+                      "evidence": str(retained.passages[0].evidence_id),
+                      "project_revision": prepared.project_revision}, separators=(",", ":")))
+finally:
+    guard.restore()
+'''
+
+
+def _managed_report_seed(directory):
+    env = _unit_environment(directory)
+    for key in list(env):
+        if key.upper().startswith(("PG", "KNOWLEDGE_", "LLM_", "OPENAI_", "DEEPSEEK_", "ZEP_", "TEMPORAL_")):
+            env.pop(key)
+    env.update(
+        REPORT_TEST_ROOT=str(ROOT),
+        PROJECT_STORE_POSTGRES_TEST_DSN=os.environ["PROJECT_STORE_POSTGRES_TEST_DSN"],
+        PYTHON_DOTENV_DISABLED="1",
+        GRAPHITI_TELEMETRY_ENABLED="false",
+    )
+    command = [os.environ["NEXAWEAVE_WORKBENCH_BACKEND_PYTHON"], "-I", "-u", "-c", _RESTORED_EVENT_SEED]
+    with owned_process(command, cwd=directory, env=env, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        output, _ = process.communicate(timeout=40)
+        if process.returncode or len(output) > 4096:
+            pytest.fail("managed_report_seed_failed", pytrace=False)
+    marker = b"nexaweave_managed_report_seed="
+    receipts = [line[len(marker):] for line in output.splitlines() if line.startswith(marker)]
+    if len(receipts) != 1:
+        pytest.fail("managed_report_seed_missing_or_ambiguous_receipt", pytrace=False)
+    try:
+        return json.loads(receipts[0])
+    except ValueError:
+        pytest.fail("managed_report_seed_invalid_receipt", pytrace=False)
+
+
+@contextmanager
+def _scripted_report_model(source_ref, native_ref):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    model_name = "installed-scripted-report"
+    calls = {"total": 0, "outline": 0, "prose": 0, "refused": 0}
+
+    class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            self.request.settimeout(2)
+            super().setup()
+
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            calls["total"] += 1
+            try:
+                response = self.reply()
+                code = 200
+            except (KeyError, TypeError, ValueError, OSError):
+                calls["refused"] += 1
+                response, code = {"error": {"message": "scripted report request refused"}}, 400
+            raw = json.dumps(response).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def reply(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            if self.path != "/v1/chat/completions" or not 0 < length <= 262144 or calls["total"] > 64:
+                raise ValueError
+            payload = json.loads(self.rfile.read(length))
+            tokens = payload.get("max_tokens", payload.get("max_completion_tokens"))
+            if (payload["model"] != model_name or payload.get("stream") is not False
+                    or type(tokens) is not int or not 1 <= tokens <= 4096):
+                raise ValueError
+            messages = "\n".join(message["content"] for message in payload["messages"])
+            if source_ref not in messages or native_ref not in messages:
+                raise ValueError
+            if payload.get("response_format") is not None:
+                calls["outline"] += 1
+                content = json.dumps({
+                    "title": "Recorded evidence report", "summary": "Source and native evidence are distinct.",
+                    "sections": [{"title": "Retained source"}, {"title": "Observed action"}],
+                })
+            else:
+                slot = calls["prose"] % 4
+                calls["prose"] += 1
+                if slot < 2:
+                    content = '<tool_call>' + json.dumps({
+                        "name": ["quick_search", "panorama_search"][slot], "parameters": {"query": "source"},
+                    }) + '</tool_call>'
+                elif slot == 2:
+                    content = '<tool_call>' + json.dumps({
+                        "name": "recorded_native_events",
+                        "parameters": {"platform": "twitter", "offset": int(native_ref.split(":")[2]), "limit": 1},
+                    }) + '</tool_call>'
+                else:
+                    content = (f"Final Answer: Retained source [[{source_ref}]]. "
+                               f"Observed restored action [[{native_ref}]].")
+            return {
+                "id": "chatcmpl-managed-report-fixture", "object": "chat.completion", "created": 0,
+                "model": model_name, "choices": [{
+                    "index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop",
+                }], "usage": {"prompt_tokens": 128, "completion_tokens": 128, "total_tokens": 256},
+            }
+
+    class Server(HTTPServer):
+        def handle_error(self, *_args):
+            calls["refused"] += 1
+
+    with Server(("127.0.0.1", 0), Handler) as server:
+        worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
+        worker.start()
+        try:
+            yield server.server_port, model_name, calls
+        finally:
+            server.shutdown()
+            worker.join(timeout=3)
+            assert not worker.is_alive()
+
+
+def test_installed_managed_selected_event_report(tmp_path, record_property):
+    if os.environ.get(MANAGED_REPORT_SELECTION) != "1":
+        pytest.skip("requires the exact managed selected-event report selector")
+    from neo4j import GraphDatabase
+    from nexaweave_execution.budget import BudgetLedger, ReservationState
+    from nexaweave_execution.report_contracts import ReportBudgetReceipt, digest
+    from nexaweave_execution.report_store import ReportStore
+    from nexaweave_knowledge.operations import Ledger
+    from uuid import UUID
+
+    connect, pg, migrations = _installed_database(tmp_path)
+    directory = tmp_path / "evt"
+    directory.mkdir()
+    seed = _managed_report_seed(directory)
+    scope = KnowledgeScope.model_validate_json(json.dumps(seed["scope"]))
+    target = KnowledgeScope.model_validate_json(json.dumps(seed["target"]))
+    display, locator, account = seed["display"], seed["locator"], UUID(seed["account"])
+    budget = BudgetLedger(connect)
+    baseline = budget.status("owner", account)
+    ledger = Ledger(connect)
+    reports = ReportStore(connect)
+    report_id = uuid4()
+    report_root = tmp_path / "reports"
+    report_root.mkdir()
+    settings = _managed_settings(directory / "artifacts", account, seed["runtime"])
+    graph = {
+        "URI": "bolt://127.0.0.1:17687", "USER": "neo4j",
+        "PASSWORD": os.environ["KNOWLEDGE_TEST_PASSWORD"],
+    }
+    for key, value in graph.items():
+        settings["KNOWLEDGE_NEO4J_" + key] = value
+        settings["NEXAWEAVE_OBSERVATION_NEO4J_" + key] = value
+    child = Path(os.environ["KNOWLEDGE_BOOTSTRAP_SCRIPT"]).with_name("native_observation_event_bootstrap.py")
+    settings.update(
+        NEXAWEAVE_OBSERVATION_EVENTS_ENABLED="1",
+        NEXAWEAVE_OBSERVATION_ARTIFACT_ROOT=settings["KNOWLEDGE_PREPARATION_ARTIFACT_ROOT"],
+        NEXAWEAVE_OBSERVATION_RUNTIME_SHA256=seed["runtime"],
+        NEXAWEAVE_OBSERVATION_CHILD_SHA256=hashlib.sha256(child.read_bytes()).hexdigest(),
+        NEXAWEAVE_MANAGED_REPORT_ENABLED="1",
+        NEXAWEAVE_MANAGED_REPORT_ARTIFACT_ROOT=str(report_root),
+        NEXAWEAVE_MANAGED_PROJECT_REVISION=str(seed["project_revision"]),
+        NEXAWEAVE_MANAGED_REPORT_CEILING_MICROUSD="4",
+    )
+    source_ref = "source:" + seed["evidence"]
+    native_ref = f"native:twitter:{locator['record_index']}:{locator['record_sha256']}"
+    groups = [scope.group_id, target.group_id]
+    group_query = "MATCH (n) WHERE n.group_id IN $groups "
+    with GraphDatabase.driver(graph["URI"], auth=(graph["USER"], graph["PASSWORD"]),
+                              connection_timeout=3, connection_acquisition_timeout=3,
+                              max_transaction_retry_time=0) as driver:
+        def query(statement, **params):
+            rows, _, _ = driver.execute_query(statement, parameters_=params)
+            return rows
+
+        assert [row["total"] for row in query(group_query + "RETURN count(n) AS total", groups=groups)] == [0]
+        with _scripted_report_model(source_ref, native_ref) as (model_port, model_name, calls):
+            settings["NEXAWEAVE_MANAGED_REPORT_PORT"] = str(model_port)
+            settings["NEXAWEAVE_MANAGED_REPORT_MODEL"] = model_name
+            try:
+                subject, organization, episode, edge = map(str, (uuid4(), uuid4(), uuid4(), uuid4()))
+                query(
+                    "CREATE (a:Entity {uuid:$subject,group_id:$group,name:'Recorded actor'}), "
+                    "(b:Entity {uuid:$organization,group_id:$group,name:'Retained source'}), "
+                    "(e:Episodic {uuid:$episode,group_id:$group,created_at:datetime($stamp)}), "
+                    "(o:MiroFishIngest {uuid:$episode,group_id:$group,status:'complete',"
+                    "evidence_ids:[$evidence],asserted_valid_at:datetime($stamp)}) "
+                    "CREATE (e)-[:MENTIONS]->(a), (e)-[:MENTIONS]->(b), "
+                    "(a)-[:RELATES_TO {uuid:$edge,group_id:$group,name:'DOCUMENT_FACT',"
+                    "fact:'Retained source assertion',episodes:[$episode],"
+                    "created_at:datetime($stamp),valid_at:datetime($stamp)}]->(b)",
+                    subject=subject, organization=organization, episode=episode, edge=edge,
+                    group=scope.group_id, evidence=seed["evidence"], stamp="2026-01-01T00:00:00Z",
+                )
+                with _host(tmp_path / "live", scope, display, pg, managed=settings,
+                           report_writes=1) as (port, token, live_events):
+                    def send(service, action, payload):
+                        status, headers, body = _get(
+                            port, f"/api/{service}/{action}/{display}", token, payload=payload)
+                        assert headers["Cache-Control"] == "no-store"
+                        return status, body
+
+                    def accepted(service, action, payload):
+                        status, body = send(service, action, payload)
+                        if status != 200 or body.get("success") is not True:
+                            pytest.fail(f"managed_report_{service}_{action}_refused", pytrace=False)
+                        return body["data"]
+
+                    def event(action, payload):
+                        return accepted("native-observations", action, payload)
+
+                    def report_data(action, payload):
+                        return accepted("connected-report", action, payload)
+
+                    def report_status(phase, payload, events_path):
+                        started = time.monotonic()
+                        try:
+                            status, body = send("connected-report", "status", payload)
+                        except (OSError, http.client.HTTPException):
+                            status, body, code = 0, None, "no_response"
+                        except (AssertionError, KeyError, ValueError):
+                            status, body, code = 0, None, "invalid_reply"
+                        else:
+                            if status == 200 and type(body) is dict and body.get("success") is True:
+                                return body["data"]
+                            code = "unrecognized_reply"
+                            if type(body) is dict and set(body) == {"success", "error"} and body["success"] is False:
+                                error = body["error"]
+                                if type(error) is dict and set(error) == {"code"} and type(error["code"]) is str:
+                                    allowed = {
+                                        "invalid_request", "invalid_reply", "unauthorized", "origin_denied", "not_found",
+                                        "conflict", "tombstoned", "busy", "result_too_large", "report_unavailable",
+                                        "model_calls_disabled", "budget_denied", "report_failed", "report_cancelled",
+                                        "report_uncertain", "timeout", "transport_failure", "internal_error",
+                                    }
+                                    if error["code"] in allowed:
+                                        code = error["code"]
+                        elapsed = time.monotonic() - started
+                        brackets = ((1, "under_1s"), (5, "1_to_5s"), (14, "5_to_14s"),
+                                    (17, "14_to_17s"), (30, "17_to_30s"), (65, "30_to_65s"))
+                        elapsed_band = next((label for bound, label in brackets if elapsed < bound), "65s_or_more")
+                        relay = {key: min(calls[key], 128) for key in ("total", "outline", "prose", "refused")}
+
+                        flags = ("dispatch_claimed", "owner_claimed", "first_possible_request")
+                        durable = dict(state="unavailable", **{key: -1 for key in flags})
+                        try:
+                            row = reports.get("owner", report_id, payload["plan_sha256"])
+                        except Exception:
+                            pass  # Preserve the HTTP refusal if the diagnostic read is unavailable.
+                        else:
+                            states = {"planned", "queued", "generating", "completed", "failed", "cancelled", "uncertain"}
+                            durable["state"] = next((state for state in states if row.state == state), "other")
+                            for key in flags:
+                                value = getattr(row, key, None)
+                                durable[key] = int(value) if type(value) is bool else -1
+
+                        phases = dict.fromkeys(("write", "completed_read", "graph", "graph_session", "source", "other",
+                                                "direct_report", "unsafe_spawn", "cleanup", "unclosed",
+                                                "session_cleanup", "session_unclosed"), 0)
+                        direct = dict.fromkeys(("owned", "bootstrap", "terminal", "eof", "cleanup"), 0)
+                        try:
+                            with events_path.open("rb") as stream:
+                                sample = stream.read(32769)
+                        except OSError:
+                            sample, event_sample = b"", "unavailable"
+                        else:
+                            event_sample = "capped" if len(sample) > 32768 else "read"
+                        for line in sample[:32768].split(b"\n")[:-1]:
+                            try:
+                                marker = json.loads(line)
+                            except (ValueError, RecursionError):
+                                continue
+                            if type(marker) is not dict:
+                                continue
+                            if marker.get("event") == "report_spawn":
+                                kind = marker.get("kind")
+                                if type(kind) is not str or kind not in ("write", "completed_read", "graph", "graph_session",
+                                                                         "source", "direct_report"):
+                                    kind = "other"
+                                phases[kind] += 1
+                                phases["unsafe_spawn"] += int(marker.get("safe") is not True)
+                            elif marker.get("event") == "cleanup":
+                                phases["cleanup"] += 1
+                                phases["unclosed"] += int(marker.get("closed") is not True)
+                            elif marker.get("event") == "report_session_cleanup":
+                                phases["session_cleanup"] += 1
+                                phases["session_unclosed"] += int(marker.get("closed") is not True)
+                            elif type(marker.get("event")) is str and marker["event"].startswith("report_direct_"):
+                                name = marker["event"].removeprefix("report_direct_")
+                                if name in direct:
+                                    direct[name] = 1 if marker.get("verified") is True else -1
+                        evidence = dict(
+                            phase=phase, http_status=status if type(status) is int and 100 <= status <= 599 else 0,
+                            code=code, elapsed=elapsed_band, durable=durable, relay=relay, event_sample=event_sample,
+                            owned={key: min(count, 128) for key, count in phases.items()}, direct=direct,
+                        )
+                        pytest.fail("managed_report_status_refused " + json.dumps(evidence, separators=(",", ":")),
+                                    pytrace=False)
+
+                    staged = event("stage-event", locator)
+                    operation = UUID(seed["operation_id"])
+                    assert staged["operation_id"] == str(operation)
+                    request = dict(locator, expected_fingerprint=staged["fingerprint"])
+                    pending = ledger.get(target, operation)
+                    assert pending.state.value == "pending" and pending.current_attempt is None
+                    assert pending.fingerprint == staged["fingerprint"]
+                    assert event("event-status", request)["completion_barrier_open"] is False
+                    declared = {
+                        "schema_version": 1, "report_id": str(report_id), "launch_id": locator["launch_id"],
+                        "launch_sha256": locator["launch_sha256"],
+                        "requirement": "Distinguish retained source and the recorded restored action.",
+                        "output_language": "en",
+                        "native_windows": [{"platform": "twitter", "offset": locator["record_index"], "count": 1}],
+                        "native_event": dict({key: request[key] for key in (
+                            "platform", "record_index", "record_sha256", "expected_fingerprint")}, schema_version=1),
+                    }
+                    assert send("connected-report", "plan", declared) == (
+                        409, {"success": False, "error": {"code": "conflict"}})
+                    assert ledger.get(target, operation) == pending
+                    assert calls["total"] == 0 and budget.status("owner", account) == baseline
+                    dispatched = event("dispatch-event", request)
+                    saved = ledger.get(target, operation)
+                    assert saved.state.value == "completed" and saved.current_attempt is not None
+                    assert dispatched["receipt"] == saved.receipt.json_value()
+                    planned = report_data("plan", declared)
+                    assert planned["state"] == "planned"
+                    binding = planned["binding"]["native_event"]
+                    assert binding["attempt_id"] == str(saved.current_attempt)
+                    assert binding["operation_id"] == str(operation)
+                    assert binding["receipt"] == saved.receipt.json_value()
+                    assert calls["total"] == 0 and budget.status("owner", account) == baseline
+                    report_ref = {"schema_version": 1, "report_id": str(report_id),
+                                  "plan_sha256": planned["plan_sha256"]}
+                    report_data("start", report_ref)
+                    deadline = time.monotonic() + 120
+                    initial = report_status("initial", report_ref, live_events)
+                    assert initial["state"] in {"queued", "generating", "completed"}
+                    observed = reports.get("owner", report_id, planned["plan_sha256"])
+                    # Protected Status reauthorizes the exact event and its graph.
+                    # Observe completion without dispatching repeated graph reads
+                    # while the same fixture-owned report child is starting.
+                    while observed.state in {"queued", "generating"} and time.monotonic() < deadline:
+                        time.sleep(0.5)
+                        observed = reports.get("owner", report_id, planned["plan_sha256"])
+                    if observed.state != "completed":
+                        pytest.fail(
+                            f"managed_report_incomplete state={observed.state} "
+                            f"dispatched={observed.dispatch_claimed} owned={observed.owner_claimed} "
+                            f"first_request_possible={observed.first_possible_request} "
+                            f"relay_calls={calls['total']} relay_refused={calls['refused']}",
+                            pytrace=False,
+                        )
+                    result = report_status("terminal", report_ref, live_events)
+                    assert result["state"] == "completed"
+                    assert result["cleanup"] == {"known": True, "pending": False, "owner_thread_alive": False}
+                    assert result["receipt_sha256"] == digest(result["receipt"])
+                    with connect() as connection:
+                        capacity = budget._row(connection, account, report_id)
+                    assert capacity.state == ReservationState.settled
+                    assert type(capacity.receipt) is ReportBudgetReceipt
+                    assert capacity.receipt.report_receipt_sha256 == result["receipt_sha256"]
+                    download = dict(report_ref, kind="report", section_index=None)
+                    artifact = report_data("download", download)["artifact"]
+                    raw = base64.b64decode(artifact["content_base64"], validate=True)
+                    assert len(raw) == artifact["size"] and hashlib.sha256(raw).hexdigest() == artifact["sha256"]
+                    assert f"[[{native_ref}]]".encode("ascii") in raw
+                    assert f"[[{source_ref}]]".encode("ascii") in raw
+                    assert 0 < calls["outline"] < calls["total"] <= 64 and calls["refused"] == 0
+                    settled_calls, settled_budget = dict(calls), budget.status("owner", account)
+
+                episode = str(target.episode_uuid(operation))
+                change = (
+                    "MATCH (:Episodic {group_id:$group,uuid:$episode})-[:MENTIONS]->"
+                    "(p:NativePost {group_id:$group}) SET p.summary=$value RETURN count(p) AS total"
+                )
+                with _host(tmp_path / "cold", scope, display, pg, managed=settings,
+                           report_writes=0) as (port, token, cold_events):
+                    reopened = report_status("cold", report_ref, cold_events)
+                    assert reopened["receipt_sha256"] == result["receipt_sha256"]
+                    assert report_data("download", download)["artifact"] == artifact
+                    drift = {"group": target.group_id, "episode": episode}
+                    assert [row["total"] for row in query(change, **drift, value="fixture drift")] == [1]
+                    try:
+                        status, error = send("connected-report", "download", download)
+                        assert (status, error) in (
+                            (409, {"success": False, "error": {"code": "conflict"}}),
+                            (503, {"success": False, "error": {"code": "report_unavailable"}}),
+                        )
+                    finally:
+                        assert [row["total"] for row in query(change, **drift, value="restored action")] == [1]
+                    assert report_data("download", download)["artifact"] == artifact
+                    assert ledger.get(target, operation) == saved
+                    assert calls == settled_calls and budget.status("owner", account) == settled_budget
+            finally:
+                query(group_query + "DETACH DELETE n", groups=groups)
+                assert [row["total"] for row in query(group_query + "RETURN count(n) AS total", groups=groups)] == [0]
+    assert _migration_receipts(connect) == migrations
+    record_property(MANAGED_REPORT_WITNESS, "passed")
 
 
 def test_clean_installed_migrations_and_owned_metadata_restart(tmp_path, record_property):
