@@ -228,7 +228,8 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
   let connection = null, active = null, activeMethod = null, generation = 0, authenticated = false, ingestionScope = null, populationAdmission = null
   const preparationPlans = new Map(), preparationStarted = new Set()
   const nativePlans = new Map(), nativeStarted = new Set()
-  let forkPreview = null
+  let forkPreview = null, monitor = null
+  const monitorStates = ['queued', 'starting', 'running']
   const observations = createNativeObservationsChannel({ fetchImpl, deadlineMs, connection: () => authenticated && connection ? { ...connection } : null, denied: () => disconnect() })
   const reports = createConnectedReportsChannel({ fetchImpl, deadlineMs, connection: () => authenticated && connection ? { ...connection } : null, denied: () => disconnect() })
   const followups = createConnectedFollowupsChannel({ fetchImpl, deadlineMs, connection: () => authenticated && connection ? { ...connection } : null, denied: () => disconnect() })
@@ -237,10 +238,11 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       const donor = preparationPlans.get(id)
       return donor?.options.reddit_checkpoint ? null : donor
     }, denied: disconnect })
-  function cancelShared(preservePopulation = false) { generation++; active?.abort(); active = null; activeMethod = null; if (!preservePopulation) populationAdmission = null }
+  function cancelShared(preservePopulation = false) { generation++; active?.abort(); monitor?.abort(); active = monitor = null; activeMethod = null; if (!preservePopulation) populationAdmission = null }
   function cancel(preservePopulation = false) { reports.cancel(); followups.cancel(); cancelShared(preservePopulation) }
   function clearNativeLaunch() {
     observations.clear()
+    monitor?.abort(); monitor = null
     // Child resets must not invalidate another section's transport epoch.
     // Native requests retain the shared controller through digest admission.
     if (active && activeMethod?.startsWith('nativeLaunch')) cancel()
@@ -256,7 +258,10 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     const configuration = method === 'preparationConfiguration'
     const preparationInspection = profiles || configuration
     // These source operations leave report and follow-up ownership alone.
-    if (preparationInspection) cancelShared(true)
+    const background = options.monitor === true
+    if (background) {
+      if (active || monitor) fail('busy')
+    } else if (preparationInspection) cancelShared(true)
     else if (twoHop || ontology || ['sourceOriginalMetadata', 'sourceOriginalRead'].includes(method) ||
       (method === 'sourceGet' && options.dossierReview)) cancelShared()
     else cancel(method === 'populationExport')
@@ -266,7 +271,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     const native = method.startsWith('nativeLaunch')
     const previewingFork = method === 'nativeLaunchForkPreview'
     const admittedFork = forkPreview
-    forkPreview = null
+    if (!background) forkPreview = null
     let nativeRaw, nativeContext
     if (native) {
       nativeRaw = previewingFork ? nativeForkPreviewPayload(payload) : nativeLaunchPayload(payload, method === 'nativeLaunchPlan')
@@ -295,6 +300,8 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
         validateCheckpointLaunchPlan(payload, ready, nativeContext.capture)
       } else {
         if (!known || known.plan.schema_version !== payload.schema_version || known.plan.launch_sha256 !== payload.launch_sha256) fail('invalid_request')
+        if (background && (!nativeStarted.has(payload.launch_id) ||
+            !monitorStates.includes(known.plan.state))) fail('invalid_request')
         nativeContext = { preparation: known.preparation, known: known.plan }
       }
       if (method === 'nativeLaunchStart' && (nativeStarted.has(payload.launch_id) || nativeContext.known.state !== 'planned')) fail('conflict')
@@ -319,7 +326,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
         if (method === 'preparationStart' && (!preparationContext.known.authorization.model_calls_enabled || !preparationContext.known.authorization.ceiling_microusd)) fail('model_calls_disabled')
       } catch (e) { if (e instanceof WorkbenchError) throw e; fail('invalid_request') }
     }
-    if (!preparationInspection && (!population || method === 'populationPreview')) populationAdmission = null
+    if (!background && !preparationInspection && (!population || method === 'populationPreview')) populationAdmission = null
     let populationRequest
     if (population) {
       try { populationRequest = populationOptions(payload?.options, payload?.platform); payload = populationRequest }
@@ -357,8 +364,8 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     const sourceRequest = original ? (method === 'sourceRetainOriginal' ? JSON.parse(originalRaw) : originalRaw) : method === 'sourceGet' ? sourceReadRequest(payload) : method === 'sourceRetain' ? JSON.parse(raw) : undefined
     const requestedPath = twoHop ? JSON.parse(raw) : null
     const epoch = generation, current = connection, controller = new AbortController()
-    active = controller
-    activeMethod = method
+    if (background) monitor = controller
+    else { active = controller; activeMethod = method }
     let timedOut = false, reader, responseBody
     const timer = setTimeout(() => { timedOut = true; controller.abort() }, deadlineMs)
     const callerAbort = () => controller.abort()
@@ -487,6 +494,8 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       if (previewingFork) {
         forkPreview = { declaration: JSON.parse(JSON.stringify(result)), capture: nativeContext.capture }
       } else if (native) {
+        if (background && (result.state === 'planned' || monitorStates.includes(result.state)
+            && monitorStates.indexOf(result.state) < monitorStates.indexOf(nativeContext.known.state))) fail()
         nativePlans.set(result.request.run_id, { plan: JSON.parse(JSON.stringify(result)), preparation: JSON.parse(JSON.stringify(nativeContext.preparation)) })
         if (result.state !== 'planned') nativeStarted.add(result.request.run_id)
       }
@@ -511,6 +520,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       if (reader) { try { void reader.cancel().catch(() => {}) } catch { /* no raw errors */ } reader.releaseLock() }
       else if (responseBody) { try { void responseBody.cancel().catch(() => {}) } catch { /* no raw errors */ } }
       if (active === controller) { active = null; activeMethod = null }
+      if (monitor === controller) monitor = null
     }
   }
   return {
@@ -554,6 +564,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     nativeLaunchPlan: (payload, ready) => request('nativeLaunchPlan', payload, ready),
     nativeLaunchStart: payload => request('nativeLaunchStart', payload),
     nativeLaunchStatus: payload => request('nativeLaunchStatus', payload),
+    nativeLaunchMonitorStatus: (payload, { signal } = {}) => request('nativeLaunchStatus', payload, undefined, { signal, monitor: true }),
     nativeLaunchCancel: payload => request('nativeLaunchCancel', payload),
     clearNativeLaunch,
     nativeObservationsPage: (payload, selection, knownPage) => observations.page(payload, selection, knownPage),
