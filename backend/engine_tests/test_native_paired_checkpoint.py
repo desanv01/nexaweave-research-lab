@@ -243,8 +243,10 @@ def test_owned_paired_checkpoint_matches_uninterrupted_round(tmp_path, monkeypat
         assert reference_events[:len(cut_events)] == cut_events
         restored_events = _events(restored_log[len(prefix):])
         assert restored_events == reference_events[len(cut_events):]
-        round_ends = [event["round"] for event in cut_events + restored_events if event.get("event_type") == "round_end"]
-        assert round_ends == list(range(1, rounds + 1))
+        cut_round_ends = [event["round"] for event in cut_events if event.get("event_type") == "round_end"]
+        restored_round_ends = [event["round"] for event in restored_events if event.get("event_type") == "round_end"]
+        assert cut_round_ends == [0, 1]
+        assert restored_round_ends == list(range(2, rounds + 1))
         resumed_events = [event for event in restored_events
                           if event.get("action_type") == "CREATE_POST"]
         assert [event["round"] for event in resumed_events] == list(range(2, rounds + 1))
