@@ -1000,7 +1000,8 @@ def _qualify_managed_startup(directory, connect, pg, scope, display, expected):
 
     artifact = directory / "managed-artifacts"
     artifact.mkdir()
-    account = BudgetLedger(connect).create_account("owner", scope.project_id, uuid4(), 16)
+    ledger = BudgetLedger(connect)
+    account = ledger.create_account("owner", scope.project_id, uuid4(), 16)
     settings = _managed_settings(artifact, account.account_id, "a" * 64)
     refusal_sites = {}
     for name, expected_site, overrides in (
