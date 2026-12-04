@@ -337,7 +337,7 @@ async def _browser_checkpoint(browser, native, host, owners, dispatches, launche
     lineage = _read_bounded(lineage_path, _RECEIPT_LIMIT)
     assert sha256(lineage).hexdigest() == parent_run.receipt.evidence_sha256
     checkpoint = Path(capture.checkpoint_dir)
-    _, _, _, manifest, _, limits, _ = _captured_checkpoint(
+    _, _, checkpoint_log, manifest, _, limits, _ = _captured_checkpoint(
         checkpoint, json.loads(lineage), _read_bounded(root / 'simulation_config.json', _PROFILE_LIMIT))
     limits.update({lineage_path: _RECEIPT_LIMIT,
                    root / 'twitter_simulation.db': _DB_LIMIT,
@@ -403,11 +403,11 @@ async def _browser_checkpoint(browser, native, host, owners, dispatches, launche
     assert _manifest(child_root, _RESTORE_OUTPUTS, _DB_LIMIT) == receipt.evidence_sha256
     if continuation:
         selected = observed[2]
-        prefix = _read_bounded(root / 'twitter' / 'actions.jsonl', _LOG_LIMIT).splitlines()
+        prefix = _read_bounded(checkpoint_log, _LOG_LIMIT).splitlines()
         lines = _read_bounded(child_log, _LOG_LIMIT).splitlines()
         index = selected['index']
         assert lines[:len(prefix)] == prefix
-        assert index >= len(prefix) and index == len(lines) - 2
+        assert index == len(prefix) + 1 == len(lines) - 2
         assert lines[index] == selected['raw_json'].encode('utf-8')
         assert sha256(lines[index]).hexdigest() == selected['record_sha256']
         action = json.loads(lines[index])
