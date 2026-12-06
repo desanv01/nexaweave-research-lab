@@ -26,6 +26,11 @@ on:
         type: boolean
         required: false
         default: false
+      paired_seed_bridge_browser:
+        description: Run only the protected paired seed bridge browser witness
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -37,7 +42,7 @@ concurrency:
 jobs:
   baseline-manifest:
     name: baseline-manifest
-    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true && inputs.paired_seed_bridge_browser != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -51,7 +56,7 @@ jobs:
 
   python-unit:
     name: python-unit
-    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true && inputs.paired_seed_bridge_browser != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -71,7 +76,7 @@ jobs:
 
   frontend-build:
     name: frontend-build
-    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true && inputs.paired_seed_bridge_browser != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -102,7 +107,7 @@ jobs:
 
   knowledge-compatibility:
     name: knowledge-compatibility
-    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true && inputs.paired_seed_bridge_browser != true) }}
     # Supported browser base; migrate before runner retirement on 2027-04-17.
     runs-on: ubuntu-22.04
     timeout-minutes: 15
@@ -180,10 +185,11 @@ jobs:
           REDDIT_CHECKPOINT_BROWSER: ${{ github.event_name == 'workflow_dispatch' && inputs.reddit_checkpoint_browser == true }}
           TWITTER_CHECKPOINT_BROWSER: ${{ github.event_name == 'workflow_dispatch' && inputs.twitter_checkpoint_browser == true }}
           LAYOUT_PDF_BROWSER: ${{ github.event_name == 'workflow_dispatch' && inputs.layout_pdf_browser == true }}
+          PAIRED_SEED_BRIDGE_BROWSER: ${{ github.event_name == 'workflow_dispatch' && inputs.paired_seed_bridge_browser == true }}
         shell: bash
         run: |
-          case "$PAIRED_CHECKPOINT_BROWSER:$REDDIT_CHECKPOINT_BROWSER:$TWITTER_CHECKPOINT_BROWSER:$LAYOUT_PDF_BROWSER" in
-            false:false:false:false|true:false:false:false|false:true:false:false|false:false:true:false|false:false:false:true) ;;
+          case "$PAIRED_CHECKPOINT_BROWSER:$REDDIT_CHECKPOINT_BROWSER:$TWITTER_CHECKPOINT_BROWSER:$LAYOUT_PDF_BROWSER:$PAIRED_SEED_BRIDGE_BROWSER" in
+            false:false:false:false:false|true:false:false:false:false|false:true:false:false:false|false:false:true:false:false|false:false:false:true:false|false:false:false:false:true) ;;
             *) printf '%s\n' 'checkpoint_browser_selectors_conflict' >&2; exit 1 ;;
           esac
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -264,6 +270,7 @@ jobs:
           REDDIT_CHECKPOINT_BROWSER: ${{ github.event_name == 'workflow_dispatch' && inputs.reddit_checkpoint_browser == true }}
           TWITTER_CHECKPOINT_BROWSER: ${{ github.event_name == 'workflow_dispatch' && inputs.twitter_checkpoint_browser == true }}
           LAYOUT_PDF_BROWSER: ${{ github.event_name == 'workflow_dispatch' && inputs.layout_pdf_browser == true }}
+          PAIRED_SEED_BRIDGE_BROWSER: ${{ github.event_name == 'workflow_dispatch' && inputs.paired_seed_bridge_browser == true }}
         shell: bash
         run: |
           set -euo pipefail
@@ -325,6 +332,16 @@ jobs:
             printf '%s\n' 'layout_pdf_temporal_ordinary_stop=1'
             exit 0
           fi
+          if [ "$PAIRED_SEED_BRIDGE_BROWSER" = 'true' ]; then
+            backend/.venv/bin/python tools/run_connected_report_tests.py --integration --journey --actual-graph --browser --paired-seed-bridge-browser
+            kill "$temporal_pid"
+            timeout --kill-after=2s 20s tail --pid="$temporal_pid" -f /dev/null
+            wait "$temporal_pid" || true
+            if kill -0 "$temporal_pid" 2>/dev/null; then exit 1; fi
+            trap - EXIT
+            printf '%s\n' 'paired_seed_bridge_temporal_ordinary_stop=1'
+            exit 0
+          fi
           backend/.venv/bin/python tools/run_connected_report_tests.py --integration --journey --actual-graph --browser
           backend/.venv/bin/python tools/run_connected_followup_tests.py --integration --browser-journey
           backend/.venv/bin/python tools/run_connected_report_tests.py --integration --caller-cancel
@@ -334,7 +351,7 @@ jobs:
           backend/.venv/bin/python tools/run_connected_report_tests.py --integration --journey --actual-graph --browser --reddit-browser
           backend/.venv/bin/python tools/run_connected_report_tests.py --integration --journey --actual-graph --browser --twitter-fork-browser
       - name: Qualify restored event dispatch through installed HTTP and graph writer
-        if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true) }}
+        if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true && inputs.paired_seed_bridge_browser != true) }}
         env:
           KNOWLEDGE_PYTHON: ${{ github.workspace }}/services/knowledge/.venv/bin/python
         run: backend/.venv/bin/python tools/run_workbench_evidence_tests.py --event-dispatch
@@ -383,7 +400,7 @@ jobs:
 
   knowledge-operations:
     name: knowledge-operations
-    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true && inputs.paired_seed_bridge_browser != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -456,7 +473,7 @@ jobs:
 
   temporal-execution:
     name: temporal-execution
-    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true && inputs.paired_seed_bridge_browser != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -519,7 +536,7 @@ jobs:
 
   native-engine-windows-core:
     name: native-engine-windows-core
-    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true && inputs.paired_seed_bridge_browser != true) }}
     runs-on: windows-latest
     timeout-minutes: 20
     outputs:
@@ -586,7 +603,7 @@ jobs:
 
   native-engine-windows-connected:
     name: native-engine-windows-connected
-    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true && inputs.paired_seed_bridge_browser != true) }}
     runs-on: windows-latest
     timeout-minutes: 20
     outputs:
@@ -649,7 +666,7 @@ jobs:
 
   native-engine-windows:
     name: native-engine-windows
-    if: ${{ always() && (github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true)) }}
+    if: ${{ always() && (github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true && inputs.paired_seed_bridge_browser != true)) }}
     needs: [native-engine-windows-core, native-engine-windows-connected]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -688,7 +705,7 @@ jobs:
 
   project-store:
     name: project-store
-    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.paired_checkpoint_browser != true && inputs.reddit_checkpoint_browser != true && inputs.twitter_checkpoint_browser != true && inputs.layout_pdf_browser != true && inputs.paired_seed_bridge_browser != true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:

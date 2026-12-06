@@ -200,6 +200,109 @@ def test_contract_snapshot_and_no_text_normalization():
     assert [p.content for p in plan] == ["e\u0301", "é"]
 
 
+@pytest.mark.parametrize("destination", ["idle", "active", "uncertain"])
+def test_owned_delayed_seed_is_projected_once_at_due_reddit_boundary(monkeypatch, boundary, destination):
+    from scripts import run_parallel_simulation as runner
+    from native_seed_posts import NativeSeedError as RunnerSeedError, owned_seed_bridge
+
+    reddit = Boundary()
+    reddit.env.platform_type.value = "reddit"
+    if destination == "uncertain":
+        reddit.mode, reddit.fail_at = "wrong_trace", 3
+    posts = [_post(1, "earlier"), _post(0)]
+    config = dict(_config(posts), twitter_to_reddit_seed_index=1,
+                  twitter_to_reddit_seed_delay_rounds=1,
+                  time_config={"total_simulation_hours": 4, "minutes_per_round": 120})
+    platforms = ("twitter", "reddit")
+    platforms_boundaries = dict(zip(platforms, (boundary, reddit), strict=True))
+    profiles = {platform: [{"username": f"{platform}_{index}"} for index in range(2)] for platform in platforms}
+    results = {platform: SimpleNamespace(env=item.env, agent_graph=item.env.agent_graph)
+               for platform, item in platforms_boundaries.items()}
+    for platform, item in platforms_boundaries.items():
+        item.db.execute("CREATE TABLE user(user_id INTEGER PRIMARY KEY, agent_id, name)")
+        item.db.executemany("INSERT INTO user VALUES (?,?,?)",
+                            [(index, index, profile["username"]) for index, profile in enumerate(profiles[platform])])
+        item.db.commit()
+
+        def owned_actor(index, *, native=item.actor, platform=platform):
+            actor = native(index)
+            actor.user_info = SimpleNamespace(name=profiles[platform][index]["username"])
+            return actor
+
+        item.env.agent_graph.get_agent = owned_actor
+
+    async def refresh():
+        reddit.refreshes += 1
+
+    async def decisions(_):
+        assert reddit.calls[-1] == (0, posts[1]["content"])
+        assert reddit.records[-1]["action_args"]["seed_transfer"]["reddit_trace_id"] == 3
+        reddit.records.append(("decisions",))
+
+    def projected(_path, cursor, _names):
+        assert cursor == 3
+        return [], cursor
+
+    reddit.env.platform.update_rec_table = refresh
+    reddit.env.step = decisions
+    reddit.log_round_start = lambda number, hour: reddit.records.append(("start", number, hour))
+    reddit.log_round_end = lambda number, count: reddit.records.append(("end", number, count))
+    monkeypatch.setattr(runner, "get_active_agents_for_round",
+        lambda _env, _config, _hour, index, **_: [(0, "decider")] if index == 1 and destination == "active" else [])
+    monkeypatch.setattr(runner, "LLMAction", object, raising=False)
+    monkeypatch.setattr(runner, "fetch_new_actions_from_db", projected)
+
+    async def run():
+        with owned_seed_bridge(config, platforms, profiles, results) as bridge:
+            with pytest.raises(ValueError):
+                runner._validate_seed_delay(config, 1)
+            assert boundary.calls == [] and reddit.calls == []
+            runner._validate_seed_delay(config, 2)
+            await runner.apply_native_seed_posts(boundary.env, config, "twitter", boundary)
+            bridge.verify_source(results["twitter"])
+            runner._validate_seed_delay(config, 2)
+            initial = await runner.apply_native_seed_posts(reddit.env, config, "reddit", reddit)
+            assert (initial.successful_count, initial.trace_cursor) == (2, 2)
+            assert reddit.calls == [(1, "earlier"), (0, posts[1]["content"])]
+            assert not any("seed_transfer" in record["action_args"] for record in reddit.records)
+            prior = await runner.step_native_round("reddit", results["reddit"], config, None, reddit, {},
+                                                   0, 120, initial.trace_cursor, initial.successful_count, 2)
+            assert prior == (2, 2, False) and reddit.records[-1] == ("end", 1, 0)
+            if destination == "uncertain":
+                with pytest.raises(RunnerSeedError, match="native_seed_outcome_uncertain"):
+                    await runner.step_native_round("reddit", results["reddit"], config, None, reddit, {},
+                                                   1, 120, prior[0], prior[1], 2)
+                assert reddit.records[4:] == [("start", 2, 2)]
+                with pytest.raises(RunnerSeedError, match="native_seed_bridge_mismatch"):
+                    await runner.apply_delayed_seed_transfer(reddit.env, config, 2, 3, reddit)
+                assert len(reddit.calls) == 3 and reddit.refreshes == 2
+                return  # The owned scope must also reject incomplete delivery.
+            due = await runner.step_native_round("reddit", results["reddit"], config, None, reddit, {},
+                                                  1, 120, prior[0], prior[1], 2)
+            assert due == (3, 3, destination == "active")
+            start, curated, *tail = reddit.records[4:]
+            assert start == ("start", 2, 2)
+            assert tail == ([("decisions",)] if destination == "active" else []) + [("end", 2, 1)]
+            assert curated["round_num"] == 2 and curated["success"] is True
+            assert curated["action_args"] == {"content": posts[1]["content"], "seed_transfer": {
+                "source_ordinal": 1, "twitter_post_id": 2, "twitter_trace_id": 2,
+                "reddit_post_id": 3, "reddit_trace_id": 3,
+            }}
+            with pytest.raises(RunnerSeedError, match="native_seed_bridge_mismatch"):
+                await runner.apply_delayed_seed_transfer(reddit.env, config, 2, due[0], reddit)
+            assert len(reddit.calls) == 3 and reddit.refreshes == 2
+            assert boundary.clock.time_step == 1 and reddit.clock.time_step == 0
+
+    try:
+        if destination == "uncertain":
+            with pytest.raises(RunnerSeedError, match="native_seed_bridge_mismatch"):
+                asyncio.run(run())
+        else:
+            asyncio.run(run())
+    finally:
+        reddit.db.close()
+
+
 def test_shared_contract_is_sdk_and_factory_cold():
     # A fresh isolated interpreter blocks SDK/backend imports, then admits and
     # refuses plans. No import cache can conceal an accidental eager dependency.

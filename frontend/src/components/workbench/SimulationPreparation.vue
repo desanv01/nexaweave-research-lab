@@ -10,6 +10,13 @@ const selected = ref([]), maximum = ref('10'), seed = ref('0'), rounds = ref('10
 const selectedExtras = ref([])
 const redditCheckpoint = ref(false), poster = ref('0'), seedPost = ref(''), comment = ref('')
 const checkpointReviewed = ref(false), reviewForm = ref(null)
+const seedTransfer = ref(false), seedOrdinal = ref(''), seedTransferReviewed = ref(false)
+const seedOrdinalInput = ref(null), seedDelayInput = ref(null), seedDelay = ref('0')
+const canTransferSeed = computed(() => !redditCheckpoint.value && twitter.value && reddit.value)
+const seedOrdinalError = computed(() => {
+  if (!seedTransfer.value || !seedTransferReviewed.value) return false
+  try { preparationInteger(seedOrdinal.value, Number.MAX_SAFE_INTEGER, 1); return false } catch { return true }
+})
 const checkpointInvalid = computed(() => {
   if (!redditCheckpoint.value) return {}
   let max, posterId
@@ -22,6 +29,13 @@ const checkpointInvalid = computed(() => {
   return invalid
 })
 const checkpointError = field => checkpointReviewed.value && !!checkpointInvalid.value[field]
+const seedDelayError = computed(() => {
+  if (!seedTransfer.value || !seedTransferReviewed.value) return false
+  try {
+    const delay = preparationInteger(seedDelay.value, 23)
+    return delay > 0 && delay >= Number(rounds.value)
+  } catch { return true }
+})
 const additionalSources = computed(() => {
   const anchor = props.source, seen = new Set(anchor ? [anchor.source_revision] : [])
   return (props.sourceCatalog || []).filter(source => {
@@ -129,7 +143,11 @@ const locked = computed(() => !props.connected || props.busy || pending.value)
 const canStart = computed(() => !locked.value && !passagesIncomplete.value && plan.value?.state === 'planned' && plan.value.authorization.model_calls_enabled && !!plan.value.authorization.ceiling_microusd && !(attempted.value && durable.value?.operation_id === plan.value.operation_id))
 const records = computed(() => [plan.value && { key: 'plan', value: plan.value }, durable.value && durable.value.operation_id !== plan.value?.operation_id && { key: 'durable', value: durable.value }].filter(Boolean))
 function changed() { clearProfile(); clearConfiguration(); reviewEpoch++; if (plan.value) notice.value = 'changed'; plan.value = null; error.value = ''; suggestion.value = ''; emit('ready', null) }
-watch([selected, maximum, seed, rounds, requirement, twitter, reddit, redditCheckpoint, poster, seedPost, comment], changed, { deep: true, flush: 'sync' })
+watch(canTransferSeed, available => { if (!available) seedTransfer.value = false }, { flush: 'sync' })
+watch(seedTransfer, enabled => {
+  if (!enabled) { seedOrdinal.value = ''; seedDelay.value = '0'; seedTransferReviewed.value = false }
+}, { flush: 'sync' })
+watch([selected, maximum, seed, rounds, requirement, twitter, reddit, redditCheckpoint, poster, seedPost, comment, seedTransfer, seedOrdinal, seedDelay], changed, { deep: true, flush: 'sync' })
 watch(redditCheckpoint, () => { checkpointReviewed.value = false }, { flush: 'sync' })
 watch(selectedExtras, () => { if (!updatingCatalog && sourceMode.value === 'whole') changed() }, { deep: true, flush: 'sync' })
 watch(() => sourcePin(props.source), () => {
@@ -181,6 +199,7 @@ function clear() {
   lifetime++; reviewEpoch++; plan.value = null; durable.value = null; attempted.value = false; pending.value = false
   selected.value = []; selectedExtras.value = []; maximum.value = '10'; seed.value = '0'; rounds.value = '10'; requirement.value = ''; twitter.value = true; reddit.value = false
   redditCheckpoint.value = false; poster.value = '0'; seedPost.value = ''; comment.value = ''; checkpointReviewed.value = false
+  seedTransfer.value = false; seedOrdinal.value = ''; seedTransferReviewed.value = false
   passageOwner = null; passageChoices.value = {}; extraPassages.value = {}; sourceMode.value = 'whole'; passageReviewed.value = false
   if (passageDisclosure.value) passageDisclosure.value.open = false
   error.value = ''; notice.value = ''; suggestion.value = ''
@@ -245,6 +264,11 @@ function options(version, sourceContext, revisions) {
     comment: comment.value,
   }
   if (sourceContext) draft.source_context = sourceContext
+  if (canTransferSeed.value && seedTransfer.value) {
+    draft.twitter_to_reddit_seed_index = preparationInteger(seedOrdinal.value, Number.MAX_SAFE_INTEGER, 1) - 1
+    const delay = preparationInteger(seedDelay.value, 23)
+    if (delay) draft.twitter_to_reddit_seed_delay_rounds = delay
+  }
   return preparationOptions(draft, version, revisions)
 }
 async function review() {
@@ -261,6 +285,15 @@ async function review() {
     if (Object.values(checkpointInvalid.value).some(Boolean)) {
       await nextTick()
       reviewForm.value?.querySelector('[aria-invalid="true"]')?.focus()
+      return
+    }
+  }
+  if (seedTransfer.value) {
+    seedTransferReviewed.value = true
+    if (seedOrdinalError.value || seedDelayError.value) {
+      const field = seedOrdinalError.value ? seedOrdinalInput : seedDelayInput
+      await nextTick()
+      field.value?.focus()
       return
     }
   }
@@ -304,8 +337,9 @@ async function durableRequest(starting) {
     durable.value = admitted
     const currentPlan = plan.value?.operation_id === admitted.operation_id && plan.value.plan_sha256 === admitted.plan_sha256
     if (currentPlan) plan.value = admitted
+    const requiresCurrentDraft = admitted.options.source_context || admitted.options.twitter_to_reddit_seed_index !== undefined
     if (admitted.state === 'ready' &&
-        (!admitted.options.source_context || (epoch === reviewEpoch && currentPlan)) && (!admitted.options.reddit_checkpoint ||
+        (!requiresCurrentDraft || (epoch === reviewEpoch && currentPlan)) && (!admitted.options.reddit_checkpoint ||
         (epoch === reviewEpoch && props.source?.project_id === admitted.scope.project_id &&
           props.source?.source_revision === admitted.source.source_revision &&
           props.source?.text_sha256 === admitted.source.source_sha256))) emit('ready', JSON.parse(JSON.stringify(admitted)))
@@ -448,6 +482,24 @@ async function inspectConfiguration(event) {
             <span v-if="checkpointError('comment')" id="preparation-reddit-comment-error" class="feedback">{{ copy.redditCheckpoint.textError }}</span>
           </label>
         </fieldset>
+        <div v-if="canTransferSeed">
+          <label class="checkpoint-choice" for="preparation-seed-transfer">
+            <input id="preparation-seed-transfer" v-model="seedTransfer" type="checkbox" aria-describedby="preparation-seed-transfer-help">
+            {{ copy.seedTransfer.label }}
+          </label>
+          <p id="preparation-seed-transfer-help" class="limitations">{{ copy.seedTransfer.help }}</p>
+          <label v-if="seedTransfer" for="preparation-seed-ordinal">{{ copy.seedTransfer.ordinal }}
+            <input id="preparation-seed-ordinal" ref="seedOrdinalInput" v-model="seedOrdinal" type="text" inputmode="numeric" maxlength="16"
+              :aria-invalid="seedOrdinalError || undefined" :aria-describedby="seedOrdinalError ? 'preparation-seed-ordinal-error' : undefined">
+            <span v-if="seedOrdinalError" id="preparation-seed-ordinal-error" class="feedback">{{ copy.seedTransfer.error }}</span>
+          </label>
+          <label v-if="seedTransfer" for="preparation-seed-delay">{{ copy.seedTransfer.delay }}
+            <input id="preparation-seed-delay" ref="seedDelayInput" v-model="seedDelay" type="text" inputmode="numeric" maxlength="2"
+              :aria-invalid="seedDelayError || undefined" :aria-describedby="seedDelayError ? 'seed-delay-help seed-delay-error' : 'seed-delay-help'">
+            <span id="seed-delay-help" class="limitations">{{ copy.seedTransfer.delayHelp }}</span>
+            <span v-if="seedDelayError" id="seed-delay-error" class="feedback">{{ copy.seedTransfer.delayError }}</span>
+          </label>
+        </div>
         <label for="preparation-requirement">{{ copy.requirement }}<textarea id="preparation-requirement" v-model="requirement" rows="3" required maxlength="16384" aria-describedby="preparation-assumptions"></textarea></label>
         <div class="actions"><button class="primary review" type="submit">{{ copy.review }}</button><button v-if="!redditCheckpoint" class="suggest" type="button" :disabled="!requirement.trim()" @click="suggest">{{ copy.suggest }}</button></div>
       </fieldset>
@@ -468,6 +520,10 @@ async function inspectConfiguration(event) {
       <dl><dt>{{ copy.project }}</dt><dd class="mono">{{ record.value.scope.project_id }}</dd><dt>{{ copy.revision }}</dt><dd>{{ record.value.project_revision }}</dd><dt>{{ copy.source }}</dt><dd>{{ record.value.source.source_name }}<br><span class="mono">{{ record.value.source.source_revision }}<br>{{ record.value.source.source_sha256 }}</span></dd><dt>{{ copy.operation }}</dt><dd class="mono">{{ record.value.operation_id }}</dd><dt>{{ copy.projection }}</dt><dd class="mono">{{ record.value.projection_sha256 }}</dd><dt>{{ copy.digest }}</dt><dd class="mono">{{ record.value.plan_sha256 }}</dd><dt>{{ copy.ceiling }}</dt><dd>{{ record.value.authorization.ceiling_microusd || '—' }}</dd></dl>
       <p>{{ copy.progress }}: {{ copy.stages[record.value.progress.stage] }} · {{ record.value.progress.completed }} / {{ record.value.progress.total }}</p>
       <dl><dt>{{ copy.maximum }}</dt><dd>{{ record.value.options.max_agents }}</dd><dt>{{ copy.seed }}</dt><dd>{{ record.value.options.seed }}</dd><dt>{{ copy.platforms }}</dt><dd>{{ record.value.options.platforms.join(', ') }}</dd><dt>{{ copy.rounds }}</dt><dd>{{ record.value.options.max_rounds }}</dd><dt>{{ copy.requirement }}</dt><dd>{{ record.value.options.simulation_requirement }}</dd></dl>
+      <dl v-if="record.value.options.twitter_to_reddit_seed_index !== undefined" class="frozen-seed-transfer">
+        <dt>{{ copy.seedTransfer.ordinal }}</dt><dd>{{ record.value.options.twitter_to_reddit_seed_index + 1 }}</dd>
+        <dt>{{ copy.seedTransfer.delay }}</dt><dd class="seed-delay">{{ record.value.options.twitter_to_reddit_seed_delay_rounds ?? 0 }}</dd>
+      </dl>
        <dl v-if="record.value.options.reddit_checkpoint" class="reddit-checkpoint-inputs">
          <dt>{{ copy.redditCheckpoint.poster }}</dt><dd>{{ record.value.options.reddit_checkpoint.seed_post.poster_agent_id }}</dd>
          <dt>{{ copy.redditCheckpoint.post }}</dt><dd>{{ record.value.options.reddit_checkpoint.seed_post.content }}</dd>

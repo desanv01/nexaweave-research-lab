@@ -24,6 +24,7 @@ UNIT_TARGETS = tuple(ROOT / 'backend/tests' / name for name in (
 ENGINE_TARGET = ROOT / 'backend/engine_tests/test_connected_report_process.py'
 PG_TARGET = ROOT / 'services/knowledge/tests/test_connected_native_report.py'
 PG_STORE_TARGET = ROOT / 'services/knowledge/tests/test_report_store.py'
+ORDINARY_JOURNEY_NODE = 'test_actual_native_receipt_to_inherited_report_preserves_inputs_and_disabled_reads[ordinary]'
 SINGLE_BROWSER_TARGET = ROOT / 'services/knowledge/tests/test_connected_native_single_platform_browser.py'
 PAIRED_BROWSER_TARGET = ROOT / 'services/knowledge/tests/test_connected_native_paired_checkpoint_browser.py'
 PAIRED_BROWSER_NODE = 'test_owned_paired_checkpoint_browser_journey'
@@ -127,6 +128,8 @@ def child(mode: str, journey: bool = False, actual_graph: bool = False, store_on
     browser_node = PAIRED_BROWSER_NODE if single_browser == 'paired-checkpoint' else SINGLE_BROWSER_NODES.get(single_browser)
     if single_browser == 'reddit-checkpoint':
         browser_target, browser_node = REDDIT_CHECKPOINT_TARGET, REDDIT_CHECKPOINT_NODE
+    elif single_browser == 'paired-seed-bridge':
+        browser_target, browser_node = PG_TARGET, ORDINARY_JOURNEY_NODE
     guard = LoopbackOnlySockets()
     guard.install()
     try:
@@ -210,6 +213,7 @@ def child(mode: str, journey: bool = False, actual_graph: bool = False, store_on
                     if Path(item.path).resolve() == PG_TARGET.resolve():
                         item.module._actual_graph_journey = actual_graph
                         item.module._research_browser_journey = browser
+                        item.module._paired_seed_bridge_browser = single_browser == 'paired-seed-bridge'
                     elif single_browser and Path(item.path).resolve() == browser_target.resolve():
                         if single_browser == 'paired-checkpoint':
                             item.module._paired_browser = True
@@ -252,7 +256,7 @@ def child(mode: str, journey: bool = False, actual_graph: bool = False, store_on
             print('connected_report_fixture_missing', file=sys.stderr)
             return 1
         selected_targets = [
-            str(PG_TARGET) + '::test_actual_native_receipt_to_inherited_report_preserves_inputs_and_disabled_reads[ordinary]'
+            str(PG_TARGET) + '::' + ORDINARY_JOURNEY_NODE
         ] if actual_graph else list(map(str, targets))
         cancel_node = 'test_actual_native_receipt_to_inherited_report_preserves_inputs_and_disabled_reads[caller-cancel]'
         if caller_cancel:
@@ -343,6 +347,8 @@ def main() -> int:
                                   const='paired-checkpoint', help='Select the owned paired capture, continue and Inspect case')
     platform_browser.add_argument('--reddit-checkpoint-browser', dest='single_browser', action='store_const',
                                   const='reddit-checkpoint', help='Select the owned standalone Reddit V4 checkpoint case')
+    platform_browser.add_argument('--paired-seed-bridge-browser', dest='single_browser', action='store_const',
+                                  const='paired-seed-bridge', help='Select the owned paired delayed seed bridge case')
     parser.add_argument('--layout-pdf', type=Path, help='Admit the frozen Elmbridge PDF in the ordinary browser case')
     parser.add_argument('--layout-oracle', type=Path, help='Admit the frozen Elmbridge layout oracle')
     args = parser.parse_args()
@@ -435,6 +441,8 @@ def main() -> int:
                 (ROOT / 'backend/engine_tests/test_protected_reddit_checkpoint.py', 50000),
                 (ROOT / 'backend/engine_tests/native_reddit_checkpoint_fixture.py', 50000),
             )
+        elif args.single_browser == 'paired-seed-bridge':
+            browser_sources += ((PG_TARGET, 60000),)
         elif args.single_browser:
             browser_sources += ((SINGLE_BROWSER_TARGET, 50000),)
         for path, cap in browser_sources:

@@ -1,5 +1,6 @@
 """Main-owned fresh rich publication -> actual PGTemporal/OASIS seed fidelity."""
 import asyncio
+from contextlib import closing
 from copy import deepcopy
 import json
 import sqlite3
@@ -13,6 +14,7 @@ SEEDS=[('Person','相同技术 seed\n<script>literal</script> 🚀'),
        ('Organization','Organisation seed B'),
        ('Person','相同技术 seed\n<script>literal</script> 🚀'),
        ('Organization','Organisation seed D'),('Person','Final same-actor seed E')]
+_DELAY = 'twitter_to_reddit_seed_delay_rounds'
 
 
 @pytest.fixture(scope='module')
@@ -23,6 +25,20 @@ def factory():
 
 @pytest.mark.asyncio
 async def test_generated_interleaved_repeated_seeds_preserved_with_actual_receipt_and_no_replay(factory,tmp_path,monkeypatch):
+    await _seed_fidelity(factory, tmp_path, monkeypatch, rounds=1, bridge={'twitter_to_reddit_seed_index': 2})
+
+
+@pytest.mark.asyncio
+@pytest.mark.native_seed_delay
+@pytest.mark.parametrize('bridge', [
+    pytest.param({'twitter_to_reddit_seed_index': 2, _DELAY: 1}, id='before-reddit-round-two'),
+    pytest.param({}, id='transfer-disabled'),
+])
+async def test_two_round_seed_bridge_and_disabled_control(factory, tmp_path, monkeypatch, bridge):
+    await _seed_fidelity(factory, tmp_path, monkeypatch, rounds=2, bridge=bridge)
+
+
+async def _seed_fidelity(factory, tmp_path, monkeypatch, *, rounds, bridge):
     from test_connected_preparation_native_launch import RichConnectedChat
     from test_preparation_store import real_host,request,reference as prep_ref
     from test_native_launch_store import migrate_all,launch_host,declaration
@@ -42,6 +58,11 @@ async def test_generated_interleaved_repeated_seeds_preserved_with_actual_receip
                 response.choices[0].message.content=json.dumps(dict(hot_topics=['技术'],
                     narrative_direction='Offline seed fidelity',initial_posts=[
                         dict(poster_type=kind,content=content) for kind,content in SEEDS]),ensure_ascii=False)
+            elif rounds > 1 and 'total_simulation_hours' in kwargs['messages'][-1]['content']:
+                message = response.choices[0].message
+                schedule = json.loads(message.content)
+                schedule.update(total_simulation_hours=rounds, peak_hours=list(range(rounds)))
+                message.content = json.dumps(schedule)
             return response
 
     monkeypatch.chdir(tmp_path)
@@ -60,7 +81,8 @@ async def test_generated_interleaved_repeated_seeds_preserved_with_actual_receip
         captured.append((path,old_alias.read_bytes()))
         original_freeze(root,opts)
 
-    monkeypatch.setattr(prep,'_freeze_seed_bridge',retain_old_config)
+    if bridge:
+        monkeypatch.setattr(prep,'_freeze_seed_bridge',retain_old_config)
     prep_temporal=TemporalPreparationHost(client=temporal,task_queue='mf-seed-prep-'+uuid4().hex,
         trusted_host=prep,allow_dispatch=lambda:True)
     loop=asyncio.get_running_loop();prep.scheduler=prep_temporal.scheduler_for(loop)
@@ -73,14 +95,22 @@ async def test_generated_interleaved_repeated_seeds_preserved_with_actual_receip
     try:
         async with prep_temporal.worker(),native.worker():
             payload=request(retained)
-            payload['options'].update(types=['Person','Organization'],max_agents=2,max_rounds=1,
-                                      twitter_to_reddit_seed_index=2)
-            for bad_options in ({'twitter_to_reddit_seed_index': True}, {'twitter_to_reddit_seed_index': -1},
-                                {'twitter_to_reddit_seed_index': 2.0}, {'platforms': ['reddit']}):
-                bad=deepcopy(payload)
-                bad['options'].update(bad_options)
-                with pytest.raises(PreparationError,match='^invalid_request$'):
-                    validate_payload('plan',bad)
+            payload['options'].update(types=['Person','Organization'],max_agents=2,max_rounds=rounds, **bridge)
+            if bridge:
+                for bad_options in ({'twitter_to_reddit_seed_index': True}, {'twitter_to_reddit_seed_index': -1},
+                                    {'twitter_to_reddit_seed_index': 2.0}, {'platforms': ['reddit']}):
+                    bad=deepcopy(payload)
+                    bad['options'].update(bad_options)
+                    with pytest.raises(PreparationError,match='^invalid_request$'):
+                        validate_payload('plan',bad)
+            if _DELAY in bridge:
+                orphan = deepcopy(payload)
+                del orphan['options']['twitter_to_reddit_seed_index']
+                outside = deepcopy(payload)
+                outside['options'][_DELAY] = rounds
+                for bad in (orphan, outside):
+                    with pytest.raises(PreparationError, match='^invalid_request$'):
+                        validate_payload('plan', bad)
             planned=await asyncio.to_thread(prep.plan,payload)
             assert planned['options']==payload['options']
             await asyncio.to_thread(prep.start,prep_ref(planned))
@@ -92,14 +122,20 @@ async def test_generated_interleaved_repeated_seeds_preserved_with_actual_receip
             root=prep.root/ready['receipt']['simulation_id']
             inputs={file['name']:(root/file['name']).read_bytes() for file in ready['receipt']['files']}
             config=json.loads(inputs['simulation_config.json'])
-            assert type(config['twitter_to_reddit_seed_index']) is int and config['twitter_to_reddit_seed_index']==2
-            assert len(captured)==1
-            replaced,old_bytes=captured[0]
-            assert not old_alias.samefile(replaced) and old_alias.read_bytes()==old_bytes
-            assert replaced.read_bytes()==inputs['simulation_config.json']
-            old_config=json.loads(old_bytes)
-            assert 'twitter_to_reddit_seed_index' not in old_config
-            assert config=={**old_config,'twitter_to_reddit_seed_index':2}
+            bridge_keys = ('twitter_to_reddit_seed_index', _DELAY)
+            assert {key: config[key] for key in bridge_keys if key in config} == bridge
+            assert all(type(config[key]) is int for key in bridge)
+            if bridge:
+                assert len(captured)==1
+                replaced,old_bytes=captured[0]
+                assert not old_alias.samefile(replaced) and old_alias.read_bytes()==old_bytes
+                assert replaced.read_bytes()==inputs['simulation_config.json']
+                old_config=json.loads(old_bytes)
+                assert all(key not in old_config for key in bridge_keys)
+                assert config=={**old_config, **bridge}
+            if rounds > 1:
+                time = config['time_config']
+                assert time['total_simulation_hours'] * 60 // time['minutes_per_round'] >= rounds
             posts=config['event_config']['initial_posts']
             assert [(p['poster_type'],p['content']) for p in posts]==SEEDS
             ids=[p['poster_agent_id'] for p in posts]
@@ -116,6 +152,7 @@ async def test_generated_interleaved_repeated_seeds_preserved_with_actual_receip
             assert final['state']=='completed' and final['receipt']==receipt.to_wire()
             assert NativeLaunchStore(factory).get('owner',row.run_id).receipt==receipt.to_wire()
             assert row.request.artifact_sha256==ready['receipt']['artifact_sha256']
+            assert row.request.platforms == ('twitter', 'reddit') and row.request.max_rounds == rounds
             with factory() as conn:
                 reservation=host.budget._row(conn,host.account_id,row.run_id)
                 budget_ops=conn.execute('SELECT operation_id FROM mf_execution.reservations WHERE account_id=%s',
@@ -124,38 +161,67 @@ async def test_generated_interleaved_repeated_seeds_preserved_with_actual_receip
             assert type(reservation.receipt) is NativeBudgetReceipt and reservation.receipt.native_receipt==receipt
             assert host.budget.status('owner',host.account_id).accounted_ceiling_microusd==8
             twitter_posts=twitter_trace=None
+            seed_text = {content for _, content in SEEDS}
             for platform in ('twitter','reddit'):
                 path=root/(platform+'_simulation.db')
                 assert path.is_file()
-                platform_seeds=expected if platform=='twitter' else [*expected,expected[2]]
+                transfer_round = (2 if _DELAY in bridge else 0) if platform == 'reddit' and bridge else None
+                platform_seeds = [*expected, expected[2]] if transfer_round == 0 else expected
                 count=len(platform_seeds)
-                with sqlite3.connect(path.as_uri()+'?mode=ro',uri=True) as db:
+                with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
                     rows=db.execute('SELECT post_id,user_id,content,created_at FROM post ORDER BY post_id').fetchall()
-                    assert [(r[1],r[2]) for r in rows[:count]]==platform_seeds
-                    assert len(rows)>count
-                    assert all(r[2].startswith('Scripted connected native post ') for r in rows[count:])
-                    if platform=='twitter':
-                        # The native post schema retains clock values in TEXT.
-                        assert {str(r[3]) for r in rows[:count]}=={'0'} and {str(r[3]) for r in rows[count:]}=={'1'}
                     trace=db.execute("SELECT rowid,user_id,info FROM trace WHERE action='create_post' ORDER BY rowid").fetchall()
-                    actual=[(actor,json.loads(info)['post_id'],json.loads(info)['content']) for _,actor,info in trace]
-                    assert actual==[(r[1],r[0],r[2]) for r in rows]
+                actual=[(actor,json.loads(info)['post_id'],json.loads(info)['content']) for _,actor,info in trace]
+                assert actual==[(r[1],r[0],r[2]) for r in rows]
+                assert [(r[1],r[2]) for r in rows[:count]]==platform_seeds
+                assert len(rows)>count
+                if platform=='twitter':
+                    # Preserve the immediate case's existing Twitter clock check.
+                    assert {str(r[3]) for r in rows[:count]}=={'0'}
+                    if rounds == 1:
+                        assert {str(r[3]) for r in rows[count:]}=={'1'}
+                    twitter_posts,twitter_trace=rows,trace
+                    assert rows[0][0]!=rows[2][0] and trace[0][0]!=trace[2][0]
                 records=[json.loads(line) for line in (root/platform/'actions.jsonl').read_text(encoding='utf-8').splitlines()]
-                seeds=[r for r in records if r.get('round')==0 and r.get('action_type')=='CREATE_POST']
+                posts = [r for r in records if r.get('action_type') == 'CREATE_POST']
+                seeds = [r for r in posts if r['round'] == 0]
                 assert len(seeds)==count and all(r['success'] is True for r in seeds)
                 assert [(r['agent_id'],r['action_args']['content']) for r in seeds]==platform_seeds
                 assert [json.loads(r['result'])['post_id'] for r in seeds]==[r[0] for r in rows[:count]]
-                assert [r['actions_count'] for r in records if r.get('round')==0 and r.get('event_type')=='round_end']==[count]
-                lineage=[r['action_args']['seed_transfer'] for r in seeds if 'seed_transfer' in r['action_args']]
-                if platform=='twitter':
-                    twitter_posts,twitter_trace=rows,trace
-                    assert not lineage and rows[0][0]!=rows[2][0] and trace[0][0]!=trace[2][0]
-                else:
-                    assert lineage==[dict(source_ordinal=2,twitter_post_id=twitter_posts[2][0],
-                        twitter_trace_id=twitter_trace[2][0],reddit_post_id=rows[5][0],reddit_trace_id=trace[5][0])]
-                    assert seeds[-1]['action_args']['seed_transfer']==lineage[0]
-                later=[r for r in records if r.get('round',0)>0 and r.get('action_type')=='CREATE_POST']
-                assert later and all(r['action_args']['content'] not in {c for _,c in SEEDS} for r in later)
+                assert [(r['agent_id'], r['action_args']['content']) for r in posts] == [(r[1], r[2]) for r in rows]
+                transfers = [r for r in records if 'seed_transfer' in r.get('action_args', {})]
+                assert len(transfers) == int(transfer_round is not None)
+                if transfer_round is not None:
+                    transfer, = transfers
+                    at = posts.index(transfer)
+                    assert transfer['round'] == transfer_round and transfer['success'] is True
+                    assert (transfer['agent_id'], transfer['action_args']['content']) == expected[2]
+                    assert json.loads(transfer['result'])['post_id'] == rows[at][0]
+                    assert transfer['action_args']['seed_transfer'] == dict(source_ordinal=2,
+                        twitter_post_id=twitter_posts[2][0], twitter_trace_id=twitter_trace[2][0],
+                        reddit_post_id=rows[at][0], reddit_trace_id=trace[at][0])
+                    if transfer_round == 0:
+                        assert transfer == seeds[-1]
+                    else:
+                        # Reddit's database clock is wall time. Bind the round
+                        # from log order, durable post ID and trace row instead.
+                        ended_one, = [i for i, r in enumerate(records)
+                                      if r.get('round') == 1 and r.get('event_type') == 'round_end']
+                        decisions = [i for i, r in enumerate(records) if r.get('round') == 2 and
+                                     'action_type' in r and r is not transfer]
+                        assert decisions and ended_one < records.index(transfer) < decisions[0]
+                        assert at == count + sum(r['round'] == 1 for r in posts)
+                normal = [r for r in posts if r['round'] > 0 and r not in transfers]
+                assert {r['round'] for r in normal} == set(range(1, rounds + 1))
+                assert all(r['action_args']['content'].startswith('Scripted connected native post ')
+                           and r['action_args']['content'] not in seed_text for r in normal)
+                for marker in ('round_start', 'round_end'):
+                    assert [r['round'] for r in records if r.get('event_type') == marker] == list(range(rounds + 1))
+                for end in (r for r in records if r.get('event_type') == 'round_end'):
+                    assert end['actions_count'] == sum(
+                        r.get('round') == end['round'] and 'action_type' in r for r in records)
+                    if end['round'] == 0:
+                        assert end['actions_count'] == count
             assert all((root/name).read_bytes()==data for name,data in inputs.items())
             assert (root/'.native_prepared_start_claim').is_file()
             local=await native.retry_cleanup(row.request)
@@ -165,7 +231,8 @@ async def test_generated_interleaved_repeated_seeds_preserved_with_actual_receip
             recovered=await asyncio.to_thread(host.start,reference(dto))
             assert recovered['receipt']==receipt.to_wire() and len(created)==1
             assert all((root/name).read_bytes()==data for name,data in {**inputs,**outputs}.items())
-            assert old_alias.read_bytes()==old_bytes
+            if bridge:
+                assert old_alias.read_bytes()==old_bytes
             with factory() as conn:
                 assert set(conn.execute('SELECT operation_id FROM mf_execution.reservations WHERE account_id=%s',
                     (host.account_id,)).fetchall())==set(budget_ops)

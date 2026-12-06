@@ -567,8 +567,10 @@ class NativeSimulationSession:
                                             agents[index]["entity_name"])
                 profiles["reddit"] = rows
             self._controls = parse_execution_controls(config, platforms, agents)
-            from nexaweave_execution.native_seed_contracts import seed_bridge_index, validate_native_seed_plan
+            from nexaweave_execution.native_seed_contracts import (
+                seed_bridge_config_delay, seed_bridge_index, validate_native_seed_plan)
             seed_bridge_index(config, platforms, len(validate_native_seed_plan(config)))
+            seed_bridge_config_delay(config, platforms, self.max_rounds)
             return config, agents, profiles, platforms
         except (OSError, ValueError, TypeError, KeyError, UnicodeError,
                 RecursionError, OverflowError,

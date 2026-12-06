@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { webcrypto, createHash } from 'node:crypto'
 import { createWorkbenchClient } from '../src/api/workbench.js'
 import { preparationPayload, preparationInteger, preparationIdentity, preparationSources, validatePreparationResult } from '../src/api/simulationPreparation.js'
-import { nativeReadyPreparation } from '../src/api/nativeLaunch.js'
+import { checkpointVersion, nativeReadyPreparation } from '../src/api/nativeLaunch.js'
 globalThis.crypto ||= webcrypto
 const uid = n => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`
 const hash = 'a'.repeat(64), clone = v => JSON.parse(JSON.stringify(v)), code = expected => e => e.code === expected
@@ -128,6 +128,72 @@ test('V2 plan request and selected metadata admit exact ordered unique sources w
   for (const version of [true, '2', 3]) assert.throws(() => preparationPayload({ ...selectedPayload(), schema_version: version }, true), code('invalid_request'))
   assert.throws(() => preparationPayload({ schema_version: 2, operation_id: uid(9), plan_sha256: hash }), code('invalid_request'))
   assert.deepEqual(JSON.parse(preparationPayload(payload, true)), payload)
+})
+
+test('paired preparation freezes the seed transfer and keeps fresh native launch', async () => {
+  const options = { ...payload.options, max_agents: 2, max_rounds: 2, twitter_to_reddit_seed_index: 2,
+    twitter_to_reddit_seed_delay_rounds: 1 }
+  const request = { ...payload, options }
+  assert.equal(JSON.parse(preparationPayload(request, true)).options.twitter_to_reddit_seed_index, 2)
+  assert.equal(preparationPayload(payload, true), JSON.stringify(payload))
+  assert.equal(JSON.parse(preparationPayload(request, true)).options.twitter_to_reddit_seed_delay_rounds, 1)
+  const immediate = clone(request)
+  delete immediate.options.twitter_to_reddit_seed_delay_rounds
+  assert.equal(preparationPayload(immediate, true), JSON.stringify(immediate))
+  const orphan = clone(request)
+  delete orphan.options.twitter_to_reddit_seed_index
+  assert.throws(() => preparationPayload(orphan, true), code('invalid_request'))
+  for (const delay of [0, -1, 2, 24, 1.5, true, '1', null]) {
+    const delayed = { ...request, options: { ...options, twitter_to_reddit_seed_delay_rounds: delay } }
+    assert.throws(() => preparationPayload(delayed, true), code('invalid_request'))
+  }
+  assert.doesNotThrow(() => preparationPayload({ ...request,
+    options: { ...options, max_rounds: 24, twitter_to_reddit_seed_delay_rounds: 23 } }, true))
+  for (const overrides of [{ platforms: ['twitter'] }, { platforms: ['reddit'] }, ...[true, -1, 1.5, null, '2'].map(
+    twitter_to_reddit_seed_index => ({ twitter_to_reddit_seed_index }))]) {
+    assert.throws(() => preparationPayload({ ...request, options: { ...options, ...overrides } }, true), code('invalid_request'))
+  }
+  const plan = fixture('planned', options), ready = readyFixture(options)
+  for (const value of [plan, ready]) {
+    value.actors.push({ source_entity_uuid: uid(8), name: 'Second actor', labels: ['Person'] })
+    value.plan_sha256 = producerPlanSha(value)
+  }
+  const changed = clone(plan)
+  changed.options.twitter_to_reddit_seed_index = 0
+  changed.plan_sha256 = producerPlanSha(changed)
+  await assert.rejects(validatePreparationResult(changed, { graph: 'graph_1', payload: request, source, planning: true }), code('invalid_reply'))
+  const omitted = { ...clone(ready), options: immediate.options }
+  omitted.plan_sha256 = producerPlanSha(omitted)
+  await assert.rejects(validatePreparationResult(omitted,
+    { graph: 'graph_1', payload: preparationIdentity(plan), known: plan }), code('invalid_reply'))
+
+  let nativeRequests = 0
+  const client = createWorkbenchClient({ fetchImpl: async (url, options) => {
+    if (url.includes('/data/')) return envelope(graph)
+    if (url.endsWith('/plan')) return envelope(plan)
+    if (url.endsWith('/start')) return envelope(ready)
+    assert.ok(url.includes('/native-launch/plan/'))
+    nativeRequests++
+    return envelope(nativePlanFor(ready, JSON.parse(options.body)))
+  } })
+  try {
+    await client.connect(credentials)
+    await client.preparationPlan(request, source)
+    const admitted = await client.preparationStart(preparationIdentity(plan))
+    assert.equal(admitted.options.twitter_to_reddit_seed_index, 2)
+    assert.equal(admitted.options.twitter_to_reddit_seed_delay_rounds, 1)
+    assert.equal(checkpointVersion({ ...admitted, options: { ...admitted.options, twitter_to_reddit_seed_index: 0 } }), null)
+    const unbridged = clone(admitted)
+    delete unbridged.options.twitter_to_reddit_seed_index
+    delete unbridged.options.twitter_to_reddit_seed_delay_rounds
+    assert.equal(checkpointVersion(unbridged), 5)
+    const launch = { schema_version: 1, launch_id: uid(90),
+      preparation: { operation_id: ready.operation_id, plan_sha256: ready.plan_sha256 } }
+    await assert.rejects(client.nativeLaunchPlan({ ...launch, schema_version: 5, checkpoint: { mode: 'capture' } }, admitted), code('invalid_request'))
+    assert.equal(nativeRequests, 0)
+    assert.equal((await client.nativeLaunchPlan(launch, admitted)).schema_version, 1)
+    assert.equal(nativeRequests, 1)
+  } finally { client.disconnect() }
 })
 
 test('checkpoint preparation accepts only bounded explicit Reddit V2 inputs and binds actual actor slots', async () => {

@@ -149,8 +149,12 @@ class NativeOwnedSessionFactory:
                 or tuple(platform for platform in ("twitter", "reddit")
                          if state.get(f"enable_{platform}") is True) != self.platforms):
             raise ValueError("owned native preparation mismatch")
-        from nexaweave_execution.native_seed_contracts import validate_native_seed_plan
-        validate_native_seed_plan(config)
+        from nexaweave_execution.native_seed_contracts import (
+            seed_bridge_config_delay, seed_bridge_index, validate_native_seed_plan,
+        )
+        seeds = validate_native_seed_plan(config)
+        seed_bridge_index(config, self.platforms, len(seeds))
+        seed_bridge_config_delay(config, self.platforms, request.max_rounds)
 
     def create_session(self, request, *, round_capture=None):
         self.validate(request)

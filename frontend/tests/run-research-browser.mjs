@@ -5,7 +5,7 @@ import { lstat, realpath, readdir, mkdtemp, mkdir, rm, open } from 'node:fs/prom
 import path from 'node:path'
 import { installBodyObserver, ontologyStages } from './research-browser-ontology.mjs'
 import { inspectPreparedProfiles } from './research-browser-prepared-profiles.mjs'
-import { browserMode, inspectReadyConfiguration, nativeStages, suggestPlatforms } from './research-browser-ready-configuration.mjs'
+import { browserMode, fillSeedBridge, inspectReadyConfiguration, nativeStages, readSeedBridge, suggestPlatforms, validateBridgeOptions } from './research-browser-ready-configuration.mjs'
 import { inspectDossierSupport } from './research-browser-support-review.mjs'
 import { checkConnectSources, retainBrowserFiles } from './research-browser-intake.mjs'
 import { inspectPdfPages, readOriginalPdf, runResearchBrowserRestart } from './research-browser-restart.mjs'
@@ -322,7 +322,10 @@ function boundPreparation(value) {
   requireTrue(same(value.sources.map(s => s.source_sha256), sourceProof().source_sha256))
   requireTrue(value.sources.every((s, i) => s.source_name === orderedSources[i].source_name))
   requireTrue(value.source.source_sha256 === orderedSources[0].text_sha256)
-  if (preparation) requireTrue(same(prepReference(value), prepReference(preparation)))
+  if (preparation) {
+    requireTrue(same(prepReference(value), prepReference(preparation)))
+    if (preparation.options.twitter_to_reddit_seed_delay_rounds) requireTrue(same(value.options, preparation.options))
+  }
 }
 function boundLaunch(value, known = launch) {
   requireTrue(same({ operation_id: value.preparation.operation_id, plan_sha256: value.preparation.plan_sha256 }, prepReference(preparation)))
@@ -495,7 +498,8 @@ async function preparationPlan(command) {
   keys(request, ['schema_version', 'operation_id', 'source_revision', 'source_revisions', 'options']); uuid(request.operation_id)
   const { options, source_revision, source_revisions } = request
   requireTrue(request.schema_version === 2 && source_revision === pdf.source_revision && same(source_revisions, sourceProof().source_revisions))
-  if (!redditCheckpoint) keys(options, ['types', 'max_agents', 'seed', 'platforms', 'max_rounds', 'simulation_requirement'])
+  const bridge = validateBridgeOptions(options, { ordinaryPaired: !singlePlatform && !fork && !paired && !redditCheckpoint,
+    redditCheckpoint, keys, requireTrue, same })
   const { max_agents, seed, max_rounds, simulation_requirement, platforms, types } = options
   integer(max_agents, 100, 1); integer(seed, 4294967295); integer(max_rounds, 24, 1); text(simulation_requirement, 32768)
   requireTrue([['twitter'], ['reddit'], ['twitter', 'reddit']].some(p => same(p, platforms)))
@@ -515,13 +519,16 @@ async function preparationPlan(command) {
     await scope.locator('#preparation-' + field).fill(String(value))
   }
   await (checkpointDriver?.prepareForm ?? suggestPlatforms)({ scope, options, singlePlatform, requireTrue, same })
+  if (bridge) await fillSeedBridge(scope, requireTrue)
   const { request: sent, value, request_sha256 } = await exchange(
     page, prepRoute('plan'), 'POST', () => scope.locator('.review').click(), 263168)
   requireTrue(sent.schema_version === 2 && sent.source_revision === source_revision &&
     same(sent.source_revisions, source_revisions) && same(sent.options, options))
   checkpointDriver?.verifyOptions?.(value, options, same, requireTrue)
   requireTrue(value.state === 'planned'); boundPreparation(value)
+  if (bridge) requireTrue(same(value.options, options))
   await enabled(scope.locator('.start')); preparation = value
+  if (bridge) await readSeedBridge(scope, value, requireTrue)
   return { reference: prepReference(preparation), proof: { ...sourceProof(), request_sha256, planned: true } }
 }
 async function preparationStart(command) {
@@ -537,6 +544,7 @@ async function preparationReady(command) {
   const observed = await exchange(page, prepRoute('status'), 'POST', () => page.locator('.preparation-workbench .refresh').click(), 263168)
   boundPreparation(observed.value); requireTrue(observed.value.state === 'ready' && observed.value.receipt)
   preparation = observed.value; digest(preparation.receipt.artifact_sha256)
+  await readSeedBridge(page.locator('.preparation-workbench'), preparation, requireTrue)
   const route = prepRoute('profiles')
   if (!singlePlatform) await inspectPreparedProfiles({ page, preparation, route, url: connection.api_origin + route, exchange, enabled, requireTrue, same, sha })
   const configRoute = prepRoute('configuration')

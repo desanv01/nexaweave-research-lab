@@ -53,12 +53,23 @@ function selectedContext(value, revisions) {
 export function preparationOptions(v, version = 1, revisions) {
   const checkpoint = version === 2 && v && Object.hasOwn(v, 'reddit_checkpoint')
   const selected = version === 2 && v && Object.hasOwn(v, 'source_context')
+  const seedTransfer = v && Object.hasOwn(v, 'twitter_to_reddit_seed_index')
+  const seedDelay = v && Object.hasOwn(v, 'twitter_to_reddit_seed_delay_rounds')
   fields(v, 'types max_agents seed platforms max_rounds simulation_requirement' + (checkpoint ? ' reddit_checkpoint' : '') +
-    (selected ? ' source_context' : ''))
+    (selected ? ' source_context' : '') + (seedTransfer ? ' twitter_to_reddit_seed_index' : '') +
+    (seedDelay ? ' twitter_to_reddit_seed_delay_rounds' : ''))
   if (selected) selectedContext(v.source_context, revisions)
   if (v.types !== null) { list(v.types, 50, label); if (new Set(v.types).size !== v.types.length) bad() }
   int(v.max_agents, 100, 1); int(v.seed, 4294967295); int(v.max_rounds, 24, 1)
   if (![['twitter'], ['reddit'], ['twitter', 'reddit']].some(p => equal(p, v.platforms))) bad()
+  if (seedTransfer) {
+    if (!equal(v.platforms, ['twitter', 'reddit'])) bad()
+    int(v.twitter_to_reddit_seed_index, Number.MAX_SAFE_INTEGER - 1)
+  }
+  if (seedDelay) {
+    if (!seedTransfer) bad()
+    int(v.twitter_to_reddit_seed_delay_rounds, Math.min(23, v.max_rounds - 1), 1)
+  }
   if (checkpoint) {
     if (!equal(v.platforms, ['reddit']) || v.max_rounds !== 1) bad()
     int(v.max_agents, 8, 2)

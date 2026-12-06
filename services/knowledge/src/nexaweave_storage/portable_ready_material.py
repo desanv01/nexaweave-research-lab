@@ -10,7 +10,8 @@ import re
 from urllib.parse import urlsplit
 
 from nexaweave_execution.native_seed_contracts import (
-    SEED_BRIDGE_INDEX, seed_bridge_index, validate_native_seed_plan,
+    SEED_BRIDGE_DELAY, SEED_BRIDGE_INDEX, seed_bridge_config_delay, seed_bridge_index,
+    validate_native_seed_plan,
 )
 
 from .portable_ready_bundle import SCHEMA_VERSION as READY_VERSION, SELECTED_SCHEMA_VERSION as SELECTED_READY_VERSION
@@ -132,10 +133,11 @@ def _state(value, identity, platforms):
     return count
 
 
-def _config(value, identity, platforms, count):
+def _config(value, identity, platforms, count, max_rounds):
     fields = _CONFIG_FIELDS
-    if SEED_BRIDGE_INDEX in value:
-        fields += " " + SEED_BRIDGE_INDEX
+    for key in (SEED_BRIDGE_INDEX, SEED_BRIDGE_DELAY):
+        if key in value:
+            fields += " " + key
     _fields(value, fields)
     if any(value[key] != expected for key, expected in identity.items()):
         raise BundleError()
@@ -185,6 +187,7 @@ def _config(value, identity, platforms, count):
         _text(post["poster_type"], 1024)
         _text(post["content"], MAX_TEXT_BYTES)
     seed_bridge_index(value, platforms, len(seeds))
+    seed_bridge_config_delay(value, platforms, max_rounds)
 
     for platform in ("twitter", "reddit"):
         config = value[platform + "_config"]
@@ -303,7 +306,10 @@ def _validate_files(ready, blobs):
     identity = {"simulation_id": receipt["simulation_id"], "project_id": project["project_id"],
                 "graph_id": project["display_graph_id"]}
     count = _state(decode(blobs["state.json"]), identity, platforms)
-    names, actor_ids = _config(decode(blobs["simulation_config.json"]), identity, platforms, count)
+    names, actor_ids = _config(
+        decode(blobs["simulation_config.json"]), identity, platforms, count,
+        ready["preparation"]["max_rounds"],
+    )
     _grounding(decode(blobs["source_grounding.json"]), actor_ids)
     twitter = _twitter(blobs["twitter_profiles.csv"], names) if "twitter" in platforms else None
     reddit = decode(blobs["reddit_profiles.json"]) if "reddit" in platforms else None

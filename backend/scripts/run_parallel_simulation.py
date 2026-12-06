@@ -58,7 +58,8 @@ sys.path.insert(0, _backend_dir)
 # Prefer an installed execution package; retain trusted legacy source fallback.
 sys.path.append(os.path.join(_project_root, "services", "knowledge", "src"))
 
-from native_seed_posts import apply_native_seed_posts, validate_native_seed_plan
+from native_seed_posts import (SEED_BRIDGE_DELAY, apply_delayed_seed_transfer, apply_native_seed_posts,
+                               validate_native_seed_plan, validate_seed_bridge_horizon)
 from simulation_action_trace import (
     ACTION_TYPE_MAP,
     FILTERED_ACTIONS,
@@ -664,6 +665,14 @@ class PlatformSimulation:
         self.total_actions = 0
 
 
+def _validate_seed_delay(config, max_rounds):
+    if SEED_BRIDGE_DELAY in config:
+        timing = config.get("time_config", {})
+        rounds = (timing.get("total_simulation_hours", 72) * 60) // timing.get("minutes_per_round", 30)
+        effective = min(rounds, max_rounds) if max_rounds is not None and max_rounds > 0 else rounds
+        validate_seed_bridge_horizon(config, effective)
+
+
 async def step_native_round(platform, result, config, db_path, action_logger,
                             agent_names, round_index, minutes_per_round, cursor,
                             total_actions, logical_rounds, native_dependencies=None):
@@ -681,13 +690,20 @@ async def step_native_round(platform, result, config, db_path, action_logger,
     if action_logger:
         action_logger.log_round_start(round_num, simulated_hour)
 
+    round_action_count = 0
+    if platform == "reddit" and SEED_BRIDGE_DELAY in config:
+        seed = await apply_delayed_seed_transfer(result.env, config, round_num, cursor, action_logger, agent_names)
+        cursor = seed.trace_cursor  # The curated seed record already accounts for this native trace.
+        round_action_count = seed.successful_count
+        total_actions += round_action_count
+
     twitter_capture = platform == "twitter" and native_dependencies is not None
     if twitter_capture and hasattr(native_dependencies, "begin_capture_round"):
         native_dependencies.begin_capture_round(result, round_num, active_agents, cursor)
 
     if not active_agents:
         if action_logger:
-            action_logger.log_round_end(round_num, 0)
+            action_logger.log_round_end(round_num, round_action_count)
         return cursor, total_actions, False
 
     if "LLMAction" not in globals():
@@ -705,7 +721,6 @@ async def step_native_round(platform, result, config, db_path, action_logger,
     else:
         actual_actions, cursor = fetch_new_actions_from_db(db_path, cursor, agent_names)
 
-    round_action_count = 0
     for action_data in actual_actions:
         if action_logger:
             action_logger.log_action(
@@ -754,6 +769,7 @@ async def run_twitter_simulation(
         PlatformSimulation: 包含env和agent_graph的结果对象
     """
     validate_native_seed_plan(config)
+    _validate_seed_delay(config, max_rounds)
     result = PlatformSimulation()
     _load_native_engine()
     
@@ -916,6 +932,7 @@ async def run_reddit_simulation(
         PlatformSimulation: 包含env和agent_graph的结果对象
     """
     validate_native_seed_plan(config)
+    _validate_seed_delay(config, max_rounds)
     result = PlatformSimulation()
     _load_native_engine()
     

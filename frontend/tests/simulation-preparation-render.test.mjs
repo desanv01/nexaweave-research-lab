@@ -167,6 +167,95 @@ test('selected preparation passages invalidate only changed plans', async () => 
   } finally { m.cleanup() }
 })
 
+test('mounted paired seed transfer is opt-in, labelled and frozen in Plan and READY', async () => {
+  const reviewed = [], starts = [], handoffs = []
+  let known
+  const m = mount({ onReady: value => handoffs.push(value), methods: {
+    plan: async payload => { reviewed.push(payload); known = planned(payload); return known },
+    start: async identity => { starts.push(identity); return ready(known) },
+    status: async () => ready(known),
+  } })
+  try {
+    const find = selector => m.root.querySelector(selector)
+    const toggle = '#preparation-seed-transfer', ordinal = '#preparation-seed-ordinal', delay = '#preparation-seed-delay'
+    const reddit = m.root.querySelectorAll('.platforms input')[1]
+    assert.equal(find(toggle), null)
+    reddit.click(); await nextTick()
+    assert.equal(find(toggle).checked, false)
+    assert.ok(find(toggle).labels[0])
+    begin(m.root); await settle()
+    assert.ok(!Object.hasOwn(reviewed[0].options, 'twitter_to_reddit_seed_index'))
+    assert.ok(!Object.hasOwn(reviewed[0].options, 'twitter_to_reddit_seed_delay_rounds'))
+    find(toggle).click(); await nextTick()
+    assert.equal(find(delay).value, '0')
+    assert.ok(find(delay).labels[0])
+    assert.equal(find('.start'), null)
+    assert.ok(find(ordinal).labels[0])
+    input(m.root, ordinal, '0')
+    submit(m.root); await settle()
+    assert.equal(document.activeElement.id, 'preparation-seed-ordinal')
+    assert.equal(find(ordinal).getAttribute('aria-invalid'), 'true')
+    for (const locale of ['en', 'zh', 'ms']) {
+      m.props.locale = locale; await nextTick()
+      assert.equal(find('#preparation-seed-ordinal-error').textContent, preparationCopy[locale].seedTransfer.error)
+    }
+    assert.equal(reviewed.length, 1)
+
+    input(m.root, ordinal, '3')
+    submit(m.root); await settle()
+    assert.equal(reviewed[1].options.twitter_to_reddit_seed_index, 2)
+    assert.ok(!Object.hasOwn(reviewed[1].options, 'twitter_to_reddit_seed_delay_rounds'))
+    assert.equal(find('.frozen-seed-transfer dd').textContent, '3')
+    assert.equal(find('.seed-delay').textContent, '0')
+
+    input(m.root, delay, find('#preparation-rounds').value)
+    await nextTick()
+    assert.equal(find('.start'), null)
+    submit(m.root); await settle()
+    assert.equal(document.activeElement.id, 'preparation-seed-delay')
+    assert.equal(find(delay).getAttribute('aria-invalid'), 'true')
+    assert.match(find(delay).getAttribute('aria-describedby'), /seed-delay-error/)
+    for (const locale of ['en', 'zh', 'ms']) {
+      m.props.locale = locale; await nextTick()
+      assert.equal(find('#seed-delay-error').textContent, preparationCopy[locale].seedTransfer.delayError)
+    }
+    assert.equal(reviewed.length, 2)
+    input(m.root, delay, '2')
+    submit(m.root); await settle()
+    assert.equal(reviewed[2].options.twitter_to_reddit_seed_delay_rounds, 2)
+    assert.equal(find('.seed-delay').textContent, '2')
+    assert.deepEqual(starts, [])
+    find('.start').click(); await settle()
+    assert.equal(starts.length, 1)
+    assert.equal(handoffs.filter(Boolean).at(-1).options.twitter_to_reddit_seed_index, 2)
+    assert.equal(handoffs.filter(Boolean).at(-1).options.twitter_to_reddit_seed_delay_rounds, 2)
+    assert.equal(find('.seed-delay').textContent, '2')
+    assert.ok(find('.plan .ready'))
+    assert.equal(find('.frozen-seed-transfer dd').textContent, '3')
+
+    find('.refresh').click(); await settle()
+    assert.equal(handoffs.filter(Boolean).length, 2)
+
+    reddit.click(); await nextTick()
+    assert.equal(find(toggle), null)
+    assert.equal(handoffs.at(-1), null)
+    find('.refresh').click(); await settle()
+    assert.equal(handoffs.filter(Boolean).length, 2)
+    assert.equal(find('.frozen-seed-transfer dd').textContent, '3')
+    assert.equal(find('.seed-delay').textContent, '2')
+    reddit.click(); await nextTick()
+    assert.equal(find(toggle).checked, false)
+    find(toggle).click(); await nextTick()
+    assert.equal(find(ordinal).value, '')
+    assert.equal(find(delay).value, '0')
+    find(toggle).click(); await nextTick()
+    submit(m.root); await settle()
+    assert.ok(!Object.hasOwn(reviewed[3].options, 'twitter_to_reddit_seed_index'))
+    assert.ok(!Object.hasOwn(reviewed[3].options, 'twitter_to_reddit_seed_delay_rounds'))
+    assert.equal(starts.length, 1)
+  } finally { m.cleanup() }
+})
+
 test('mounted preparation opts into Reddit V2 with labelled bounds and no implicit Start', async () => {
   const reviewed = [], starts = [], readyHandoffs = []
   let known

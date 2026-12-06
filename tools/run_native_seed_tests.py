@@ -20,6 +20,7 @@ PG_TARGET = ROOT / 'services/knowledge/tests/test_connected_native_seed_fidelity
 MARKERS = ('postgres: approved disposable PostgreSQL authority\n'
            'native_seed_engine: actual locked native seed fidelity\n'
            'native_seed_temporal: freshly inherited-generated real PGTemporal native seed fidelity\n'
+           'native_seed_delay: exact delayed and disabled paired seed integration witnesses\n'
            'native_launch_temporal: inherited actual connected Temporal native launch\n'
            'native_launch_engine: inherited actual generated-preparation owned OASIS native launch')
 
@@ -58,9 +59,10 @@ def child(mode: str) -> int:
             targets = (ENGINE_TARGET,)
             selection = 'not postgres'
             required = (ENGINE_TARGET.name,)
-        elif mode == 'integration':
+        elif mode in ('integration', 'integration-delay'):
             targets = (PG_TARGET,)
-            selection = 'postgres and native_seed_temporal'
+            delayed = mode == 'integration-delay'
+            selection = 'postgres and native_seed_temporal and ' + ('native_seed_delay' if delayed else 'not native_seed_delay')
             required = (PG_TARGET.name,)
         else:
             targets = UNIT_TARGETS
@@ -77,6 +79,8 @@ def child(mode: str) -> int:
         complete = (result == 0 and accounting.collected > 0 and
                     accounting.collected == accounting.passed and accounting.skipped == 0 and
                     all(accounting.targets[name] > 0 for name in required))
+        if mode in ('integration', 'integration-delay'):
+            complete = complete and accounting.collected == (2 if mode == 'integration-delay' else 1)
         # Native runner legacy path fallback must never shadow an installed
         # execution/storage/knowledge package during this owned qualification.
         for name, module in tuple(sys.modules.items()):
@@ -103,17 +107,18 @@ def child(mode: str) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
-    for mode in ('unit', 'integration', 'engine'):
-        group.add_argument('--' + mode, action='store_true')
+    for mode in ('unit', 'integration', 'integration-delay', 'engine'):
+        group.add_argument('--' + mode, dest='mode', action='store_const', const=mode)
     parser.add_argument('--child', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
-    mode = 'engine' if args.engine else 'integration' if args.integration else 'unit'
+    mode = args.mode
+    integration = mode in ('integration', 'integration-delay')
     if args.child:
         return child(mode)
     password = os.environ.get('PROJECT_STORE_TEST_PASSWORD')
-    if mode == 'integration' and not password:
+    if integration and not password:
         parser.error('explicit approved disposable PostgreSQL fixture required')
-    if mode == 'integration' and os.environ.get('TEMPORAL_TEST_ADDRESS') != '127.0.0.1:17233':
+    if integration and os.environ.get('TEMPORAL_TEST_ADDRESS') != '127.0.0.1:17233':
         parser.error('explicit approved local Temporal fixture required')
     spec = importlib.util.spec_from_file_location('_native_seed_owned', ROOT / 'backend/app/utils/owned_process.py')
     helper = importlib.util.module_from_spec(spec)
@@ -128,7 +133,7 @@ def main() -> int:
             str(ROOT / 'services/knowledge/tests')))
         env.update(HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', HF_HUB_DISABLE_TELEMETRY='1',
                    DO_NOT_TRACK='1', NEXAWEAVE_NATIVE_TEST_OFFLINE='1')
-        if mode == 'integration':
+        if integration:
             from psycopg.conninfo import make_conninfo
             env.update(PROJECT_STORE_POSTGRES_INTEGRATION='1', KNOWLEDGE_POSTGRES_INTEGRATION='1')
             dsn = make_conninfo(host='127.0.0.1', port=15432, dbname='mirofish_operations_test',

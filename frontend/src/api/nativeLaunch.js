@@ -28,7 +28,8 @@ const identityKeys = 'schema_version display_graph_id scope preparation request 
 export const nativeLaunchIdentity = plan => ({ schema_version: plan.schema_version, launch_id: plan.request.run_id, launch_sha256: plan.launch_sha256 })
 const completed = launch => launch.state === 'completed' && launch.receipt?.outcome === 'completed'
 export function checkpointVersion(ready) {
-  if (ready?.state !== 'ready' || !Array.isArray(ready.options?.platforms)) return null
+  if (ready?.state !== 'ready' || !Array.isArray(ready.options?.platforms) ||
+      Object.hasOwn(ready.options, 'twitter_to_reddit_seed_index')) return null
   const { platforms, max_rounds: rounds, reddit_checkpoint: redditCheckpoint } = ready.options
   if (rounds === 2 && !redditCheckpoint && same(platforms, ['twitter', 'reddit']) &&
       Array.isArray(ready.actors) && ready.actors.length === 2) return 5
@@ -46,7 +47,8 @@ const readyBinding = ready => ({ operation_id: ready.operation_id, plan_sha256: 
 export function validateCheckpointLaunchPlan(payload, ready, capture) {
   const version = payload.schema_version
   const reddit = version === 4
-  if (reddit !== !!ready.options.reddit_checkpoint) bad('invalid_request')
+  if (reddit !== !!ready.options.reddit_checkpoint ||
+      version !== 1 && Object.hasOwn(ready.options, 'twitter_to_reddit_seed_index')) bad('invalid_request')
   if (!reddit && version !== 5) return
   if (checkpointVersion(ready) !== version) bad('invalid_request')
   if (payload.checkpoint.mode === 'capture') return

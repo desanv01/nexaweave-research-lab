@@ -12,6 +12,7 @@ from uuid import uuid4
 import psycopg
 from psycopg.types.json import Jsonb
 from nexaweave_storage.transaction_settings import apply_runtime_settings
+from .native_seed_contracts import SEED_BRIDGE_DELAY, SEED_BRIDGE_INDEX
 from .preparation_contracts import (PreparationAuthorityError, PreparationDispatch, PreparedBudgetReceipt,
     digest, identifier, sha, validate_preparation_sources)
 
@@ -320,8 +321,9 @@ def _restored_candidate(plan, ready, transfer_sha256, projection, frozen):
                 or public['display_graph_id'] != target['display_graph_id']):
             raise ValueError
         controls = {key: options[key] for key in ('platforms', 'seed', 'max_rounds')}
-        if 'twitter_to_reddit_seed_index' in options:
-            controls['twitter_to_reddit_seed_index'] = options['twitter_to_reddit_seed_index']
+        for key in (SEED_BRIDGE_INDEX, SEED_BRIDGE_DELAY):
+            if key in options:
+                controls[key] = options[key]
         if (canonical(provenance['native_controls']) != canonical(controls)
                 or canonical({key: controls[key] for key in ('platforms', 'seed', 'max_rounds')})
                    != canonical({key: origin[key] for key in ('platforms', 'seed', 'max_rounds')})):
@@ -467,8 +469,9 @@ def _restored_origin(row, saved):
         } or type(target['revision']) is not int or datetime.fromisoformat(stamp).utcoffset() != timezone.utc.utcoffset(None):
             raise ValueError
         controls = {key: options[key] for key in ('platforms', 'seed', 'max_rounds')}
-        if 'twitter_to_reddit_seed_index' in options:
-            controls['twitter_to_reddit_seed_index'] = options['twitter_to_reddit_seed_index']
+        for key in (SEED_BRIDGE_INDEX, SEED_BRIDGE_DELAY):
+            if key in options:
+                controls[key] = options[key]
         if canonical(projection['native_controls']) != canonical(controls):
             raise ValueError
 

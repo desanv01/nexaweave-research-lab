@@ -10,6 +10,14 @@ export const preparationCopy = {
       empty: 'This document has no retained passages.', failed: 'The passages could not be loaded.', retry: 'Retry loading passages',
       required: 'Select at least one passage from this document.',
     },
+    seedTransfer: {
+      label: 'Copy a generated Twitter seed post to Reddit',
+      help: 'Copies the selected post once after Twitter finishes. The actor and text stay the same, and existing seed posts are kept. The selected post must exist in the generated list.',
+      ordinal: 'Generated Twitter seed post number (starts at 1)',
+      error: 'Enter a positive whole number for the seed post.',
+      delay: 'Delay (Reddit rounds)', delayHelp: 'Use 0 to transfer with the initial seeds. A delay of N rounds transfers before decisions in round N + 1.',
+      delayError: 'Enter a whole number from 0 to 23 that is below the maximum round count.',
+    },
     redditCheckpoint: {
       label: 'Prepare a Reddit checkpoint',
       help: 'Uses Reddit only and one round. Choose 2–8 actors. The post is seeded during capture and the comment is added during continuation.',
@@ -67,6 +75,14 @@ export const preparationCopy = {
       empty: '此文档没有保留片段。', failed: '无法加载片段。', retry: '重试加载片段',
       required: '请从此文档中选择至少一个片段。',
     },
+    seedTransfer: {
+      label: '将一条生成的 Twitter 初始帖子复制到 Reddit',
+      help: 'Twitter 运行结束后，复制所选帖子一次。角色和内容保持一致，原有初始帖子也会保留。所选帖子必须存在于生成列表中。',
+      ordinal: '生成的 Twitter 初始帖子编号（从 1 开始）',
+      error: '请输入大于 0 的整数作为帖子编号。',
+      delay: '延迟（Reddit 轮数）', delayHelp: '输入 0 可随初始帖子一同转移。延迟 N 轮时，将在第 N + 1 轮决策前转移。',
+      delayError: '请输入 0 至 23 之间且小于最大轮数的整数。',
+    },
     redditCheckpoint: {
       label: '准备 Reddit 检查点',
       help: '仅使用 Reddit，运行一轮。请选择 2–8 个角色。捕获时发布初始帖子，继续运行时添加评论。',
@@ -123,6 +139,14 @@ export const preparationCopy = {
       loading: 'Memuatkan petikan…', loaded: 'Petikan tersimpan telah dimuatkan.',
       empty: 'Dokumen ini tiada petikan tersimpan.', failed: 'Petikan gagal dimuatkan.', retry: 'Cuba muatkan petikan lagi',
       required: 'Pilih sekurang-kurangnya satu petikan daripada dokumen ini.',
+    },
+    seedTransfer: {
+      label: 'Salin satu siaran awal Twitter yang dijana ke Reddit',
+      help: 'Siaran terpilih disalin sekali selepas Twitter selesai. Pelaku dan teks dikekalkan, dan siaran awal sedia ada dipelihara. Siaran terpilih mesti ada dalam senarai yang dijana.',
+      ordinal: 'Nombor siaran awal Twitter yang dijana (bermula pada 1)',
+      error: 'Masukkan nombor bulat positif untuk siaran awal.',
+      delay: 'Kelewatan (pusingan Reddit)', delayHelp: 'Gunakan 0 untuk memindahkan siaran bersama siaran awal. Kelewatan N pusingan memindahkan siaran sebelum keputusan pada pusingan N + 1.',
+      delayError: 'Masukkan nombor bulat dari 0 hingga 23 yang kurang daripada bilangan pusingan maksimum.',
     },
     redditCheckpoint: {
       label: 'Sediakan pusat pemeriksaan Reddit',
