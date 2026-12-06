@@ -19,7 +19,7 @@ WORKDIR /app
 # Copy dependency manifests first for build caching.
 COPY package.json package-lock.json ./
 COPY frontend/package.json frontend/package-lock.json ./frontend/
-COPY backend/pyproject.toml backend/uv.lock ./backend/
+COPY backend/pyproject.toml backend/uv.lock backend/hatch_build.py ./backend/
 
 # Install the repository's locked Node and Python dependencies.
 RUN npm ci \
