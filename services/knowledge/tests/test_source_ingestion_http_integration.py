@@ -6,12 +6,14 @@ and provenance controls, not semantic extraction quality or paid-model readiness
 import asyncio
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
+from datetime import datetime
 import hashlib
 import importlib.util
 import json
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import threading
 import time
@@ -25,7 +27,7 @@ from nexaweave_execution.budget import BudgetLedger, migrate
 from nexaweave_knowledge.operations import Ledger
 from nexaweave_storage import SourceStore
 from test_source_bridge_postgres import factory, owned_fixture
-from test_source_library_http_integration import _HTTP_CHILD, _events, _exchange
+from test_source_library_http_integration import _HTTP_CHILD, _events, _exchange, _payload
 
 pytestmark = [pytest.mark.postgres, pytest.mark.neo4j]
 ROOT = Path(__file__).resolve().parents[3]
@@ -58,7 +60,7 @@ def canned(schema):
 
 
 @contextmanager
-def model_server(*, generation_only=False):
+def model_server(*, generation_only=False, generation_reply=None):
     records, errors, state = [], [], {'fail': False}
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -95,9 +97,10 @@ def model_server(*, generation_only=False):
                     records[-1]['saved_example'] = any(
                         'Fixture saved example for Mira Vale' in message.get('content', '')
                         for message in body['messages'] if isinstance(message.get('content'), str))
+                    result = canned(schema) if generation_reply is None else generation_reply(schema, body['messages'])
                     reply = {'id': 'local-synthetic', 'object': 'chat.completion',
                         'created': 1, 'model': body['model'], 'choices': [{'index': 0,
-                        'message': {'role': 'assistant', 'content': json.dumps(canned(schema))},
+                        'message': {'role': 'assistant', 'content': json.dumps(result)},
                         'finish_reason': 'stop'}],
                         'usage': {'prompt_tokens': 1, 'completion_tokens': 1, 'total_tokens': 2}}
                 raw = json.dumps(reply).encode()
@@ -127,7 +130,8 @@ def model_server(*, generation_only=False):
 
 @contextmanager
 def host(directory, scope, display, account, model_port, *, enabled=True, ceiling=4,
-         embedding_port=None, omit_embedding_endpoint=False, closed_model_endpoints=False):
+         embedding_port=None, omit_embedding_endpoint=False, closed_model_endpoints=False,
+         temporal_reads=False):
     from tools.run_unit_tests import _unit_environment
     assert type(ceiling) is int and 1 <= ceiling <= 4
     backend, python, bootstrap = (os.environ[k] for k in
@@ -178,8 +182,15 @@ def host(directory, scope, display, account, model_port, *, enabled=True, ceilin
     # Observe the real fixed child; no facade/provider injection or script override.
     extra = {key for key in env if key.startswith('KNOWLEDGE_')} - {
         'KNOWLEDGE_PYTHON', 'KNOWLEDGE_BOOTSTRAP_SCRIPT', 'KNOWLEDGE_READ_TOKEN'}
+    scripts = ('source_bootstrap.py', 'source_ingestion_bootstrap.py')
+    if temporal_reads:
+        assert Path(bootstrap).with_name('evidence_bootstrap.py').is_file()
+        scripts += ('evidence_bootstrap.py',)
     child = _HTTP_CHILD.replace("and Path(args[3]).name=='source_bootstrap.py'",
-        "and Path(args[3]).name in {'source_bootstrap.py','source_ingestion_bootstrap.py'}")
+        f"and Path(args[3]).name in {scripts!r}")
+    if temporal_reads:
+        child = child.replace("'ontology':ontology,'parser':parser})",
+            "'ontology':ontology,'parser':parser,'bootstrap':Path(args[3]).name})")
     child = child.replace('and not set(env)-allowed)',
                           'and not set(env)-(allowed|' + repr(extra) + '))')
     spec = importlib.util.spec_from_file_location('main_source_ingestion_owner',
@@ -658,6 +669,188 @@ def test_real_protected_http_selected_retained_passage(factory, tmp_path):
             for row in vectors:
                 vector = row['vector']
                 assert len(vector) == 1024 and all(math.isfinite(value) for value in vector) and any(vector)
+
+
+def test_real_protected_http_source_claim_supersession(factory, tmp_path):
+    from nexaweave_knowledge.research_contracts import ResearchResult
+
+    facts = ('Mira Vale works for Harbor Labs', 'Mira Vale no longer works for Harbor Labs')
+    times = tuple(datetime.fromisoformat(value) for value in
+                  ('2025-01-01T09:00:01.123456+00:00', '2025-02-01T09:00:02.654321+00:00'))
+    earlier_candidate = re.compile(r"""["']idx["']\s*:\s*([0-9]+)\s*,\s*["']fact["']\s*:\s*["']"""
+                                   + re.escape(facts[0]) + r"""["']""")
+    numbered_candidate = re.compile(r'^\s*([0-9]+)\. +' + re.escape(facts[0]) + r'\s*$', re.MULTILINE)
+    phase = 0
+    contradictions = []
+
+    def generation_reply(schema, messages):
+        result = canned(schema)
+        kind = schema['name']
+        stamp = {'valid_at': times[phase].isoformat(), 'invalid_at': None}
+        if kind == 'ExtractedEdges':
+            result['edges'][0].update(fact=facts[phase], **stamp)
+        elif kind == 'BatchEdgeTimestamps':
+            result['timestamps'] = [stamp]
+        elif kind == 'EdgeTimestamps':
+            return stamp
+        elif kind == 'EdgeDuplicate' and phase == 1:
+            # Use only an index that Graphiti offered for the exact earlier fact.
+            candidates = sorted({int(index) for message in messages
+                if isinstance(message.get('content'), str)
+                for pattern in (earlier_candidate, numbered_candidate)
+                for index in pattern.findall(message['content'])})
+            if candidates:
+                contradictions.append(tuple(candidates))
+                result['contradicted_facts'] = candidates
+        return result
+
+    display, scope, _, account, template = seed(factory)
+    source_store = SourceStore(factory)
+    budget = BudgetLedger(factory)
+    ledger = Ledger(factory)
+    retain_url = f'/api/source/retain/{display}'
+    plan_url = f'/api/source/ingestion/plan/{display}'
+    execute_url = f'/api/source/ingestion/execute/{display}'
+    research_url = f'/api/graph/research/{display}'
+    admissions = []
+
+    def claim_rows(driver):
+        rows, _, _ = driver.execute_query(
+            'MATCH (a:Entity {group_id:$group})-[r:RELATES_TO {group_id:$group}]->(b:Entity {group_id:$group}) '
+            'RETURN r.uuid AS id, a.uuid AS subject, b.uuid AS target, r.name AS name, r.fact AS fact, '
+            'r.episodes AS episodes, r.created_at AS created_at, r.valid_at AS valid_at, '
+            'r.invalid_at AS invalid_at, r.expired_at AS expired_at',
+            group=scope.group_id, routing_='r')
+        assert len({row['fact'] for row in rows}) == len(rows)
+        return {row['fact']: {key: value.to_native() if hasattr(value, 'to_native') else value
+                             for key, value in row.items()} for row in rows}
+
+    with neo_scope(scope) as driver, model_server(generation_reply=generation_reply) as (model_port, records, errors, _):
+        with host(tmp_path/'publish', scope, display, account, model_port) as (port, token, _):
+            for phase, fact in enumerate(facts):
+                revision, operation = uuid4(), uuid4()
+                text = f'{fact}. 授權 😀'
+                body = _payload(revision, f'Dated source {phase + 1}', text)
+                if phase == 0:
+                    assert _exchange(port, 'POST', retain_url, body)[0] == 401
+                status, _, retained = _exchange(port, 'POST', retain_url, body, token=token)
+                assert status == 200 and retained['data']['source']['source_revision'] == str(revision)
+                source = source_store.get_source('owner', scope.project_id, revision)
+                assert source.text == text and source.text_sha256 == hashlib.sha256(text.encode()).hexdigest()
+                assert retained['data']['source']['text_sha256'] == source.text_sha256
+                evidence_ids = [str(passage.evidence_id) for passage in source.passages]
+                payload = dict(template, source_revision=str(revision), operation_id=str(operation))
+                count = len(records)
+                status, _, plan = _exchange(port, 'POST', plan_url, payload, token=token)
+                assert status == 200 and plan['data']['source_sha256'] == source.text_sha256
+                assert plan['data']['scope'] == scope.model_dump(mode='json')
+                assert plan['data']['source_revision'] == str(revision) and plan['data']['evidence_ids'] == evidence_ids
+                assert plan['data']['model_calls_made'] is False and len(records) == count
+                assert _exchange(port, 'POST', execute_url, payload, token=token, origin='https://denied.example')[0] == 403
+                assert len(records) == count
+                status, _, executed = _exchange(port, 'POST', execute_url, payload, token=token)
+                assert status == 200, executed
+                data = executed['data']
+                assert data['state'] == 'completed' and data['budget_state'] == 'settled'
+                assert data['fingerprint'] == plan['data']['fingerprint']
+                assert data['episode_id'] == str(scope.episode_uuid(operation))
+                assert data['receipt']['group_id'] == scope.group_id
+                assert data['receipt']['evidence_ids'] == evidence_ids
+                assert {item['model'] for item in records[count:]} == {'fixture-generation', 'fixture-embedding'}
+                assert not errors
+                saved = ledger.get(scope, operation)
+                assert saved.receipt.json_value() == data['receipt']
+                admissions.append((payload, source, saved, data))
+                if phase == 0:
+                    earlier, = claim_rows(driver).values()
+                    assert earlier['fact'] == fact and earlier['valid_at'] == times[0]
+                    assert earlier['invalid_at'] is earlier['expired_at'] is None
+
+        rows = claim_rows(driver)
+        assert set(rows) == set(facts) and contradictions
+        old, replacement = (rows[fact] for fact in facts)
+        assert old['id'] != replacement['id'] and old['name'] == replacement['name'] == 'WORKS_FOR'
+        assert (old['subject'], old['target']) == (replacement['subject'], replacement['target'])
+        assert dict(old, invalid_at=None, expired_at=None) == earlier
+        assert old['valid_at'] == times[0]
+        assert old['invalid_at'] == replacement['valid_at'] == times[1]
+        assert replacement['invalid_at'] is replacement['expired_at'] is None
+
+        recording_times = []
+        for row, (_, source, _, executed) in zip((old, replacement), admissions, strict=True):
+            assert row['episodes'] == [executed['episode_id']]
+            episodes, _, _ = driver.execute_query(
+                'MATCH (e:Episodic {uuid:$episode,group_id:$group}), '
+                '(m:MiroFishIngest {uuid:$episode,group_id:$group,status:"complete"}) '
+                'RETURN e.created_at AS created_at, e.content AS content, m.sha256 AS sha256, '
+                'm.fingerprint AS fingerprint, m.evidence_ids AS evidence_ids',
+                episode=executed['episode_id'], group=scope.group_id, routing_='r')
+            episode, = episodes
+            assert episode['content'] == source.text and episode['sha256'] == source.text_sha256
+            assert episode['fingerprint'] == executed['fingerprint']
+            assert episode['evidence_ids'] == executed['receipt']['evidence_ids']
+            recording_times.append(max(row['created_at'], episode['created_at'].to_native(), source.recorded_at))
+        before = recording_times[0]
+        assert before < old['expired_at'] and before < recording_times[1]
+        after = max(old['expired_at'], *recording_times)
+        assert budget.status('owner', account).accounted_ceiling_microusd == 8
+
+        count = len(records)
+        with host(tmp_path/'reopen', scope, display, account, model_port, temporal_reads=True) as (port, token, events):
+            query = {'schema_version': 1, 'display_graph_ids': [display], 'text': 'Mira Vale Harbor Labs', 'top_k': 5}
+            assert _exchange(port, 'POST', research_url, query)[0] == 401
+            for valid_at, recorded_before, index, invalidation_known in (
+                (None, None, 1, False),
+                (times[0], before, 0, False),
+                (times[0], after, 0, True),
+                (times[1], after, 1, False),
+            ):
+                selector = dict(query)
+                if valid_at is not None:
+                    selector.update(valid_at=valid_at.isoformat(), recorded_before=recorded_before.isoformat())
+                status, _, response = _exchange(port, 'POST', research_url, selector, token=token)
+                assert status == 200, response
+                result = ResearchResult.model_validate_json(json.dumps(response['data']))
+                claim, = result.source_claims
+                coverage, = result.scopes
+                _, source, _, executed = admissions[index]
+                row = rows[facts[index]]
+                assert result.historical is (valid_at is not None)
+                assert not result.simulation_observations and not result.other_claims
+                assert coverage.display_graph_id == display and coverage.scope == claim.scope == scope
+                assert coverage.scanned == 2 and coverage.eligible == coverage.returned == coverage.excluded == 1
+                assert coverage.unknown == 0 and not coverage.truncated
+                assert claim.claim_class == 'source' and claim.name == row['name']
+                assert (claim.provider_id, claim.fact, claim.source_node_id, claim.target_node_id) == (
+                    row['id'], row['fact'], row['subject'], row['target'])
+                assert claim.episode_ids == (executed['episode_id'],)
+                assert list(map(str, claim.evidence_ids)) == executed['receipt']['evidence_ids']
+                assert (claim.created_at, claim.valid_at) == (row['created_at'], row['valid_at'])
+                assert (claim.invalid_at, claim.expired_at) == (
+                    (old['invalid_at'], old['expired_at']) if invalidation_known else (None, None))
+                assert not claim.unavailable_evidence_ids and result.unavailable_citations == 0
+                assert result.resolved_citations == result.linked_citations == len(source.passages)
+                for citation, passage in zip(claim.citations, source.passages, strict=True):
+                    resolved = source_store.resolve_evidence('owner', scope.project_id, passage.evidence_id)
+                    assert (citation.evidence_id, citation.source_revision, citation.project_id) == (
+                        passage.evidence_id, source.source_revision, scope.project_id)
+                    assert (citation.source_sha256, citation.source_recorded_at) == (source.text_sha256, source.recorded_at)
+                    assert (citation.start, citation.end, citation.excerpt) == (resolved.start, resolved.end, passage.excerpt)
+                    assert citation.excerpt_sha256 == hashlib.sha256(source.text[citation.start:citation.end].encode()).hexdigest()
+
+            for payload, source, saved, executed in admissions:
+                operation = payload['operation_id']
+                status_url = f'/api/source/ingestion/operation/{display}/{operation}'
+                for method, url, body in (('GET', status_url, None), ('POST', execute_url, payload)):
+                    status, _, replay = _exchange(port, method, url, body, token=token)
+                    assert status == 200 and replay['data'] == executed
+                assert ledger.get(scope, UUID(operation)) == saved
+                assert source_store.get_source('owner', scope.project_id, source.source_revision) == source
+            assert len(records) == count and not errors
+        spawned = [event['bootstrap'] for event in _events(events) if event.get('event') == 'spawn']
+        assert spawned == ['evidence_bootstrap.py'] * 4 + ['source_ingestion_bootstrap.py'] * 4
+        assert claim_rows(driver) == rows
+        assert budget.status('owner', account).accounted_ceiling_microusd == 8
 
 
 def test_real_sdk_failure_holds_money_and_never_retries(factory, tmp_path):
