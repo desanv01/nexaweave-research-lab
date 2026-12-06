@@ -354,7 +354,19 @@ class GraphitiKnowledgeProvider(GraphPageProvider):
                 "MERGE (o:MiroFishIngest {uuid: $uuid}) SET o.group_id = $group_id, o.sha256 = $sha256, o.fingerprint = $fingerprint, o.status = 'complete', o.evidence_ids = $evidence_ids, o.asserted_valid_at = $asserted_valid_at",
                 params={"uuid": episode_id, "group_id": scope.group_id, "sha256": source.source_sha256, "fingerprint": fingerprint, "evidence_ids": [str(item) for item in source.evidence_ids], "asserted_valid_at": source.asserted_valid_at},
             )
-            return IngestResult(episode_id=episode_id, already_exists=False, facts=facts)
+            # Graphiti returns historical invalidations alongside the current write.
+            # They keep their own provenance and belong in graph reads.
+            receipt_facts = tuple(
+                fact for fact in facts
+                if not (
+                    fact.kind == "edge"
+                    and fact.episode_ids
+                    and episode_id not in fact.episode_ids
+                    and fact.invalid_at is not None
+                    and fact.expired_at is not None
+                )
+            )
+            return IngestResult(episode_id=episode_id, already_exists=False, facts=receipt_facts)
         except Exception as exc:
             raise ReconciliationRequired(f"ingestion outcome uncertain for {episode_id}") from exc
 

@@ -14,6 +14,8 @@ TARGETS = ('test_source_ingestion_host.py', 'test_source_ingestion_host_postgres
            'test_source_ingestion_http_integration.py')
 LOCAL_EMBEDDING_NODE = 'test_real_protected_http_selected_retained_passage'
 LOCAL_EMBEDDING_PORT = 'NEXAWEAVE_W63_EMBEDDING_PORT'
+TEMPORAL_SUPERSESSION_NODE = 'test_real_protected_http_source_claim_supersession'
+TEMPORAL_SUPERSESSION_MODE = '--temporal-supersession'
 
 
 def embedding_port():
@@ -24,7 +26,7 @@ def embedding_port():
     return int(value)
 
 
-def child(*, local_embedding=False):
+def child(*, local_embedding=False, temporal_supersession=False):
     if local_embedding:
         embedding_port()
     import pytest
@@ -33,22 +35,38 @@ def child(*, local_embedding=False):
         passed = {name: 0 for name in TARGETS}
         skipped = 0
         collected = 0
+        temporal_passes = 0
+        def pytest_collection_modifyitems(self, config, items):
+            if local_embedding or temporal_supersession:
+                return
+            deselected = [item for item in items if item.path.name == TARGETS[2]
+                          and item.name == TEMPORAL_SUPERSESSION_NODE]
+            if deselected:
+                items[:] = [item for item in items if item not in deselected]
+                config.hook.pytest_deselected(items=deselected)
         def pytest_collection_finish(self, session):
             self.collected = len(session.items)
         def pytest_runtest_logreport(self, report):
             self.skipped += int(report.skipped)
             if report.when == 'call' and report.passed:
+                if report.nodeid.endswith(f'{TARGETS[2]}::{TEMPORAL_SUPERSESSION_NODE}'):
+                    self.temporal_passes += 1
                 for name in TARGETS:
                     if name + '::' in report.nodeid: self.passed[name] += 1
     results = Results()
     tests = ROOT/'services/knowledge/tests'
-    targets = [f'{tests / TARGETS[2]}::{LOCAL_EMBEDDING_NODE}'] if local_embedding else [
-        str(tests / name) for name in TARGETS]
+    exact_node = TEMPORAL_SUPERSESSION_NODE if temporal_supersession else LOCAL_EMBEDDING_NODE if local_embedding else None
+    targets = [f'{tests / TARGETS[2]}::{exact_node}'] if exact_node else [str(tests / name) for name in TARGETS]
     try:
         status = int(pytest.main(['-q','-p','pytest_asyncio.plugin','--tb=short',
             *targets], plugins=[results]))
     finally:
         guard.restore()
+    if temporal_supersession:
+        if status or guard.blocked_attempts or results.skipped or results.collected != 1 or results.temporal_passes != 1:
+            print('source_ingestion_temporal_supersession_incomplete', file=sys.stderr)
+            return 1
+        return 0
     if local_embedding:
         if status or guard.blocked_attempts or results.skipped or results.collected != 1 or results.passed[TARGETS[2]] != 1:
             print('source_ingestion_local_embedding_incomplete', file=sys.stderr)
@@ -68,9 +86,12 @@ def main():
         return child()
     if args == ['--child', '--local-embedding']:
         return child(local_embedding=True)
-    if args not in ([], ['--local-embedding']):
-        raise SystemExit('only the fixed --local-embedding fixture may be selected')
-    port = embedding_port() if args else None
+    if args == ['--child', TEMPORAL_SUPERSESSION_MODE]:
+        os.environ.pop(LOCAL_EMBEDDING_PORT, None)
+        return child(temporal_supersession=True)
+    if args not in ([], ['--local-embedding'], [TEMPORAL_SUPERSESSION_MODE]):
+        raise SystemExit('select at most one fixed ingestion fixture')
+    port = embedding_port() if args == ['--local-embedding'] else None
     password = os.environ.get('PROJECT_STORE_TEST_PASSWORD')
     neo_password = os.environ.get('KNOWLEDGE_TEST_PASSWORD')
     backend = os.environ.get('NEXAWEAVE_WORKBENCH_BACKEND_PYTHON')
@@ -121,11 +142,12 @@ def main():
             assert owner.closed and (os.name != 'nt' or owner.tree_empty) and not read_errors
         finally:
             owner.cleanup_private_directory(directory)
-    if port is not None and status == 0:
+    if args and status == 0:
         if (not owner.closed or (os.name == 'nt' and not owner.tree_empty)
                 or read_errors or Path(directory.name).exists()):
-            raise RuntimeError('source ingestion local embedding cleanup incomplete')
-        print('source_ingestion_local_embedding=1', flush=True)
+            raise RuntimeError('source ingestion selected fixture cleanup incomplete')
+        marker = 'local_embedding' if port is not None else 'temporal_supersession'
+        print(f'source_ingestion_{marker}=1', flush=True)
     return status
 
 
