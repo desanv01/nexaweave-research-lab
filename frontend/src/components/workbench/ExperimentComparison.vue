@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { comparisonReportBytes, comparisonReportFilename, comparisonReportMedia, experimentSelection, experimentTables,
+import { citedComparisonAttachment, citedComparisonReportFilename, citedComparisonReportMedia, comparisonReportBytes,
+  comparisonReportFilename, comparisonReportMedia, experimentSelection, experimentTables,
   validateExperimentCatalog, validateExperimentComparison } from '../../api/experimentComparison.js'
 import { copyFor } from '../../i18n/workbench.js'
 import { experimentPairwiseCopyFor } from '../../i18n/experimentPairwise.js'
@@ -12,7 +13,8 @@ const catalog = ref(null), selected = ref([]), title = ref(''), result = ref(nul
 const pairIndex = ref(0)
 const feedback = ref(null), resultsPanel = ref(null)
 const reportPending = ref(''), downloadFeedback = ref(''), citationFeedback = ref(''), citedReport = ref(null)
-const downloadButton = ref(null), citationButton = ref(null)
+const downloadButton = ref(null), citedDownloadButton = ref(null), citationButton = ref(null)
+const downloadPending = computed(() => ['download', 'downloadCited'].includes(reportPending.value))
 const conclusion = computed(() => citedReport.value?.pairs[pairIndex.value]?.conclusion)
 let comparisonRequest = null, downloadOwner = null, ownedUrl = null, cleanupTimer = null
 let generation = 0
@@ -69,7 +71,7 @@ watch(() => [props.connected, props.resetVersion], clear, { flush: 'sync' })
 watch([title, selected], () => { generation++; clearResult(); error.value = ''; message.value = catalog.value ? 'loaded' : ''; pending.value = false }, { deep: true, flush: 'sync' })
 watch(() => props.cancelVersion, () => {
   const previous = reportPending.value
-  const downloadCancelled = previous === 'download' || downloadFeedback.value === 'cancelled'
+  const downloadCancelled = downloadPending.value || downloadFeedback.value === 'cancelled'
   const citationsCancelled = previous === 'citations' || citationFeedback.value === 'cancelled'
   clearDownload()
   if (downloadCancelled) downloadFeedback.value = 'cancelled'
@@ -116,13 +118,14 @@ async function compare() {
   } finally { if (epoch === generation) pending.value = false }
 }
 async function requestReport(kind) {
-  const method = props.methods[kind]
+  const showCitations = kind === 'citations'
+  const citedDownload = kind === 'downloadCited'
+  const method = citedDownload ? props.methods.citations : props.methods[kind]
   if (disabled.value || !result.value || !comparisonRequest || !method) return
-  const cited = kind === 'citations'
   clearDownload()
-  if (cited) citedReport.value = null
+  if (showCitations) citedReport.value = null
   const displayed = result.value, epoch = generation
-  const button = cited ? citationButton.value : downloadButton.value
+  const button = { citations: citationButton, download: downloadButton, downloadCited: citedDownloadButton }[kind].value
   const restoreFocus = document.activeElement === button
   const owner = new AbortController()
   downloadOwner = owner; reportPending.value = kind
@@ -134,18 +137,20 @@ async function requestReport(kind) {
     const known = JSON.parse(JSON.stringify(displayed))
     const report = await method(payload, catalog, known, owner.signal)
     if (!current()) return
-    if (cited) {
+    if (showCitations) {
       citedReport.value = report
       return
     }
-    const bytes = report
+    const bytes = citedDownload ? citedComparisonAttachment(report) : report
     if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > comparisonReportBytes) {
       downloadFeedback.value = 'invalidReply'
       return
     }
-    ownedUrl = URL.createObjectURL(new Blob([bytes], { type: comparisonReportMedia }))
+    const type = citedDownload ? citedComparisonReportMedia : comparisonReportMedia
+    ownedUrl = URL.createObjectURL(new Blob([bytes], { type }))
     anchor = document.createElement('a')
-    anchor.href = ownedUrl; anchor.download = comparisonReportFilename
+    anchor.href = ownedUrl
+    anchor.download = citedDownload ? citedComparisonReportFilename : comparisonReportFilename
     anchor.hidden = true; document.body.append(anchor)
     if (!current()) { revokeDownload(); return }
     anchor.click()
@@ -154,7 +159,7 @@ async function requestReport(kind) {
   } catch (e) {
     if (current()) {
       revokeDownload()
-      const status = cited ? citationFeedback : downloadFeedback
+      const status = showCitations ? citationFeedback : downloadFeedback
       status.value = errorKey(e?.code)
     }
   } finally {
@@ -289,9 +294,10 @@ async function requestReport(kind) {
       </section>
       <details class="comparability"><summary>{{ copy.comparability }}</summary><p>{{ copy.comparabilityHint }}</p><p v-if="!result.comparability_matrix.length">{{ copy.singleMember }}</p><details v-for="pair in result.comparability_matrix" :key="pair.left_member_id + '|' + pair.right_member_id"><summary>{{ pair.left_member_id }} / {{ pair.right_member_id }}</summary><dl><div v-for="(cell, field) in pair.fields" :key="field"><dt>{{ copy.fieldLabels[field] }}</dt><dd>{{ cell.equal === null ? copy.unavailable : cell.equal ? copy.same : copy.different }}</dd></div></dl></details></details>
       <details class="result-provenance"><summary>{{ copy.resultProvenance }}</summary><dl><dt>{{ copy.cohortDigest }}</dt><dd class="mono">{{ result.cohort_manifest_digest }}</dd><dt>{{ copy.nativeDigest }}</dt><dd class="mono">{{ result.native_result_digest }}</dd><dt>{{ copy.publicDigest }}</dt><dd class="mono">{{ result.public_projection_digest }}</dd></dl><p>{{ copy.fingerprints }}</p><p>{{ copy.coverage }}</p></details>
-      <footer v-if="methods.download" class="comparison-download">
-        <button ref="downloadButton" type="button" :disabled="disabled" @click="requestReport('download')">{{ exportCopy.json }}</button>
-        <p role="status" aria-live="polite">{{ reportPending === 'download' ? copy.working : downloadFeedback && (downloadFeedback === 'requested' || downloadFeedback === 'failed' ? exportCopy[downloadFeedback] : copy[downloadFeedback]) }}</p>
+      <footer v-if="methods.download || methods.citations" class="comparison-download">
+        <button v-if="methods.download" ref="downloadButton" type="button" :disabled="disabled" @click="requestReport('download')">{{ exportCopy.json }}</button>
+        <button v-if="methods.citations" ref="citedDownloadButton" class="cited-download" type="button" :disabled="disabled" @click="requestReport('downloadCited')">{{ pairCopy.downloadCitedJson }}</button>
+        <p role="status" aria-live="polite">{{ downloadPending ? copy.working : downloadFeedback && (downloadFeedback === 'requested' || downloadFeedback === 'failed' ? exportCopy[downloadFeedback] : copy[downloadFeedback]) }}</p>
       </footer>
     </section>
   </section>

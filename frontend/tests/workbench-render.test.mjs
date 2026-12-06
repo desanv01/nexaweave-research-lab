@@ -463,6 +463,7 @@ test('actual nested experiment comparison downloads one bounded current protecte
   const { root } = mounted
   const button = () => root.querySelector('.comparison-download button')
   const citationButton = () => root.querySelector('.citation-request')
+  const citedDownloadButton = () => root.querySelector('.cited-download')
   const citationRows = () => [...root.querySelectorAll('.recording-citation')]
   const citationDirection = () => root.querySelector('.citation-direction')?.textContent
   const feedback = () => root.querySelector('.comparison-download [role="status"]')?.textContent
@@ -496,9 +497,12 @@ test('actual nested experiment comparison downloads one bounded current protecte
     assert.equal(document.activeElement, root.querySelector('.comparison-result'))
     assert.equal(root.querySelector('.logged-total').textContent, '0')
     assert.ok(root.querySelector('.unavailable-metrics'))
-    for (const locale of ['zh', 'ms', 'en']) {
+    for (const [locale, citedLabel] of [
+      ['zh', '下载带引证的 JSON'], ['ms', 'Muat turun JSON dengan rujukan'], ['en', 'Download cited JSON']
+    ]) {
       input(root, '#workbench-language', locale); await settle()
       assert.equal(button().textContent, copyFor(locale).exports.json)
+      assert.equal(citedDownloadButton().textContent, citedLabel)
     }
     assert.equal(calls.length, 3); assert.equal(blobs.length, 0)
     assert.equal(root.querySelector('.experiment-comparison img, .experiment-comparison script, .experiment-comparison a'), null)
@@ -592,6 +596,35 @@ test('actual nested experiment comparison downloads one bounded current protecte
     assert.equal(root.querySelector('.cited-conclusion'), null)
     assert.equal(blobs.length, 1); assert.equal(clicks.length, 1)
 
+    const citedBytes = attachment(citedProjection)
+    nextCited = () => replyReport(citedBytes, citedMedia)
+    const beforeCitedDownload = calls.length
+    citedDownloadButton().focus(); citedDownloadButton().click(); citedDownloadButton().click()
+    await waitFor(() => feedback() === copyFor('en').exports.requested && !citedDownloadButton().disabled)
+    assert.equal(calls.length, beforeCitedDownload + 1)
+    assert.equal(calls.at(-1).options.headers.Accept, citedMedia)
+    assert.equal(calls.at(-1).options.body, calls[2].options.body)
+    assert.deepEqual(clicks.at(-1), { href: 'blob:comparison-fixture', filename: 'nexaweave-cited-comparison-report.json' })
+    assert.equal(blobs.length, 2); assert.equal(clicks.length, 2)
+    assert.equal(blobs[1].type, citedMedia)
+    assert.deepEqual(Buffer.from(await blobs[1].arrayBuffer()), citedBytes)
+    assert.equal(document.activeElement, citedDownloadButton())
+
+    nextCited = () => replyReport(attachment(substituted), citedMedia)
+    citedDownloadButton().click()
+    await waitFor(() => feedback() === copyFor('en').experiments.invalidReply && !citedDownloadButton().disabled)
+    assert.equal(blobs.length, 2); assert.equal(clicks.length, 2)
+
+    let releaseCitedDownload
+    nextCited = () => new Promise(resolve => { releaseCitedDownload = resolve })
+    citedDownloadButton().click()
+    await waitFor(() => releaseCitedDownload)
+    clickText(root, copyFor('en').cancel)
+    await waitFor(() => calls.at(-1).options.signal.aborted)
+    releaseCitedDownload(replyReport(citedBytes, citedMedia))
+    await waitFor(() => feedback() === copyFor('en').experiments.cancelled && !citedDownloadButton().disabled)
+    assert.equal(blobs.length, 2); assert.equal(clicks.length, 2)
+
     for (const action of ['cancel', 'disconnect']) {
       let release
       nextAttachment = () => new Promise(resolve => { release = resolve })
@@ -603,7 +636,7 @@ test('actual nested experiment comparison downloads one bounded current protecte
       release(replyReport())
       await settle()
       assert.equal(calls.length, count + 1)
-      assert.equal(blobs.length, 1); assert.equal(clicks.length, 1)
+      assert.equal(blobs.length, 2); assert.equal(clicks.length, 2)
       if (action === 'cancel') await waitFor(() => feedback() === copyFor('en').experiments.cancelled && !button().disabled)
       else assert.equal(button(), null)
     }

@@ -8,6 +8,7 @@ const experimentPairwiseCopy = {
     delta: 'Right minus left',
     noSharedPlatform: 'No platform is shared by these members.',
     loadCitations: 'Load recording citations',
+    downloadCitedJson: 'Download cited JSON',
     conclusion: 'Cited comparison',
     directions: { mixed_direction: 'Changes in both directions', increase: 'Increase', decrease: 'Decrease',
       unchanged: 'Unchanged', unavailable: 'Comparison unavailable' }
@@ -21,6 +22,7 @@ const experimentPairwiseCopy = {
     delta: '右侧减左侧',
     noSharedPlatform: '这两个成员没有共同平台。',
     loadCitations: '加载运行记录引证',
+    downloadCitedJson: '下载带引证的 JSON',
     conclusion: '带引证的比较',
     directions: { mixed_direction: '有增有减', increase: '增加', decrease: '减少',
       unchanged: '无变化', unavailable: '无法比较' }
@@ -34,6 +36,7 @@ const experimentPairwiseCopy = {
     delta: 'Kanan tolak kiri',
     noSharedPlatform: 'Kedua-dua ahli ini tiada platform bersama.',
     loadCitations: 'Muatkan rujukan rakaman',
+    downloadCitedJson: 'Muat turun JSON dengan rujukan',
     conclusion: 'Perbandingan dengan rujukan',
     directions: { mixed_direction: 'Perubahan dalam kedua-dua arah', increase: 'Peningkatan', decrease: 'Penurunan',
       unchanged: 'Tiada perubahan', unavailable: 'Perbandingan tidak tersedia' }
