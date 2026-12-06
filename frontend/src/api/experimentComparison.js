@@ -6,7 +6,14 @@ export const comparisonReportMedia = 'application/vnd.nexaweave.comparison-repor
 export const citedComparisonReportMedia = comparisonReportMedia + '; version=2'
 export const comparisonReportBytes = 524288
 export const comparisonReportFilename = 'nexaweave-comparison-report.json'
+export const citedComparisonReportFilename = 'nexaweave-cited-comparison-report.json'
 const encoder = new TextEncoder()
+const citedReportBodies = new WeakMap()
+
+export function citedComparisonAttachment(report) {
+  const body = citedReportBodies.get(report)
+  return body === undefined ? null : encoder.encode(body)
+}
 const id = /^[A-Za-z0-9_.:-]{1,128}$/
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const digest = /^[0-9a-f]{64}$/
@@ -223,5 +230,7 @@ export async function validateComparisonReport(report, body, result, catalog, pa
   if (!equal(fields, expected)) reject()
   const verifiedDigest = await sha256(encoder.encode(canonicalJson(expected)))
   if (report_digest !== verifiedDigest || body !== canonicalJson({ ...expected, report_digest: verifiedDigest })) reject()
+  // Keep the admitted wire body with its parsed identity without retaining the report.
+  if (version === 2) citedReportBodies.set(report, body)
   return report
 }
