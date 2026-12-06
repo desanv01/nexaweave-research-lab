@@ -23,6 +23,27 @@ def encoded(value):
     return (json.dumps(value, sort_keys=True) + "\n").encode()
 
 
+ROOT_NPM_LOCK = "package-lock.json"
+CONCURRENTLY_INTEGRITY = (
+    "sha512-TZ0CEhyzvFjgtAvHTusDMgj7wNdihCh7LLLrzdUOXIhdlnL2JBBGA9eJxR24rtqgmdjh3OA3hrN1rCHj6HM8qA=="
+)
+
+
+def rewrite_dependency_inventory(entries, edit):
+    members = {info.filename: data for info, data in entries}
+    inventory = json.loads(members[bundle.INVENTORY_PATH])
+    manifest = json.loads(members[bundle.MANIFEST_PATH])
+    edit(inventory)
+
+    def canonical(value):
+        return (json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n").encode()
+
+    members[bundle.INVENTORY_PATH] = canonical(inventory)
+    manifest["inventory_sha256"] = hashlib.sha256(members[bundle.INVENTORY_PATH]).hexdigest()
+    members[bundle.MANIFEST_PATH] = canonical(manifest)
+    return [(info, members[info.filename]) for info, _ in entries]
+
+
 class Repo:
     """All commands are authored fixtures for Main, never worker execution."""
     def __init__(self, folder):
@@ -55,6 +76,11 @@ class Repo:
                 "": {"name": "fixture-ui", "version": "1"},
                 "node_modules/pkg": {"version": "2", "resolved": "https://registry.npmjs.org/pkg/-/pkg.tgz",
                                      "integrity": "sha512-YWJjZA==", "license": "IGNORED"}}}),
+            ROOT_NPM_LOCK: encoded({"name": "fixture-root", "lockfileVersion": 3, "packages": {
+                "": {"name": "fixture-root", "version": "1"},
+                "node_modules/concurrently": {"version": "9.2.4",
+                    "resolved": "https://registry.npmjs.org/concurrently/-/concurrently-9.2.4.tgz",
+                    "integrity": CONCURRENTLY_INTEGRITY, "dev": True}}}),
             ".gitignore": b"ignored.txt\n",
             ".env.example": b"TOKEN=\n",
             "src/hello.py": b'print("committed")\n',
@@ -122,11 +148,16 @@ class SourceBundleTests(unittest.TestCase):
 
     def test_exact_blobs_and_determinism(self):
         lock_member = "services/knowledge/uv.lock"
-        accepted_lock = subprocess.run(
-            ["git", "-C", str(ROOT), "cat-file", "blob", f"HEAD:{lock_member}"],
-            env=self.repo.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            timeout=15, check=True,
-        ).stdout
+
+        def committed_lock(path):
+            return subprocess.run(
+                ["git", "-C", str(ROOT), "cat-file", "blob", f"HEAD:{path}"],
+                env=self.repo.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                timeout=15, check=True,
+            ).stdout
+
+        accepted_lock = committed_lock(lock_member)
+        accepted_root_lock = committed_lock(ROOT_NPM_LOCK)
         notices = {
             ".github/star-history/THIRD_PARTY_NOTICES.md": b"Synthetic retained component notice\n",
             "THIRD_PARTY_NOTICES.md": b"Synthetic root notices\n",
@@ -156,6 +187,14 @@ class SourceBundleTests(unittest.TestCase):
             self.assertFalse(manifest["qualified_release"])
             self.assertFalse(manifest["all44_accepted"])
             inventory = json.loads(archive.read(bundle.INVENTORY_PATH))
+            self.assertEqual(inventory["schema_version"], 2)
+            self.assertIs(inventory["complete_sbom"], False)
+            self.assertEqual(inventory["active_dependency_closure"], "unknown")
+            lock_members = ("backend/uv.lock", "services/knowledge/uv.lock", "frontend/package-lock.json",
+                            ROOT_NPM_LOCK)
+            self.assertEqual(inventory["locks"], [
+                {"path": path, "sha256": hashlib.sha256(archive.read(path)).hexdigest()} for path in lock_members
+            ])
             self.assertTrue(all(p["license"] == "NOASSERTION" for p in inventory["packages"]))
             expected_members = [{"path": item.filename,
                 "mode": format(item.external_attr >> 16, "06o"), "size": item.file_size,
@@ -194,7 +233,10 @@ class SourceBundleTests(unittest.TestCase):
             "inventory_sha256": members[bundle.INVENTORY_PATH]["sha256"],
             "packages": [{"ecosystem": "npm", "lock_path": "frontend/package-lock.json",
                           "lock_package_path": "node_modules/pkg", "name": "pkg", "version": "2",
-                          "artifact_hashes": ["sha512-YWJjZA=="]}],
+                          "artifact_hashes": ["sha512-YWJjZA=="]},
+                         {"ecosystem": "npm", "lock_path": ROOT_NPM_LOCK,
+                          "lock_package_path": "node_modules/concurrently", "name": "concurrently",
+                          "version": "9.2.4", "artifact_hashes": [CONCURRENTLY_INTEGRITY]}],
         })
         for sha, revision, error in (
             ("0" * 64, self.repo.revision, "artifact_hash_mismatch"),
@@ -214,18 +256,29 @@ class SourceBundleTests(unittest.TestCase):
             self.assertEqual((self.repo.path / name).read_bytes(), data)
 
         self.repo.files[lock_member] = accepted_lock
+        self.repo.files[ROOT_NPM_LOCK] = accepted_root_lock
         self.repo.write(lock_member, accepted_lock)
-        self.repo.git("commit", "--quiet", "-m", "accepted lock", "--", lock_member)
+        self.repo.write(ROOT_NPM_LOCK, accepted_root_lock)
+        self.repo.git("commit", "--quiet", "-m", "accepted locks", "--", lock_member, ROOT_NPM_LOCK)
         self.repo.revision = self.repo.git("rev-parse", "HEAD")
         accepted_path = self.folder / "accepted-source.zip"
         self.build(accepted_path)
         with zipfile.ZipFile(accepted_path) as archive:
             self.assertNotIn("untracked-secret.txt", archive.namelist())
             artifact_lock = archive.read(lock_member)
+            self.assertEqual(archive.read(ROOT_NPM_LOCK), accepted_root_lock)
             accepted_inventory = json.loads(archive.read(bundle.INVENTORY_PATH))
 
         expected_sha = hashlib.sha256(accepted_lock).hexdigest()
         self.assertIn({"path": lock_member, "sha256": expected_sha}, accepted_inventory["locks"])
+        self.assertIn({"path": ROOT_NPM_LOCK, "sha256": hashlib.sha256(accepted_root_lock).hexdigest()},
+                      accepted_inventory["locks"])
+        locked_launcher = json.loads(accepted_root_lock)["packages"]["node_modules/concurrently"]
+        launcher_row, = [row for row in accepted_inventory["packages"]
+                         if (row["lock_path"], row["lock_package_path"]) ==
+                         (ROOT_NPM_LOCK, "node_modules/concurrently")]
+        self.assertEqual((launcher_row["name"], launcher_row["version"], launcher_row["artifact_hashes"]),
+                         ("concurrently", locked_launcher["version"], [locked_launcher["integrity"]]))
         lock_path = self.folder / "uv.lock"
         lock_path.write_bytes(artifact_lock)
         site_packages = self.folder / "site-packages"
@@ -523,11 +576,51 @@ class SourceBundleTests(unittest.TestCase):
             self.repo.commit()
             self.rejects("patch_invalid", self.build)
 
+    def test_legacy_three_lock_archive_replay(self):
+        def legacy(inventory):
+            inventory["schema_version"] = 1
+            inventory["locks"] = [row for row in inventory["locks"] if row["path"] != ROOT_NPM_LOCK]
+            inventory["packages"] = [row for row in inventory["packages"] if row["lock_path"] != ROOT_NPM_LOCK]
+
+        path, sha = self.repack(lambda entries: rewrite_dependency_inventory(entries, legacy))
+        frozen = path.read_bytes()
+        with zipfile.ZipFile(path) as archive:
+            self.assertEqual(archive.read(ROOT_NPM_LOCK), self.repo.files[ROOT_NPM_LOCK])
+            legacy_metadata = json.loads(archive.read(bundle.INVENTORY_PATH))
+        self.assertEqual(legacy_metadata["schema_version"], 1)
+        self.assertEqual([row["path"] for row in legacy_metadata["locks"]],
+                         ["backend/uv.lock", "services/knowledge/uv.lock", "frontend/package-lock.json"])
+        self.assertEqual(bundle.verify_bundle(path, sha, self.repo.revision)["artifact_sha256"], sha)
+        report = json.loads(bundle.inventory_bundle(path, sha, self.repo.revision))
+        self.assertIn(ROOT_NPM_LOCK, [row["path"] for row in report["shipped_members"]])
+        self.assertEqual(
+            {row["lock_path"] for row in report["published_dependency_digests"]["packages"]},
+            {"frontend/package-lock.json"},
+        )
+        self.assertEqual(path.read_bytes(), frozen)
+
+    def test_root_lock_required_for_build(self):
+        (self.repo.path / ROOT_NPM_LOCK).unlink()
+        self.repo.commit()
+        self.rejects("required_missing", self.build)
+
+    def test_tampered_root_lock_hash_refused(self):
+        def alter_root_hash(inventory):
+            root, = [row for row in inventory["locks"] if row["path"] == ROOT_NPM_LOCK]
+            root["sha256"] = "0" * 64
+
+        # Rebind both the manifest hash and whole-ZIP hash. Regeneration from
+        # the shipped lock still rejects the forged root-lock inventory row.
+        path, sha = self.repack(lambda entries: rewrite_dependency_inventory(entries, alter_root_hash))
+        self.rejects("metadata_mismatch", bundle.verify_bundle, path, sha, self.repo.revision)
+        self.rejects("metadata_mismatch", bundle.inventory_bundle, path, sha, self.repo.revision)
+
     def test_malformed_locks(self):
         for name, data in (("backend/uv.lock", b'version=1\nversion=1\n'),
                            ("backend/uv.lock", b'version=1\npackage="no"\n'),
                            ("frontend/package-lock.json", b'{"packages":{},"packages":{}}'),
-                           ("frontend/package-lock.json", b'{"lockfileVersion":3,"packages":[]}')):
+                           ("frontend/package-lock.json", b'{"lockfileVersion":3,"packages":[]}'),
+                           (ROOT_NPM_LOCK, b'{"lockfileVersion":3,"packages":[]}')):
             with self.subTest(name=name, data=data):
                 previous = (self.repo.path / name).read_bytes()
                 self.repo.write(name, data)
@@ -675,6 +768,8 @@ class SourceBundleTests(unittest.TestCase):
                      (bundle.MANIFEST_PATH, "unexpected", "field"),
                      (bundle.MANIFEST_PATH, "inventory_sha256", "0" * 64),
                      (bundle.MANIFEST_PATH, "git_tree_id", "0" * 40),
+                     (bundle.INVENTORY_PATH, "schema_version", 3),
+                     (bundle.INVENTORY_PATH, "schema_version", 1),
                      (bundle.INVENTORY_PATH, "complete_sbom", True))
         self.build()
         original = self.output.read_bytes()

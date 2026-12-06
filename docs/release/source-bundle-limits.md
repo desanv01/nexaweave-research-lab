@@ -15,7 +15,7 @@ test, actual repository execution and acceptance decision.
 | Complete ZIP | 148 MiB |
 | Git output | 2 MiB tree/status; 4 KiB root; 128 bytes revision/tree; declared blob size |
 | Git duration | 15 seconds per command; 300 seconds total Git collection window |
-| Inventory packages | 8,192 across all three locks |
+| Inventory packages | 8,192 across all four locks in v2 or all three locks in v1 |
 | Artifact hash records | 32,768 aggregate; at most 4,096 wheels per uv package |
 | Inventory fields | 256 bytes for names/versions; 1,024 for integrity/package keys; 2,048 characters for locators |
 
@@ -23,9 +23,12 @@ Memory use is finite but can exceed artifact size because source bytes, metadata
 ZIP input/output and canonical verification copies coexist. Parsing and canonical
 verification consume bounded inputs but are not OS-level CPU/memory isolation.
 Build may reject a large otherwise-valid repository rather than relax limits.
-Python 3.11+ `tomllib` is required; only uv version 1 and npm lock versions 2/3 with
-explicit package versions are supported. Inventory records declaration, not a
-platform-selected installation. Artifact hashes do not establish license status.
+Python 3.11+ `tomllib` is required. Supported input formats are uv lock version 1
+and npm lock versions 2 and 3 with explicit package versions. New builds require
+both uv locks and both npm locks. Verification reconstructs schema v1 with the
+earlier three-lock set and v2 with all four locks. The inventory records declared
+dependencies. Platform selection, installed closure, and license status require
+separate evidence.
 
 Paths reject absolute/dot/empty/backslash/colon/control components, Windows device
 names and trailing dots/spaces, casefold duplicates, file/ancestor collisions and
