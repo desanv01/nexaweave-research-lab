@@ -49,13 +49,20 @@ and stored compression. Metadata contains no creation time, host identity,
 absolute checkout path or test-pass assertion. The artifact does not contain its
 own ZIP digest.
 
-The inventory comes from the two committed uv TOML locks and npm package-lock
-JSON. It reports declared package identities, lock digests, safe source locators
-and present artifact hashes, with `license=NOASSERTION` and installed-platform
-status `unknown`. Unsafe/unbounded optional locators are omitted with an explicit
-reason. Original locks are still byte-preserved. This inventory does not resolve
-active dependency closure, inspect installed packages, download dependencies or
-assert a complete SBOM.
+New builds emit dependency inventory schema v2 from `backend/uv.lock`,
+`services/knowledge/uv.lock`, `frontend/package-lock.json`, and the root
+`package-lock.json`. The root lock covers the development launcher's
+`concurrently` dependency. Each lock is hashed independently from its original
+bytes. npm package rows carry both the lock path and the location within that
+lock. The inventory reports declared package identities, safe source locators,
+and present artifact hashes. It retains `license=NOASSERTION`,
+`installed_platform_status=unknown`, `active_dependency_closure=unknown`, and
+`complete_sbom=false`. Unsafe or unbounded optional locators carry an omission
+reason. Installed packages and binary dependency closure require separate evidence.
+
+Verify and inventory also accept schema v1 archives and regenerate their
+original three-lock metadata byte for byte. Their root lock, when present, is
+covered by the source-member hashes. All builds use schema v2.
 
 Verify checks the trusted whole-artifact digest, entry admission, CRC, exact
 generated schemas/bytes, required notice/provenance/locks, baseline/patch hashes,

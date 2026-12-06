@@ -38,9 +38,11 @@ RETAINED_NOTICE_PATHS = (
     "docs/licenses/camel-oasis-0.2.5-LICENSE.txt",
     "docs/licenses/graphiti-core-0.30.2-LICENSE.txt",
 )
-LOCKS = ("backend/uv.lock", "services/knowledge/uv.lock", "frontend/package-lock.json")
+LEGACY_LOCKS = ("backend/uv.lock", "services/knowledge/uv.lock", "frontend/package-lock.json")
+LOCKS = (*LEGACY_LOCKS, "package-lock.json")
+INVENTORY_SCHEMA_VERSION = 2
 REQUIRED = ("LICENSE", "docs/upstream/import-notes.md",
-            "docs/upstream/archive-manifest.json", "docs/upstream/patches.json", *LOCKS)
+            "docs/upstream/archive-manifest.json", "docs/upstream/patches.json", *LEGACY_LOCKS)
 HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -288,11 +290,16 @@ def _locator(value: object) -> tuple[str | None, str | None]:
     return None, "unsafe_or_unbounded_locator"
 
 
-def inventory(files: dict[str, tuple[str, bytes]]) -> dict:
+def inventory(files: dict[str, tuple[str, bytes]], *, schema_version: int = INVENTORY_SCHEMA_VERSION) -> dict:
+    if type(schema_version) is not int or schema_version not in (1, INVENTORY_SCHEMA_VERSION):
+        fail("metadata_mismatch")
+    lock_paths = LEGACY_LOCKS if schema_version == 1 else LOCKS
+    if any(name not in files for name in lock_paths):
+        fail("required_missing")
     locks = []
     packages = []
     artifact_count = 0
-    for name in LOCKS:
+    for name in lock_paths:
         data = files[name][1]
         locks.append({"path": name, "sha256": digest(data)})
         try:
@@ -369,7 +376,7 @@ def inventory(files: dict[str, tuple[str, bytes]]) -> dict:
                              "artifact_hashes": sorted(set(hashes)), "license": "NOASSERTION",
                              "installed_platform_status": "unknown"})
     packages.sort(key=lambda p: (p["lock_path"], p["name"], p["version"], p["lock_package_path"] or "", canonical_json(p)))
-    return {"schema_version": 1, "inventory_kind": "lock-derived", "complete_sbom": False,
+    return {"schema_version": schema_version, "inventory_kind": "lock-derived", "complete_sbom": False,
             "active_dependency_closure": "unknown", "locks": locks, "packages": packages}
 
 
@@ -399,11 +406,12 @@ def _tree_id(files: dict[str, tuple[str, bytes]]) -> str:
     return tree_hash(root).hex()
 
 
-def _metadata(files: dict[str, tuple[str, bytes]], revision: str, tree: str) -> tuple[bytes, bytes]:
+def _metadata(files: dict[str, tuple[str, bytes]], revision: str, tree: str, *,
+              inventory_schema_version: int = INVENTORY_SCHEMA_VERSION) -> tuple[bytes, bytes]:
     if _tree_id(files) != tree:
         fail("git_tree_mismatch")
     baseline(files)
-    inv = canonical_json(inventory(files))
+    inv = canonical_json(inventory(files, schema_version=inventory_schema_version))
     manifest = canonical_json({"schema_version": 1, "source_revision": revision, "git_tree_id": tree,
                                "artifact_kind": "source", "qualified_release": False, "all44_accepted": False,
                                "untracked_ignored_material": "excluded_not_audited",
@@ -571,7 +579,11 @@ def _verified_members(artifact: str | Path, expected_sha256: str, revision: str)
     tree = manifest.get("git_tree_id")
     if not isinstance(tree, str) or not HEX40.fullmatch(tree):
         fail("metadata_invalid")
-    metadata = _metadata(files, revision, tree)
+    try:
+        inventory_schema_version = parse_json(generated[INVENTORY_PATH]).get("schema_version")
+    except BundleError:
+        fail("metadata_mismatch")
+    metadata = _metadata(files, revision, tree, inventory_schema_version=inventory_schema_version)
     if metadata != (generated[MANIFEST_PATH], generated[INVENTORY_PATH]):
         fail("metadata_mismatch")
     if _zip(files, metadata) != data:
