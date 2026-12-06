@@ -1,9 +1,11 @@
 """Exact-byte custody for one completed, nested legacy report layout."""
+from io import BytesIO
 import hashlib
 import json
 import os
 from pathlib import Path
 import stat
+from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 from .store import Conflict, NotFound, StorageError, _transaction
 from .validation import InvalidProject, display_id, principal_id, uuid_value
@@ -156,7 +158,8 @@ class LegacyReportStore:
         return {"schema_version": 1, "status": "registered", "legacy_report_id": legacy_report_id,
                 "meta_sha256": expected[1], "markdown_sha256": expected[3]}
 
-    def read(self, principal, workspace_id, project_id, legacy_report_id):
+    def read_originals(self, principal, workspace_id, project_id, legacy_report_id):
+        """Read both verified components under the same owned project lookup."""
         principal = principal_id(principal)
         workspace_id, project_id = uuid_value(workspace_id), uuid_value(project_id)
         display_id(legacy_report_id)
@@ -169,5 +172,27 @@ class LegacyReportStore:
             ).fetchone()
             if row is None:
                 raise NotFound()
-            _, _, markdown, markdown_hash = _verified(row)
+            return _verified(row)
+
+    def read(self, principal, workspace_id, project_id, legacy_report_id):
+        _, _, markdown, markdown_hash = self.read_originals(principal, workspace_id, project_id, legacy_report_id)
         return markdown, markdown_hash
+
+    def export_archive(self, principal, workspace_id, project_id, legacy_report_id):
+        meta, meta_hash, markdown, markdown_hash = self.read_originals(
+            principal, workspace_id, project_id, legacy_report_id,
+        )
+        buffer = BytesIO()
+        with ZipFile(buffer, "w", compression=ZIP_STORED, allowZip64=False) as archive:
+            for name, raw in (("meta.json", meta), ("full_report.md", markdown)):
+                member = ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+                member.create_system = 3
+                member.external_attr = (stat.S_IFREG | 0o600) << 16
+                member.compress_type = ZIP_STORED
+                archive.writestr(member, raw)
+        data = buffer.getvalue()
+        if len(data) > META_LIMIT + MARKDOWN_LIMIT + 1024:
+            raise StorageError()
+        return data, {"schema_version": 1, "status": "exported", "legacy_report_id": legacy_report_id,
+                      "meta_sha256": meta_hash,
+                      "markdown_sha256": markdown_hash, "archive_sha256": _digest(data)}
