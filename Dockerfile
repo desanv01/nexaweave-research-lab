@@ -19,15 +19,18 @@ WORKDIR /app
 # Copy dependency manifests first for build caching.
 COPY package.json package-lock.json ./
 COPY frontend/package.json frontend/package-lock.json ./frontend/
-COPY backend/pyproject.toml backend/uv.lock backend/hatch_build.py ./backend/
+COPY backend/pyproject.toml backend/uv.lock ./backend/
 
 # Install the repository's locked Node and Python dependencies.
 RUN npm ci \
   && npm ci --prefix frontend \
-  && cd backend && uv sync --frozen
+  && cd backend && uv sync --frozen --no-install-project
 
 # Copy the local NexaWeave source tree.
 COPY . .
+
+# Install the backend project once its editable sources are available.
+RUN cd backend && uv sync --frozen
 
 EXPOSE 3000 5001
 
