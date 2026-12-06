@@ -24,7 +24,7 @@ import pytest
 from neo4j import GraphDatabase
 from psycopg.conninfo import conninfo_to_dict
 from nexaweave_execution.budget import BudgetLedger, migrate
-from nexaweave_knowledge.operations import Ledger
+from nexaweave_knowledge.operations import Ledger, NotFound
 from nexaweave_storage import SourceStore
 from test_source_bridge_postgres import factory, owned_fixture
 from test_source_library_http_integration import _HTTP_CHILD, _events, _exchange, _payload
@@ -748,8 +748,27 @@ def test_real_protected_http_source_claim_supersession(factory, tmp_path):
                 assert plan['data']['model_calls_made'] is False and len(records) == count
                 assert _exchange(port, 'POST', execute_url, payload, token=token, origin='https://denied.example')[0] == 403
                 assert len(records) == count
+                started = time.monotonic()
                 status, _, executed = _exchange(port, 'POST', execute_url, payload, token=token)
-                assert status == 200, executed
+                elapsed = round(time.monotonic() - started, 2)
+                if status != 200:
+                    try:
+                        operation_state = ledger.get(scope, operation)
+                    except NotFound:
+                        operation_state = None
+                    with factory() as connection:
+                        reservation = budget._row(connection, account, operation)
+                    calls = records[count:]
+                    pytest.fail(
+                        f"claim {phase + 1} execute returned HTTP {status} "
+                        f"({executed.get('error', {}).get('code', 'unknown')}) after {elapsed}s, "
+                        f"operation={operation_state.state if operation_state else 'absent'}, "
+                        f"ledger_error={operation_state.error_code if operation_state else None}, "
+                        f"budget={reservation.state if reservation else 'absent'}, "
+                        f"generation_calls={sum(item['model'] == 'fixture-generation' for item in calls)}, "
+                        f"embedding_calls={sum(item['model'] == 'fixture-embedding' for item in calls)}",
+                        pytrace=False,
+                    )
                 data = executed['data']
                 assert data['state'] == 'completed' and data['budget_state'] == 'settled'
                 assert data['fingerprint'] == plan['data']['fingerprint']
