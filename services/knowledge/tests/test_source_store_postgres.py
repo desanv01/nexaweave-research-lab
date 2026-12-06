@@ -363,3 +363,77 @@ def test_cli_unicode_import_resolve_and_exclusive_output(factory, tmp_path, monk
                      "--output", str(output)]) == 2
     assert output.read_bytes() == original
     assert capsys.readouterr().err == "storage_error\n"
+
+
+def test_owned_legacy_report_cli_export_and_reregister(factory, tmp_path, monkeypatch, capsys):
+    from zipfile import ZIP_STORED, ZipFile
+
+    from nexaweave_execution.operator_bootstrap import main as operator_main
+
+    dsn = os.environ["PROJECT_STORE_POSTGRES_TEST_DSN"]
+    pg = conninfo_to_dict(dsn)
+    monkeypatch.setenv("NEXAWEAVE_APPSTORE_DSN", dsn)
+    authority = ["--database", pg["dbname"], "--owner-role", pg["user"]]
+    owner = "owner"
+    workspace, origin, target = uuid4(), uuid4(), uuid4()
+    projects = ProjectStore(factory)
+    projects.create(owner, workspace, origin, "proj_legacy_origin", dict(snapshot(), project_id="proj_legacy_origin"))
+    projects.create(owner, workspace, target, "proj_legacy_target", dict(snapshot(), project_id="proj_legacy_target"))
+    report = "report_legacy_exact"
+    markdown = "# 原本 😀\r\n\r\nLine two 雪.\r\n".encode("utf-8")
+    meta = (json.dumps(dict(
+        report_id=report, simulation_id="sim_legacy_fixture", graph_id="historical_graph",
+        simulation_requirement="Preserved requirement 猫", status="completed", outline=None,
+        markdown_content=markdown.decode("utf-8").replace("\r\n", "\n"),
+        created_at="2026-01-01T00:00:00", completed_at="2026-01-01T00:01:00", error=None,
+    ), ensure_ascii=False, indent=2).replace("\n", "\r\n") + "\r\n").encode("utf-8")
+    originals = {"meta.json": meta, "full_report.md": markdown}
+    digest = hashlib.sha256
+    component_pins = {"meta_sha256": digest(meta).hexdigest(), "markdown_sha256": digest(markdown).hexdigest()}
+
+    def operation(command, project_id, *args, principal=owner):
+        return operator_main([command, *authority, "--principal", principal, "--workspace-id", str(workspace),
+                              "--project-id", str(project_id), "--legacy-report-id", report, *args])
+
+    source = tmp_path / "original"
+    source.mkdir()
+    for name, content in originals.items():
+        (source / name).write_bytes(content)
+    assert operation("register-legacy-report", origin, "--input-dir", str(source)) == 0
+    registered = capsys.readouterr()
+    assert registered.err == ""
+    assert json.loads(registered.out) == {
+        "schema_version": 1, "status": "registered", "legacy_report_id": report, **component_pins,
+    }
+
+    output = tmp_path / "legacy-report.zip"
+    assert operation("export-legacy-report", origin, "--output", str(output)) == 0
+    exported = capsys.readouterr()
+    raw = output.read_bytes()
+    assert exported.err == "" and json.loads(exported.out) == {
+        "schema_version": 1, "status": "exported", "legacy_report_id": report,
+        "archive_sha256": digest(raw).hexdigest(), **component_pins,
+    }
+    recovered = tmp_path / "recovered"
+    recovered.mkdir()
+    with ZipFile(output) as archive:
+        assert archive.namelist() == list(originals)
+        for member in archive.infolist():
+            assert member.compress_type == ZIP_STORED and member.date_time == (1980, 1, 1, 0, 0, 0)
+            assert member.create_system == 3 and member.external_attr >> 16 == 0o100600
+            data = archive.read(member)
+            assert data == originals[member.filename]
+            (recovered / member.filename).write_bytes(data)
+    assert operation("register-legacy-report", target, "--input-dir", str(recovered)) == 0
+    assert capsys.readouterr() == registered
+    replay = tmp_path / "reregistered.zip"
+    assert operation("export-legacy-report", target, "--output", str(replay)) == 0
+    assert capsys.readouterr() == exported and replay.read_bytes() == raw
+
+    foreign = tmp_path / "foreign.zip"
+    assert operation("export-legacy-report", origin, "--output", str(foreign), principal="foreign") == 2
+    assert not foreign.exists()
+    assert capsys.readouterr() == ("", "operator_bootstrap_refused\n")
+    assert operation("export-legacy-report", origin, "--output", str(output)) == 2
+    assert output.read_bytes() == raw
+    assert capsys.readouterr() == ("", "operator_bootstrap_refused\n")

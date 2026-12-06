@@ -113,6 +113,18 @@ def _register_legacy_report(connect, args):
     )
 
 
+def _export_legacy_report(connect, args):
+    from nexaweave_storage.legacy_report import LegacyReportStore
+    from nexaweave_storage.research_bundle_cli import _path, _write_new
+
+    destination = _path(args.output)
+    data, receipt = LegacyReportStore(connect).export_archive(
+        args.principal, args.workspace_id, args.project_id, args.legacy_report_id,
+    )
+    _write_new(destination, data)
+    return receipt
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -121,9 +133,13 @@ def main(argv=None):
                          help="explicitly install or verify restored READY reconstruction authority")
     bind = commands.add_parser("bind-source", help="bind an owned project's source-layer scope")
     register = commands.add_parser("register-legacy-report", help="retain an owned original legacy report pair")
-    for name in ("principal", "workspace-id", "project-id", "legacy-report-id", "input-dir"):
-        register.add_argument("--" + name, required=True)
-    for command in (migrate, bind, register):
+    export = commands.add_parser("export-legacy-report", help="export an owned original legacy report pair")
+    for command in (register, export):
+        for name in ("principal", "workspace-id", "project-id", "legacy-report-id"):
+            command.add_argument("--" + name, required=True)
+    register.add_argument("--input-dir", required=True)
+    export.add_argument("--output", required=True)
+    for command in (migrate, bind, register, export):
         command.add_argument("--database", required=True)
         command.add_argument("--owner-role", required=True)
     for name in ("principal", "workspace-id", "project-id", "graph-id", "display-graph-id"):
@@ -144,8 +160,10 @@ def main(argv=None):
             receipt = _migrate(connect, restored_ready_reconstruction=args.restored_ready_reconstruction)
         elif args.command == "bind-source":
             receipt = _bind_source(connect, args)
-        else:
+        elif args.command == "register-legacy-report":
             receipt = _register_legacy_report(connect, args)
+        else:
+            receipt = _export_legacy_report(connect, args)
     except Refused as error:
         print(f"operator_bootstrap_refused:{error}", file=sys.stderr)
         return 2
