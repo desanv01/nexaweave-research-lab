@@ -514,6 +514,7 @@ async function readEventStatus(record, version = 3) {
 @media (max-width: 600px) {
   .trace-preview { grid-template-columns: minmax(0, 1fr) }
   .propagation th, .propagation td { padding: .35rem .15rem }
+  .lanes th:first-child { width: 4.5rem; font-size: .875rem }
   .lanes td button { padding: .5rem .375rem }
   .timeline-filters label { flex-basis: 6.5rem }
 }
