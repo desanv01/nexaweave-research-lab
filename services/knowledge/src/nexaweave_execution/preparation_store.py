@@ -12,6 +12,10 @@ from uuid import uuid4
 import psycopg
 from psycopg.types.json import Jsonb
 from nexaweave_storage.transaction_settings import apply_runtime_settings
+from .dynamic_bridge_contract import (
+    DYNAMIC_BRIDGE, TRANSFER_FIELDS, dynamic_bridge_option, validate_dynamic_bridge_binding,
+)
+from .native_seed_contracts import INFORMATION_BRIDGE, information_bridge_option, validate_bridge_binding
 from .preparation_contracts import (PreparationAuthorityError, PreparationDispatch, PreparedBudgetReceipt,
     digest, identifier, sha, validate_preparation_sources)
 
@@ -225,6 +229,16 @@ def _record(row):
     result = PreparationRecord(*row)
     try:
         public = result.frozen['public']
+        request = result.frozen['request']
+        options = public.get('options', {}) if type(public) is dict else {}
+        requested = request.get('options', {}) if type(request) is dict else {}
+        if any(key in options or key in requested for key in (INFORMATION_BRIDGE, DYNAMIC_BRIDGE)):
+            information_bridge_option(options, options['platforms'], max_rounds=options['max_rounds'])
+            if DYNAMIC_BRIDGE in options:
+                dynamic_bridge_option(options, len(public['actors']))
+            if (digest(requested) != digest(options)
+                    or digest(result.frozen['plan_identity']['options']) != digest(options)):
+                raise ValueError
         if (digest(result.frozen['plan_identity']) != result.plan_sha256
                 or digest(result.frozen['graph']) != public['projection_sha256']
                 or result.plan_sha256 != public['plan_sha256']
@@ -320,8 +334,9 @@ def _restored_candidate(plan, ready, transfer_sha256, projection, frozen):
                 or public['display_graph_id'] != target['display_graph_id']):
             raise ValueError
         controls = {key: options[key] for key in ('platforms', 'seed', 'max_rounds')}
-        if 'twitter_to_reddit_seed_index' in options:
-            controls['twitter_to_reddit_seed_index'] = options['twitter_to_reddit_seed_index']
+        for key in TRANSFER_FIELDS:
+            if key in options:
+                controls[key] = options[key]
         if (canonical(provenance['native_controls']) != canonical(controls)
                 or canonical({key: controls[key] for key in ('platforms', 'seed', 'max_rounds')})
                    != canonical({key: origin[key] for key in ('platforms', 'seed', 'max_rounds')})):
@@ -337,6 +352,8 @@ def _restored_candidate(plan, ready, transfer_sha256, projection, frozen):
                     or pin['sha256'] != hashlib.sha256(member[1]).hexdigest()):
                 raise ValueError
         config = decode(dict(projection.files)['simulation_config.json'])
+        validate_bridge_binding(options, config)
+        validate_dynamic_bridge_binding(options, config)
         if (config['simulation_requirement'] != options['simulation_requirement']
                 or [(actor['entity_uuid'], actor['entity_name']) for actor in config['agent_configs']]
                    != [(actor['source_entity_uuid'], actor['name']) for actor in public['actors']]):
@@ -467,8 +484,9 @@ def _restored_origin(row, saved):
         } or type(target['revision']) is not int or datetime.fromisoformat(stamp).utcoffset() != timezone.utc.utcoffset(None):
             raise ValueError
         controls = {key: options[key] for key in ('platforms', 'seed', 'max_rounds')}
-        if 'twitter_to_reddit_seed_index' in options:
-            controls['twitter_to_reddit_seed_index'] = options['twitter_to_reddit_seed_index']
+        for key in TRANSFER_FIELDS:
+            if key in options:
+                controls[key] = options[key]
         if canonical(projection['native_controls']) != canonical(controls):
             raise ValueError
 

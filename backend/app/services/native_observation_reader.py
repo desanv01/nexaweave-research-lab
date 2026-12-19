@@ -179,8 +179,9 @@ def read_owned_blob(root, name, size_limit, evidence_sha256):
 
 class NativeObservationReader:
     @contextmanager
-    def page(self, root, platforms, platform, offset, limit, evidence_sha256, *, restored=False):
-        with self._read(root, platforms, platform, offset, limit, evidence_sha256, restored=restored) as result:
+    def page(self, root, platforms, platform, offset, limit, evidence_sha256, *, restored=False, bridge_config=None):
+        with self._read(root, platforms, platform, offset, limit, evidence_sha256,
+                        restored=restored, bridge_config=bridge_config) as result:
             yield result
 
     @contextmanager
@@ -197,7 +198,7 @@ class NativeObservationReader:
 
     @contextmanager
     def _read(self, root, platforms, platform, offset, limit, evidence_sha256, *,
-              selection=None, connected=False, restored=False):
+              selection=None, connected=False, restored=False, bridge_config=None):
         """Hold descriptors through final authority validation; recheck every file/ancestor."""
         try:
             root = Path(root)
@@ -270,6 +271,39 @@ class NativeObservationReader:
                         raise NativeObservationsError('result_too_large')
                 else:
                     result = dict(pages[platform], manifest=manifest, platform=platform, offset=offset, limit=limit)
+                    if bridge_config is not None and 'dynamic_bridge' in bridge_config:
+                        from .native_propagation_evidence import project_propagation
+                        if restored or list(platforms) != ['twitter', 'reddit'] or 'information_bridge' in bridge_config:
+                            raise NativeObservationsError('evidence_invalid')
+                        result['propagation'] = project_propagation(bridge_config, {
+                            name: [json.loads(line) for line in data.split(b'\n') if line]
+                            for name, data in logs.items()
+                        })
+                        # Otherwise two generated worlds could share a source graph,
+                        # policy and persona files while starting with different posts.
+                        result['propagation']['initial_plan_sha256'] = digest({
+                            key: bridge_config.get(key) for key in (
+                                'agent_configs', 'event_config', 'time_config',
+                                'twitter_config', 'reddit_config', 'initial_network')})
+                    elif bridge_config is not None:
+                        # Both logs have passed full manifest, count, encoding and duplicate-key
+                        # checks. Derive the cross-platform view within that same file lease.
+                        from .native_bridge_evidence import project_bridge_evidence
+                        if restored or list(platforms) != ['twitter', 'reddit']:
+                            raise NativeObservationsError('evidence_invalid')
+                        result['bridge_evidence'] = project_bridge_evidence(bridge_config, {
+                            name: [json.loads(line) for line in data.split(b'\n') if line]
+                            for name, data in logs.items()
+                        })
+                        # Include all initial posts in order, including repeated text,
+                        # without exporting their raw contents or any profile data.
+                        result['bridge_evidence']['initial_plan_sha256'] = digest({
+                            'posts': bridge_config['event_config']['initial_posts'],
+                            'timing': bridge_config['time_config'],
+                            'actors': bridge_config['agent_configs'],
+                            'twitter': bridge_config['twitter_config'],
+                            'reddit': bridge_config['reddit_config'],
+                        })
                 yield result
                 _verify_opened_files(opened, ancestors)
         except NativeObservationsError:

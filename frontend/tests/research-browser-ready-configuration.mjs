@@ -47,6 +47,47 @@ export async function suggestPlatforms({ scope, options, singlePlatform, require
   requireTrue(await scope.locator('.plan').count() === 0)
 }
 
+const bridgeKeys = ['twitter_to_reddit_seed_index', 'twitter_to_reddit_seed_delay_rounds']
+export function validateBridgeOptions(options, { ordinaryPaired, redditCheckpoint, keys, requireTrue, same }) {
+  const bridge = bridgeKeys.some(key => Object.hasOwn(options, key))
+  const controlled = options.information_bridge
+  if (!redditCheckpoint) {
+    keys(options, ['types', 'max_agents', 'seed', 'platforms', 'max_rounds', 'simulation_requirement',
+      ...(bridge ? bridgeKeys : []), ...(controlled ? ['information_bridge'] : [])])
+  }
+  if (bridge) requireTrue(ordinaryPaired && same(options.platforms, ['twitter', 'reddit']) && options.max_rounds === 2 &&
+    options[bridgeKeys[0]] === 2 && options[bridgeKeys[1]] === 1)
+  if (controlled) requireTrue(!bridge && ordinaryPaired && options.max_rounds === 2 &&
+    same(options.platforms, ['twitter', 'reddit']) && same(controlled, { source: 'twitter',
+      distribution: 'shared', seed_index: 2, enabled: true, delay_rounds: 1, transform: 'verbatim' }))
+  return bridge || Boolean(controlled)
+}
+export async function fillSeedBridge(scope, requireTrue, controlled) {
+  const toggle = scope.locator(controlled ? '#preparation-bridge' : '#preparation-seed-transfer')
+  requireTrue(await toggle.isVisible() && !(await toggle.isChecked()))
+  await toggle.check()
+  if (controlled) await scope.locator('#bridge-enabled').check()
+  const ordinal = scope.locator('#preparation-seed-ordinal'), delay = scope.locator('#preparation-seed-delay')
+  requireTrue(await ordinal.isVisible() && await delay.isVisible() && await delay.inputValue() === '0')
+  await ordinal.fill('3')
+  await delay.fill('1')
+}
+export async function readSeedBridge(scope, { options, state }, requireTrue) {
+  if (!Object.hasOwn(options, bridgeKeys[1]) && !options.information_bridge) return
+  const record = scope.locator('.plan')
+  if (state === 'ready') await record.locator('.ready').waitFor({ state: 'visible', timeout: 15000 })
+  if (options.information_bridge) {
+    const policy = record.locator('.frozen-bridge')
+    await policy.waitFor({ state: 'visible', timeout: 15000 })
+    requireTrue((await policy.innerText()).includes('Twitter → Reddit'))
+    return
+  }
+  const frozen = record.locator('.frozen-seed-transfer')
+  await frozen.waitFor({ state: 'visible', timeout: 15000 })
+  requireTrue((await frozen.locator('dd').first().innerText()) === String(options[bridgeKeys[0]] + 1) &&
+    await frozen.locator('.seed-delay').innerText() === String(options[bridgeKeys[1]]))
+}
+
 export async function inspectReadyConfiguration({
   page, preparation, route, url, graph, project, singlePlatform, paired, exchange, enabled, requireTrue, keys, same, sha
 }) {
@@ -69,7 +110,8 @@ export async function inspectReadyConfiguration({
     const value = observed.value
     keys(observed.request, Object.keys(request))
     keys(value, [...Object.keys(request), 'display_graph_id', 'scope', 'project_revision', 'goal',
-      'time_activity', 'hot_topics', 'hot_topics_omitted', 'platform_controls', 'effective_controls'])
+      'time_activity', 'hot_topics', 'hot_topics_omitted', 'platform_controls', 'effective_controls',
+      ...(preparation.options.information_bridge ? ['bridge_preview'] : [])])
     keys(value.scope, scopeKeys)
     requireTrue(Object.keys(request).every(key => observed.request[key] === request[key] && value[key] === request[key]))
     requireTrue(request.source_revision === preparation.sources[0].source_revision &&
@@ -81,7 +123,9 @@ export async function inspectReadyConfiguration({
     keys(effective, ['platforms', 'seed', 'max_rounds'])
     const platforms = singlePlatform ? [singlePlatform] : ['twitter', 'reddit']
     requireTrue(same(effective.platforms, platforms) && same(effective.platforms, preparation.options.platforms) &&
-      effective.seed === preparation.options.seed && effective.max_rounds === (paired ? 2 : 1) && effective.max_rounds === preparation.options.max_rounds)
+      effective.seed === preparation.options.seed &&
+      effective.max_rounds === (paired || Object.hasOwn(preparation.options, bridgeKeys[1]) || preparation.options.information_bridge ? 2 : 1) &&
+      effective.max_rounds === preparation.options.max_rounds)
 
     const activity = value.time_activity
     const controls = value.platform_controls
@@ -110,6 +154,12 @@ export async function inspectReadyConfiguration({
     }
     await panel.locator('.feedback').filter({ hasText: /^Saved configuration loaded\.$/ }).waitFor({ state: 'visible', timeout: 15000 })
     await result.waitFor({ state: 'visible', timeout: 15000 })
+    if (preparation.options.information_bridge) {
+      const preview = value.bridge_preview
+      requireTrue(preview.index === 2 && preview.total === 5 && preview.content === 'Repeated seed 猫 😀' &&
+        await result.locator('.bridge-preview blockquote').textContent() === preview.content &&
+        (await result.locator('.bridge-preview figcaption').textContent()).includes(preparation.actors[preview.actor_id].name))
+    }
     // Return a digest instead of moving generated text over the browser wire.
     const rendered = await result.evaluate(async node => {
       const text = selector => node.querySelector(selector)?.textContent ?? null
@@ -163,6 +213,11 @@ export function nativeStages({
     const planned = await exchange(page, nativeRoute('plan'), 'POST', () => review.click(), 65664)
     boundLaunch(planned.value)
     requireTrue(planned.value.state === 'planned' && same(planned.request.preparation, request.preparation))
+    if (Object.hasOwn(preparation.options, bridgeKeys[1]) || preparation.options.information_bridge) {
+      requireTrue(planned.request.schema_version === 1 && planned.value.schema_version === 1 &&
+        !Object.hasOwn(planned.value, 'checkpoint') && same(planned.value.request.platforms, ['twitter', 'reddit']) &&
+        planned.value.request.max_rounds === 2)
+    }
     if (fork) {
       requireTrue(planned.request.schema_version === 2 && same(planned.request.checkpoint, { mode: 'capture' }))
       requireTrue(same(planned.value.checkpoint, planned.request.checkpoint))

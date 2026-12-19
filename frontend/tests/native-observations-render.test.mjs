@@ -5,7 +5,7 @@ import { createHash, webcrypto } from 'node:crypto'
 import { JSDOM } from 'jsdom'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import { nativeObservationsCopy, nativeObservationsCopyFor } from '../src/i18n/nativeObservations.js'
-import { validateNativeObservationsResult } from '../src/api/nativeObservations.js'
+import { propagationReport, validateNativeObservationsResult } from '../src/api/nativeObservations.js'
 import { createWorkbenchClient } from '../src/api/workbench.js'
 globalThis.crypto ||= webcrypto
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:5173/research' })
@@ -57,7 +57,7 @@ const redditLines = [
   '{"round":1,"timestamp":"2026-10-05T00:00:00.000000","event_type":"round_start","simulated_hour":0}',
 ]
 const platformLogs = { twitter: lines, reddit: redditLines }
-function fixture(restored = false, logs = platformLogs) {
+function fixture(restored = false, logs = platformLogs, bridge = null, dynamic = null) {
   const files = ['state.json', 'simulation_config.json', 'source_grounding.json', 'twitter_profiles.csv', 'reddit_profiles.json'].map(name => ({ name, sha256: hash, size: 123 }))
   const preparation = { schema_version: 1, display_graph_id: 'graph_1', scope: { schema_version: 1, workspace_id: uid(1), project_id: uid(2), graph_id: uid(3), run_id: null, branch_id: null, layer: 'source' }, project_revision: 1, operation_id: uid(9), source: { source_revision: uid(5), source_name: hostile, source_sha256: hash }, options: { types: null, max_agents: 10, seed: 0, platforms: ['twitter', 'reddit'], max_rounds: 24, simulation_requirement: hostile }, actors: [{ source_entity_uuid: uid(7), name: hostile, labels: ['Person'] }], projection_sha256: hash, plan_sha256: null, state: 'ready', progress: { stage: 'ready', completed: 100, total: 100 }, error_code: null, authorization: { model_calls_enabled: true, ceiling_microusd: '12345' }, receipt: { simulation_id: 'sim_' + uid(9).replaceAll('-', ''), artifact_sha256: digest({ schema_version: 1, files }), files }, graph_snapshot_atomic: false, model_calls_started: true, simulation_executed: false }
   if (restored) {
@@ -65,6 +65,8 @@ function fixture(restored = false, logs = platformLogs) {
     Object.assign(preparation.options, { platforms: ['twitter'], max_rounds: 1 })
     preparation.receipt.artifact_sha256 = digest({ schema_version: 1, files })
   }
+  if (bridge) preparation.options.information_bridge = bridge
+  if (dynamic) preparation.options.dynamic_bridge = dynamic
   preparation.plan_sha256 = digest(pick(preparation, 'schema_version display_graph_id scope project_revision operation_id source options actors projection_sha256'))
   const manifest = { schema_version: 1, files: preparation.options.platforms.flatMap(platform => {
     const rawLog = logs[platform].join('\n') + '\n'
@@ -111,6 +113,111 @@ async function waitFor(predicate) {
 }
 const admitted = m => waitFor(() => m.root.querySelector('.load') && !m.root.querySelector('.load').disabled)
 const finished = m => waitFor(() => m.root.querySelector('section').getAttribute('aria-busy') === 'false')
+
+test('mounted controlled evidence distinguishes confirmed appearance from unknown exposure', async () => {
+  const policy = { source: 'twitter', distribution: 'source_only', seed_index: 0, enabled: true, delay_rounds: 1, transform: 'quote' }
+  const f = fixture(false, platformLogs, policy)
+  const evidence = {
+    schema_version: 1, information_bridge: policy, destination_platform: 'reddit', agent_id: 0,
+    initial_plan_sha256: hash, initial_availability: {
+      twitter: { available: true, post_id: 3, record_index: 2 },
+      reddit: { available: false, post_id: null, record_index: null } },
+    provenance: { source_ordinal: 0, source_platform: 'twitter', destination_platform: 'reddit',
+      transformation: 'quote', twitter_post_id: 3, twitter_trace_id: 7, reddit_post_id: 5, reddit_trace_id: 12 },
+    delivery: { scheduled_round: 2, delivered: true, round: 2, record_index: 6 }, eligible_from_round: 2,
+    subsequent_actions: { count: 0, by_type: {}, first: null }, observed_exposure: {
+      appearances: 1, refreshes: 2, first: { agent_id: 0, round: 2, trace_id: 13, record_index: 7 } }
+  }
+  const m = mount({ selection: f.selection, methods: { page: async p => ({ ...page(p, f), bridge_evidence: evidence }) } })
+  try {
+    await admitted(m)
+    m.root.querySelector('.load').click()
+    await finished(m)
+    const panel = m.root.querySelector('.bridge-evidence')
+    assert.ok(panel)
+    for (const locale of ['en', 'zh', 'ms']) {
+      m.props.locale = locale
+      await nextTick()
+      assert.ok(panel.textContent.includes(nativeObservationsCopy[locale].feeds(evidence.observed_exposure)))
+      assert.ok(!panel.textContent.includes(nativeObservationsCopy[locale].bridge.noExposure))
+    }
+    evidence.observed_exposure = null
+    m.root.querySelector('.refresh').click()
+    await finished(m)
+    assert.equal(panel.querySelector('button').disabled, true)
+  } finally { m.cleanup() }
+})
+
+test('mounted propagation timeline links both lanes, filters, compares locally and fences stale evidence', async () => {
+  const policy = { enabled: true, direction: 'both', events: ['CREATE_POST', 'CREATE_COMMENT'], actors: null,
+    delay_rounds: 1, max_per_round: 2, max_hops: 2, transform: 'quote' }
+  const f = fixture(false, platformLogs, null, policy)
+  const first = { id: 'source-1', root: 'source-1', parent: null, source: 'twitter', destination: 'reddit',
+    source_trace_id: 7, source_object_id: 3, kind: 'CREATE_POST', actor_id: 0, source_round: 1, due_round: 2,
+    hop: 1, transform: 'quote', status: 'delivered', post_id: 4, trace_id: 8, delivery_round: 2,
+    original: hostile, content: '[via twitter by 0]\n' + hostile, appearances: 1, first_actor: 0, subsequent_actions: 1 }
+  const reply = { ...first, id: 'reply-2', parent: first.id, hop: 2, source: 'reddit', destination: 'twitter',
+    kind: 'CREATE_COMMENT', source_round: 2, due_round: 3, source_trace_id: 9, delivery_round: 3,
+    original: 'Reply', content: '[via reddit by 0]\nReply', appearances: null, first_actor: null, subsequent_actions: 0 }
+  const propagation = { schema_version: 1, initial_plan_sha256: hash, dynamic_bridge: policy, records: [first, reply], total: 2, omitted: 0 }
+  let calls = 0
+  const m = mount({ selection: f.selection, methods: { page: async p => {
+    calls++
+    return { ...page(p, f), propagation }
+  } } })
+  try {
+    await admitted(m)
+    assert.equal(calls, 0)
+    m.root.querySelector('.load').click()
+    await finished(m)
+    const panel = m.root.querySelector('.propagation')
+    assert.ok(panel)
+    assert.equal(panel.querySelectorAll('.lanes tbody tr').length, 3)
+    assert.equal(panel.querySelectorAll('.lanes .arrival').length, 2)
+    assert.equal(panel.querySelector('.trace-preview pre').textContent, hostile)
+    assert.equal(panel.querySelector('img, script, a'), null)
+    panel.querySelectorAll('.lanes .arrival')[1].click()
+    await nextTick()
+    assert.equal(panel.querySelector('.trace-preview div:last-child pre').textContent, reply.content)
+    assert.equal(panel.querySelectorAll('.lineage button').length, 1)
+    const filter = panel.querySelector('.filter-source')
+    filter.value = 'reddit'
+    filter.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+    await nextTick()
+    assert.equal(panel.querySelectorAll('.lanes button').length, 2)
+    for (const locale of ['zh', 'ms', 'en']) {
+      m.props.locale = locale
+      await nextTick()
+      assert.ok(panel.textContent.includes(nativeObservationsCopy[locale].propagation.title))
+      assert.ok(panel.querySelector('#transfer-detail').textContent.includes(nativeObservationsCopy[locale].bridge.unknown))
+    }
+    panel.querySelector('.lineage button').click()
+    await nextTick()
+    assert.equal(panel.querySelectorAll('.lanes button').length, 4)
+    assert.equal(panel.querySelector('.trace-preview pre').textContent, hostile)
+    const disabled = { ...policy, enabled: false }
+    const { selection: other, manifest } = fixture(false, platformLogs, null, disabled)
+    other.launch.request.run_id = uid(19)
+    other.launch.receipt.run_id = uid(19)
+    other.launch.receipt.request_fingerprint = digest(other.launch.request)
+    other.launch.launch_sha256 = digest(pick(other.launch, 'schema_version display_graph_id scope preparation request limits ceiling_microusd model_label'))
+    const report = await propagationReport(other, { manifest, propagation: { schema_version: 1, initial_plan_sha256: hash, dynamic_bridge: disabled,
+      records: [], total: 0, omitted: 0 } })
+    const input = panel.querySelector('input[type=file]')
+    Object.defineProperty(input, 'files', { value: [new Blob([JSON.stringify(report)])] })
+    input.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+    await waitFor(() => panel.querySelector('.comparison'))
+    assert.deepEqual([...panel.querySelectorAll('.comparison tbody tr:first-child td')].map(el => el.textContent), ['2', '0'])
+    assert.equal(calls, 1)
+    reply.appearances = 0
+    m.root.querySelector('.refresh').click()
+    await waitFor(() => panel.querySelector('.export-trace').disabled && m.root.querySelector('.feedback').textContent.includes(nativeObservationsCopy.en.stale))
+    assert.equal(panel.querySelector('.comparison'), null)
+    m.props.connected = false
+    await nextTick()
+    assert.equal(m.root.querySelector('.propagation'), null)
+  } finally { m.cleanup() }
+})
 
 test('mounted selection, platform and locale changes perform no implicit page request', async () => {
   let calls = 0; const m = mount({ methods: { page: () => { calls++ } } })

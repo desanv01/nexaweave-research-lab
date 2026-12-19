@@ -2,6 +2,47 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, webcrypto } from 'node:crypto'
 import { createWorkbenchClient } from '../src/api/workbench.js'
+import { bridgeReport, compareBridgeReport, propagationReport, comparePropagationReport } from '../src/api/nativeObservations.js'
+
+test('controlled quote and disabled run compare only with the same initial plan', () => {
+  const fixture = enabled => {
+    const sha = 'a'.repeat(64)
+    const policy = { source: 'reddit', distribution: 'source_only', seed_index: 3, enabled,
+      delay_rounds: 0, transform: 'quote' }
+    const run = { run_id: '00000000-0000-0000-0000-00000000000' + (enabled ? '1' : '2'),
+      project_id: 'project', project_revision: 5, runtime_sha256: sha, artifact_sha256: sha, max_rounds: 2 }
+    const selection = { launch: { schema_version: 1, model_label: 'fixture', request: run, receipt: { evidence_sha256: sha } },
+      preparation: { options: { information_bridge: policy, seed: 5 }, source: { source_sha256: sha },
+        actors: [{ source_entity_uuid: 'actor' }], receipt: { files: [
+          { name: 'twitter_profiles.csv', sha256: sha }, { name: 'reddit_profiles.json', sha256: sha }] } } }
+    const evidence = {
+      schema_version: 1, information_bridge: policy, destination_platform: 'twitter', agent_id: 0,
+      initial_availability: { twitter: { available: false, post_id: null, record_index: null },
+        reddit: { available: true, post_id: 4, record_index: 5 } }, initial_plan_sha256: sha,
+      provenance: enabled ? { source_ordinal: 3, source_platform: 'reddit', destination_platform: 'twitter',
+        transformation: 'quote', twitter_post_id: 7, reddit_post_id: 4, twitter_trace_id: 9, reddit_trace_id: 6 } : null,
+      delivery: { scheduled_round: enabled ? 0 : null, delivered: enabled, round: enabled ? 0 : null,
+        record_index: enabled ? 8 : null }, eligible_from_round: enabled ? 1 : null,
+      observed_exposure: enabled ? { refreshes: 2, appearances: 1,
+        first: { agent_id: 0, trace_id: 14, round: 1, record_index: 10 } } : null,
+      subsequent_actions: enabled ? { count: 0, by_type: {}, first: null } : null
+    }
+    return [selection, { bridge_evidence: evidence }]
+  }
+  for (const enabled of [true, false]) {
+    const current = fixture(enabled)
+    const imported = bridgeReport(...fixture(!enabled))
+    assert.deepEqual(compareBridgeReport(JSON.stringify(imported), ...current), imported)
+    const forged = structuredClone(imported)
+    forged.projection.observed_exposure = true
+    assert.throws(() => compareBridgeReport(JSON.stringify(forged), ...current))
+    const profiles = structuredClone(imported)
+    profiles.match.profiles[0] = 'c'.repeat(64)
+    assert.throws(() => compareBridgeReport(JSON.stringify(profiles), ...current))
+    imported.match.inputs = 'b'.repeat(64)
+    assert.throws(() => compareBridgeReport(JSON.stringify(imported), ...current))
+  }
+})
 import { createNativeObservationsChannel, nativeObservationEventLocator, nativeObservationSelection, nativeObservationsPayload, parseObservationRecord, validateNativeObservationsResult } from '../src/api/nativeObservations.js'
 globalThis.crypto ||= webcrypto
 const uid = n => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`, hash = 'a'.repeat(64), clone = v => JSON.parse(JSON.stringify(v))
@@ -54,6 +95,79 @@ const code = c => e => e.code === c
 const response = data => new Response(JSON.stringify({ success: true, data }), { headers: { 'Content-Type': 'application/json' } })
 const credentials = { origin: 'http://127.0.0.1:5001', graph: 'graph_1', token: 'private-token' }
 const graph = { graph_id: 'graph_1', nodes: [], edges: [], node_count: 0, edge_count: 0 }
+
+test('dynamic observations require the frozen policy, ordered receipt links and a bounded matched comparison', async () => {
+  function arm(enabled) {
+    const f = fixture(), { preparation, launch } = f.selection
+    const policy = { enabled, direction: 'both', events: ['CREATE_POST', 'CREATE_COMMENT'], actors: [0],
+      delay_rounds: 1, max_hops: 2, max_per_round: 1, transform: 'summary' }
+    preparation.options.dynamic_bridge = policy
+    preparation.plan_sha256 = digest(pick(preparation, 'schema_version display_graph_id scope project_revision operation_id source options actors projection_sha256'))
+    launch.preparation.plan_sha256 = preparation.plan_sha256
+    launch.request.run_id = enabled ? uid(10) : uid(11)
+    launch.workflow = null
+    launch.receipt.run_id = launch.request.run_id
+    launch.receipt.request_fingerprint = digest(launch.request)
+    launch.launch_sha256 = digest(pick(launch, 'schema_version display_graph_id scope preparation request limits ceiling_microusd model_label'))
+    const request = { ...payload(), launch_id: launch.request.run_id, launch_sha256: launch.launch_sha256 }
+    const first = { id: 'a', root: 'a', parent: null, source: 'twitter', source_trace_id: 8, source_object_id: 1,
+      kind: 'CREATE_POST', actor_id: 0, source_round: 1, destination: 'reddit', due_round: 2, hop: 1,
+      transform: 'summary', status: 'delivered', post_id: 5, trace_id: 10, delivery_round: 2,
+      original: 'First. Second.', content: 'First.', appearances: 1, first_actor: 0, subsequent_actions: 1 }
+    const reply = { ...first, id: 'b', parent: 'a', hop: 2, source: 'reddit', destination: 'twitter',
+      source_trace_id: 11, kind: 'CREATE_COMMENT', source_round: 2, due_round: 3, delivery_round: 3,
+      appearances: 0, first_actor: null, subsequent_actions: 0 }
+    const records = enabled ? [first, reply] : []
+    const value = { ...page(request, f), propagation: { schema_version: 1, initial_plan_sha256: 'e'.repeat(64), dynamic_bridge: clone(policy),
+      records, total: records.length, omitted: 0 } }
+    return { value, context: ctx(request, f) }
+  }
+  const { value, context } = arm(true), off = arm(false)
+  const current = await validateNativeObservationsResult(value, context)
+  const disabled = await validateNativeObservationsResult(off.value, off.context)
+  const prefix = clone(value)
+  const root = prefix.propagation.records[0]
+  const excluded = Array.from({ length: 15 }, (_, i) => ({
+    ...root, id: 'skip' + i, root: 'skip' + i, source_trace_id: 20 + i, source_object_id: 20 + i,
+    status: 'quota', post_id: null, trace_id: null, delivery_round: null, appearances: null, first_actor: null,
+    subsequent_actions: 0,
+  }))
+  Object.assign(prefix.propagation, { records: [root, ...excluded], total: 17, omitted: 1 })
+  assert.deepEqual(await validateNativeObservationsResult(prefix, context), prefix)
+  prefix.propagation.records.push({ ...excluded[0] })
+  await assert.rejects(validateNativeObservationsResult(prefix, context), code('invalid_reply'))
+  await assert.rejects(validateNativeObservationsResult({ ...page(), propagation: value.propagation }, ctx()), code('invalid_reply'))
+  for (const mutate of [
+    v => delete v.propagation,
+    v => { v.propagation.dynamic_bridge.max_hops++ },
+    v => { v.propagation.omitted++ },
+    v => { v.propagation.records.reverse() },
+    v => { v.propagation.records[0].actor_id = 1 },
+    v => { v.propagation.records[0].delivery_round = 1 },
+    v => { v.propagation.records[0].content = '😀'.repeat(257) },
+    v => { v.propagation.records[1].first_actor = 0 },
+    v => { v.propagation.records[1].parent = 'absent' },
+    v => { v.propagation.records[1].source_trace_id = 10 },
+    v => { v.propagation.records[1].status = 'queued' },
+    v => { v.propagation.records[1].post_id = 1 },
+  ]) {
+    const invalid = clone(value)
+    mutate(invalid)
+    await assert.rejects(validateNativeObservationsResult(invalid, context), code('invalid_reply'))
+  }
+  const changed = clone(value)
+  changed.propagation.records[0].appearances++
+  await assert.rejects(validateNativeObservationsResult(changed, { ...context, knownPage: current }), code('invalid_reply'))
+  const report = await propagationReport(context.selection, current)
+  const raw = JSON.stringify(report)
+  assert.equal(raw.includes(context.selection.preparation.options.simulation_requirement), false)
+  assert.deepEqual(await comparePropagationReport(raw, off.context.selection, disabled), report)
+  await assert.rejects(comparePropagationReport(raw, context.selection, current))
+  await assert.rejects(comparePropagationReport(raw.replace('First.', 'Other.'), off.context.selection, disabled))
+  const other = clone(off.context.selection)
+  other.preparation.receipt.files.at(-1).sha256 = 'f'.repeat(64)
+  await assert.rejects(comparePropagationReport(raw, other, disabled))
+})
 
 test('request contains only exact receipt identity and finite page coordinates', () => {
   assert.deepEqual(JSON.parse(nativeObservationsPayload(payload())), payload())
@@ -233,6 +347,17 @@ test('protected paired V5 reads the selected platform under one exact settled co
     counts: { event_records: 0, action_records: 1, successful_action_records: 1, failed_action_records: 0 },
     records: [{ index: 0, raw_json: redditRaw, record_sha256: bytesHash(redditRaw) }] }
   const context = { graph: 'graph_1', payload: twitter, selection: f.selection }
+  const live = clone(f)
+  live.selection.preparation.options.dynamic_bridge = { enabled: true, direction: 'reddit_to_twitter',
+    events: ['CREATE_POST'], actors: null, delay_rounds: 1, max_per_round: 1, max_hops: 1, transform: 'verbatim' }
+  live.selection.preparation.plan_sha256 = digest(pick(live.selection.preparation,
+    'schema_version display_graph_id scope project_revision operation_id source options actors projection_sha256'))
+  live.selection.launch.preparation.plan_sha256 = live.selection.preparation.plan_sha256
+  refreshIdentity(live.selection.launch)
+  const request = { ...twitter, launch_sha256: live.selection.launch.launch_sha256 }
+  const continuation = { ...page(request, live), propagation: { schema_version: 1, initial_plan_sha256: 'e'.repeat(64),
+    dynamic_bridge: live.selection.preparation.options.dynamic_bridge, total: 0, omitted: 0, records: [] } }
+  assert.deepEqual(await validateNativeObservationsResult(continuation, ctx(request, live)), continuation)
   const alteredPage = [
     value => value.schema_version = 1, value => value.platform = 'reddit',
     value => value.launch.workflow.temporal_run_id = uid(19), value => value.launch.receipt.instance_id = uid(25),

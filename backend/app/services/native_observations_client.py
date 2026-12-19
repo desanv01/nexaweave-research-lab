@@ -254,12 +254,109 @@ def _validate_reddit_page(value, graph_id, scope, payload, principal):
     return json.loads(encoded(value))
 
 
+def _bridge_view(view, request):
+    """Constrain the derived projection as strictly as a raw observation page."""
+    def check(obj, keys):
+        if type(obj) is not dict or set(obj) != set(keys.split()):
+            raise ValueError
+
+    def positive(value):
+        return integer(value, 1, 2**53 - 1)
+
+    check(view, 'schema_version information_bridge destination_platform agent_id initial_availability '
+                'provenance delivery eligible_from_round observed_exposure subsequent_actions initial_plan_sha256')
+    sha(view['initial_plan_sha256'])
+    integer(view['schema_version'], 1, 1)
+    integer(view['agent_id'], 0, 499)
+    policy = view['information_bridge']
+    check(policy, 'source distribution seed_index enabled delay_rounds transform')
+    source, dest = policy['source'], view['destination_platform']
+    if (request['platforms'] != ['twitter', 'reddit'] or {source, dest} != {'twitter', 'reddit'}
+            or policy['distribution'] not in ('shared', 'source_only')
+            or policy['transform'] not in ('verbatim', 'quote') or type(policy['enabled']) is not bool
+            or (view['observed_exposure'] is not None and view['delivery']['delivered'] is not True)):
+        raise ValueError
+    integer(policy['seed_index'], 0, 2**53 - 2)
+    delay = policy['delay_rounds']
+    integer(delay, 0, request['max_rounds'] - 1 if policy['enabled'] else 0)
+    check(view['initial_availability'], 'twitter reddit')
+    for platform in (source, dest):
+        item = view['initial_availability'][platform]
+        check(item, 'available post_id record_index')
+        if item['available'] is not (platform == source or policy['distribution'] == 'shared'):
+            raise ValueError
+        if item['available']:
+            positive(item['post_id'])
+            integer(item['record_index'], 0, RECORDS - 1)
+        elif item['post_id'] is not None or item['record_index'] is not None:
+            raise ValueError
+    delivery, link, later = view['delivery'], view['provenance'], view['subsequent_actions']
+    check(delivery, 'scheduled_round delivered round record_index')
+    scheduled = (delay + 1 if delay else 0) if policy['enabled'] else None
+    if delivery['scheduled_round'] != scheduled or type(delivery['scheduled_round']) is not type(scheduled):
+        raise ValueError
+    if delivery['delivered'] is not True:
+        if (delivery['delivered'] is not (None if policy['enabled'] else False)
+                or any(x is not None for x in (delivery['round'], delivery['record_index'],
+                                                link, later, view['eligible_from_round']))):
+            raise ValueError
+        return
+    if not policy['enabled']:
+        raise ValueError
+    integer(delivery['round'], scheduled, scheduled)
+    integer(delivery['record_index'], 0, RECORDS - 1)
+    integer(view['eligible_from_round'], max(scheduled, 1), max(scheduled, 1))
+    exposure = view['observed_exposure']
+    if exposure is not None:
+        check(exposure, 'refreshes appearances first')
+        integer(exposure['refreshes'], 1, RECORDS)
+        integer(exposure['appearances'], 0, exposure['refreshes'])
+        first = exposure['first']
+        if (first is None) != (exposure['appearances'] == 0):
+            raise ValueError
+        if first is not None:
+            check(first, 'agent_id round trace_id record_index')
+            integer(first['agent_id'], 0, 499)
+            integer(first['round'], view['eligible_from_round'], request['max_rounds'])
+            integer(first['trace_id'], link[dest + '_trace_id'] + 1, 2**53 - 1)
+            integer(first['record_index'], delivery['record_index'] + 1, RECORDS - 1)
+    check(link, 'source_ordinal source_platform destination_platform transformation '
+                'twitter_post_id reddit_post_id twitter_trace_id reddit_trace_id')
+    integer(link['source_ordinal'], policy['seed_index'], policy['seed_index'])
+    for platform in (source, dest):
+        positive(link[platform + '_post_id'])
+        positive(link[platform + '_trace_id'])
+    initial = view['initial_availability'][dest]
+    if (link['source_platform'] != source or link['destination_platform'] != dest
+            or link['transformation'] != policy['transform']
+            or link[source + '_post_id'] != view['initial_availability'][source]['post_id']
+            or (initial['available'] and (initial['post_id'] >= link[dest + '_post_id']
+                                          or initial['record_index'] >= delivery['record_index']))):
+        raise ValueError
+    check(later, 'count by_type first')
+    counts, first = later['by_type'], later['first']
+    if type(counts) is not dict or set(counts) - {'LIKE_POST', 'DISLIKE_POST', 'CREATE_COMMENT', 'REPOST', 'QUOTE_POST'}:
+        raise ValueError
+    for count in counts.values():
+        integer(count, 1, RECORDS)
+    integer(later['count'], 0, RECORDS)
+    if later['count'] != sum(counts.values()) or (first is None) != (not counts):
+        raise ValueError
+    if first is not None:
+        check(first, 'record_index round agent_id action_type')
+        if first['action_type'] not in counts:
+            raise ValueError
+        integer(first['agent_id'], 0, 499)
+        integer(first['record_index'], delivery['record_index'] + 1, RECORDS - 1)
+        integer(first['round'], view['eligible_from_round'], request['max_rounds'])
+
+
 def validate_result(value, graph_id, scope, payload, principal):
     """Validate injected replies too; never allow facade injection to bypass wire limits."""
     try:
         if payload['schema_version'] == REDDIT_OBSERVATION_VERSION:
             return _validate_reddit_page(value, graph_id, scope, payload, principal)
-        if type(value) is not dict or set(value) != {'schema_version', 'launch', 'manifest', 'platform', 'offset', 'limit',
+        if type(value) is not dict or set(value) - {'bridge_evidence', 'propagation'} != {'schema_version', 'launch', 'manifest', 'platform', 'offset', 'limit',
                 'total_records', 'next_offset', 'counts', 'records'}:
             raise ValueError
         if len(encoded(value)) > RESULT_BYTES:
@@ -273,6 +370,20 @@ def validate_result(value, graph_id, scope, payload, principal):
             raise ValueError
         platforms = launch['request']['platforms']
         restored = version == 2
+        if 'propagation' in value:
+            if version not in (1, PAIRED_OBSERVATION_VERSION) or 'bridge_evidence' in value:
+                raise ValueError
+            from .native_propagation_evidence import validate_propagation_view
+            projection = value['propagation']
+            if type(projection) is not dict:
+                raise ValueError
+            sha(projection['initial_plan_sha256'])
+            validate_propagation_view({key: item for key, item in projection.items()
+                                       if key != 'initial_plan_sha256'}, launch['request']['max_rounds'])
+        if 'bridge_evidence' in value:
+            if version != 1:
+                raise ValueError
+            _bridge_view(value['bridge_evidence'], launch['request'])
         if (payload['platform'] not in platforms
                 or (version in (2, PAIRED_OBSERVATION_VERSION)
                     and (launch['checkpoint']['mode'] != 'continue' or launch['cancel_requested']))):

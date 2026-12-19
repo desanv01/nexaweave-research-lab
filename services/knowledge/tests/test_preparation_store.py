@@ -306,7 +306,16 @@ def _expected_prepared_configuration(host, ready, original):
     config = json.loads(original['simulation_config.json'])
     options = ready['options']
     topics = config['event_config']['hot_topics']
+    extra = {}
+    if 'information_bridge' in options:
+        assert config['information_bridge'] == options['information_bridge']
+        index = options['information_bridge']['seed_index']
+        items = config['event_config']['initial_posts']
+        selected = items[index]
+        extra['bridge_preview'] = dict(index=index, total=len(items),
+            actor_id=selected['poster_agent_id'], content=selected['content'])
     return {'success': True, 'data': {
+        **extra,
         **configuration_reference(ready), 'display_graph_id': host.display_graph_id, 'scope': host.scope_dto,
         'project_revision': ready['project_revision'], 'goal': config['simulation_requirement'],
         'time_activity': config['time_config'], 'hot_topics': topics[:64],

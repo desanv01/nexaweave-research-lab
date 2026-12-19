@@ -12,7 +12,7 @@ import json
 import re
 from uuid import UUID
 
-from nexaweave_execution.native_seed_contracts import SEED_BRIDGE_INDEX
+from nexaweave_execution.dynamic_bridge_contract import TRANSFER_FIELDS
 
 from .portable_ready_bundle import MAX_FILE_BYTES, _sha, _validate_receipt, _validate_sources
 from .portable_ready_material import (
@@ -245,8 +245,9 @@ def _project(raw, expected_sha256, target, provider, lineage):
     _validate_files({"project": scope, "preparation": preparation, "receipt": receipt}, blobs)
 
     controls = {key: preparation[key] for key in ("platforms", "seed", "max_rounds")}
-    if SEED_BRIDGE_INDEX in config:
-        controls[SEED_BRIDGE_INDEX] = config[SEED_BRIDGE_INDEX]
+    for key in TRANSFER_FIELDS:
+        if key in config:
+            controls[key] = config[key]
     source_context = ready.get("source_context")
     provenance = {
         "schema_version": 1, "kind": "mirofish_restored_ready_projection",

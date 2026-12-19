@@ -1,5 +1,64 @@
+function bridgeCopy(labels) {
+  const choices = {
+    source: { twitter: 'Twitter → Reddit', reddit: 'Reddit → Twitter' },
+    distribution: { shared: labels.shared, source_only: labels.sourceOnly },
+    transform: { verbatim: labels.verbatim, quote: labels.quote },
+  }
+  return {
+    ...labels, choices,
+    preview({ source, distribution, seed_index, enabled, transform, delay_rounds }) {
+      return [
+        labels.post(seed_index + 1) + ' · ' + choices.source[source],
+        labels.distribution + ' · ' + choices.distribution[distribution],
+        enabled ? choices.transform[transform] + ' · ' + (delay_rounds ? labels.before(delay_rounds + 1) : labels.immediate) : labels.off,
+        labels.noText,
+      ]
+    },
+  }
+}
+function liveCopy(labels) {
+  const choices = {
+    direction: { both: labels.both, twitter_to_reddit: 'Twitter → Reddit', reddit_to_twitter: 'Reddit → Twitter' },
+    transform: labels.formats,
+  }
+  return {
+    ...labels, choices,
+    preview(policy, roster) {
+      const actors = policy.actors === null ? labels.all(roster.length)
+        : policy.actors.map(id => id + ' · ' + roster[id].name).join(', ')
+      return [
+        [labels.delivery, policy.enabled ? labels.earliest(policy.delay_rounds + 1) : labels.off],
+        [labels.direction, choices.direction[policy.direction]],
+        [labels.events, policy.events.map(key => labels.kinds[key]).join(', ')],
+        [labels.actors, actors],
+        [labels.transform, choices.transform[policy.transform]],
+        ...['delay_rounds', 'max_per_round', 'max_hops'].map(key => [labels[key], policy[key]]),
+      ]
+    },
+  }
+}
 export const preparationCopy = {
   en: {
+    live: liveCopy({
+      label: 'Set up live sharing between platforms', title: 'Live sharing rules',
+      help: 'Share new activity from a paired run. Both platforms finish the round before transfers are scheduled. No extra model calls are made.',
+      enabled: 'Deliver matching activity as new posts', off: 'Delivery off. The run keeps these rules without sharing any posts.',
+      direction: 'Direction', both: 'Both ways', events: 'Activity to share',
+      kinds: { CREATE_POST: 'Posts', CREATE_COMMENT: 'Comments', QUOTE_POST: 'Quotes', REPOST: 'Reposts' },
+      transform: 'Destination post format',
+      formats: { verbatim: 'Original text', quote: 'Attributed quote', summary: 'First sentence', paraphrase: 'Rule-based paraphrase', commentary: 'Simulated commentary' },
+      actors: 'Source actor IDs', all: n => `All actors (${n})`,
+      actorHelp: 'Leave blank for everyone or enter IDs separated by commas, starting at 0. Check the names in the reviewed plan before starting.',
+      delay_rounds: 'Delay in rounds (1–23)', max_per_round: 'Posts per direction per round (1–8)', max_hops: 'Maximum crossings per chain (1–8)',
+      limits: 'A one-round delay sends round 1 activity before round 2 decisions. Copies do not travel back automatically. Reactions can cross again up to the chain limit.',
+      delivery: 'First possible delivery', earliest: n => `Before decisions in round ${n}, if round 1 has matching activity`,
+      errors: {
+        events: 'Select at least one activity type.',
+        actors: 'Use unique whole numbers from 0 up to one less than the maximum actor count.',
+        delay_rounds: 'Choose at least two rounds and a whole number from 1 to 23 below the round count.',
+        max_per_round: 'Enter a whole number from 1 to 8.', max_hops: 'Enter a whole number from 1 to 8.',
+      },
+    }),
     passageContext: {
       title: 'Source text used for preparation', whole: 'Whole documents', selected: 'Selected passages',
       count: (selected, limit) => `${selected} of ${limit} passages selected`,
@@ -9,6 +68,26 @@ export const preparationCopy = {
       loading: 'Loading passages…', loaded: 'Retained passages loaded.',
       empty: 'This document has no retained passages.', failed: 'The passages could not be loaded.', retry: 'Retry loading passages',
       required: 'Select at least one passage from this document.',
+    },
+    bridge: bridgeCopy({
+      label: 'Control where a seed post appears',
+      help: 'Choose the source first. It gets all original posts. Only the selected post changes on the destination, even when transfer is off. Use a fresh run.',
+      source: 'Source → destination', distribution: 'Initial audience',
+      shared: 'Both platforms', sourceOnly: 'Source only',
+      ordinal: 'Generated seed post number (starts at 1)', post: n => `Seed post ${n}`,
+      enabled: 'Have the same actor post one extra copy on the destination',
+      transform: 'Transfer format', verbatim: 'Original text', quote: 'Quote with source platform and actor ID',
+      delay: 'Delay (destination rounds)', delayHelp: 'Use 0 for initial seeding. A delay of N rounds posts before decisions in round N + 1. The simulation must reach that round.',
+      immediate: 'At initial seeding', before: n => `Before destination decisions in round ${n}`,
+      off: 'Transfer off', noText: 'The generated post must exist. Its text is unavailable in this view.',
+    }),
+    seedTransfer: {
+      label: 'Copy a generated Twitter seed post to Reddit',
+      help: 'Copies the selected post once after Twitter finishes. The actor and text stay the same, and existing seed posts are kept. The selected post must exist in the generated list.',
+      ordinal: 'Generated Twitter seed post number (starts at 1)',
+      error: 'Enter a positive whole number for the seed post.',
+      delay: 'Delay (Reddit rounds)', delayHelp: 'Use 0 to transfer with the initial seeds. A delay of N rounds transfers before decisions in round N + 1.',
+      delayError: 'Enter a whole number from 0 to 23 that is below the maximum round count.',
     },
     redditCheckpoint: {
       label: 'Prepare a Reddit checkpoint',
@@ -57,6 +136,25 @@ export const preparationCopy = {
     errors: { invalid_request: 'Check the selected source and preparation options.', not_found: 'This owned operation or source was not found.', unauthorized: 'Authorization expired. Reconnect.', origin_denied: 'The protected connection was denied.', conflict: 'The plan or project revision changed, or Start was already attempted.', busy: 'The preparation service is busy.', tombstoned: 'This source binding is no longer available.', empty_selection: 'No eligible actors match these types.', result_too_large: 'The bounded preparation result is too large.', preparation_unavailable: 'Trusted preparation is unavailable on this host.', model_calls_disabled: 'Trusted model calls are disabled.', budget_denied: 'The shared spending cap denied the reservation.', preparation_failed: 'Preparation failed; no ready publication is authorized.', preparation_cancelled: 'Durable preparation was cancelled.', preparation_uncertain: 'The outcome is uncertain. Refresh; do not restart.', timeout: 'The request timed out. Refresh a started operation.', transport_failure: 'The reply was lost. Refresh a started operation.', invalid_reply: 'The reply did not match the complete preparation contract.', internal_error: 'The preparation service could not complete this request.' }
   },
   zh: {
+    live: liveCopy({
+      label: '设置跨平台实时分享', title: '实时分享规则',
+      help: '分享双平台运行中新产生的动态。两个平台都结束本轮后才安排分享，无需额外调用模型。',
+      enabled: '将符合条件的动态发布为新帖子', off: '已关闭发布。本次运行保留这些规则，但不会分享帖子。',
+      direction: '分享方向', both: '双向', events: '分享的动态类型',
+      kinds: { CREATE_POST: '帖子', CREATE_COMMENT: '评论', QUOTE_POST: '引用帖', REPOST: '转帖' },
+      transform: '目标平台帖子格式',
+      formats: { verbatim: '原文', quote: '注明出处的引用', summary: '首句摘要', paraphrase: '按规则改写', commentary: '模拟评论' },
+      actors: '来源角色 ID', all: n => `全部角色（${n} 位）`,
+      actorHelp: '留空表示全部角色。也可输入从 0 开始的角色 ID，用英文逗号分隔。启动前请在审核方案中核对姓名。',
+      delay_rounds: '延迟轮数（1–23）', max_per_round: '每轮每个方向的帖子上限（1–8）', max_hops: '每条传播链的跨平台次数上限（1–8）',
+      limits: '延迟一轮时，第 1 轮动态会在第 2 轮决策前送达。分享的帖子不会自动传回。对帖子的回应可继续跨平台传播，直至达到次数上限。',
+      delivery: '最早送达时间', earliest: n => `若第 1 轮有符合条件的动态，则在第 ${n} 轮决策前送达`,
+      errors: {
+        events: '请至少选择一种动态类型。', actors: '请输入从 0 开始、小于角色上限且不重复的整数。',
+        delay_rounds: '请设置至少两轮，并输入 1 至 23 之间且小于总轮数的整数。',
+        max_per_round: '请输入 1 至 8 之间的整数。', max_hops: '请输入 1 至 8 之间的整数。',
+      },
+    }),
     passageContext: {
       title: '用于准备的来源文本', whole: '完整文档', selected: '选定片段',
       count: (selected, limit) => `已选 ${selected} 个片段，上限 ${limit} 个`,
@@ -66,6 +164,26 @@ export const preparationCopy = {
       loading: '正在加载片段…', loaded: '已加载保留片段。',
       empty: '此文档没有保留片段。', failed: '无法加载片段。', retry: '重试加载片段',
       required: '请从此文档中选择至少一个片段。',
+    },
+    bridge: bridgeCopy({
+      label: '设置初始帖子的发布范围',
+      help: '起始平台会收到全部原始帖子。即使关闭转发，初始发布范围也会影响所选帖子在目标平台上的显示，其他帖子不变。仅可用于全新运行。',
+      source: '起始平台 → 目标平台', distribution: '初始发布范围',
+      shared: '两个平台', sourceOnly: '仅起始平台',
+      ordinal: '生成的初始帖子编号（从 1 开始）', post: n => `第 ${n} 条初始帖子`,
+      enabled: '由同一角色在目标平台额外发布一次',
+      transform: '转发格式', verbatim: '原文', quote: '引用原文并注明起始平台和角色 ID',
+      delay: '延迟（目标平台轮数）', delayHelp: '输入 0 可随初始帖子一同发布。延迟 N 轮将在第 N + 1 轮决策前发布。模拟必须能运行到该轮。',
+      immediate: '初始化时发布', before: n => `在目标平台第 ${n} 轮决策前发布`,
+      off: '转发已关闭', noText: '所选帖子必须存在于生成列表中。此处无法显示帖子正文。',
+    }),
+    seedTransfer: {
+      label: '将一条生成的 Twitter 初始帖子复制到 Reddit',
+      help: 'Twitter 运行结束后，复制所选帖子一次。角色和内容保持一致，原有初始帖子也会保留。所选帖子必须存在于生成列表中。',
+      ordinal: '生成的 Twitter 初始帖子编号（从 1 开始）',
+      error: '请输入大于 0 的整数作为帖子编号。',
+      delay: '延迟（Reddit 轮数）', delayHelp: '输入 0 可随初始帖子一同转移。延迟 N 轮时，将在第 N + 1 轮决策前转移。',
+      delayError: '请输入 0 至 23 之间且小于最大轮数的整数。',
     },
     redditCheckpoint: {
       label: '准备 Reddit 检查点',
@@ -114,6 +232,25 @@ export const preparationCopy = {
     errors: { invalid_request: '请检查来源和准备选项。', not_found: '未找到属于此项目的操作或来源。', unauthorized: '授权已过期，请重新连接。', origin_denied: '受保护连接被拒绝。', conflict: '计划或项目版本已更改，或已尝试启动。', busy: '准备服务正忙。', tombstoned: '此来源绑定已不可用。', empty_selection: '没有符合所选类型的角色。', result_too_large: '准备结果超出限制。', preparation_unavailable: '此主机的可信准备服务不可用。', model_calls_disabled: '可信模型调用已禁用。', budget_denied: '共享支出上限拒绝了预留。', preparation_failed: '准备失败，没有已授权的就绪发布。', preparation_cancelled: '持久准备任务已取消。', preparation_uncertain: '结果不确定，请刷新，不要重新启动。', timeout: '请求超时，请刷新已启动操作。', transport_failure: '回复丢失，请刷新已启动操作。', invalid_reply: '回复不符合完整准备协议。', internal_error: '准备服务无法完成此请求。' }
   },
   ms: {
+    live: liveCopy({
+      label: 'Tetapkan perkongsian langsung antara platform', title: 'Peraturan perkongsian langsung',
+      help: 'Kongsi aktiviti baharu dalam larian berpasangan. Pemindahan dijadualkan selepas kedua-dua platform selesai setiap pusingan. Tiada panggilan model tambahan.',
+      enabled: 'Terbitkan aktiviti yang sepadan sebagai siaran baharu', off: 'Penghantaran dimatikan. Peraturan dikekalkan tanpa berkongsi siaran.',
+      direction: 'Arah', both: 'Dua hala', events: 'Aktiviti untuk dikongsi',
+      kinds: { CREATE_POST: 'Siaran', CREATE_COMMENT: 'Komen', QUOTE_POST: 'Petikan', REPOST: 'Siaran semula' },
+      transform: 'Format siaran di destinasi',
+      formats: { verbatim: 'Teks asal', quote: 'Petikan dengan sumber', summary: 'Ayat pertama', paraphrase: 'Parafrasa berasaskan peraturan', commentary: 'Ulasan simulasi' },
+      actors: 'ID pelaku sumber', all: n => `Semua pelaku (${n})`,
+      actorHelp: 'Biarkan kosong untuk semua pelaku atau masukkan ID bermula dari 0 dan pisahkan dengan koma. Semak nama dalam pelan sebelum bermula.',
+      delay_rounds: 'Kelewatan dalam pusingan (1–23)', max_per_round: 'Had siaran setiap arah bagi setiap pusingan (1–8)', max_hops: 'Had lintasan setiap rantaian (1–8)',
+      limits: 'Kelewatan satu pusingan menghantar aktiviti pusingan 1 sebelum keputusan pusingan 2. Salinan tidak dihantar balik secara automatik. Reaksi boleh merentas platform sehingga had rantaian.',
+      delivery: 'Penghantaran terawal', earliest: n => `Sebelum keputusan pusingan ${n} jika ada aktiviti yang sepadan dalam pusingan 1`,
+      errors: {
+        events: 'Pilih sekurang-kurangnya satu jenis aktiviti.', actors: 'Gunakan nombor bulat unik bermula dari 0 dan kurang daripada had pelaku.',
+        delay_rounds: 'Pilih sekurang-kurangnya dua pusingan dan masukkan nombor bulat dari 1 hingga 23 yang kurang daripada jumlah pusingan.',
+        max_per_round: 'Masukkan nombor bulat dari 1 hingga 8.', max_hops: 'Masukkan nombor bulat dari 1 hingga 8.',
+      },
+    }),
     passageContext: {
       title: 'Teks sumber yang digunakan untuk penyediaan', whole: 'Dokumen penuh', selected: 'Petikan terpilih',
       count: (selected, limit) => `${selected} daripada ${limit} petikan dipilih`,
@@ -123,6 +260,26 @@ export const preparationCopy = {
       loading: 'Memuatkan petikan…', loaded: 'Petikan tersimpan telah dimuatkan.',
       empty: 'Dokumen ini tiada petikan tersimpan.', failed: 'Petikan gagal dimuatkan.', retry: 'Cuba muatkan petikan lagi',
       required: 'Pilih sekurang-kurangnya satu petikan daripada dokumen ini.',
+    },
+    bridge: bridgeCopy({
+      label: 'Pilih tempat siaran awal dipaparkan',
+      help: 'Platform asal menerima semua siaran asal. Hanya siaran terpilih di destinasi terjejas, walaupun pemindahan dimatikan. Gunakan larian baharu.',
+      source: 'Asal → destinasi', distribution: 'Edaran awal',
+      shared: 'Kedua-dua platform', sourceOnly: 'Platform asal sahaja',
+      ordinal: 'Nombor siaran awal yang dijana (bermula pada 1)', post: n => `Siaran awal ${n}`,
+      enabled: 'Pelaku yang sama menerbitkan satu salinan tambahan di destinasi',
+      transform: 'Format pemindahan', verbatim: 'Teks asal', quote: 'Petikan dengan platform asal dan ID pelaku',
+      delay: 'Kelewatan (pusingan destinasi)', delayHelp: 'Gunakan 0 untuk siaran awal. Kelewatan N pusingan menerbitkan siaran sebelum keputusan pada pusingan N + 1. Simulasi mesti mencapai pusingan itu.',
+      immediate: 'Semasa edaran awal', before: n => `Sebelum keputusan destinasi pada pusingan ${n}`,
+      off: 'Pemindahan dimatikan', noText: 'Siaran terpilih mesti ada dalam senarai yang dijana. Teksnya tidak tersedia di sini.',
+    }),
+    seedTransfer: {
+      label: 'Salin satu siaran awal Twitter yang dijana ke Reddit',
+      help: 'Siaran terpilih disalin sekali selepas Twitter selesai. Pelaku dan teks dikekalkan, dan siaran awal sedia ada dipelihara. Siaran terpilih mesti ada dalam senarai yang dijana.',
+      ordinal: 'Nombor siaran awal Twitter yang dijana (bermula pada 1)',
+      error: 'Masukkan nombor bulat positif untuk siaran awal.',
+      delay: 'Kelewatan (pusingan Reddit)', delayHelp: 'Gunakan 0 untuk memindahkan siaran bersama siaran awal. Kelewatan N pusingan memindahkan siaran sebelum keputusan pada pusingan N + 1.',
+      delayError: 'Masukkan nombor bulat dari 0 hingga 23 yang kurang daripada bilangan pusingan maksimum.',
     },
     redditCheckpoint: {
       label: 'Sediakan pusat pemeriksaan Reddit',
@@ -175,4 +332,33 @@ export const preparationCopyFor = locale => preparationCopy[locale] || preparati
 export function preparationError(copy, code) {
   const normalized = ({ deadline: 'timeout', cancelled: 'timeout', disconnected: 'unauthorized' })[code] || code
   return copy.errors[normalized] || copy.errors.internal_error
+}
+
+const uncertainGoal = /[?？"'‘’“”「」『』`]|\b(?:no|not|never|cannot|without|except|avoid|exclude|skip|neither|nor|or|either|instead|rather|maybe|perhaps|if|whether|unless|tidak|jangan|tanpa|bukan|kecuali|elak(?:kan)?|atau|mungkin|jika)\b|[不別别無无]|禁止|避免|排除|或者|或是|是否/u
+const chosenPlatforms = /(?:(both|kedua-dua|同时|同時)\s*)?\b(twitter|reddit)\b(?:\s*(?:and|&|dan|和|与|與|及|、)\s*\b(twitter|reddit)\b)?(?:\s+(?:only|sahaja))?$/u
+const nonInstructionContext = /\b(?:examples?|samples?|hypothetical(?:ly)?|quot(?:e|es|ed|ing|ation|ations)|ignor(?:e|es|ed|ing)|(?:disregard|discard|reject)(?:s|ed|ing)?|vetoe?d|contoh|petikan|abaikan|tolak|ditolak)\b|例子|示例|範例|范例|举例|舉例|引用|忽略|忽視|忽视|拒绝|拒絕/u
+const platformDirectives = [
+  /^(?:please\s+)?(?:use|compare|platforms?\s*[:：])$/u,
+  /^(?:please\s+)?(?:run|simulate|prepare|test|model)(?:\s+(?:it|(?:(?:a|the|this)\s+)?(?:simulation|scenario|experiment)))?\s+(?:on|across|using)$/u,
+  /^(?:sila\s+)?(?:guna|gunakan|bandingkan|platform\s*[:：])$/u,
+  /^(?:sila\s+)?(?:jalankan|simulasikan|uji)(?:\s+(?:simulasi|senario)(?:\s+ini)?)?\s+di$/u,
+  /^(?:使用|比较|比較|平台\s*[:：])$/u,
+]
+
+export function suggestedPlatforms(goal) {
+  const text = goal.trim().toLowerCase()
+  // A heading or prior sentence can mark the final directive as illustrative
+  // or rejected. Check the whole goal before taking a final clause.
+  if (uncertainGoal.test(text) || nonInstructionContext.test(text)) return null
+  // Other platform mentions also qualify the directive.
+  const mentions = text.match(/\b(?:twitter|reddit)\b/gu) || []
+  if (mentions.length < 1 || mentions.length > 2) return null
+  const clause = text.split(/[.!;。！；\n]+/u).map(part => part.trim()).filter(Boolean).at(-1)
+  const target = chosenPlatforms.exec(clause)
+  if (!target) return null
+  const [, both, first, second] = target
+  if ((both && !second) || first === second || mentions.length !== (second ? 2 : 1)) return null
+  const prefix = clause.slice(0, target.index).trim()
+  if (!platformDirectives.some(directive => directive.test(prefix))) return null
+  return new Set(second ? [first, second] : [first])
 }

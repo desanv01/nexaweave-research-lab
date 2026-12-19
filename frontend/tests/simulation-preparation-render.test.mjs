@@ -167,6 +167,270 @@ test('selected preparation passages invalidate only changed plans', async () => 
   } finally { m.cleanup() }
 })
 
+test('mounted paired seed transfer is opt-in, labelled and frozen in Plan and READY', async () => {
+  const reviewed = [], starts = [], handoffs = []
+  let known
+  const m = mount({ onReady: value => handoffs.push(value), methods: {
+    plan: async payload => { reviewed.push(payload); known = planned(payload); return known },
+    start: async identity => { starts.push(identity); return ready(known) },
+    status: async () => ready(known),
+  } })
+  try {
+    const find = selector => m.root.querySelector(selector)
+    const toggle = '#preparation-seed-transfer', ordinal = '#preparation-seed-ordinal', delay = '#preparation-seed-delay'
+    const reddit = m.root.querySelectorAll('.platforms input')[1]
+    assert.equal(find(toggle), null)
+    reddit.click(); await nextTick()
+    assert.equal(find(toggle).checked, false)
+    assert.ok(find(toggle).labels[0])
+    begin(m.root); await settle()
+    assert.ok(!Object.hasOwn(reviewed[0].options, 'twitter_to_reddit_seed_index'))
+    assert.ok(!Object.hasOwn(reviewed[0].options, 'twitter_to_reddit_seed_delay_rounds'))
+    find(toggle).click(); await nextTick()
+    assert.equal(find(delay).value, '0')
+    assert.ok(find(delay).labels[0])
+    assert.equal(find('.start'), null)
+    assert.ok(find(ordinal).labels[0])
+    input(m.root, ordinal, '0')
+    submit(m.root); await settle()
+    assert.equal(document.activeElement.id, 'preparation-seed-ordinal')
+    assert.equal(find(ordinal).getAttribute('aria-invalid'), 'true')
+    for (const locale of ['en', 'zh', 'ms']) {
+      m.props.locale = locale; await nextTick()
+      assert.equal(find('#preparation-seed-ordinal-error').textContent, preparationCopy[locale].seedTransfer.error)
+    }
+    assert.equal(reviewed.length, 1)
+
+    input(m.root, ordinal, '3')
+    submit(m.root); await settle()
+    assert.equal(reviewed[1].options.twitter_to_reddit_seed_index, 2)
+    assert.ok(!Object.hasOwn(reviewed[1].options, 'twitter_to_reddit_seed_delay_rounds'))
+    assert.equal(find('.frozen-seed-transfer dd').textContent, '3')
+    assert.equal(find('.seed-delay').textContent, '0')
+
+    input(m.root, delay, find('#preparation-rounds').value)
+    await nextTick()
+    assert.equal(find('.start'), null)
+    submit(m.root); await settle()
+    assert.equal(document.activeElement.id, 'preparation-seed-delay')
+    assert.equal(find(delay).getAttribute('aria-invalid'), 'true')
+    assert.match(find(delay).getAttribute('aria-describedby'), /seed-delay-error/)
+    for (const locale of ['en', 'zh', 'ms']) {
+      m.props.locale = locale; await nextTick()
+      assert.equal(find('#seed-delay-error').textContent, preparationCopy[locale].seedTransfer.delayError)
+    }
+    assert.equal(reviewed.length, 2)
+    input(m.root, delay, '2')
+    submit(m.root); await settle()
+    assert.equal(reviewed[2].options.twitter_to_reddit_seed_delay_rounds, 2)
+    assert.equal(find('.seed-delay').textContent, '2')
+    assert.deepEqual(starts, [])
+    find('.start').click(); await settle()
+    assert.equal(starts.length, 1)
+    assert.equal(handoffs.filter(Boolean).at(-1).options.twitter_to_reddit_seed_index, 2)
+    assert.equal(handoffs.filter(Boolean).at(-1).options.twitter_to_reddit_seed_delay_rounds, 2)
+    assert.equal(find('.seed-delay').textContent, '2')
+    assert.ok(find('.plan .ready'))
+    assert.equal(find('.frozen-seed-transfer dd').textContent, '3')
+
+    find('.refresh').click(); await settle()
+    assert.equal(handoffs.filter(Boolean).length, 2)
+
+    reddit.click(); await nextTick()
+    assert.equal(find(toggle), null)
+    assert.equal(handoffs.at(-1), null)
+    find('.refresh').click(); await settle()
+    assert.equal(handoffs.filter(Boolean).length, 2)
+    assert.equal(find('.frozen-seed-transfer dd').textContent, '3')
+    assert.equal(find('.seed-delay').textContent, '2')
+    reddit.click(); await nextTick()
+    assert.equal(find(toggle).checked, false)
+    find(toggle).click(); await nextTick()
+    assert.equal(find(ordinal).value, '')
+    assert.equal(find(delay).value, '0')
+    find(toggle).click(); await nextTick()
+    submit(m.root); await settle()
+    assert.ok(!Object.hasOwn(reviewed[3].options, 'twitter_to_reddit_seed_index'))
+    assert.ok(!Object.hasOwn(reviewed[3].options, 'twitter_to_reddit_seed_delay_rounds'))
+    assert.equal(starts.length, 1)
+  } finally { m.cleanup() }
+})
+
+test('controlled distribution keeps a disabled original selection and freezes the reviewed reverse transfer', async () => {
+  const requests = [], handoffs = []
+  let saved, finish
+  const m = mount({ onReady: value => handoffs.push(value), methods: {
+    plan: async payload => { requests.push(payload); return saved = planned(payload) },
+    start: async () => ready(saved),
+    status: () => new Promise(resolve => { finish = () => resolve(ready(saved)) }),
+  } })
+  const find = selector => m.root.querySelector(selector)
+  const choose = async (selector, value) => {
+    const field = find(selector)
+    assert.ok(field.labels[0])
+    field.value = value
+    field.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+    await nextTick()
+  }
+  try {
+    const toggle = '#preparation-bridge', ordinal = '#preparation-seed-ordinal', delay = '#preparation-seed-delay'
+    const reddit = m.root.querySelectorAll('.platforms input')[1]
+    assert.equal(find(toggle), null)
+    reddit.click(); await nextTick()
+    assert.equal(find(toggle).checked, false)
+    find(toggle).click(); await nextTick()
+    assert.equal(find('#preparation-seed-transfer'), null)
+    assert.equal(find('#bridge-enabled').checked, false)
+    assert.equal(find(delay), null)
+    begin(m.root); await nextTick()
+    assert.equal(document.activeElement, find(ordinal))
+    assert.equal(requests.length, 0)
+    input(m.root, ordinal, '3')
+    await choose('#bridge-distribution', 'source_only')
+    submit(m.root); await settle()
+    const off = { source: 'twitter', distribution: 'source_only', seed_index: 2, enabled: false, delay_rounds: 0, transform: 'verbatim' }
+    assert.deepEqual(requests[0].options.information_bridge, off)
+    assert.ok(!Object.hasOwn(requests[0].options, 'twitter_to_reddit_seed_index'))
+    assert.ok(find('.frozen-bridge').textContent.includes(preparationCopy.en.bridge.off))
+    await choose('#bridge-source', 'reddit')
+    assert.equal(find('.start'), null)
+    find('#bridge-enabled').click(); await nextTick()
+    assert.equal(find(delay).value, '0')
+    await choose('#bridge-transform', 'quote')
+    input(m.root, delay, '10')
+    submit(m.root); await nextTick()
+    assert.equal(document.activeElement, find(delay))
+    assert.equal(requests.length, 1)
+    input(m.root, delay, '1')
+    submit(m.root); await settle()
+    const transfer = { ...off, source: 'reddit', enabled: true, delay_rounds: 1, transform: 'quote' }
+    assert.deepEqual(requests[1].options.information_bridge, transfer)
+    for (const locale of ['zh', 'ms', 'en']) {
+      m.props.locale = locale; await nextTick()
+      const copy = preparationCopy[locale].bridge
+      for (const text of [copy.post(3), 'Reddit → Twitter', copy.sourceOnly, copy.quote, copy.before(2)]) {
+        assert.ok(find('.frozen-bridge').textContent.includes(text))
+      }
+    }
+    assert.equal(requests.length, 2)
+    find('.start').click(); await settle()
+    assert.ok(find('.ready'))
+    assert.deepEqual(handoffs.at(-1).options.information_bridge, transfer)
+    find('#bridge-enabled').click(); await nextTick()
+    assert.equal(handoffs.at(-1), null)
+    assert.equal(find(delay), null)
+    assert.ok(find('.frozen-bridge').textContent.includes(preparationCopy.en.bridge.quote))
+    find('#bridge-enabled').click(); await nextTick()
+    assert.equal(find(delay).value, '0')
+    assert.equal(find('#bridge-transform').value, 'quote')
+    find('.refresh').click(); await nextTick()
+    finish(); await settle()
+    assert.equal(handoffs.filter(Boolean).length, 1)
+    reddit.click(); await nextTick()
+    reddit.click(); await nextTick()
+    assert.equal(find(toggle).checked, false)
+    submit(m.root); await settle()
+    assert.ok(!Object.hasOwn(requests.at(-1).options, 'information_bridge'))
+  } finally { m.cleanup() }
+})
+
+test('live sharing reviews ordered choices, keeps disabled rules and fences stale READY', async () => {
+  const requests = [], handoffs = []
+  let plan
+  const m = mount({ onReady: value => handoffs.push(value), methods: {
+    plan: async payload => {
+      requests.push(payload)
+      plan = planned(payload)
+      plan.actors.push({ source_entity_uuid: uid(8), name: 'Second actor', labels: ['Person'] })
+      plan.plan_sha256 = producerPlanSha(plan)
+      return plan
+    },
+    start: async () => ready(plan), status: async () => ready(plan),
+  } })
+  const find = selector => m.root.querySelector(selector)
+  const choose = (selector, value) => {
+    const node = find(selector)
+    assert.ok(node.labels[0])
+    node.value = value
+    node.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+  }
+  const invalid = async selector => {
+    submit(m.root); await nextTick()
+    const node = find(selector)
+    assert.equal(document.activeElement, node)
+    assert.equal(node.getAttribute('aria-invalid'), 'true')
+    assert.ok(find('#' + node.getAttribute('aria-describedby').split(' ').at(-1)).textContent)
+    assert.equal(requests.length, 0)
+  }
+  try {
+    const reddit = m.root.querySelectorAll('.platforms input')[1]
+    const mode = '#preparation-live'
+    assert.equal(find(mode), null)
+    reddit.click(); await nextTick()
+    assert.equal(find(mode).checked, false)
+    assert.equal(find(mode).getAttribute('aria-controls'), null)
+    find(mode).click(); await nextTick()
+    assert.ok(find('#' + find(mode).getAttribute('aria-controls')))
+    assert.equal(find('#preparation-bridge'), null)
+    assert.equal(find('#preparation-seed-transfer'), null)
+    input(m.root, '#preparation-requirement', 'Study new posts')
+    input(m.root, '#preparation-rounds', '2')
+    input(m.root, '#preparation-maximum', '2')
+    find('#live-CREATE_POST').click()
+    await invalid('#live-CREATE_POST')
+    find('#live-REPOST').click(); await nextTick()
+    find('#live-CREATE_COMMENT').click(); await nextTick()
+    input(m.root, '#live-actors', '1,1')
+    await invalid('#live-actors')
+    input(m.root, '#live-actors', '1, 0')
+    input(m.root, '#live-delay_rounds', '2')
+    await invalid('#live-delay_rounds')
+    input(m.root, '#live-delay_rounds', '1')
+    input(m.root, '#live-max_per_round', '9')
+    await invalid('#live-max_per_round')
+    input(m.root, '#live-max_per_round', '3')
+    input(m.root, '#live-max_hops', '0')
+    await invalid('#live-max_hops')
+    input(m.root, '#live-max_hops', '4')
+    choose('#live-direction', 'reddit_to_twitter')
+    choose('#live-transform', 'commentary')
+    find('#live-enabled').click()
+    submit(m.root); await settle()
+    const policy = { enabled: false, direction: 'reddit_to_twitter', events: ['CREATE_COMMENT', 'REPOST'],
+      actors: [0, 1], transform: 'commentary', delay_rounds: 1, max_per_round: 3, max_hops: 4 }
+    assert.deepEqual(requests[0].options.dynamic_bridge, policy)
+    assert.ok(find('.frozen-live').textContent.includes(preparationCopy.en.live.off))
+    find('#live-enabled').click(); await nextTick()
+    assert.equal(find('.start'), null)
+    submit(m.root); await settle()
+    const enabled = { ...policy, enabled: true }
+    assert.deepEqual(requests[1].options.dynamic_bridge, enabled)
+    for (const locale of ['zh', 'ms', 'en']) {
+      m.props.locale = locale; await nextTick()
+      const labels = preparationCopy[locale].live
+      const summary = find('.frozen-live')
+      assert.equal(find('#' + summary.getAttribute('aria-labelledby')).textContent, labels.title)
+      for (const text of [labels.earliest(2), labels.kinds.REPOST, labels.formats.commentary, 'Reddit → Twitter',
+        '0 · ' + hostile, '1 · Second actor']) assert.ok(summary.textContent.includes(text))
+      assert.equal(summary.querySelector('img,script,a'), null)
+    }
+    assert.equal(requests.length, 2)
+    find('.start').click(); await settle()
+    assert.deepEqual(handoffs.at(-1).options.dynamic_bridge, enabled)
+    input(m.root, '#live-max_hops', '1'); await nextTick()
+    assert.equal(handoffs.at(-1), null)
+    find('.refresh').click(); await settle()
+    assert.equal(handoffs.filter(Boolean).length, 1)
+    assert.equal([...m.root.querySelectorAll('.frozen-live dd')].at(-1).textContent, '4')
+    reddit.click(); await nextTick()
+    reddit.click(); await nextTick()
+    assert.equal(find(mode).checked, false)
+    assert.ok(find('#preparation-bridge'))
+    submit(m.root); await settle()
+    assert.ok(!Object.hasOwn(requests.at(-1).options, 'dynamic_bridge'))
+  } finally { m.cleanup() }
+})
+
 test('mounted preparation opts into Reddit V2 with labelled bounds and no implicit Start', async () => {
   const reviewed = [], starts = [], readyHandoffs = []
   let known

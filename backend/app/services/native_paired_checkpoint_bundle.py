@@ -49,16 +49,33 @@ def paired_round_horizon(config, max_rounds):
     return minutes, logical_rounds
 
 
+def paired_bridge_policy(config, max_rounds):
+    """Only live propagation has a resumable policy on the two-actor profile."""
+    from nexaweave_execution.native_seed_contracts import BRIDGE_FIELDS
+
+    if any(key in config for key in BRIDGE_FIELDS):
+        raise ValueError("seed transfer is incompatible with paired checkpoints")
+    if "dynamic_bridge" not in config:
+        return None
+    from nexaweave_execution.dynamic_bridge_contract import configured_dynamic_bridge
+
+    return configured_dynamic_bridge(config, ("twitter", "reddit"), max_rounds)
+
+
 def prepared_digest(root):
     return _manifest(root, PREPARED_FILES, _INPUT_LIMIT)
 
 
-def paired_anchors(root, graph_id, simulation_id, seed, max_rounds, runtime_sha256, scope):
-    return {
+def paired_anchors(root, graph_id, simulation_id, seed, max_rounds, runtime_sha256, scope,
+                   *, bridge_policy=None):
+    anchors = {
         "scope": dict(scope), "graph_id": graph_id, "simulation_id": simulation_id,
         "seed": seed, "round_limit": max_rounds, "prepared_sha256": prepared_digest(root),
         "runtime_sha256": runtime_sha256, "engine_versions": dict(ENGINE_VERSIONS),
     }
+    if bridge_policy is not None:
+        anchors["dynamic_bridge"] = bridge_policy
+    return anchors
 
 
 def _check_deadline(deadline):
@@ -144,6 +161,15 @@ def _validate_state(anchors, completed_round, runtime_state):
     if (type(anchors) is not dict or type(runtime_state) is not dict
             or type(completed_round) is not int or completed_round < 1):
         raise ValueError("invalid paired checkpoint state")
+    if "dynamic_bridge" in anchors:
+        if (type(anchors["dynamic_bridge"]) is not dict
+                or set(runtime_state) != {"random", "platforms", "dynamic_bridge"}
+                or type(runtime_state["dynamic_bridge"]) is not dict
+                or type(runtime_state["platforms"]) is not dict
+                or set(runtime_state["platforms"]) != {"twitter", "reddit"}):
+            raise ValueError("invalid paired propagation state")
+    elif "dynamic_bridge" in runtime_state:
+        raise ValueError("unexpected paired propagation state")
 
 
 def _sum_within_bound(sizes):

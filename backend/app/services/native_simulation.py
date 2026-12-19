@@ -437,6 +437,7 @@ class NativeSimulationSession:
         self.max_rounds = max_rounds
         self.timeout_seconds = timeout_seconds
         self._results = {}
+        self.dynamic_bridge = None
         self._reddit_graph = None
         self._reddit_actions = None
         self._runner = None
@@ -567,8 +568,18 @@ class NativeSimulationSession:
                                             agents[index]["entity_name"])
                 profiles["reddit"] = rows
             self._controls = parse_execution_controls(config, platforms, agents)
-            from nexaweave_execution.native_seed_contracts import seed_bridge_index, validate_native_seed_plan
-            seed_bridge_index(config, platforms, len(validate_native_seed_plan(config)))
+            from nexaweave_execution.native_seed_contracts import (
+                seed_bridge_config_delay, seed_bridge_index, validate_native_seed_plan)
+            seed_count = len(validate_native_seed_plan(config))
+            seed_bridge_index(config, platforms, seed_count)
+            seed_bridge_config_delay(config, platforms, self.max_rounds, seed_count=seed_count)
+            if 'dynamic_bridge' in config:
+                from nexaweave_execution.dynamic_bridge_contract import dynamic_bridge
+                from nexaweave_execution.native_seed_contracts import BRIDGE_FIELDS
+                if set(BRIDGE_FIELDS).intersection(config):
+                    raise ValueError("ambiguous bridge policy")
+                dynamic_bridge(config['dynamic_bridge'], platforms, max_rounds=self.max_rounds,
+                               actor_count=len(agents), config=config)
             return config, agents, profiles, platforms
         except (OSError, ValueError, TypeError, KeyError, UnicodeError,
                 RecursionError, OverflowError,
@@ -744,19 +755,37 @@ class NativeSimulationSession:
                 self._reddit_graph = build_reddit_agent_graph(
                     self._profiles["reddit"], self._models["reddit"],
                     list(self._reddit_actions))
+            async def start_platform(platform):
+                operation = (native.run_twitter_simulation if platform == "twitter"
+                             else native.run_reddit_simulation)
+                logger = (logs.get_twitter_logger() if platform == "twitter" else logs.get_reddit_logger())
+                result = await observe_startup(self, operation, platform, self._config,
+                                               str(self.simulation_dir), logger, logs, self.max_rounds,
+                                               native_dependencies=self)
+                if result.env is None or result.agent_graph is None:
+                    raise NeutralCapabilityError("report_context_unavailable")
+                return result
+
+            if 'dynamic_bridge' in self._config:
+                # Disabled controls use exactly the same interleaved platform
+                # order and RNG sequence up to the first treatment effect.
+                from .native_dynamic_bridge import DynamicBridge
+                from .native_paired_rounds import PairedRoundCoordinator
+                self.dynamic_bridge = DynamicBridge(self._config, self._profiles, self.simulation_dir,
+                                                    max_rounds=self.max_rounds)
+                self.paired_rounds = PairedRoundCoordinator()
+                await self.paired_rounds.run(start_platform)
+                completed = True
+                return
+
             with owned_seed_bridge(self._config, self._platforms, self._profiles, self._results) as bridge:
-                for platform in self._platforms:
-                    operation = (native.run_twitter_simulation if platform == "twitter"
-                                 else native.run_reddit_simulation)
-                    logger = (logs.get_twitter_logger() if platform == "twitter"
-                              else logs.get_reddit_logger())
-                    result = await observe_startup(self, operation, platform,
-                                             self._config, str(self.simulation_dir),
-                                             logger, logs, self.max_rounds,
-                                             native_dependencies=self)
-                    if result.env is None or result.agent_graph is None:
-                        raise NeutralCapabilityError("report_context_unavailable")
-                    if bridge is not None and platform == "twitter":
+                # Keep the canonical platform order in every request and receipt.
+                # Execute the source first so a destination cannot consume an
+                # unverified native identity, including on the reverse route.
+                source = self._config.get("information_bridge", {}).get("source", "twitter")
+                for platform in sorted(self._platforms, key=lambda name: name != source):
+                    result = await start_platform(platform)
+                    if bridge is not None and platform == source:
                         bridge.verify_source(result)
             completed = True
         finally:

@@ -22,6 +22,7 @@ pytestmark = [pytest.mark.postgres, pytest.mark.connected_report_temporal]
 _fixture_phase_sink = None
 _actual_graph_journey = False
 _research_browser_journey = False
+_paired_seed_bridge_browser = False
 
 
 class FixturePhases:
@@ -409,6 +410,79 @@ def _browse_saved_pdf(browser, factory, prep, scope, selected, *, cap=12):
     assert len(selected.model_records) == selected.ingestion_calls and not selected.model_errors
     _assert_accounted(prep, 4, cap=cap)
 
+
+def _assert_delayed_seed_bridge(root, ready, raw_config, bridge):
+    from contextlib import closing
+    import sqlite3
+
+    entry, = [file for file in ready['receipt']['files'] if file['name'] == 'simulation_config.json']
+    assert (len(raw_config), hashlib.sha256(raw_config).hexdigest()) == (entry['size'], entry['sha256'])
+    config = json.loads(raw_config)
+    assert {key: config[key] for key in bridge} == bridge
+    policy = config['information_bridge']
+    assert policy == ready['options']['information_bridge'] and policy['distribution'] == 'shared'
+    schedule = config['time_config']
+    assert schedule['total_simulation_hours'] * 60 // schedule['minutes_per_round'] >= 2
+    seeds = [(post['poster_agent_id'], post['content']) for post in config['event_config']['initial_posts']]
+    assert len(seeds) == 5 and seeds[0] == seeds[2]
+    assert seeds[2][1] == 'Repeated seed 猫 😀'
+
+    origin = None
+    for platform in ('twitter', 'reddit'):
+        db_path = root / (platform + '_simulation.db')
+        assert 0 < db_path.stat().st_size <= 32 * 1024 * 1024
+        with closing(sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True)) as db:
+            posts = db.execute('SELECT post_id,user_id,content FROM post ORDER BY post_id LIMIT 257').fetchall()
+            traces = db.execute(
+                "SELECT rowid,user_id,info FROM trace WHERE action='create_post' ORDER BY rowid LIMIT 257"
+            ).fetchall()
+        assert 5 < len(posts) == len(traces) <= 256
+        assert [(json.loads(info)['post_id'], actor, json.loads(info)['content'])
+                for _, actor, info in traces] == posts
+        assert [(actor, content) for _, actor, content in posts[:5]] == seeds
+        with (root / platform / 'actions.jsonl').open('rb') as stream:
+            raw_actions = stream.read(1048577)
+        assert 0 < len(raw_actions) <= 1048576
+        records = [json.loads(line) for line in raw_actions.splitlines()]
+        actions = [row for row in records if row.get('action_type') == 'CREATE_POST']
+        assert all(row['success'] is True for row in actions)
+        # Seeds carry serialized native acknowledgements. Autonomous actions
+        # are read from the trace and carry the ID in action_args instead.
+        assert [(json.loads(row['result'])['post_id'] if row['round'] == 0 or 'seed_transfer' in row['action_args']
+                 else row['action_args']['post_id'], row['agent_id'], row['action_args']['content'])
+                for row in actions] == posts
+        assert [row['round'] for row in actions[:5]] == [0] * 5
+        assert sum(row['round'] == 0 for row in actions) == 5
+        for event in ('round_start', 'round_end'):
+            assert [row['round'] for row in records if row.get('event_type') == event] == [0, 1, 2]
+        for marker in (row for row in records if row.get('event_type') == 'round_end'):
+            assert marker['actions_count'] == sum(
+                row.get('round') == marker['round'] and 'action_type' in row for row in records)
+
+        transfers = [row for row in records if 'seed_transfer' in row.get('action_args', {})]
+        normal = [row for row in actions[5:] if row not in transfers]
+        assert {row['round'] for row in normal} == {1, 2}
+        assert all(row['action_args']['content'] not in {content for _, content in seeds} for row in normal)
+        if platform == 'twitter':
+            assert not transfers and posts[0][0] != posts[2][0] and traces[0][0] != traces[2][0]
+            origin = dict(source_ordinal=2, twitter_post_id=posts[2][0], twitter_trace_id=traces[2][0])
+        else:
+            transfer, = transfers
+            at = actions.index(transfer)
+            assert transfer['round'] == 2
+            assert posts[at][1:] == seeds[2]
+            assert transfer['action_args']['seed_transfer'] == dict(
+                origin, reddit_post_id=posts[at][0], reddit_trace_id=traces[at][0],
+                source_platform='twitter', destination_platform='reddit', transformation='verbatim')
+            # The Reddit database uses wall time. Use the native journal ordering.
+            end_of_one, = [i for i, row in enumerate(records)
+                           if row.get('event_type') == 'round_end' and row['round'] == 1]
+            round_two_decisions = [i for i, row in enumerate(records)
+                                   if row.get('round') == 2 and 'action_type' in row and row is not transfer]
+            assert round_two_decisions and end_of_one < records.index(transfer) < round_two_decisions[0]
+            assert at == 5 + sum(row['round'] == 1 for row in actions)
+
+
 @pytest.fixture(scope='module')
 def factory():
     from test_native_launch_store import factory as actual_factory
@@ -439,6 +513,9 @@ async def test_actual_native_receipt_to_inherited_report_preserves_inputs_and_di
     assert not caller_cancel or not (_actual_graph_journey or _research_browser_journey)
     assert not (_actual_graph_journey and slow_authorization)
     assert not _research_browser_journey or (_actual_graph_journey and not slow_authorization)
+    assert not _paired_seed_bridge_browser or (_research_browser_journey and profile == 'ordinary')
+    bridge = dict(information_bridge=dict(source='twitter', distribution='shared', seed_index=2,
+                                          enabled=True, delay_rounds=1, transform='verbatim'))
     seed_types = ['Person', 'Organization']
     class SeedChat(RichConnectedChat):
         def create(self, **kwargs):
@@ -451,6 +528,11 @@ async def test_actual_native_receipt_to_inherited_report_preserves_inputs_and_di
                         dict(poster_type=seed_types[0], content='Repeated seed 猫 😀'),
                         dict(poster_type=seed_types[1], content='Organisation D'),
                         dict(poster_type=seed_types[0], content='Final same actor E')]), ensure_ascii=False)
+            elif _paired_seed_bridge_browser and 'total_simulation_hours' in kwargs['messages'][-1]['content']:
+                message = response.choices[0].message
+                schedule = json.loads(message.content)
+                schedule.update(total_simulation_hours=2, peak_hours=[0, 1])
+                message.content = json.dumps(schedule)
             return response
 
     phases = FixturePhases('report-' + profile)
@@ -548,6 +630,8 @@ async def test_actual_native_receipt_to_inherited_report_preserves_inputs_and_di
                 if selected is not None:
                     payload = dict(request(selected.records[0]), schema_version=2, source_revisions=selected.revisions[:])
                 payload['options'].update(types=['Person','Organization'], max_agents=2, max_rounds=1)
+                if _paired_seed_bridge_browser:
+                    payload['options'].update(platforms=['twitter', 'reddit'], max_rounds=2, **bridge)
                 if browser:
                     payload['options']['simulation_requirement'] += '。使用 Twitter 和 Reddit。'
                     planned = await asyncio.to_thread(browser.perform, 'preparation-plan', payload)
@@ -577,6 +661,11 @@ async def test_actual_native_receipt_to_inherited_report_preserves_inputs_and_di
                     ready = await asyncio.to_thread(prep.status, prep_reference(planned))
                 assert ready['state']=='ready' and not ready['simulation_executed']
                 phases.end('preparation-result')
+                if _paired_seed_bridge_browser:
+                    assert ready['plan_sha256'] == planned['plan_sha256']
+                    assert ready['operation_id'] == planned['operation_id']
+                    assert (ready['options'] == planned['options'] == payload['options']
+                            == preparation_row.frozen['request']['options'])
                 input_root = prep.root/ready['receipt']['simulation_id']
                 original_inputs = {f['name']:(input_root/f['name']).read_bytes() for f in ready['receipt']['files']}
                 if selected is not None:
@@ -643,6 +732,12 @@ async def test_actual_native_receipt_to_inherited_report_preserves_inputs_and_di
                     assert capacity.receipt.launch_sha256 == launch['launch_sha256']
                     assert capacity.receipt.fingerprint == capacity.fingerprint
                     _assert_accounted(prep, 8)
+                if _paired_seed_bridge_browser:
+                    assert native_row.request.platforms == ('twitter', 'reddit')
+                    assert native_row.request.max_rounds == 2
+                    assert launch.get('checkpoint') in (None, {'mode': 'fresh'})
+                    await asyncio.to_thread(_assert_delayed_seed_bridge, input_root, ready,
+                                            original_inputs['simulation_config.json'], bridge)
                 phases.end('native-result')
                 original_outputs = {name:(input_root/name).read_bytes() for platform in ('twitter','reddit')
                     for name in (platform+'_simulation.db', platform+'/actions.jsonl')}
