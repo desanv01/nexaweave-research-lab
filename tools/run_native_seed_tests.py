@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 from tools.run_unit_tests import LoopbackOnlySockets, _unit_environment
 
 UNIT_TARGETS = tuple(ROOT / 'backend/tests' / name for name in (
-    'test_native_seed_posts.py', 'test_native_seed_binding.py'))
+    'test_native_seed_posts.py', 'test_native_seed_binding.py', 'test_native_bridge_evidence.py'))
 ENGINE_TARGET = ROOT / 'backend/engine_tests/test_native_seed_fidelity.py'
 PG_TARGET = ROOT / 'services/knowledge/tests/test_connected_native_seed_fidelity.py'
 MARKERS = ('postgres: approved disposable PostgreSQL authority\n'
@@ -80,7 +80,7 @@ def child(mode: str) -> int:
                     accounting.collected == accounting.passed and accounting.skipped == 0 and
                     all(accounting.targets[name] > 0 for name in required))
         if mode in ('integration', 'integration-delay'):
-            complete = complete and accounting.collected == (2 if mode == 'integration-delay' else 1)
+            complete = complete and accounting.collected == (5 if mode == 'integration-delay' else 1)
         # Native runner legacy path fallback must never shadow an installed
         # execution/storage/knowledge package during this owned qualification.
         for name, module in tuple(sys.modules.items()):

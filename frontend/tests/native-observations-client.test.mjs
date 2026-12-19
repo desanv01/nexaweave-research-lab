@@ -2,6 +2,47 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, webcrypto } from 'node:crypto'
 import { createWorkbenchClient } from '../src/api/workbench.js'
+import { bridgeReport, compareBridgeReport } from '../src/api/nativeObservations.js'
+
+test('controlled quote and disabled run compare only with the same initial plan', () => {
+  const fixture = enabled => {
+    const sha = 'a'.repeat(64)
+    const policy = { source: 'reddit', distribution: 'source_only', seed_index: 3, enabled,
+      delay_rounds: 0, transform: 'quote' }
+    const run = { run_id: '00000000-0000-0000-0000-00000000000' + (enabled ? '1' : '2'),
+      project_id: 'project', project_revision: 5, runtime_sha256: sha, artifact_sha256: sha, max_rounds: 2 }
+    const selection = { launch: { schema_version: 1, model_label: 'fixture', request: run, receipt: { evidence_sha256: sha } },
+      preparation: { options: { information_bridge: policy, seed: 5 }, source: { source_sha256: sha },
+        actors: [{ source_entity_uuid: 'actor' }], receipt: { files: [
+          { name: 'twitter_profiles.csv', sha256: sha }, { name: 'reddit_profiles.json', sha256: sha }] } } }
+    const evidence = {
+      schema_version: 1, information_bridge: policy, destination_platform: 'twitter', agent_id: 0,
+      initial_availability: { twitter: { available: false, post_id: null, record_index: null },
+        reddit: { available: true, post_id: 4, record_index: 5 } }, initial_plan_sha256: sha,
+      provenance: enabled ? { source_ordinal: 3, source_platform: 'reddit', destination_platform: 'twitter',
+        transformation: 'quote', twitter_post_id: 7, reddit_post_id: 4, twitter_trace_id: 9, reddit_trace_id: 6 } : null,
+      delivery: { scheduled_round: enabled ? 0 : null, delivered: enabled, round: enabled ? 0 : null,
+        record_index: enabled ? 8 : null }, eligible_from_round: enabled ? 1 : null,
+      observed_exposure: enabled ? { refreshes: 2, appearances: 1,
+        first: { agent_id: 0, trace_id: 14, round: 1, record_index: 10 } } : null,
+      subsequent_actions: enabled ? { count: 0, by_type: {}, first: null } : null
+    }
+    return [selection, { bridge_evidence: evidence }]
+  }
+  for (const enabled of [true, false]) {
+    const current = fixture(enabled)
+    const imported = bridgeReport(...fixture(!enabled))
+    assert.deepEqual(compareBridgeReport(JSON.stringify(imported), ...current), imported)
+    const forged = structuredClone(imported)
+    forged.projection.observed_exposure = true
+    assert.throws(() => compareBridgeReport(JSON.stringify(forged), ...current))
+    const profiles = structuredClone(imported)
+    profiles.match.profiles[0] = 'c'.repeat(64)
+    assert.throws(() => compareBridgeReport(JSON.stringify(profiles), ...current))
+    imported.match.inputs = 'b'.repeat(64)
+    assert.throws(() => compareBridgeReport(JSON.stringify(imported), ...current))
+  }
+})
 import { createNativeObservationsChannel, nativeObservationEventLocator, nativeObservationSelection, nativeObservationsPayload, parseObservationRecord, validateNativeObservationsResult } from '../src/api/nativeObservations.js'
 globalThis.crypto ||= webcrypto
 const uid = n => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`, hash = 'a'.repeat(64), clone = v => JSON.parse(JSON.stringify(v))

@@ -9,7 +9,7 @@ from time import monotonic
 from .native_owned_binding import NativeOwnedSessionFactory, _INPUT_LIMIT, _regular_bound_file
 from .native_run_contracts import NativeRunReceipt, NativeRunRequest, RunState
 from .native_run_store import NativeRunRecord
-from .native_seed_contracts import seed_bridge_index, validate_native_seed_plan
+from .native_seed_contracts import INFORMATION_BRIDGE, seed_bridge_index, validate_native_seed_plan
 
 
 PLATFORMS = ("twitter", "reddit")
@@ -88,6 +88,7 @@ class NativePairedCheckpointFactory:
                 or any(type(actor) is not dict or type(actor.get("agent_id")) is not int for actor in actors)
                 or sorted(actor["agent_id"] for actor in actors) != [0, 1]
                 or "execution_controls" in config
+                or INFORMATION_BRIDGE in config
                 or seed_bridge_index(config, PLATFORMS, len(validate_native_seed_plan(config))) is not None):
             raise ValueError("unsupported protected paired checkpoint profile")
         paired_round_horizon(config, request.max_rounds)

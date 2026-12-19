@@ -154,7 +154,7 @@ class NativeOwnedSessionFactory:
         )
         seeds = validate_native_seed_plan(config)
         seed_bridge_index(config, self.platforms, len(seeds))
-        seed_bridge_config_delay(config, self.platforms, request.max_rounds)
+        seed_bridge_config_delay(config, self.platforms, request.max_rounds, seed_count=len(seeds))
 
     def create_session(self, request, *, round_capture=None):
         self.validate(request)

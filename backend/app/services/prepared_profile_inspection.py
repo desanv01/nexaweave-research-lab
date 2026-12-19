@@ -476,6 +476,17 @@ def validate_configuration_result(value, graph_id, scope, payload):
     try:
         keys = set(payload) | {'display_graph_id', 'scope', 'project_revision', 'goal', 'time_activity',
                                'hot_topics', 'hot_topics_omitted', 'platform_controls', 'effective_controls'}
+        if type(value) is dict and 'bridge_preview' in value:
+            keys.add('bridge_preview')
+            preview = value['bridge_preview']
+            if (type(preview) is not dict or set(preview) != {'index', 'actor_id', 'content', 'total'}
+                    or value['effective_controls']['platforms'] != ['twitter', 'reddit']
+                    or type(preview['content']) is not str):
+                raise ValueError
+            integer(preview['total'], 1, _MAX_ARTIFACT)
+            integer(preview['index'], 0, preview['total'] - 1)
+            integer(preview['actor_id'], 0, 499)
+            preview['content'].encode('utf-8')
         if (type(value) is not dict or set(value) != keys or value['display_graph_id'] != graph_id
                 or value['scope'] != scope or type(value['scope']['schema_version']) is not int
                 or any(type(value[k]) is not type(v) or value[k] != v
@@ -544,7 +555,18 @@ def _configuration_projection(raw, options, simulation_id, project_id, graph_id)
         omitted = len(source_topics) - len(topics)
     # NativeRunRequest takes these three values from the admitted plan, not
     # from the generator's time, activity windows, topics or platform weights.
-    return {'goal': config['simulation_requirement'], 'time_activity': time_activity, 'hot_topics': topics,
+    extra = {}
+    if 'information_bridge' in options:
+        from nexaweave_execution.native_seed_contracts import information_bridge, validate_native_seed_plan
+        plan = validate_native_seed_plan(config)
+        policy = information_bridge(config['information_bridge'], platforms, len(plan),
+                                    max_rounds=options['max_rounds'])
+        if digest(policy) != digest(options['information_bridge']):
+            raise ValueError
+        index = policy['seed_index']
+        extra['bridge_preview'] = dict(index=index, actor_id=plan[index].actor_id,
+                                       content=plan[index].content, total=len(plan))
+    return {**extra, 'goal': config['simulation_requirement'], 'time_activity': time_activity, 'hot_topics': topics,
             'hot_topics_omitted': omitted, 'platform_controls': controls,
             'effective_controls': {key: options[key] for key in ('platforms', 'seed', 'max_rounds')}}
 

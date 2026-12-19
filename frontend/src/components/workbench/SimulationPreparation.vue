@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { configurationIdentity, MAX_SELECTED_PREPARATION_EVIDENCE, preparationIdentity, preparationInteger, preparationOptions, preparationSource, redditCheckpointText, newPreparationId, validatePreparationResult } from '../../api/simulationPreparation.js'
 import { populationTypeLabels } from '../../api/populationWorkbench.js'
-import { preparationCopyFor, preparationError } from '../../i18n/simulationPreparation.js'
+import { preparationCopyFor, preparationError, suggestedPlatforms } from '../../i18n/simulationPreparation.js'
 const props = defineProps({ methods: { type: Object, required: true }, connected: Boolean, busy: Boolean, resetVersion: { type: Number, default: 0 }, locale: { type: String, default: 'en' }, source: { type: Object, default: null }, inspected: { type: Object, default: null }, sourceCatalog: { type: Array, default: null }, displayGraphId: { type: String, default: '' }, typeLabels: { type: Array, default: () => [] } })
 const emit = defineEmits(['ready', 'cleared'])
 const copy = computed(() => preparationCopyFor(props.locale)), labels = computed(() => populationTypeLabels(props.typeLabels))
@@ -11,7 +11,11 @@ const selectedExtras = ref([])
 const redditCheckpoint = ref(false), poster = ref('0'), seedPost = ref(''), comment = ref('')
 const checkpointReviewed = ref(false), reviewForm = ref(null)
 const seedTransfer = ref(false), seedOrdinal = ref(''), seedTransferReviewed = ref(false)
-const seedOrdinalInput = ref(null), seedDelayInput = ref(null), seedDelay = ref('0')
+const seedDelay = ref('0')
+const controlled = computed(() => seedTransfer.value === 'controlled')
+const bridgeDefaults = () => ({ source: 'twitter', distribution: 'shared', enabled: false, transform: 'verbatim' })
+const bridge = ref(bridgeDefaults())
+const transferCopy = computed(() => controlled.value ? copy.value.bridge : copy.value.seedTransfer)
 const canTransferSeed = computed(() => !redditCheckpoint.value && twitter.value && reddit.value)
 const seedOrdinalError = computed(() => {
   if (!seedTransfer.value || !seedTransferReviewed.value) return false
@@ -144,10 +148,14 @@ const canStart = computed(() => !locked.value && !passagesIncomplete.value && pl
 const records = computed(() => [plan.value && { key: 'plan', value: plan.value }, durable.value && durable.value.operation_id !== plan.value?.operation_id && { key: 'durable', value: durable.value }].filter(Boolean))
 function changed() { clearProfile(); clearConfiguration(); reviewEpoch++; if (plan.value) notice.value = 'changed'; plan.value = null; error.value = ''; suggestion.value = ''; emit('ready', null) }
 watch(canTransferSeed, available => { if (!available) seedTransfer.value = false }, { flush: 'sync' })
-watch(seedTransfer, enabled => {
-  if (!enabled) { seedOrdinal.value = ''; seedDelay.value = '0'; seedTransferReviewed.value = false }
+watch(seedTransfer, () => {
+  bridge.value = bridgeDefaults()
+  seedOrdinal.value = ''; seedDelay.value = '0'; seedTransferReviewed.value = false
 }, { flush: 'sync' })
-watch([selected, maximum, seed, rounds, requirement, twitter, reddit, redditCheckpoint, poster, seedPost, comment, seedTransfer, seedOrdinal, seedDelay], changed, { deep: true, flush: 'sync' })
+watch(() => bridge.value.enabled, enabled => {
+  if (!enabled) seedDelay.value = '0'
+}, { flush: 'sync' })
+watch([selected, maximum, seed, rounds, requirement, twitter, reddit, redditCheckpoint, poster, seedPost, comment, seedTransfer, seedOrdinal, seedDelay, bridge], changed, { deep: true, flush: 'sync' })
 watch(redditCheckpoint, () => { checkpointReviewed.value = false }, { flush: 'sync' })
 watch(selectedExtras, () => { if (!updatingCatalog && sourceMode.value === 'whole') changed() }, { deep: true, flush: 'sync' })
 watch(() => sourcePin(props.source), () => {
@@ -210,35 +218,6 @@ watch(() => props.connected, connected => { if (!connected) clear() }, { flush: 
 watch(() => props.displayGraphId, clear, { flush: 'sync' })
 onBeforeUnmount(clear)
 async function announce() { await nextTick(); feedback.value?.focus() }
-const uncertainGoal = /[?？"'‘’“”「」『』`]|\b(?:no|not|never|cannot|without|except|avoid|exclude|skip|neither|nor|or|either|instead|rather|maybe|perhaps|if|whether|unless|tidak|jangan|tanpa|bukan|kecuali|elak(?:kan)?|atau|mungkin|jika)\b|[不別别無无]|禁止|避免|排除|或者|或是|是否/u
-const chosenPlatforms = /(?:(both|kedua-dua|同时|同時)\s*)?\b(twitter|reddit)\b(?:\s*(?:and|&|dan|和|与|與|及|、)\s*\b(twitter|reddit)\b)?(?:\s+(?:only|sahaja))?$/u
-const nonInstructionContext = /\b(?:examples?|samples?|hypothetical(?:ly)?|quot(?:e|es|ed|ing|ation|ations)|ignor(?:e|es|ed|ing)|(?:disregard|discard|reject)(?:s|ed|ing)?|vetoe?d|contoh|petikan|abaikan|tolak|ditolak)\b|例子|示例|範例|范例|举例|舉例|引用|忽略|忽視|忽视|拒绝|拒絕/u
-const platformDirectives = [
-  /^(?:please\s+)?(?:use|compare|platforms?\s*[:：])$/u,
-  /^(?:please\s+)?(?:run|simulate|prepare|test|model)(?:\s+(?:it|(?:(?:a|the|this)\s+)?(?:simulation|scenario|experiment)))?\s+(?:on|across|using)$/u,
-  /^(?:sila\s+)?(?:guna|gunakan|bandingkan|platform\s*[:：])$/u,
-  /^(?:sila\s+)?(?:jalankan|simulasikan|uji)(?:\s+(?:simulasi|senario)(?:\s+ini)?)?\s+di$/u,
-  /^(?:使用|比较|比較|平台\s*[:：])$/u,
-]
-
-function suggestedPlatforms(goal) {
-  const text = goal.trim().toLowerCase()
-  // A heading or prior sentence can mark the final directive as illustrative
-  // or rejected. Check the whole goal before taking a final clause.
-  if (uncertainGoal.test(text) || nonInstructionContext.test(text)) return null
-  // Other platform mentions also qualify the directive.
-  const mentions = text.match(/\b(?:twitter|reddit)\b/gu) || []
-  if (mentions.length < 1 || mentions.length > 2) return null
-  const clause = text.split(/[.!;。！；\n]+/u).map(part => part.trim()).filter(Boolean).at(-1)
-  const target = chosenPlatforms.exec(clause)
-  if (!target) return null
-  const [, both, first, second] = target
-  if ((both && !second) || first === second || mentions.length !== (second ? 2 : 1)) return null
-  const prefix = clause.slice(0, target.index).trim()
-  if (!platformDirectives.some(directive => directive.test(prefix))) return null
-  return new Set(second ? [first, second] : [first])
-}
-
 function suggest() {
   if (locked.value || !props.source || !requirement.value.trim() || redditCheckpoint.value) return
   const platforms = suggestedPlatforms(requirement.value)
@@ -265,9 +244,13 @@ function options(version, sourceContext, revisions) {
   }
   if (sourceContext) draft.source_context = sourceContext
   if (canTransferSeed.value && seedTransfer.value) {
-    draft.twitter_to_reddit_seed_index = preparationInteger(seedOrdinal.value, Number.MAX_SAFE_INTEGER, 1) - 1
+    const index = preparationInteger(seedOrdinal.value, Number.MAX_SAFE_INTEGER, 1) - 1
     const delay = preparationInteger(seedDelay.value, 23)
-    if (delay) draft.twitter_to_reddit_seed_delay_rounds = delay
+    if (controlled.value) draft.information_bridge = { ...bridge.value, seed_index: index, delay_rounds: delay }
+    else {
+      draft.twitter_to_reddit_seed_index = index
+      if (delay) draft.twitter_to_reddit_seed_delay_rounds = delay
+    }
   }
   return preparationOptions(draft, version, revisions)
 }
@@ -280,22 +263,12 @@ async function review() {
     passageDisclosure.value?.querySelector('.preparation-passage-group[aria-invalid="true"]')?.focus()
     return
   }
-  if (redditCheckpoint.value) {
-    checkpointReviewed.value = true
-    if (Object.values(checkpointInvalid.value).some(Boolean)) {
-      await nextTick()
-      reviewForm.value?.querySelector('[aria-invalid="true"]')?.focus()
-      return
-    }
-  }
-  if (seedTransfer.value) {
-    seedTransferReviewed.value = true
-    if (seedOrdinalError.value || seedDelayError.value) {
-      const field = seedOrdinalError.value ? seedOrdinalInput : seedDelayInput
-      await nextTick()
-      field.value?.focus()
-      return
-    }
+  if (redditCheckpoint.value) checkpointReviewed.value = true
+  if (seedTransfer.value) seedTransferReviewed.value = true
+  if (Object.values(checkpointInvalid.value).some(Boolean) || seedOrdinalError.value || seedDelayError.value) {
+    await nextTick()
+    reviewForm.value?.querySelector('[aria-invalid="true"]')?.focus()
+    return
   }
   clearProfile()
   clearConfiguration()
@@ -337,7 +310,8 @@ async function durableRequest(starting) {
     durable.value = admitted
     const currentPlan = plan.value?.operation_id === admitted.operation_id && plan.value.plan_sha256 === admitted.plan_sha256
     if (currentPlan) plan.value = admitted
-    const requiresCurrentDraft = admitted.options.source_context || admitted.options.twitter_to_reddit_seed_index !== undefined
+    const requiresCurrentDraft = controlled.value || admitted.options.source_context ||
+      admitted.options.information_bridge || admitted.options.twitter_to_reddit_seed_index !== undefined
     if (admitted.state === 'ready' &&
         (!requiresCurrentDraft || (epoch === reviewEpoch && currentPlan)) && (!admitted.options.reddit_checkpoint ||
         (epoch === reviewEpoch && props.source?.project_id === admitted.scope.project_id &&
@@ -483,20 +457,42 @@ async function inspectConfiguration(event) {
           </label>
         </fieldset>
         <div v-if="canTransferSeed">
-          <label class="checkpoint-choice" for="preparation-seed-transfer">
+          <label v-if="!controlled" class="checkpoint-choice" for="preparation-seed-transfer">
             <input id="preparation-seed-transfer" v-model="seedTransfer" type="checkbox" aria-describedby="preparation-seed-transfer-help">
             {{ copy.seedTransfer.label }}
           </label>
-          <p id="preparation-seed-transfer-help" class="limitations">{{ copy.seedTransfer.help }}</p>
-          <label v-if="seedTransfer" for="preparation-seed-ordinal">{{ copy.seedTransfer.ordinal }}
-            <input id="preparation-seed-ordinal" ref="seedOrdinalInput" v-model="seedOrdinal" type="text" inputmode="numeric" maxlength="16"
+          <p v-if="!controlled" id="preparation-seed-transfer-help" class="limitations">{{ copy.seedTransfer.help }}</p>
+          <label v-if="!seedTransfer || controlled" class="checkpoint-choice" for="preparation-bridge">
+            <input id="preparation-bridge" v-model="seedTransfer" true-value="controlled" type="checkbox">
+            {{ copy.bridge.label }}
+          </label>
+          <fieldset v-if="controlled">
+            <legend>{{ copy.bridge.help }}</legend>
+            <div class="options">
+              <label v-for="key in ['source','distribution']" :key="key" :for="'bridge-' + key">{{ copy.bridge[key] }}
+                <select :id="'bridge-' + key" v-model="bridge[key]">
+                  <option v-for="(label, value) in copy.bridge.choices[key]" :key="value" :value="value">{{ label }}</option>
+                </select>
+              </label>
+            </div>
+          </fieldset>
+          <label v-if="seedTransfer" for="preparation-seed-ordinal">{{ transferCopy.ordinal }}
+            <input id="preparation-seed-ordinal" v-model="seedOrdinal" type="text" inputmode="numeric" maxlength="16"
               :aria-invalid="seedOrdinalError || undefined" :aria-describedby="seedOrdinalError ? 'preparation-seed-ordinal-error' : undefined">
             <span v-if="seedOrdinalError" id="preparation-seed-ordinal-error" class="feedback">{{ copy.seedTransfer.error }}</span>
           </label>
-          <label v-if="seedTransfer" for="preparation-seed-delay">{{ copy.seedTransfer.delay }}
-            <input id="preparation-seed-delay" ref="seedDelayInput" v-model="seedDelay" type="text" inputmode="numeric" maxlength="2"
+          <label v-if="controlled" class="checkpoint-choice" for="bridge-enabled">
+            <input type="checkbox" id="bridge-enabled" v-model="bridge.enabled">{{ copy.bridge.enabled }}
+          </label>
+          <label v-if="controlled" for="bridge-transform">{{ copy.bridge.transform }}
+            <select id="bridge-transform" v-model="bridge.transform">
+              <option v-for="(label, value) in copy.bridge.choices.transform" :key="value" :value="value">{{ label }}</option>
+            </select>
+          </label>
+          <label v-if="seedTransfer && (!controlled || bridge.enabled)" for="preparation-seed-delay">{{ transferCopy.delay }}
+            <input id="preparation-seed-delay" v-model="seedDelay" type="text" inputmode="numeric" maxlength="2"
               :aria-invalid="seedDelayError || undefined" :aria-describedby="seedDelayError ? 'seed-delay-help seed-delay-error' : 'seed-delay-help'">
-            <span id="seed-delay-help" class="limitations">{{ copy.seedTransfer.delayHelp }}</span>
+            <span id="seed-delay-help" class="limitations">{{ transferCopy.delayHelp }}</span>
             <span v-if="seedDelayError" id="seed-delay-error" class="feedback">{{ copy.seedTransfer.delayError }}</span>
           </label>
         </div>
@@ -524,6 +520,10 @@ async function inspectConfiguration(event) {
         <dt>{{ copy.seedTransfer.ordinal }}</dt><dd>{{ record.value.options.twitter_to_reddit_seed_index + 1 }}</dd>
         <dt>{{ copy.seedTransfer.delay }}</dt><dd class="seed-delay">{{ record.value.options.twitter_to_reddit_seed_delay_rounds ?? 0 }}</dd>
       </dl>
+      <section v-if="record.value.options.information_bridge" class="frozen-bridge">
+        <h4>{{ copy.bridge.label }}</h4>
+        <p v-for="line in copy.bridge.preview(record.value.options.information_bridge)" :key="line">{{ line }}</p>
+      </section>
        <dl v-if="record.value.options.reddit_checkpoint" class="reddit-checkpoint-inputs">
          <dt>{{ copy.redditCheckpoint.poster }}</dt><dd>{{ record.value.options.reddit_checkpoint.seed_post.poster_agent_id }}</dd>
          <dt>{{ copy.redditCheckpoint.post }}</dt><dd>{{ record.value.options.reddit_checkpoint.seed_post.content }}</dd>
@@ -538,6 +538,10 @@ async function inspectConfiguration(event) {
         <p class="feedback" role="status" aria-live="polite" aria-atomic="true" tabindex="-1">{{ configurationPending ? copy.pending : configurationError ? preparationError(copy, configurationError) : configurationResult ? copy.configuration.loaded : '' }}</p>
         <div v-if="configurationResult" class="prepared-configuration-result">
           <dl><dt>{{ copy.requirement }}</dt><dd class="configuration-goal">{{ configurationResult.goal }}</dd></dl>
+          <figure v-if="configurationResult.bridge_preview" class="bridge-preview">
+            <figcaption>{{ copy.bridge.label }} · {{ configurationResult.bridge_preview.index + 1 }} / {{ configurationResult.bridge_preview.total }} · {{ record.value.actors[configurationResult.bridge_preview.actor_id].name }}</figcaption>
+            <blockquote class="configuration-goal">{{ configurationResult.bridge_preview.content }}</blockquote>
+          </figure>
           <h5>{{ copy.configuration.effective }}</h5>
           <dl class="effective-controls">
             <dt>{{ copy.platforms }}</dt><dd>{{ configurationResult.effective_controls.platforms.map(platformName).join(', ') }}</dd>
@@ -617,7 +621,7 @@ async function inspectConfiguration(event) {
 .source-choice{flex-direction:row;align-items:center;gap:12px;min-height:44px;margin:8px 0}.source-choice input{flex-shrink:0}.source-choice span{min-width:0}
 .checkpoint-choice{flex-direction:row;align-items:center;min-height:44px}.checkpoint-choice input{flex-shrink:0}
 .reddit-checkpoint label + label{margin-top:12px}.reddit-checkpoint-inputs dd{white-space:pre-wrap}
-.prepared-configuration,.prepared-profiles{border-top:1px solid var(--border,#b9c4d2);margin-top:16px;padding-top:16px}.prepared-profiles select{min-width:0;max-width:100%;width:100%;border:1px solid var(--control-border,#7b8797);border-radius:5px;min-height:44px;padding:8px 12px;font:inherit;background:var(--surface,#fff);color:inherit}.prepared-profiles select:focus-visible{outline:3px solid var(--primary,#174d96);outline-offset:3px}.profile-description,.profile-persona,.profile-summary{white-space:pre-wrap}
+.prepared-configuration,.prepared-profiles{border-top:1px solid var(--border,#b9c4d2);margin-top:16px;padding-top:16px}.preparation-workbench select{min-width:0;max-width:100%;width:100%;border:1px solid var(--control-border,#7b8797);border-radius:5px;min-height:44px;padding:8px 12px;font:inherit;background:var(--surface,#fff);color:inherit}.preparation-workbench select:focus-visible{outline:3px solid var(--primary,#174d96);outline-offset:3px}.profile-description,.profile-persona,.profile-summary{white-space:pre-wrap}
 .configuration-goal,.proposed-hot-topics li{white-space:pre-wrap}
 .prepared-configuration h5{font-size:1rem;margin:16px 0 8px}
 .prepared-configuration h6{font-size:.9375rem;margin:12px 0 4px}

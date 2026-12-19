@@ -196,6 +196,57 @@ test('paired preparation freezes the seed transfer and keeps fresh native launch
   } finally { client.disconnect() }
 })
 
+test('controlled seed distribution binds the exact paired plan to fresh launch only', async () => {
+  const policy = { source: 'reddit', distribution: 'source_only', seed_index: 2, enabled: true, delay_rounds: 1, transform: 'quote' }
+  const options = { ...payload.options, max_agents: 2, max_rounds: 2, information_bridge: policy }
+  const request = { ...payload, options }
+  assert.equal(preparationPayload(request, true), JSON.stringify(request))
+  const disabled = { ...options, information_bridge: { ...policy, source: 'twitter', distribution: 'shared',
+    seed_index: 0, enabled: false, delay_rounds: 0, transform: 'verbatim' } }
+  const multi = { ...selectedPayload(), options: disabled }
+  assert.equal(preparationPayload(multi, true), JSON.stringify(multi))
+  assert.equal(checkpointVersion({ state: 'ready', actors: [{}, {}], options: disabled }), null)
+  for (const change of [{ platforms: ['reddit'] }, { platforms: ['reddit', 'twitter'] },
+    { twitter_to_reddit_seed_index: 0 }, { twitter_to_reddit_seed_delay_rounds: 1 },
+    { information_bridge: null }, ...[{ source: 'both' }, { distribution: 'all' }, { seed_index: -1 },
+      { seed_index: true }, { enabled: 1 }, { enabled: false }, { delay_rounds: 2 }, { delay_rounds: '1' },
+      { delay_rounds: 0.5 }, { transform: 'summary' }, { extra: 1 }, { transform: undefined }]
+      .map(update => ({ information_bridge: { ...policy, ...update } }))]) {
+    assert.throws(() => preparationPayload({ ...payload, options: { ...options, ...change } }, true), code('invalid_request'))
+  }
+  const plan = fixture('planned', options), ready = readyFixture(options)
+  for (const value of [plan, ready]) {
+    value.actors.push({ source_entity_uuid: uid(8), name: 'Second actor', labels: ['Person'] })
+    value.plan_sha256 = producerPlanSha(value)
+  }
+  const changed = clone(ready)
+  changed.options.information_bridge.distribution = 'shared'
+  changed.plan_sha256 = producerPlanSha(changed)
+  await assert.rejects(validatePreparationResult(changed,
+    { graph: 'graph_1', payload: preparationIdentity(plan), known: plan }), code('invalid_reply'))
+  let launches = 0
+  const client = createWorkbenchClient({ fetchImpl: async (url, init) => {
+    if (url.includes('/data/')) return envelope(graph)
+    if (url.endsWith('/plan')) return envelope(plan)
+    if (url.endsWith('/start')) return envelope(ready)
+    launches++
+    return envelope(nativePlanFor(ready, JSON.parse(init.body)))
+  } })
+  try {
+    await client.connect(credentials)
+    await client.preparationPlan(request, source)
+    const admitted = await client.preparationStart(preparationIdentity(plan))
+    assert.deepEqual(admitted.options.information_bridge, policy)
+    assert.equal(checkpointVersion(admitted), null)
+    const launch = { schema_version: 1, launch_id: uid(90),
+      preparation: { operation_id: ready.operation_id, plan_sha256: ready.plan_sha256 } }
+    await assert.rejects(client.nativeLaunchPlan({ ...launch, schema_version: 5, checkpoint: { mode: 'capture' } }, admitted), code('invalid_request'))
+    assert.equal(launches, 0)
+    assert.equal((await client.nativeLaunchPlan(launch, admitted)).schema_version, 1)
+    assert.equal(launches, 1)
+  } finally { client.disconnect() }
+})
+
 test('checkpoint preparation accepts only bounded explicit Reddit V2 inputs and binds actual actor slots', async () => {
   const request = { ...clone(payload), schema_version: 2, source_revisions: [source.source_revision] }
   Object.assign(request.options, { platforms: ['reddit'], max_rounds: 1, max_agents: 2,

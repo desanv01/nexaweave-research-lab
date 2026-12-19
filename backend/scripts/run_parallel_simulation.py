@@ -58,8 +58,10 @@ sys.path.insert(0, _backend_dir)
 # Prefer an installed execution package; retain trusted legacy source fallback.
 sys.path.append(os.path.join(_project_root, "services", "knowledge", "src"))
 
-from native_seed_posts import (SEED_BRIDGE_DELAY, apply_delayed_seed_transfer, apply_native_seed_posts,
-                               validate_native_seed_plan, validate_seed_bridge_horizon)
+from native_seed_posts import (
+    INFORMATION_BRIDGE, SEED_BRIDGE_DELAY, apply_delayed_seed_transfer, apply_native_seed_posts,
+    delayed_seed_destination, validate_information_bridge_clock, validate_native_seed_plan,
+    validate_seed_bridge_horizon)
 from simulation_action_trace import (
     ACTION_TYPE_MAP,
     FILTERED_ACTIONS,
@@ -666,7 +668,9 @@ class PlatformSimulation:
 
 
 def _validate_seed_delay(config, max_rounds):
-    if SEED_BRIDGE_DELAY in config:
+    if INFORMATION_BRIDGE in config:
+        validate_information_bridge_clock(config, max_rounds)
+    if SEED_BRIDGE_DELAY in config or INFORMATION_BRIDGE in config:
         timing = config.get("time_config", {})
         rounds = (timing.get("total_simulation_hours", 72) * 60) // timing.get("minutes_per_round", 30)
         effective = min(rounds, max_rounds) if max_rounds is not None and max_rounds > 0 else rounds
@@ -691,7 +695,7 @@ async def step_native_round(platform, result, config, db_path, action_logger,
         action_logger.log_round_start(round_num, simulated_hour)
 
     round_action_count = 0
-    if platform == "reddit" and SEED_BRIDGE_DELAY in config:
+    if delayed_seed_destination(config, platform):
         seed = await apply_delayed_seed_transfer(result.env, config, round_num, cursor, action_logger, agent_names)
         cursor = seed.trace_cursor  # The curated seed record already accounts for this native trace.
         round_action_count = seed.successful_count
@@ -710,6 +714,9 @@ async def step_native_round(platform, result, config, db_path, action_logger,
         _load_native_engine()
     actions = {agent: LLMAction() for _, agent in active_agents}
     await result.env.step(actions)
+    if INFORMATION_BRIDGE in config:
+        from native_seed_posts import record_bridge_feeds
+        record_bridge_feeds(result.env, platform, round_num, cursor, action_logger)
 
     if platform == "twitter":
         capture_deadline = None

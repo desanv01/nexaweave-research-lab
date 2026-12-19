@@ -23,8 +23,10 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from nexaweave_execution.preparation_contracts import (
     document_envelope, seed_ensemble_ids, selected_document_envelope, validate_preparation_sources,
     validate_selected_snapshots, validate_source_snapshots)
-from nexaweave_execution.native_seed_contracts import (SEED_BRIDGE_DELAY, SEED_BRIDGE_INDEX,
-    seed_bridge_config_delay, seed_bridge_delay, seed_bridge_index, validate_native_seed_plan)
+from nexaweave_execution.native_seed_contracts import (
+    BRIDGE_FIELDS, INFORMATION_BRIDGE, SEED_BRIDGE_DELAY, SEED_BRIDGE_INDEX,
+    information_bridge_option, seed_bridge_delay, seed_bridge_index, validate_bridge_binding,
+    validate_native_seed_plan)
 
 from .preparation_client import (PreparationError, canonical, digest, encoded, file_names,
     labels, text, uuid_string, validate_payload, validate_receipt, validate_result)
@@ -607,14 +609,17 @@ class DurablePreparationHost(PreparationReadAuthority):
 
         from .native_reddit_preparation import REDDIT_CHECKPOINT, freeze_reddit_checkpoint
 
-        if not {SEED_BRIDGE_INDEX, SEED_BRIDGE_DELAY, REDDIT_CHECKPOINT}.intersection(opts):
+        if not {*BRIDGE_FIELDS, REDDIT_CHECKPOINT}.intersection(opts):
             return
         name = 'simulation_config.json'
         config = json.loads(_regular_bound_file(root, name, 2097152))
-        if {SEED_BRIDGE_INDEX, SEED_BRIDGE_DELAY}.intersection(config):
+        if set(BRIDGE_FIELDS).intersection(config):
             raise PreparationError('preparation_failed')
         try:
-            if SEED_BRIDGE_INDEX in opts:
+            if INFORMATION_BRIDGE in opts:
+                config[INFORMATION_BRIDGE] = information_bridge_option(
+                    opts, opts['platforms'], max_rounds=opts['max_rounds'])
+            elif SEED_BRIDGE_INDEX in opts:
                 config[SEED_BRIDGE_INDEX] = seed_bridge_index(
                     opts, opts['platforms'], len(validate_native_seed_plan(config)),
                 )
@@ -622,8 +627,8 @@ class DurablePreparationHost(PreparationReadAuthority):
                 config[SEED_BRIDGE_DELAY] = seed_bridge_delay(
                     opts, opts['platforms'], max_rounds=opts['max_rounds'],
                 )
-                seed_bridge_config_delay(config, opts['platforms'], opts['max_rounds'])
             freeze_reddit_checkpoint(config, opts)
+            validate_bridge_binding(opts, config)
         except (ValueError, KeyError, TypeError):
             raise PreparationError('preparation_failed') from None
         raw = encoded(config)
@@ -661,18 +666,9 @@ class DurablePreparationHost(PreparationReadAuthority):
         from .native_reddit_preparation import validate_reddit_checkpoint_config
         try:
             validate_reddit_checkpoint_config(config, opts)
+            validate_bridge_binding(opts, config)
         except (ValueError, TypeError, KeyError):
             raise PreparationError('preparation_failed') from None
-        bridge_fields = {SEED_BRIDGE_INDEX, SEED_BRIDGE_DELAY}
-        if bridge_fields.intersection(opts) or bridge_fields.intersection(config):
-            try:
-                count = len(validate_native_seed_plan(config))
-                if (seed_bridge_index(opts, opts['platforms'], count) != seed_bridge_index(config, opts['platforms'], count)
-                        or seed_bridge_delay(opts, opts['platforms'], max_rounds=opts['max_rounds'])
-                        != seed_bridge_config_delay(config, opts['platforms'], opts['max_rounds'])):
-                    raise ValueError
-            except ValueError:
-                raise PreparationError('preparation_failed') from None
         ids = [a['source_entity_uuid'] for a in public['actors']]
         sim = 'sim_' + row.operation_id.hex
         if (state.get('status') != 'ready' or state.get('simulation_id') != sim

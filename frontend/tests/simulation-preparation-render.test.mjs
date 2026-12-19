@@ -256,6 +256,84 @@ test('mounted paired seed transfer is opt-in, labelled and frozen in Plan and RE
   } finally { m.cleanup() }
 })
 
+test('controlled distribution keeps a disabled original selection and freezes the reviewed reverse transfer', async () => {
+  const requests = [], handoffs = []
+  let saved, finish
+  const m = mount({ onReady: value => handoffs.push(value), methods: {
+    plan: async payload => { requests.push(payload); return saved = planned(payload) },
+    start: async () => ready(saved),
+    status: () => new Promise(resolve => { finish = () => resolve(ready(saved)) }),
+  } })
+  const find = selector => m.root.querySelector(selector)
+  const choose = async (selector, value) => {
+    const field = find(selector)
+    assert.ok(field.labels[0])
+    field.value = value
+    field.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+    await nextTick()
+  }
+  try {
+    const toggle = '#preparation-bridge', ordinal = '#preparation-seed-ordinal', delay = '#preparation-seed-delay'
+    const reddit = m.root.querySelectorAll('.platforms input')[1]
+    assert.equal(find(toggle), null)
+    reddit.click(); await nextTick()
+    assert.equal(find(toggle).checked, false)
+    find(toggle).click(); await nextTick()
+    assert.equal(find('#preparation-seed-transfer'), null)
+    assert.equal(find('#bridge-enabled').checked, false)
+    assert.equal(find(delay), null)
+    begin(m.root); await nextTick()
+    assert.equal(document.activeElement, find(ordinal))
+    assert.equal(requests.length, 0)
+    input(m.root, ordinal, '3')
+    await choose('#bridge-distribution', 'source_only')
+    submit(m.root); await settle()
+    const off = { source: 'twitter', distribution: 'source_only', seed_index: 2, enabled: false, delay_rounds: 0, transform: 'verbatim' }
+    assert.deepEqual(requests[0].options.information_bridge, off)
+    assert.ok(!Object.hasOwn(requests[0].options, 'twitter_to_reddit_seed_index'))
+    assert.ok(find('.frozen-bridge').textContent.includes(preparationCopy.en.bridge.off))
+    await choose('#bridge-source', 'reddit')
+    assert.equal(find('.start'), null)
+    find('#bridge-enabled').click(); await nextTick()
+    assert.equal(find(delay).value, '0')
+    await choose('#bridge-transform', 'quote')
+    input(m.root, delay, '10')
+    submit(m.root); await nextTick()
+    assert.equal(document.activeElement, find(delay))
+    assert.equal(requests.length, 1)
+    input(m.root, delay, '1')
+    submit(m.root); await settle()
+    const transfer = { ...off, source: 'reddit', enabled: true, delay_rounds: 1, transform: 'quote' }
+    assert.deepEqual(requests[1].options.information_bridge, transfer)
+    for (const locale of ['zh', 'ms', 'en']) {
+      m.props.locale = locale; await nextTick()
+      const copy = preparationCopy[locale].bridge
+      for (const text of [copy.post(3), 'Reddit → Twitter', copy.sourceOnly, copy.quote, copy.before(2)]) {
+        assert.ok(find('.frozen-bridge').textContent.includes(text))
+      }
+    }
+    assert.equal(requests.length, 2)
+    find('.start').click(); await settle()
+    assert.ok(find('.ready'))
+    assert.deepEqual(handoffs.at(-1).options.information_bridge, transfer)
+    find('#bridge-enabled').click(); await nextTick()
+    assert.equal(handoffs.at(-1), null)
+    assert.equal(find(delay), null)
+    assert.ok(find('.frozen-bridge').textContent.includes(preparationCopy.en.bridge.quote))
+    find('#bridge-enabled').click(); await nextTick()
+    assert.equal(find(delay).value, '0')
+    assert.equal(find('#bridge-transform').value, 'quote')
+    find('.refresh').click(); await nextTick()
+    finish(); await settle()
+    assert.equal(handoffs.filter(Boolean).length, 1)
+    reddit.click(); await nextTick()
+    reddit.click(); await nextTick()
+    assert.equal(find(toggle).checked, false)
+    submit(m.root); await settle()
+    assert.ok(!Object.hasOwn(requests.at(-1).options, 'information_bridge'))
+  } finally { m.cleanup() }
+})
+
 test('mounted preparation opts into Reddit V2 with labelled bounds and no implicit Start', async () => {
   const reviewed = [], starts = [], readyHandoffs = []
   let known

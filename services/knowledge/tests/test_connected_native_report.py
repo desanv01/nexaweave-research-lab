@@ -419,7 +419,8 @@ def _assert_delayed_seed_bridge(root, ready, raw_config, bridge):
     assert (len(raw_config), hashlib.sha256(raw_config).hexdigest()) == (entry['size'], entry['sha256'])
     config = json.loads(raw_config)
     assert {key: config[key] for key in bridge} == bridge
-    assert all(type(config[key]) is int for key in bridge)
+    policy = config['information_bridge']
+    assert policy == ready['options']['information_bridge'] and policy['distribution'] == 'shared'
     schedule = config['time_config']
     assert schedule['total_simulation_hours'] * 60 // schedule['minutes_per_round'] >= 2
     seeds = [(post['poster_agent_id'], post['content']) for post in config['event_config']['initial_posts']]
@@ -445,7 +446,10 @@ def _assert_delayed_seed_bridge(root, ready, raw_config, bridge):
         records = [json.loads(line) for line in raw_actions.splitlines()]
         actions = [row for row in records if row.get('action_type') == 'CREATE_POST']
         assert all(row['success'] is True for row in actions)
-        assert [(json.loads(row['result'])['post_id'], row['agent_id'], row['action_args']['content'])
+        # Seeds carry serialized native acknowledgements. Autonomous actions
+        # are read from the trace and carry the ID in action_args instead.
+        assert [(json.loads(row['result'])['post_id'] if row['round'] == 0 or 'seed_transfer' in row['action_args']
+                 else row['action_args']['post_id'], row['agent_id'], row['action_args']['content'])
                 for row in actions] == posts
         assert [row['round'] for row in actions[:5]] == [0] * 5
         assert sum(row['round'] == 0 for row in actions) == 5
@@ -468,7 +472,8 @@ def _assert_delayed_seed_bridge(root, ready, raw_config, bridge):
             assert transfer['round'] == 2
             assert posts[at][1:] == seeds[2]
             assert transfer['action_args']['seed_transfer'] == dict(
-                origin, reddit_post_id=posts[at][0], reddit_trace_id=traces[at][0])
+                origin, reddit_post_id=posts[at][0], reddit_trace_id=traces[at][0],
+                source_platform='twitter', destination_platform='reddit', transformation='verbatim')
             # The Reddit database uses wall time. Use the native journal ordering.
             end_of_one, = [i for i, row in enumerate(records)
                            if row.get('event_type') == 'round_end' and row['round'] == 1]
@@ -509,7 +514,8 @@ async def test_actual_native_receipt_to_inherited_report_preserves_inputs_and_di
     assert not (_actual_graph_journey and slow_authorization)
     assert not _research_browser_journey or (_actual_graph_journey and not slow_authorization)
     assert not _paired_seed_bridge_browser or (_research_browser_journey and profile == 'ordinary')
-    bridge = dict(twitter_to_reddit_seed_index=2, twitter_to_reddit_seed_delay_rounds=1)
+    bridge = dict(information_bridge=dict(source='twitter', distribution='shared', seed_index=2,
+                                          enabled=True, delay_rounds=1, transform='verbatim'))
     seed_types = ['Person', 'Organization']
     class SeedChat(RichConnectedChat):
         def create(self, **kwargs):

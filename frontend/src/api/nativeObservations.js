@@ -135,6 +135,116 @@ function validateRedditPage(value, launch, preparation, knownPage) {
   }
 }
 
+export function bridgeReport(selection, page) {
+  const { launch, preparation } = selection, run = launch.request
+  const { information_bridge: policy, ...options } = preparation.options
+  const { enabled, delay_rounds, ...distribution } = policy
+  const match = {
+    options, distribution, project_id: run.project_id, project_revision: run.project_revision,
+    sources: (preparation.sources ?? [preparation.source]).map(s => s.source_sha256),
+    actors: preparation.actors.map(a => a.source_entity_uuid),
+    runtime: run.runtime_sha256, model: launch.model_label,
+    profiles: ['twitter_profiles.csv', 'reddit_profiles.json'].map(name =>
+      preparation.receipt.files.find(file => file.name === name).sha256),
+    inputs: page.bridge_evidence.initial_plan_sha256
+  }
+  return { schema_version: 1, run_id: run.run_id, evidence_sha256: launch.receipt.evidence_sha256,
+    artifact_sha256: run.artifact_sha256, match, projection: page.bridge_evidence }
+}
+
+// Local comparisons are explicitly labelled imports. They never become trusted
+// observations or event locators, and never modify the selected launch.
+export function compareBridgeReport(raw, selection, page) {
+  if (typeof raw !== 'string' || encoder.encode(raw).length > 65536) fail()
+  const imported = detach(uniqueJson(raw)), current = bridgeReport(selection, page)
+  fields(imported, 'schema_version run_id evidence_sha256 artifact_sha256 match projection')
+  hash(imported.evidence_sha256); hash(imported.artifact_sha256)
+  if (imported.schema_version !== 1 || !canonicalUuid(imported.run_id) ||
+      imported.run_id === current.run_id || ascii(imported.match) !== ascii(current.match)) fail()
+  const policy = imported.projection.information_bridge
+  fields(policy, 'source distribution seed_index enabled delay_rounds transform')
+  if (policy.enabled !== !current.projection.information_bridge.enabled ||
+      policy.seed_index !== current.match.distribution.seed_index ||
+      imported.projection.agent_id !== current.projection.agent_id ||
+      imported.projection.initial_plan_sha256 !== current.match.inputs) fail()
+  integer(policy.delay_rounds, policy.enabled ? selection.launch.request.max_rounds - 1 : 0)
+  if (ascii(policy) !== ascii({ ...current.match.distribution, enabled: policy.enabled, delay_rounds: policy.delay_rounds })) fail()
+  validateBridgeView(imported.projection, policy, selection.launch, null)
+  return imported
+}
+
+function validateBridgeView(view, policy, launch, knownPage) {
+  fields(view, 'schema_version information_bridge destination_platform agent_id initial_availability provenance delivery eligible_from_round observed_exposure subsequent_actions initial_plan_sha256')
+  hash(view.initial_plan_sha256)
+  const source = policy.source, dest = source === 'twitter' ? 'reddit' : 'twitter'
+  if (launch.schema_version !== 1 || view.schema_version !== 1 || ascii(view.information_bridge) !== ascii(policy) ||
+      view.destination_platform !== dest || (view.observed_exposure !== null && view.delivery.delivered !== true) ||
+      (knownPage && ascii(view) !== ascii(knownPage.bridge_evidence))) fail()
+  integer(view.agent_id, 499)
+  fields(view.initial_availability, 'twitter reddit')
+  for (const name of [source, dest]) {
+    const item = view.initial_availability[name]
+    fields(item, 'available post_id record_index')
+    if (item.available !== (name === source || policy.distribution === 'shared')) fail()
+    if (item.available) {
+      integer(item.post_id, Number.MAX_SAFE_INTEGER, 1)
+      integer(item.record_index, 9999)
+    } else if (item.post_id !== null || item.record_index !== null) fail()
+  }
+  const d = view.delivery, link = view.provenance, later = view.subsequent_actions
+  fields(d, 'scheduled_round delivered round record_index')
+  const scheduled = policy.enabled ? (policy.delay_rounds ? policy.delay_rounds + 1 : 0) : null
+  if (d.scheduled_round !== scheduled) fail()
+  if (d.delivered !== true) {
+    if (d.delivered !== (policy.enabled ? null : false) || d.round !== null || d.record_index !== null ||
+        link !== null || view.eligible_from_round !== null || later !== null) fail()
+    return
+  }
+  if (!policy.enabled || d.round !== scheduled || view.eligible_from_round !== Math.max(scheduled, 1)) fail()
+  integer(d.record_index, 9999)
+  fields(link, 'source_ordinal source_platform destination_platform transformation twitter_post_id reddit_post_id twitter_trace_id reddit_trace_id')
+  if (link.source_platform !== source || link.destination_platform !== dest || link.transformation !== policy.transform ||
+      link.source_ordinal !== policy.seed_index || link[source + '_post_id'] !== view.initial_availability[source].post_id) fail()
+  for (const name of [source, dest]) {
+    integer(link[name + '_post_id'], Number.MAX_SAFE_INTEGER, 1)
+    integer(link[name + '_trace_id'], Number.MAX_SAFE_INTEGER, 1)
+  }
+  const initial = view.initial_availability[dest]
+  const exposure = view.observed_exposure
+  if (exposure !== null) {
+    fields(exposure, 'refreshes appearances first')
+    integer(exposure.refreshes, 10000, 1)
+    integer(exposure.appearances, exposure.refreshes)
+    if ((exposure.first === null) !== (exposure.appearances === 0)) fail()
+    if (exposure.first !== null) {
+      fields(exposure.first, 'agent_id round trace_id record_index')
+      integer(exposure.first.agent_id, 499)
+      integer(exposure.first.round, launch.request.max_rounds, view.eligible_from_round)
+      integer(exposure.first.trace_id, Number.MAX_SAFE_INTEGER, link[dest + '_trace_id'] + 1)
+      integer(exposure.first.record_index, 9999, d.record_index + 1)
+    }
+  }
+  if (initial.available && (initial.post_id >= link[dest + '_post_id'] || initial.record_index >= d.record_index)) fail()
+  fields(later, 'count by_type first')
+  integer(later.count, 10000)
+  if (!later.by_type || Object.getPrototypeOf(later.by_type) !== Object.prototype) fail()
+  let sum = 0
+  for (const [key, count] of Object.entries(later.by_type)) {
+    if (!['LIKE_POST', 'DISLIKE_POST', 'CREATE_COMMENT', 'REPOST', 'QUOTE_POST'].includes(key)) fail()
+    integer(count, 10000, 1)
+    sum += count
+  }
+  if (later.count !== sum || (later.first === null) !== (sum === 0)) fail()
+  if (sum) {
+    const first = later.first
+    fields(first, 'record_index round agent_id action_type')
+    if (!Object.hasOwn(later.by_type, first.action_type)) fail()
+    integer(first.agent_id, 499)
+    integer(first.round, launch.request.max_rounds, view.eligible_from_round)
+    integer(first.record_index, 9999, d.record_index + 1)
+  }
+}
+
 export async function validateNativeObservationsResult(value, { graph, payload, selection, knownPage = null } = {}) {
   try {
     value = detach(value); payload = detach(payload); selection = detach(selection); if (knownPage) knownPage = detach(knownPage)
@@ -143,10 +253,13 @@ export async function validateNativeObservationsResult(value, { graph, payload, 
     if (payload.schema_version !== selected.launch.schema_version || payload.launch_id !== selected.launch.request.run_id || payload.launch_sha256 !== selected.launch.launch_sha256 || !selected.launch.request.platforms.includes(payload.platform)) fail()
     if (encoder.encode(JSON.stringify(value)).length > 262144) fail()
     const reddit = payload.schema_version === REDDIT_VERSION
-    fields(value, 'schema_version launch platform offset limit total_records next_offset records' + (reddit ? ' evidence' : ' manifest counts'))
+    const bridge = selected.preparation.options.information_bridge
+    fields(value, 'schema_version launch platform offset limit total_records next_offset records' +
+      (reddit ? ' evidence' : ' manifest counts') + (bridge ? ' bridge_evidence' : ''))
     if (value.schema_version !== payload.schema_version || value.platform !== payload.platform || value.offset !== payload.offset || value.limit !== payload.limit) fail()
     const launch = await validateNativeLaunchResult(value.launch, { graph, payload: nativeLaunchIdentity(selected.launch), preparation: selected.preparation, known: selected.launch })
     if (!observableNativeLaunch(launch) || ascii(launch.receipt) !== ascii(selected.launch.receipt)) fail()
+    if (bridge) validateBridgeView(value.bridge_evidence, bridge, launch, knownPage)
     if (reddit) {
       validateRedditPage(value, launch, selected.preparation, knownPage)
       return value

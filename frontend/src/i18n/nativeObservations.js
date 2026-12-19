@@ -1,5 +1,7 @@
 export const nativeObservationsCopy = {
   en: {
+    feeds: ({ appearances, refreshes }) => `Appeared in ${appearances} of ${refreshes} recorded feeds`,
+    bridge: {title: 'Transfer evidence', initial: 'Initial availability', shared: 'On both platforms', only: 'Source only', delivered: 'Delivered', disabled: 'Disabled', unknown: 'Unconfirmed', eligible: 'Eligible from round', observed: 'Observed exposure', noExposure: 'Unknown · no impression recorded', later: 'Later actions on this copy', export: 'Export evidence', actor: 'Actor', round: 'Round', compare: 'Compare with a saved run', badPair: 'This file is not a matching experiment.', item: 'Selected item', post: 'Post', trace: 'Trace', imported: 'Imported comparison · local file'},
     pairedIntro: 'These logs come from one completed paired continuation. Select Twitter or Reddit and use Load recorded events to view that platform.',
     eventTiming: {
       read: 'Read ingestion timing', loading: 'Reading ingestion timing…', measured: 'Graph ingestion timing verified.',
@@ -41,6 +43,8 @@ export const nativeObservationsCopy = {
     errors: { invalid_request: 'The requested page or selected run is invalid.', not_found: 'The owned native run was not found.', unauthorized: 'Authorization expired. Reconnect.', origin_denied: 'The protected connection was denied.', conflict: 'The completed receipt or current source binding could not be confirmed.', tombstoned: 'The source binding is no longer available.', busy: 'The observation reader is busy. Load again explicitly.', result_too_large: 'The evidence or reply exceeds the observation bounds.', observations_unavailable: 'Trusted recorded evidence is unavailable.', evidence_invalid: 'The recorded evidence failed integrity or format checks.', invalid_reply: 'The page did not match the selected receipt, hashes or record contract.', internal_error: 'The reader could not complete this request.', transport_failure: 'The reply was lost. Load again explicitly.', deadline: 'The bounded request timed out. Load again explicitly.', cancelled: 'The observation request was cancelled.', disconnected: 'Reconnect before loading recorded events.' }
   },
   zh: {
+    feeds: ({ appearances, refreshes }) => `在 ${refreshes} 次有记录的信息流中出现 ${appearances} 次`,
+    bridge: {title: '跨平台传递证据', initial: '初始可用范围', shared: '两个平台', only: '仅来源平台', delivered: '已送达', disabled: '已停用', unknown: '未确认', eligible: '可见起始轮次', observed: '实际曝光', noExposure: '未知 · 无曝光记录', later: '针对此副本的后续操作', export: '导出证据', actor: '参与者', round: '轮次', compare: '与已保存的运行比较', badPair: '文件与本实验不匹配。', item: '已选择的内容', post: '帖子', trace: '追踪', imported: '导入的比较 · 本地文件'},
     pairedIntro: '这些日志来自同一次已完成的双平台续跑。选择 Twitter 或 Reddit，然后点击“加载记录事件”查看该平台的记录。',
     eventTiming: {
       read: '读取摄取用时', loading: '正在读取摄取用时…', measured: '图谱摄取用时已验证。',
@@ -82,6 +86,8 @@ export const nativeObservationsCopy = {
     errors: { invalid_request: '请求分页或所选运行无效。', not_found: '未找到拥有的原生运行。', unauthorized: '授权已过期，请重新连接。', origin_denied: '受保护连接被拒绝。', conflict: '无法确认已完成凭据或当前来源绑定。', tombstoned: '来源绑定已不可用。', busy: '观察读取器正忙，请手动重新加载。', result_too_large: '证据或回复超出观察限制。', observations_unavailable: '可信记录证据不可用。', evidence_invalid: '记录证据未通过完整性或格式检查。', invalid_reply: '分页不符合所选凭据、哈希或记录协议。', internal_error: '读取器无法完成请求。', transport_failure: '回复丢失，请手动重新加载。', deadline: '有限请求超时，请手动重新加载。', cancelled: '观察请求已取消。', disconnected: '加载记录事件前请重新连接。' }
   },
   ms: {
+    feeds: ({ appearances, refreshes }) => `Muncul dalam ${appearances} daripada ${refreshes} suapan yang direkodkan`,
+    bridge: {title: 'Bukti pemindahan', initial: 'Ketersediaan awal', shared: 'Kedua-dua platform', only: 'Sumber sahaja', delivered: 'Dihantar', disabled: 'Dimatikan', unknown: 'Belum disahkan', eligible: 'Layak mulai pusingan', observed: 'Pendedahan diperhatikan', noExposure: 'Tidak diketahui · tiada paparan direkodkan', later: 'Tindakan susulan pada salinan ini', export: 'Eksport bukti', actor: 'Pelaku', round: 'Pusingan', compare: 'Bandingkan dengan sesi tersimpan', badPair: 'Fail ini tidak sepadan dengan eksperimen.', item: 'Item terpilih', post: 'Kiriman', trace: 'Jejak', imported: 'Perbandingan diimport · fail tempatan'},
     pairedIntro: 'Log ini datang daripada satu larian sambungan berpasangan yang telah selesai. Pilih Twitter atau Reddit dan gunakan Muatkan peristiwa direkodkan untuk melihat log platform itu.',
     eventTiming: {
       read: 'Baca masa pengingesan', loading: 'Sedang membaca masa pengingesan…', measured: 'Masa pengingesan graf disahkan.',

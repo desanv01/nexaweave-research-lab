@@ -77,7 +77,7 @@ def options(value, schema_version, *, revisions=None):
 
     bridge_key = 'twitter_to_reddit_seed_index'
     delay_key = 'twitter_to_reddit_seed_delay_rounds'
-    optional = {bridge_key, delay_key}
+    optional = {bridge_key, delay_key, 'information_bridge'}
     if schema_version == 2:
         optional.update({REDDIT_CHECKPOINT, 'source_context'})
     if type(value) is not dict or set(value) - optional != {'types', 'max_agents', 'seed', 'platforms', 'max_rounds', 'simulation_requirement'}:
@@ -89,7 +89,10 @@ def options(value, schema_version, *, revisions=None):
     integer(value['max_rounds'], 1, 24)
     if type(value['platforms']) is not list or value['platforms'] not in [['twitter'], ['reddit'], ['twitter', 'reddit']]:
         raise ValueError
-    if bridge_key in value or delay_key in value:
+    if 'information_bridge' in value:
+        from nexaweave_execution.native_seed_contracts import information_bridge_option
+        information_bridge_option(value, value['platforms'], max_rounds=value['max_rounds'])
+    elif bridge_key in value or delay_key in value:
         from nexaweave_execution.native_seed_contracts import seed_bridge_delay, seed_bridge_index
         seed_bridge_index(value, value['platforms'])
         seed_bridge_delay(value, value['platforms'], max_rounds=value['max_rounds'])

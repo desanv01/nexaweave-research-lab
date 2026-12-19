@@ -38,6 +38,21 @@ async def test_two_round_seed_bridge_and_disabled_control(factory, tmp_path, mon
     await _seed_fidelity(factory, tmp_path, monkeypatch, rounds=2, bridge=bridge)
 
 
+@pytest.mark.asyncio
+@pytest.mark.native_seed_delay
+@pytest.mark.parametrize('source,enabled,delay,transform', [
+    ('twitter', False, 0, 'verbatim'),
+    ('twitter', True, 1, 'verbatim'),
+    ('reddit', True, 0, 'quote'),
+])
+async def test_first_introduction(factory, tmp_path, monkeypatch, source, enabled, delay, transform):
+    # The third fixture is deliberately a repeat, so use the unique fourth
+    # announcement to establish actual first introduction to a platform.
+    policy = dict(source=source, distribution='source_only', seed_index=3,
+                  enabled=enabled, delay_rounds=delay, transform=transform)
+    await _seed_fidelity(factory, tmp_path, monkeypatch, rounds=2, bridge={'information_bridge': policy})
+
+
 async def _seed_fidelity(factory, tmp_path, monkeypatch, *, rounds, bridge):
     from test_connected_preparation_native_launch import RichConnectedChat
     from test_preparation_store import real_host,request,reference as prep_ref
@@ -122,9 +137,9 @@ async def _seed_fidelity(factory, tmp_path, monkeypatch, *, rounds, bridge):
             root=prep.root/ready['receipt']['simulation_id']
             inputs={file['name']:(root/file['name']).read_bytes() for file in ready['receipt']['files']}
             config=json.loads(inputs['simulation_config.json'])
-            bridge_keys = ('twitter_to_reddit_seed_index', _DELAY)
+            bridge_keys = ('twitter_to_reddit_seed_index', _DELAY, 'information_bridge')
             assert {key: config[key] for key in bridge_keys if key in config} == bridge
-            assert all(type(config[key]) is int for key in bridge)
+            assert all(type(config[key]) is int for key in bridge if key != 'information_bridge')
             if bridge:
                 assert len(captured)==1
                 replaced,old_bytes=captured[0]
@@ -160,13 +175,26 @@ async def _seed_fidelity(factory, tmp_path, monkeypatch, *, rounds, bridge):
             assert set(budget_ops)=={(prep_row.operation_id,),(row.run_id,)}
             assert type(reservation.receipt) is NativeBudgetReceipt and reservation.receipt.native_receipt==receipt
             assert host.budget.status('owner',host.account_id).accounted_ceiling_microusd==8
-            twitter_posts=twitter_trace=None
+            policy = bridge.get('information_bridge')
+            source = policy['source'] if policy else 'twitter'
+            destination = 'reddit' if source == 'twitter' else 'twitter'
+            ordinal = policy['seed_index'] if policy else 2
+            enabled = policy['enabled'] if policy else bool(bridge)
+            delay = policy['delay_rounds'] if policy else bridge.get(_DELAY, 0)
+            actor, text = expected[ordinal]
+            if policy and policy['transform'] == 'quote':
+                text = f'[via {source} by {actor}]\n{text}'
+            source_posts=source_trace=None
             seed_text = {content for _, content in SEEDS}
-            for platform in ('twitter','reddit'):
+            for platform in (source, destination):
                 path=root/(platform+'_simulation.db')
                 assert path.is_file()
-                transfer_round = (2 if _DELAY in bridge else 0) if platform == 'reddit' and bridge else None
-                platform_seeds = [*expected, expected[2]] if transfer_round == 0 else expected
+                transfer_round = (delay + 1 if delay else 0) if platform == destination and enabled else None
+                platform_seeds = list(expected)
+                if platform == destination and policy and policy['distribution'] == 'source_only':
+                    platform_seeds.pop(ordinal)
+                if transfer_round == 0:
+                    platform_seeds.append((actor, text))
                 count=len(platform_seeds)
                 with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
                     rows=db.execute('SELECT post_id,user_id,content,created_at FROM post ORDER BY post_id').fetchall()
@@ -180,7 +208,8 @@ async def _seed_fidelity(factory, tmp_path, monkeypatch, *, rounds, bridge):
                     assert {str(r[3]) for r in rows[:count]}=={'0'}
                     if rounds == 1:
                         assert {str(r[3]) for r in rows[count:]}=={'1'}
-                    twitter_posts,twitter_trace=rows,trace
+                if platform == source:
+                    source_posts,source_trace=rows,trace
                     assert rows[0][0]!=rows[2][0] and trace[0][0]!=trace[2][0]
                 records=[json.loads(line) for line in (root/platform/'actions.jsonl').read_text(encoding='utf-8').splitlines()]
                 posts = [r for r in records if r.get('action_type') == 'CREATE_POST']
@@ -195,11 +224,15 @@ async def _seed_fidelity(factory, tmp_path, monkeypatch, *, rounds, bridge):
                     transfer, = transfers
                     at = posts.index(transfer)
                     assert transfer['round'] == transfer_round and transfer['success'] is True
-                    assert (transfer['agent_id'], transfer['action_args']['content']) == expected[2]
+                    assert (transfer['agent_id'], transfer['action_args']['content']) == (actor, text)
                     assert json.loads(transfer['result'])['post_id'] == rows[at][0]
-                    assert transfer['action_args']['seed_transfer'] == dict(source_ordinal=2,
-                        twitter_post_id=twitter_posts[2][0], twitter_trace_id=twitter_trace[2][0],
-                        reddit_post_id=rows[at][0], reddit_trace_id=trace[at][0])
+                    link = {'source_ordinal': ordinal, source+'_post_id': source_posts[ordinal][0],
+                            source+'_trace_id': source_trace[ordinal][0], destination+'_post_id': rows[at][0],
+                            destination+'_trace_id': trace[at][0]}
+                    if policy:
+                        link.update(source_platform=source, destination_platform=destination,
+                                    transformation=policy['transform'])
+                    assert transfer['action_args']['seed_transfer'] == link
                     if transfer_round == 0:
                         assert transfer == seeds[-1]
                     else:
@@ -222,6 +255,34 @@ async def _seed_fidelity(factory, tmp_path, monkeypatch, *, rounds, bridge):
                         r.get('round') == end['round'] and 'action_type' in r for r in records)
                     if end['round'] == 0:
                         assert end['actions_count'] == count
+            if policy:
+                from app.services.native_observations_host import NativeObservationsHost
+                observations = NativeObservationsHost(launch_host=host)
+                payload = dict(reference(dto), platform=destination, offset=0, limit=3)
+                page = await asyncio.to_thread(observations.page, payload)
+                view = page['bridge_evidence']
+                assert view['information_bridge'] == policy
+                assert view['initial_availability'][destination]['available'] is False
+                assert view['delivery']['delivered'] is enabled
+                if enabled:
+                    with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True)) as db:
+                        feeds = db.execute("SELECT rowid,user_id,info FROM trace "
+                            "WHERE action='refresh' AND rowid > ? ORDER BY rowid",
+                            (view['provenance'][destination+'_trace_id'],)).fetchall()
+                    target = view['provenance'][destination+'_post_id']
+                    appearances = [(tid, uid) for tid, uid, raw in feeds
+                                   if any(item['post_id'] == target for item in json.loads(raw)['posts'])]
+                    assert feeds and view['observed_exposure']['refreshes'] == len(feeds)
+                    assert view['observed_exposure']['appearances'] == len(appearances)
+                    first = view['observed_exposure']['first']
+                    if appearances:
+                        assert (first['trace_id'], first['agent_id']) == appearances[0]
+                    else:
+                        assert first is None
+                else:
+                    assert view['observed_exposure'] is None
+                second = await asyncio.to_thread(observations.page, dict(payload, platform=source))
+                assert page['bridge_evidence'] == second['bridge_evidence']
             assert all((root/name).read_bytes()==data for name,data in inputs.items())
             assert (root/'.native_prepared_start_claim').is_file()
             local=await native.retry_cleanup(row.request)

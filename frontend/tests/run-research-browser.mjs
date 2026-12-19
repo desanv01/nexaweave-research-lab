@@ -324,7 +324,7 @@ function boundPreparation(value) {
   requireTrue(value.source.source_sha256 === orderedSources[0].text_sha256)
   if (preparation) {
     requireTrue(same(prepReference(value), prepReference(preparation)))
-    if (preparation.options.twitter_to_reddit_seed_delay_rounds) requireTrue(same(value.options, preparation.options))
+    if (preparation.options.twitter_to_reddit_seed_delay_rounds || preparation.options.information_bridge) requireTrue(same(value.options, preparation.options))
   }
 }
 function boundLaunch(value, known = launch) {
@@ -519,7 +519,7 @@ async function preparationPlan(command) {
     await scope.locator('#preparation-' + field).fill(String(value))
   }
   await (checkpointDriver?.prepareForm ?? suggestPlatforms)({ scope, options, singlePlatform, requireTrue, same })
-  if (bridge) await fillSeedBridge(scope, requireTrue)
+  if (bridge) await fillSeedBridge(scope, requireTrue, options.information_bridge)
   const { request: sent, value, request_sha256 } = await exchange(
     page, prepRoute('plan'), 'POST', () => scope.locator('.review').click(), 263168)
   requireTrue(sent.schema_version === 2 && sent.source_revision === source_revision &&

@@ -1,3 +1,21 @@
+function bridgeCopy(labels) {
+  const choices = {
+    source: { twitter: 'Twitter → Reddit', reddit: 'Reddit → Twitter' },
+    distribution: { shared: labels.shared, source_only: labels.sourceOnly },
+    transform: { verbatim: labels.verbatim, quote: labels.quote },
+  }
+  return {
+    ...labels, choices,
+    preview({ source, distribution, seed_index, enabled, transform, delay_rounds }) {
+      return [
+        labels.post(seed_index + 1) + ' · ' + choices.source[source],
+        labels.distribution + ' · ' + choices.distribution[distribution],
+        enabled ? choices.transform[transform] + ' · ' + (delay_rounds ? labels.before(delay_rounds + 1) : labels.immediate) : labels.off,
+        labels.noText,
+      ]
+    },
+  }
+}
 export const preparationCopy = {
   en: {
     passageContext: {
@@ -10,6 +28,18 @@ export const preparationCopy = {
       empty: 'This document has no retained passages.', failed: 'The passages could not be loaded.', retry: 'Retry loading passages',
       required: 'Select at least one passage from this document.',
     },
+    bridge: bridgeCopy({
+      label: 'Control where a seed post appears',
+      help: 'Choose the source first. It gets all original posts. Only the selected post changes on the destination, even when transfer is off. Use a fresh run.',
+      source: 'Source → destination', distribution: 'Initial audience',
+      shared: 'Both platforms', sourceOnly: 'Source only',
+      ordinal: 'Generated seed post number (starts at 1)', post: n => `Seed post ${n}`,
+      enabled: 'Have the same actor post one extra copy on the destination',
+      transform: 'Transfer format', verbatim: 'Original text', quote: 'Quote with source platform and actor ID',
+      delay: 'Delay (destination rounds)', delayHelp: 'Use 0 for initial seeding. A delay of N rounds posts before decisions in round N + 1. The simulation must reach that round.',
+      immediate: 'At initial seeding', before: n => `Before destination decisions in round ${n}`,
+      off: 'Transfer off', noText: 'The generated post must exist. Its text is unavailable in this view.',
+    }),
     seedTransfer: {
       label: 'Copy a generated Twitter seed post to Reddit',
       help: 'Copies the selected post once after Twitter finishes. The actor and text stay the same, and existing seed posts are kept. The selected post must exist in the generated list.',
@@ -75,6 +105,18 @@ export const preparationCopy = {
       empty: '此文档没有保留片段。', failed: '无法加载片段。', retry: '重试加载片段',
       required: '请从此文档中选择至少一个片段。',
     },
+    bridge: bridgeCopy({
+      label: '设置初始帖子的发布范围',
+      help: '起始平台会收到全部原始帖子。即使关闭转发，初始发布范围也会影响所选帖子在目标平台上的显示，其他帖子不变。仅可用于全新运行。',
+      source: '起始平台 → 目标平台', distribution: '初始发布范围',
+      shared: '两个平台', sourceOnly: '仅起始平台',
+      ordinal: '生成的初始帖子编号（从 1 开始）', post: n => `第 ${n} 条初始帖子`,
+      enabled: '由同一角色在目标平台额外发布一次',
+      transform: '转发格式', verbatim: '原文', quote: '引用原文并注明起始平台和角色 ID',
+      delay: '延迟（目标平台轮数）', delayHelp: '输入 0 可随初始帖子一同发布。延迟 N 轮将在第 N + 1 轮决策前发布。模拟必须能运行到该轮。',
+      immediate: '初始化时发布', before: n => `在目标平台第 ${n} 轮决策前发布`,
+      off: '转发已关闭', noText: '所选帖子必须存在于生成列表中。此处无法显示帖子正文。',
+    }),
     seedTransfer: {
       label: '将一条生成的 Twitter 初始帖子复制到 Reddit',
       help: 'Twitter 运行结束后，复制所选帖子一次。角色和内容保持一致，原有初始帖子也会保留。所选帖子必须存在于生成列表中。',
@@ -140,6 +182,18 @@ export const preparationCopy = {
       empty: 'Dokumen ini tiada petikan tersimpan.', failed: 'Petikan gagal dimuatkan.', retry: 'Cuba muatkan petikan lagi',
       required: 'Pilih sekurang-kurangnya satu petikan daripada dokumen ini.',
     },
+    bridge: bridgeCopy({
+      label: 'Pilih tempat siaran awal dipaparkan',
+      help: 'Platform asal menerima semua siaran asal. Hanya siaran terpilih di destinasi terjejas, walaupun pemindahan dimatikan. Gunakan larian baharu.',
+      source: 'Asal → destinasi', distribution: 'Edaran awal',
+      shared: 'Kedua-dua platform', sourceOnly: 'Platform asal sahaja',
+      ordinal: 'Nombor siaran awal yang dijana (bermula pada 1)', post: n => `Siaran awal ${n}`,
+      enabled: 'Pelaku yang sama menerbitkan satu salinan tambahan di destinasi',
+      transform: 'Format pemindahan', verbatim: 'Teks asal', quote: 'Petikan dengan platform asal dan ID pelaku',
+      delay: 'Kelewatan (pusingan destinasi)', delayHelp: 'Gunakan 0 untuk siaran awal. Kelewatan N pusingan menerbitkan siaran sebelum keputusan pada pusingan N + 1. Simulasi mesti mencapai pusingan itu.',
+      immediate: 'Semasa edaran awal', before: n => `Sebelum keputusan destinasi pada pusingan ${n}`,
+      off: 'Pemindahan dimatikan', noText: 'Siaran terpilih mesti ada dalam senarai yang dijana. Teksnya tidak tersedia di sini.',
+    }),
     seedTransfer: {
       label: 'Salin satu siaran awal Twitter yang dijana ke Reddit',
       help: 'Siaran terpilih disalin sekali selepas Twitter selesai. Pelaku dan teks dikekalkan, dan siaran awal sedia ada dipelihara. Siaran terpilih mesti ada dalam senarai yang dijana.',
@@ -199,4 +253,33 @@ export const preparationCopyFor = locale => preparationCopy[locale] || preparati
 export function preparationError(copy, code) {
   const normalized = ({ deadline: 'timeout', cancelled: 'timeout', disconnected: 'unauthorized' })[code] || code
   return copy.errors[normalized] || copy.errors.internal_error
+}
+
+const uncertainGoal = /[?？"'‘’“”「」『』`]|\b(?:no|not|never|cannot|without|except|avoid|exclude|skip|neither|nor|or|either|instead|rather|maybe|perhaps|if|whether|unless|tidak|jangan|tanpa|bukan|kecuali|elak(?:kan)?|atau|mungkin|jika)\b|[不別别無无]|禁止|避免|排除|或者|或是|是否/u
+const chosenPlatforms = /(?:(both|kedua-dua|同时|同時)\s*)?\b(twitter|reddit)\b(?:\s*(?:and|&|dan|和|与|與|及|、)\s*\b(twitter|reddit)\b)?(?:\s+(?:only|sahaja))?$/u
+const nonInstructionContext = /\b(?:examples?|samples?|hypothetical(?:ly)?|quot(?:e|es|ed|ing|ation|ations)|ignor(?:e|es|ed|ing)|(?:disregard|discard|reject)(?:s|ed|ing)?|vetoe?d|contoh|petikan|abaikan|tolak|ditolak)\b|例子|示例|範例|范例|举例|舉例|引用|忽略|忽視|忽视|拒绝|拒絕/u
+const platformDirectives = [
+  /^(?:please\s+)?(?:use|compare|platforms?\s*[:：])$/u,
+  /^(?:please\s+)?(?:run|simulate|prepare|test|model)(?:\s+(?:it|(?:(?:a|the|this)\s+)?(?:simulation|scenario|experiment)))?\s+(?:on|across|using)$/u,
+  /^(?:sila\s+)?(?:guna|gunakan|bandingkan|platform\s*[:：])$/u,
+  /^(?:sila\s+)?(?:jalankan|simulasikan|uji)(?:\s+(?:simulasi|senario)(?:\s+ini)?)?\s+di$/u,
+  /^(?:使用|比较|比較|平台\s*[:：])$/u,
+]
+
+export function suggestedPlatforms(goal) {
+  const text = goal.trim().toLowerCase()
+  // A heading or prior sentence can mark the final directive as illustrative
+  // or rejected. Check the whole goal before taking a final clause.
+  if (uncertainGoal.test(text) || nonInstructionContext.test(text)) return null
+  // Other platform mentions also qualify the directive.
+  const mentions = text.match(/\b(?:twitter|reddit)\b/gu) || []
+  if (mentions.length < 1 || mentions.length > 2) return null
+  const clause = text.split(/[.!;。！；\n]+/u).map(part => part.trim()).filter(Boolean).at(-1)
+  const target = chosenPlatforms.exec(clause)
+  if (!target) return null
+  const [, both, first, second] = target
+  if ((both && !second) || first === second || mentions.length !== (second ? 2 : 1)) return null
+  const prefix = clause.slice(0, target.index).trim()
+  if (!platformDirectives.some(directive => directive.test(prefix))) return null
+  return new Set(second ? [first, second] : [first])
 }

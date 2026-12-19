@@ -152,6 +152,7 @@ class NativePairedCheckpointSession(NativeSimulationSession):
         super().__init__(simulation_dir, **options)
         if (self._platforms != PLATFORMS or tuple(sorted(self._agents)) != _ACTORS
                 or self._round_capture is not None or self._controls is not None
+                or 'information_bridge' in self._config
                 or seed_bridge_index(self._config, PLATFORMS,
                                      len(validate_native_seed_plan(self._config))) is not None
                 or type(runtime_sha256) is not str or len(runtime_sha256) != 64

@@ -27,9 +27,11 @@ export const NATIVE_ERROR_STATUS = Object.freeze({ invalid_request: 400, not_fou
 const identityKeys = 'schema_version display_graph_id scope preparation request limits ceiling_microusd model_label'.split(' ')
 export const nativeLaunchIdentity = plan => ({ schema_version: plan.schema_version, launch_id: plan.request.run_id, launch_sha256: plan.launch_sha256 })
 const completed = launch => launch.state === 'completed' && launch.receipt?.outcome === 'completed'
+const hasSeedBridge = options => Object.hasOwn(options, 'twitter_to_reddit_seed_index') ||
+  Object.hasOwn(options, 'information_bridge')
 export function checkpointVersion(ready) {
   if (ready?.state !== 'ready' || !Array.isArray(ready.options?.platforms) ||
-      Object.hasOwn(ready.options, 'twitter_to_reddit_seed_index')) return null
+      hasSeedBridge(ready.options)) return null
   const { platforms, max_rounds: rounds, reddit_checkpoint: redditCheckpoint } = ready.options
   if (rounds === 2 && !redditCheckpoint && same(platforms, ['twitter', 'reddit']) &&
       Array.isArray(ready.actors) && ready.actors.length === 2) return 5
@@ -48,7 +50,7 @@ export function validateCheckpointLaunchPlan(payload, ready, capture) {
   const version = payload.schema_version
   const reddit = version === 4
   if (reddit !== !!ready.options.reddit_checkpoint ||
-      version !== 1 && Object.hasOwn(ready.options, 'twitter_to_reddit_seed_index')) bad('invalid_request')
+      version !== 1 && hasSeedBridge(ready.options)) bad('invalid_request')
   if (!reddit && version !== 5) return
   if (checkpointVersion(ready) !== version) bad('invalid_request')
   if (payload.checkpoint.mode === 'capture') return

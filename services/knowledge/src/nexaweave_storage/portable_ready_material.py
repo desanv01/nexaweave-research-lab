@@ -10,7 +10,7 @@ import re
 from urllib.parse import urlsplit
 
 from nexaweave_execution.native_seed_contracts import (
-    SEED_BRIDGE_DELAY, SEED_BRIDGE_INDEX, seed_bridge_config_delay, seed_bridge_index,
+    BRIDGE_FIELDS, seed_bridge_config_delay, seed_bridge_index,
     validate_native_seed_plan,
 )
 
@@ -135,7 +135,7 @@ def _state(value, identity, platforms):
 
 def _config(value, identity, platforms, count, max_rounds):
     fields = _CONFIG_FIELDS
-    for key in (SEED_BRIDGE_INDEX, SEED_BRIDGE_DELAY):
+    for key in BRIDGE_FIELDS:
         if key in value:
             fields += " " + key
     _fields(value, fields)
@@ -187,7 +187,7 @@ def _config(value, identity, platforms, count, max_rounds):
         _text(post["poster_type"], 1024)
         _text(post["content"], MAX_TEXT_BYTES)
     seed_bridge_index(value, platforms, len(seeds))
-    seed_bridge_config_delay(value, platforms, max_rounds)
+    seed_bridge_config_delay(value, platforms, max_rounds, seed_count=len(seeds))
 
     for platform in ("twitter", "reddit"):
         config = value[platform + "_config"]

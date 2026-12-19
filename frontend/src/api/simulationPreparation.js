@@ -55,13 +55,24 @@ export function preparationOptions(v, version = 1, revisions) {
   const selected = version === 2 && v && Object.hasOwn(v, 'source_context')
   const seedTransfer = v && Object.hasOwn(v, 'twitter_to_reddit_seed_index')
   const seedDelay = v && Object.hasOwn(v, 'twitter_to_reddit_seed_delay_rounds')
+  const controlled = v && Object.hasOwn(v, 'information_bridge')
   fields(v, 'types max_agents seed platforms max_rounds simulation_requirement' + (checkpoint ? ' reddit_checkpoint' : '') +
     (selected ? ' source_context' : '') + (seedTransfer ? ' twitter_to_reddit_seed_index' : '') +
-    (seedDelay ? ' twitter_to_reddit_seed_delay_rounds' : ''))
+    (seedDelay ? ' twitter_to_reddit_seed_delay_rounds' : '') + (controlled ? ' information_bridge' : ''))
   if (selected) selectedContext(v.source_context, revisions)
   if (v.types !== null) { list(v.types, 50, label); if (new Set(v.types).size !== v.types.length) bad() }
   int(v.max_agents, 100, 1); int(v.seed, 4294967295); int(v.max_rounds, 24, 1)
   if (![['twitter'], ['reddit'], ['twitter', 'reddit']].some(p => equal(p, v.platforms))) bad()
+  if (controlled) {
+    if (checkpoint || seedTransfer || seedDelay || !equal(v.platforms, ['twitter', 'reddit'])) bad()
+    const bridge = v.information_bridge
+    fields(bridge, 'source distribution seed_index enabled delay_rounds transform')
+    if (!['twitter', 'reddit'].includes(bridge.source) ||
+        !['shared', 'source_only'].includes(bridge.distribution) ||
+        !['verbatim', 'quote'].includes(bridge.transform) || typeof bridge.enabled !== 'boolean') bad()
+    int(bridge.seed_index, Number.MAX_SAFE_INTEGER - 1)
+    int(bridge.delay_rounds, bridge.enabled ? v.max_rounds - 1 : 0)
+  }
   if (seedTransfer) {
     if (!equal(v.platforms, ['twitter', 'reddit'])) bad()
     int(v.twitter_to_reddit_seed_index, Number.MAX_SAFE_INTEGER - 1)
@@ -132,7 +143,17 @@ function validateTimeActivity(value) {
   }
 }
 export function validateConfigurationResult(value, graph, ready, selector) {
-  fields(value, configurationSelectorFields + ' display_graph_id scope project_revision goal time_activity hot_topics hot_topics_omitted platform_controls effective_controls')
+  const policy = ready.options.information_bridge
+  fields(value, configurationSelectorFields + ' display_graph_id scope project_revision goal time_activity hot_topics hot_topics_omitted platform_controls effective_controls' + (policy ? ' bridge_preview' : ''))
+  if (policy) {
+    const preview = value.bridge_preview
+    fields(preview, 'index actor_id content total')
+    int(preview.total, 2097152, 1)
+    int(preview.index, preview.total - 1)
+    int(preview.actor_id, ready.actors.length - 1)
+    text(preview.content, 262144)
+    if (preview.index !== policy.seed_index) bad()
+  }
   fields(value.scope, 'schema_version workspace_id project_id graph_id run_id branch_id layer')
   if (ready.state !== 'ready' || graph !== ready.display_graph_id || value.display_graph_id !== graph ||
       Object.keys(value.scope).some(key => value.scope[key] !== ready.scope[key]) ||

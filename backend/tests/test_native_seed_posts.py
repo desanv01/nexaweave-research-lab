@@ -200,25 +200,14 @@ def test_contract_snapshot_and_no_text_normalization():
     assert [p.content for p in plan] == ["e\u0301", "é"]
 
 
-@pytest.mark.parametrize("destination", ["idle", "active", "uncertain"])
-def test_owned_delayed_seed_is_projected_once_at_due_reddit_boundary(monkeypatch, boundary, destination):
-    from scripts import run_parallel_simulation as runner
-    from native_seed_posts import NativeSeedError as RunnerSeedError, owned_seed_bridge
-
-    reddit = Boundary()
-    reddit.env.platform_type.value = "reddit"
-    if destination == "uncertain":
-        reddit.mode, reddit.fail_at = "wrong_trace", 3
-    posts = [_post(1, "earlier"), _post(0)]
-    config = dict(_config(posts), twitter_to_reddit_seed_index=1,
-                  twitter_to_reddit_seed_delay_rounds=1,
-                  time_config={"total_simulation_hours": 4, "minutes_per_round": 120})
+def _paired_seed_boundaries(twitter, reddit):
     platforms = ("twitter", "reddit")
-    platforms_boundaries = dict(zip(platforms, (boundary, reddit), strict=True))
+    platforms_boundaries = dict(zip(platforms, (twitter, reddit), strict=True))
     profiles = {platform: [{"username": f"{platform}_{index}"} for index in range(2)] for platform in platforms}
     results = {platform: SimpleNamespace(env=item.env, agent_graph=item.env.agent_graph)
                for platform, item in platforms_boundaries.items()}
     for platform, item in platforms_boundaries.items():
+        item.env.platform_type.value = platform
         item.db.execute("CREATE TABLE user(user_id INTEGER PRIMARY KEY, agent_id, name)")
         item.db.executemany("INSERT INTO user VALUES (?,?,?)",
                             [(index, index, profile["username"]) for index, profile in enumerate(profiles[platform])])
@@ -230,6 +219,22 @@ def test_owned_delayed_seed_is_projected_once_at_due_reddit_boundary(monkeypatch
             return actor
 
         item.env.agent_graph.get_agent = owned_actor
+    return platforms, profiles, results
+
+
+@pytest.mark.parametrize("destination", ["idle", "active", "uncertain"])
+def test_owned_delayed_seed_is_projected_once_at_due_reddit_boundary(monkeypatch, boundary, destination):
+    from scripts import run_parallel_simulation as runner
+    from native_seed_posts import NativeSeedError as RunnerSeedError, owned_seed_bridge
+
+    reddit = Boundary()
+    platforms, profiles, results = _paired_seed_boundaries(boundary, reddit)
+    if destination == "uncertain":
+        reddit.mode, reddit.fail_at = "wrong_trace", 3
+    posts = [_post(1, "earlier"), _post(0)]
+    config = dict(_config(posts), twitter_to_reddit_seed_index=1,
+                  twitter_to_reddit_seed_delay_rounds=1,
+                  time_config={"total_simulation_hours": 4, "minutes_per_round": 120})
 
     async def refresh():
         reddit.refreshes += 1
@@ -301,6 +306,152 @@ def test_owned_delayed_seed_is_projected_once_at_due_reddit_boundary(monkeypatch
             asyncio.run(run())
     finally:
         reddit.db.close()
+
+
+@pytest.fixture
+def paired_seeds(boundary):
+    reddit = Boundary()
+    try:
+        yield {"twitter": boundary, "reddit": reddit}, _paired_seed_boundaries(boundary, reddit)
+    finally:
+        reddit.db.close()
+
+
+@pytest.mark.parametrize("source", ["twitter", "reddit"])
+@pytest.mark.parametrize("distribution,enabled,delay,transform", [
+    ("shared", True, 0, "verbatim"),
+    ("source_only", True, 0, "quote"),
+    ("shared", True, 1, "verbatim"),
+    ("source_only", True, 1, "quote"),
+    ("shared", False, 0, "quote"),
+    ("source_only", False, 0, "verbatim"),
+])
+def test_owned_information_bridge_preserves_original_slots_and_direction(
+        monkeypatch, tmp_path, paired_seeds, source, distribution, enabled, delay, transform):
+    from scripts import run_parallel_simulation as runner
+    from native_seed_posts import NativeSeedError as RunnerSeedError, owned_seed_bridge
+
+    items, (platforms, profiles, results) = paired_seeds
+    destination = "reddit" if source == "twitter" else "twitter"
+    src, dst = items[source], items[destination]
+    dst.log_path = tmp_path / 'actions.jsonl'
+    # Separate the source trace ID from both post IDs, as with initial follows.
+    src.db.executemany("INSERT INTO trace VALUES (?,'follow','{}')", [(0,), (1,), (0,)])
+    src.db.commit()
+    posts = [_post(1), _post(0, "between"), _post(1), _post(0, "last")]
+    config = dict(_config(posts), information_bridge=dict(
+        source=source, distribution=distribution, seed_index=2, enabled=enabled,
+        delay_rounds=delay, transform=transform),
+        time_config={"total_simulation_hours": 4, "minutes_per_round": 120})
+    originals = [(post["poster_agent_id"], post["content"]) for post in posts]
+    initial = originals if distribution == "shared" else originals[:2] + originals[3:]
+    text = posts[2]["content"]
+    if transform == "quote":
+        text = f"[via {source} by 1]\n{text}"
+    expected = initial + ([(1, text)] if enabled else [])
+    decisions = []
+
+    async def refresh():
+        dst.refreshes += 1
+
+    async def step(_actions):
+        decisions.append(list(dst.calls))
+        if enabled and len(decisions) == 2:
+            # Like the native refresh, expose the destination post ID along
+            # with an unrelated same-text post. Only the ID may be logged.
+            feed = json.dumps({'posts': [{'post_id': 1, 'content': text},
+                                         {'post_id': len(expected), 'content': text}]})
+            dst.db.execute("INSERT INTO trace VALUES (0, 'refresh', ?)", (feed,))
+            dst.db.commit()
+
+    dst.env.platform.update_rec_table = refresh
+    dst.env.step = step
+    dst.log_round_start = lambda *_: None
+    dst.log_round_end = lambda *_: None
+    monkeypatch.setattr(runner, "get_active_agents_for_round", lambda *_args, **_kw: [(0, "decider")])
+    monkeypatch.setattr(runner, "LLMAction", object, raising=False)
+    monkeypatch.setattr(runner, "fetch_new_actions_from_db", lambda _path, cursor, _names, **_kw: ([], cursor))
+
+    async def run():
+        with owned_seed_bridge(config, platforms, profiles, results) as bridge:
+            if delay:
+                with pytest.raises(ValueError):
+                    runner._validate_seed_delay(config, 1)
+                config["time_config"]["total_simulation_hours"] = 2
+                with pytest.raises(ValueError):
+                    runner._validate_seed_delay(config, 2)
+                config["time_config"]["total_simulation_hours"] = 4
+                assert not src.calls and not dst.calls
+            runner._validate_seed_delay(config, 2)
+            await runner.apply_native_seed_posts(src.env, config, source, src)
+            assert src.calls == originals
+            assert all("seed_transfer" not in row["action_args"] for row in src.records)
+            bridge.verify_source(results[source])
+            runner._validate_seed_delay(config, 2)
+            seeded = await runner.apply_native_seed_posts(dst.env, config, destination, dst)
+            assert dst.calls == (initial if delay else expected)
+            assert seeded.successful_count == seeded.trace_cursor == len(dst.calls)
+            cursor, total = seeded.trace_cursor, seeded.successful_count
+            for index in range(2):
+                cursor, total, active = await runner.step_native_round(
+                    destination, results[destination], config, None, dst, {}, index, 120, cursor, total, 2)
+                assert active and cursor == total == len(dst.calls)
+            assert decisions == [initial if delay else expected, expected]
+            assert dst.calls == expected and dst.refreshes == 1 + delay
+            assert items["twitter"].clock.time_step == 1 and items["reddit"].clock.time_step == 0
+            transfers = [row for row in dst.records if "seed_transfer" in row["action_args"]]
+            if not enabled:
+                assert transfers == []
+                assert not dst.log_path.exists()
+                return
+            assert json.loads(dst.log_path.read_text(encoding='utf-8')) == {
+                'event_type': 'bridge_feed', 'agent_id': 0, 'round': 2,
+                'trace_id': len(expected) + 1, 'post_id': len(expected), 'returned': True}
+            record, = transfers
+            assert record["round_num"] == (2 if delay else 0)
+            assert record["agent_id"] == 1 and record["success"] is True
+            assert record["action_args"] == {"content": text, "seed_transfer": {
+                "source_ordinal": 2, "source_platform": source, "destination_platform": destination,
+                "transformation": transform, f"{source}_post_id": 3, f"{source}_trace_id": 6,
+                f"{destination}_post_id": len(expected), f"{destination}_trace_id": len(expected),
+            }}
+            with pytest.raises(RunnerSeedError, match="native_seed_bridge_mismatch"):
+                await runner.apply_native_seed_posts(dst.env, config, destination, dst)
+            assert dst.calls == expected
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mismatch", [None, "twitter", "reddit"])
+def test_reverse_source_only_empty_destination_and_exact_registration(paired_seeds, mismatch):
+    from scripts import run_parallel_simulation as runner
+    from native_seed_posts import NativeSeedError as RunnerSeedError, owned_seed_bridge
+
+    items, (platforms, profiles, results) = paired_seeds
+    src, dst = items["reddit"], items["twitter"]
+    config = dict(_config([_post(1)]), information_bridge=dict(
+        source="reddit", distribution="source_only", seed_index=0,
+        enabled=mismatch is not None, delay_rounds=0, transform="quote"),
+        time_config={"total_simulation_hours": 1, "minutes_per_round": 60})
+    if mismatch:
+        items[mismatch].db.execute("UPDATE user SET agent_id=0 WHERE user_id=1")
+        items[mismatch].db.commit()
+
+    async def run():
+        with owned_seed_bridge(config, platforms, profiles, results) as bridge:
+            runner._validate_seed_delay(config, 1)
+            await runner.apply_native_seed_posts(src.env, config, "reddit", src)
+            bridge.verify_source(results["reddit"])
+            result = await runner.apply_native_seed_posts(dst.env, config, "twitter", dst)
+            assert result.successful_count == result.trace_cursor == 0
+
+    if mismatch:
+        with pytest.raises(RunnerSeedError, match="native_seed_bridge_mismatch"):
+            asyncio.run(run())
+    else:
+        asyncio.run(run())
+    assert src.calls == [(1, _post(1)["content"])]
+    assert dst.calls == dst.records == [] and dst.refreshes == dst.clock.time_step == 0
 
 
 def test_shared_contract_is_sdk_and_factory_cold():

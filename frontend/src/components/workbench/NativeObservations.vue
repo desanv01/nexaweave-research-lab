@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { nativeObservationEventLocator, nativeObservationSelection, nativeObservationsPayload,
-  parseObservationRecord, validateNativeObservationsResult } from '../../api/nativeObservations.js'
+  parseObservationRecord, validateNativeObservationsResult, bridgeReport, compareBridgeReport } from '../../api/nativeObservations.js'
 import { nativeObservationsCopyFor, nativeObservationsError } from '../../i18n/nativeObservations.js'
 const props = defineProps({ methods: { type: Object, required: true }, selection: { type: Object, default: null }, connected: Boolean, busy: Boolean, displayGraphId: { type: String, default: '' }, resetVersion: { type: Number, default: 0 }, locale: { type: String, default: 'en' } })
 const copy = computed(() => nativeObservationsCopyFor(props.locale))
@@ -11,6 +11,32 @@ const eventPending = ref(false), eventStatus = ref(null), eventAbsent = ref(fals
 const timingRequested = ref(false)
 const redditTrace = computed(() => selected.value?.launch.schema_version === 4)
 const pairedContinuation = computed(() => selected.value?.launch.schema_version === 5)
+const bridge = computed(() => page.value?.bridge_evidence)
+const comparison = ref(null)
+const bridgeStatus = evidence => evidence.delivery.delivered === true
+  ? copy.value.bridge.delivered : evidence.delivery.delivered === false ? copy.value.bridge.disabled : copy.value.bridge.unknown
+watch(page, () => { comparison.value = null }, { flush: 'sync' })
+function exportBridge() {
+  if (locked.value || stale.value || !bridge.value) return
+  const report = bridgeReport(selected.value, page.value)
+  const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'NexaWeave-transfer-' + report.run_id + '.json'
+  try { link.click() } finally { setTimeout(() => URL.revokeObjectURL(url), 1000) }
+}
+async function compareBridge(event) {
+  const file = event.target.files?.[0], current = page.value
+  event.target.value = ''
+  if (!file || locked.value || stale.value || !bridge.value) return
+  try {
+    if (file.size > 65536) throw new Error()
+    const raw = await file.text()
+    if (page.value === current && !stale.value) comparison.value = compareBridgeReport(raw, selected.value, current)
+  } catch {
+    if (page.value === current) comparison.value = false
+  }
+}
 const evidenceFiles = computed(() => {
   if (!page.value) return []
   return redditTrace.value ? [page.value.evidence.file] : page.value.manifest.files
@@ -151,6 +177,38 @@ async function readEventStatus(record, version = 3) {
       <span v-if="stale"> {{ redditTrace ? copy.redditTrace.stale : copy.stale }}</span>
     </p>
     <template v-if="page">
+      <section v-if="bridge" class="bridge-evidence" aria-labelledby="bridge-title">
+        <h3 id="bridge-title">{{ copy.bridge.title }}</h3>
+        <p>{{ copy.bridge.item }} {{ bridge.information_bridge.seed_index + 1 }} · {{ copy.bridge.actor }} {{ bridge.agent_id }}</p>
+        <p><strong>{{ bridge.information_bridge.source }} → {{ bridge.destination_platform }}</strong> · {{ bridgeStatus(bridge) }}</p>
+        <dl class="provenance">
+          <dt>{{ copy.bridge.initial }}</dt><dd>{{ bridge.information_bridge.distribution === 'shared' ? copy.bridge.shared : copy.bridge.only }}</dd>
+          <dt>{{ copy.bridge.round }}</dt><dd>{{ bridge.delivery.round ?? '—' }}</dd>
+          <dt>{{ copy.bridge.eligible }}</dt><dd>{{ bridge.eligible_from_round ?? '—' }}</dd>
+          <dt>{{ copy.bridge.observed }}</dt>
+          <dd v-if="bridge.observed_exposure">
+            {{ copy.feeds(bridge.observed_exposure) }}
+            <span v-if="bridge.observed_exposure.first"> · {{ copy.bridge.actor }} {{ bridge.observed_exposure.first.agent_id }}
+              · {{ copy.bridge.round }} {{ bridge.observed_exposure.first.round }} · {{ copy.bridge.trace }} {{ bridge.observed_exposure.first.trace_id }}</span>
+          </dd>
+          <dd v-else>{{ copy.bridge.noExposure }}</dd>
+          <dt>{{ copy.bridge.later }}</dt><dd>{{ bridge.subsequent_actions?.count ?? '—' }}</dd>
+          <template v-for="name in [bridge.information_bridge.source, bridge.destination_platform]" :key="name">
+            <dt>{{ name }}</dt><dd>{{ copy.bridge.initial }} · {{ copy.bridge.post }} {{ bridge.initial_availability[name].post_id ?? '—' }}
+              <span v-if="bridge.provenance"> / {{ copy.bridge.post }} {{ bridge.provenance[name + '_post_id'] }} · {{ copy.bridge.trace }} {{ bridge.provenance[name + '_trace_id'] }}</span>
+            </dd>
+          </template>
+        </dl>
+        <div class="actions">
+          <button type="button" :disabled="locked || stale" @click="exportBridge">{{ copy.bridge.export }}</button>
+          <label>{{ copy.bridge.compare }}<input type="file" accept=".json" :disabled="locked || stale" @change="compareBridge"></label>
+        </div>
+        <p v-if="comparison === false" role="alert">{{ copy.bridge.badPair }}</p>
+        <p v-if="comparison && !stale" role="status">{{ copy.bridge.imported }} · {{ comparison.run_id }}
+          · {{ bridgeStatus(comparison.projection) }} · {{ copy.bridge.round }} {{ comparison.projection.delivery.round ?? '—' }}
+          · {{ copy.bridge.later }} {{ comparison.projection.subsequent_actions?.count ?? '—' }}
+        </p>
+      </section>
       <dl class="counts"><dt>{{ redditTrace ? copy.redditTrace.total : copy.total }}</dt><dd>{{ page.total_records }}</dd><template v-for="(count, key) in page.counts" :key="key"><dt>{{ copy[key] }}</dt><dd>{{ count }}</dd></template></dl>
       <p v-if="!page.total_records" class="empty">{{ copy.empty }}</p>
       <p v-else-if="page.records.length" class="range">{{ copy.range }}: {{ page.offset }}–{{ page.offset + page.records.length - 1 }}</p>
@@ -205,5 +263,6 @@ async function readEventStatus(record, version = 3) {
   </section>
 </template>
 <style scoped>
+.bridge-evidence{margin-block:1rem;padding:1rem;border:1px solid var(--border,#b9c4d2);border-radius:.5rem;overflow-wrap:anywhere}.bridge-evidence h3{margin:0}.bridge-evidence input{display:block;max-width:100%}
 .native-observations{background:var(--surface,#fff);color:var(--ink,#172638);border:1px solid var(--border,#b9c4d2);border-radius:8px;padding:24px;margin-bottom:24px;min-width:0;overflow-wrap:anywhere}.native-observations h2{font-size:24px;margin:0 0 12px}.native-observations p{line-height:1.6}.actions{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}.native-observations button,.native-observations select{font:inherit;min-height:44px;max-width:100%;padding:10px 14px;border:1px solid var(--border,#b9c4d2);border-radius:4px;background:var(--surface,#fff);color:inherit;white-space:normal;overflow-wrap:anywhere}.native-observations button{cursor:pointer}.native-observations button:disabled,.native-observations select:disabled{opacity:.6;cursor:not-allowed}.native-observations :focus-visible,.feedback:focus{outline:3px solid var(--accent,#2563eb);outline-offset:3px;scroll-margin:24px}.native-observations label{display:flex;flex-wrap:wrap;align-items:center;gap:12px}.provenance,.counts{display:grid;grid-template-columns:minmax(120px,1fr) minmax(0,3fr);gap:8px 16px}.native-observations dd{margin:0;min-width:0}.mono{font-family:monospace;overflow-wrap:anywhere}.feedback{min-height:24px}.limitations{color:var(--muted,#46566b);font-size:14px}.records{padding-left:28px}.records li{padding:12px 0;border-top:1px solid var(--border,#b9c4d2);min-width:0}.event-label{font-weight:600}.native-observations summary{cursor:pointer;min-height:44px;display:list-item;align-content:center;line-height:1.5}.native-observations pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;max-width:100%;min-width:0}.manifest ul{padding-left:20px}.manifest li{margin:12px 0}@media(max-width:600px){.native-observations{padding:16px}.provenance,.counts{grid-template-columns:minmax(0,1fr)}.native-observations dd{margin-bottom:8px}.actions button{flex:1 1 140px}}
 </style>

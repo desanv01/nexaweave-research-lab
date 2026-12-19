@@ -9,7 +9,7 @@ class ModelFactoryReached(Exception):
     pass
 
 
-def prepared_binding(tmp_path, posts, actors=None):
+def prepared_binding(tmp_path, posts, actors=None, *, config_fields=None, max_rounds=1):
     from nexaweave_execution.native_owned_binding import NativeOwnedSessionFactory, _manifest
     from nexaweave_execution.native_run_contracts import NativeRunRequest
     root = tmp_path / 'prepared'
@@ -20,6 +20,8 @@ def prepared_binding(tmp_path, posts, actors=None):
                   agent_configs=actors if actors is not None else [dict(agent_id=0), dict(agent_id=1)])
     if posts is not None:
         config['event_config'] = dict(initial_posts=posts)
+    if config_fields is not None:
+        config.update(config_fields)
     names = ('state.json', 'simulation_config.json', 'source_grounding.json',
              'twitter_profiles.csv', 'reddit_profiles.json')
     data = {'state.json': state, 'simulation_config.json': config,
@@ -34,11 +36,11 @@ def prepared_binding(tmp_path, posts, actors=None):
         calls.append('constructed')
         raise ModelFactoryReached()
     factory = NativeOwnedSessionFactory(str(root.resolve()), 'seed-graph', 'seed-sim',
-        'owner', str(project), 1, ('twitter','reddit'), 7, 1, 'b'*64, models)
+        'owner', str(project), 1, ('twitter','reddit'), 7, max_rounds, 'b'*64, models)
     request = NativeRunRequest.from_wire(dict(schema_version=1,principal='owner',
         project_id=project,project_revision=1,simulation_id='seed-sim',run_id=uuid4(),
         artifact_sha256=_manifest(root.resolve(),names,2*1024*1024),runtime_sha256='b'*64,
-        platforms=('twitter','reddit'),seed=7,max_rounds=1))
+        platforms=('twitter','reddit'),seed=7,max_rounds=max_rounds))
     return root, factory, request, calls, original
 
 
@@ -86,3 +88,89 @@ def test_nonempty_plan_requires_actual_contiguous_admitted_actor_ids(tmp_path, a
         factory.create_session(request)
     assert calls == [] and not (root/'.native_prepared_start_claim').exists()
     assert all((root/name).read_bytes()==value for name,value in original.items())
+
+
+_POLICY = dict(source='reddit', distribution='source_only', seed_index=1,
+               enabled=True, delay_rounds=1, transform='quote')
+_CLOCK = dict(total_simulation_hours=1, minutes_per_round=30)
+_POSTS = [dict(poster_agent_id=0, content='same'), dict(poster_agent_id=1, content='same')]
+
+
+@pytest.mark.parametrize('policy', [
+    _POLICY,
+    dict(_POLICY, source='twitter', distribution='shared', delay_rounds=0, transform='verbatim'),
+    dict(_POLICY, enabled=False, delay_rounds=0),
+])
+def test_information_bridge_bound_from_plan_to_ready(tmp_path, policy):
+    from dataclasses import replace
+
+    from app.services.durable_preparation_host import DurablePreparationHost
+    from app.services.preparation_client import validate_payload
+    from nexaweave_execution.native_owned_binding import _manifest
+    from nexaweave_execution.native_seed_contracts import validate_bridge_binding
+
+    source = str(uuid4())
+    options = dict(types=None, max_agents=2, seed=7, platforms=['twitter', 'reddit'],
+                   max_rounds=2, simulation_requirement='Compare accounts', information_bridge=policy)
+    plan = validate_payload('plan', dict(schema_version=2, operation_id=str(uuid4()),
+                            source_revision=source, source_revisions=[source], options=options))
+    assert plan['options'] == options and plan['options']['information_bridge'] is not policy
+    root, factory, request, calls, original = prepared_binding(
+        tmp_path, _POSTS, config_fields={'time_config': _CLOCK}, max_rounds=2)
+    DurablePreparationHost._freeze_seed_bridge(root, plan['options'])
+    request = replace(request, artifact_sha256=_manifest(root, tuple(original), 2 * 1024 * 1024))
+    factory.validate(request)
+    config = json.loads((root / 'simulation_config.json').read_bytes())
+    assert config['information_bridge'] == policy
+    assert config['event_config']['initial_posts'] == _POSTS and calls == []
+    validate_bridge_binding(options, config)
+    config['information_bridge']['seed_index'] = 0
+    with pytest.raises(ValueError):
+        validate_bridge_binding(options, config)
+    del config['information_bridge']
+    with pytest.raises(ValueError):
+        validate_bridge_binding(options, config)
+
+
+@pytest.mark.parametrize('change', [
+    {'seed_index': True}, {'seed_index': -1}, {'seed_index': 1.0}, {'enabled': 1},
+    {'source': 'other'}, {'transform': 'rewrite'}, {'distribution': 'destination_only'},
+    {'delay_rounds': False}, {'delay_rounds': -1}, {'delay_rounds': 24},
+    {'enabled': False}, {'extra': None},
+])
+def test_information_bridge_strict_policy(change):
+    from nexaweave_execution.native_seed_contracts import information_bridge
+
+    with pytest.raises(ValueError):
+        information_bridge(dict(_POLICY, **change), ('twitter', 'reddit'))
+
+
+def test_information_bridge_requires_one_paired_policy():
+    from app.services.preparation_client import options
+
+    valid = dict(types=None, max_agents=2, seed=7, platforms=['twitter', 'reddit'],
+                 max_rounds=2, simulation_requirement='Compare accounts', information_bridge=_POLICY)
+    assert options(valid, 1) == valid
+    for change in ({'platforms': ['twitter']}, {'platforms': ['reddit', 'twitter']},
+                   {'max_rounds': 1}, {'twitter_to_reddit_seed_index': 0},
+                   {'twitter_to_reddit_seed_delay_rounds': 1}, {'reddit_checkpoint': {}},
+                   {'information_bridge': None}, {'information_bridge': {}}):
+        with pytest.raises(ValueError):
+            options(dict(valid, **change), 2)
+
+
+@pytest.mark.parametrize('change', [
+    {'information_bridge': dict(_POLICY, seed_index=2)},
+    {'time_config': dict(_CLOCK, minutes_per_round=60)},
+    {'information_bridge': dict(_POLICY, enabled=False, delay_rounds=0),
+     'time_config': dict(_CLOCK, minutes_per_round=61)},
+    {'twitter_to_reddit_seed_index': 0},
+])
+def test_information_bridge_refuses_invalid_generated_controls_before_models(tmp_path, change):
+    fields = {'information_bridge': _POLICY, 'time_config': _CLOCK, **change}
+    root, factory, request, calls, original = prepared_binding(
+        tmp_path, _POSTS, config_fields=fields, max_rounds=2)
+    with pytest.raises(ValueError):
+        factory.create_session(request)
+    assert calls == [] and not (root / '.native_prepared_start_claim').exists()
+    assert all((root / name).read_bytes() == data for name, data in original.items())
