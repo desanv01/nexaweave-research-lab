@@ -120,13 +120,24 @@ def _events(raw):
     for line in raw.splitlines():
         event = json.loads(line)
         # Current logger timestamps record host wall time, independent of the engine clock.
-        assert isinstance(event.pop("timestamp"), str)
+        if event.get('event_type') in ('propagation', 'propagation_feed'):
+            event.pop("timestamp", None)
+        else:
+            assert isinstance(event.pop("timestamp"), str)
         events.append(event)
     return events
 
 
 @pytest.mark.parametrize("rounds", (2, 3))
 def test_owned_paired_checkpoint_matches_uninterrupted_round(tmp_path, monkeypatch, rounds):
+    _compare_checkpoint(tmp_path, monkeypatch, rounds)
+
+
+def test_live_checkpoint_preserves_both_pending_deliveries(tmp_path, monkeypatch):
+    _compare_checkpoint(tmp_path, monkeypatch, 2, live=True)
+
+
+def _compare_checkpoint(tmp_path, monkeypatch, rounds, *, live=False):
     from native_twitter_fresh_fixture import _run_child
     from nexaweave_execution.native_owned_binding import NativeOwnedSessionFactory, _manifest, _regular_bound_file
     from nexaweave_execution.native_paired_checkpoint_binding import NativePairedCheckpointFactory
@@ -140,6 +151,9 @@ def test_owned_paired_checkpoint_matches_uninterrupted_round(tmp_path, monkeypat
     control = _prepared(tmp_path)
     config_path = control / "simulation_config.json"
     config = json.loads(config_path.read_bytes())
+    if live:
+        config['dynamic_bridge'] = dict(enabled=True, direction='both', events=['CREATE_POST'],
+            actors=None, delay_rounds=1, max_per_round=1, max_hops=2, transform='quote')
     config["time_config"].update(total_simulation_hours=rounds, minutes_per_round=60,
                                  agents_per_hour_min=1, agents_per_hour_max=1)
     # The same actor acts before the cut and on every resumed round.
@@ -228,7 +242,7 @@ def test_owned_paired_checkpoint_matches_uninterrupted_round(tmp_path, monkeypat
         assert cut_trace and cut_state["cursor"] == cut_trace[-1][0]
         assert reference_trace[:len(cut_trace)] == cut_trace
         resumed_posts = [row for row in restored_trace[len(cut_trace):] if row[2] == "create_post"]
-        assert len(resumed_posts) == rounds - 1
+        assert len(resumed_posts) == (rounds - 1) * (2 if live else 1)
         memory = cut_state["memory"]
         assert len(memory) == 2 and len({item["agent_id"] for item in memory}) == 2
         assert all(type(item["frame"]) is str and item["frame"] for item in memory)
@@ -249,6 +263,19 @@ def test_owned_paired_checkpoint_matches_uninterrupted_round(tmp_path, monkeypat
         assert restored_round_ends == list(range(2, rounds + 1))
         resumed_events = [event for event in restored_events
                           if event.get("action_type") == "CREATE_POST"]
+        if live:
+            # The checkpoint contains one pending copy in each direction.
+            # The resumed engine must deliver both before the next decisions.
+            assert any(e.get('event_type') == 'propagation' and
+                       e['transfer']['status'] == 'queued' for e in cut_events)
+            copy, decision = resumed_events
+            link = copy['action_args']['propagation']
+            assert link['destination'] == platform and link['source'] != platform
+            assert link['status'] == 'delivered' and link['delivery_round'] == 2
+            assert link['post_id'] == json.loads(resumed_posts[0][3])['post_id']
+            assert link['trace_id'] == resumed_posts[0][0]
+            assert 'propagation' not in decision['action_args']
+            resumed_events, resumed_posts = [decision], resumed_posts[1:]
         assert [event["round"] for event in resumed_events] == list(range(2, rounds + 1))
         assert len({event["agent_id"] for event in resumed_events}) == 1
         for event, row in zip(resumed_events, resumed_posts, strict=True):

@@ -174,3 +174,97 @@ def test_information_bridge_refuses_invalid_generated_controls_before_models(tmp
         factory.create_session(request)
     assert calls == [] and not (root / '.native_prepared_start_claim').exists()
     assert all((root / name).read_bytes() == data for name, data in original.items())
+
+
+_LIVE = dict(enabled=True, direction='both', events=['CREATE_POST', 'QUOTE_POST'],
+             actors=[0, 1], delay_rounds=1, max_per_round=8, max_hops=2, transform='summary')
+
+
+@pytest.mark.parametrize('policy', [
+    _LIVE,
+    dict(_LIVE, enabled=False, direction='twitter_to_reddit', actors=None, transform='commentary'),
+    dict(_LIVE, direction='reddit_to_twitter', events=['CREATE_COMMENT', 'REPOST'],
+         actors=[1], transform='paraphrase'),
+])
+def test_dynamic_bridge_freezes_without_seed_posts(tmp_path, policy):
+    from dataclasses import replace
+
+    from app.services.durable_preparation_host import DurablePreparationHost
+    from app.services.preparation_client import validate_payload
+    from nexaweave_execution.dynamic_bridge_contract import validate_dynamic_bridge_binding
+    from nexaweave_execution.native_owned_binding import _manifest
+    from nexaweave_execution.native_seed_contracts import BRIDGE_FIELDS
+
+    source = str(uuid4())
+    options = dict(types=None, max_agents=2, seed=7, platforms=['twitter', 'reddit'],
+                   max_rounds=2, simulation_requirement='Follow activity', dynamic_bridge=policy)
+    plan = validate_payload('plan', dict(schema_version=2, operation_id=str(uuid4()),
+                            source_revision=source, source_revisions=[source], options=options))
+    root, factory, request, calls, original = prepared_binding(
+        tmp_path, [], config_fields={'time_config': _CLOCK}, max_rounds=2)
+    DurablePreparationHost._freeze_seed_bridge(root, plan['options'])
+    config = json.loads((root / 'simulation_config.json').read_bytes())
+    assert config['dynamic_bridge'] == policy and not set(BRIDGE_FIELDS).intersection(config)
+    assert config['event_config']['initial_posts'] == []
+    factory.validate(replace(request, artifact_sha256=_manifest(root, tuple(original), 2 * 1024 * 1024)))
+    assert calls == []
+    validate_dynamic_bridge_binding(options, config)
+    config['dynamic_bridge']['enabled'] = not policy['enabled']
+    with pytest.raises(ValueError):
+        validate_dynamic_bridge_binding(options, config)
+    del config['dynamic_bridge']
+    with pytest.raises(ValueError):
+        validate_dynamic_bridge_binding(options, config)
+
+
+@pytest.mark.parametrize('change', [
+    {'enabled': 1}, {'direction': 'all'}, {'events': []}, {'events': ['REPOST', 'CREATE_POST']},
+    {'events': ['CREATE_POST', 'CREATE_POST']}, {'events': ['LIKE_POST']}, {'actors': []},
+    {'actors': [False]}, {'actors': [1, 0]}, {'actors': [0, 0]}, {'actors': [-1]}, {'actors': [2]},
+    {'delay_rounds': True}, {'delay_rounds': 0}, {'delay_rounds': 2},
+    {'max_per_round': 9}, {'max_per_round': 0}, {'max_hops': False}, {'max_hops': 9},
+    {'transform': 'rewrite'}, {'extra': None},
+])
+def test_dynamic_bridge_rejects_invalid_policy(change):
+    from nexaweave_execution.dynamic_bridge_contract import dynamic_bridge
+
+    with pytest.raises(ValueError):
+        dynamic_bridge(dict(_LIVE, **change), ('twitter', 'reddit'), max_rounds=2, actor_count=2)
+
+
+def test_dynamic_bridge_pins_selected_actors_and_excludes_seed_controls():
+    from app.services.durable_preparation_host import DurablePreparationHost
+    from app.services.preparation_client import PreparationError, options
+    from nexaweave_execution.dynamic_bridge_contract import dynamic_bridge
+
+    valid = dict(types=None, max_agents=2, seed=7, platforms=['twitter', 'reddit'],
+                 max_rounds=2, simulation_requirement='Follow activity', dynamic_bridge=_LIVE)
+    assert options(valid, 1) == valid
+    detached = dynamic_bridge(_LIVE, valid['platforms'], max_rounds=2, actor_count=2)
+    assert detached == _LIVE
+    assert detached['actors'] is not _LIVE['actors'] and detached['events'] is not _LIVE['events']
+    with pytest.raises(PreparationError) as error:
+        DurablePreparationHost._check_dynamic_actors(valid, [object()])
+    assert error.value.code == 'invalid_request'
+    for change in ({'platforms': ['twitter']}, {'max_rounds': 1}, {'information_bridge': _POLICY},
+                   {'twitter_to_reddit_seed_index': 0}, {'twitter_to_reddit_seed_delay_rounds': 1},
+                   {'reddit_checkpoint': {}}, {'dynamic_bridge': None}):
+        with pytest.raises(ValueError):
+            options(dict(valid, **change), 2)
+
+
+@pytest.mark.parametrize('change', [
+    {'time_config': dict(_CLOCK, minutes_per_round=60)},
+    {'time_config': dict(_CLOCK, total_simulation_hours=True)},
+    {'agent_configs': [dict(agent_id=0)]},
+    {'agent_configs': [dict(agent_id=False), dict(agent_id=1)]},
+    {'information_bridge': _POLICY},
+])
+def test_dynamic_bridge_rechecks_generated_inputs_before_models(tmp_path, change):
+    fields = {'dynamic_bridge': dict(_LIVE, enabled=False), 'time_config': _CLOCK, **change}
+    root, factory, request, calls, original = prepared_binding(
+        tmp_path, [], config_fields=fields, max_rounds=2)
+    with pytest.raises(ValueError):
+        factory.create_session(request)
+    assert calls == [] and not (root / '.native_prepared_start_claim').exists()
+    assert all((root / name).read_bytes() == data for name, data in original.items())

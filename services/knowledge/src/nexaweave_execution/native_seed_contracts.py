@@ -67,20 +67,25 @@ def seed_bridge_delay(value, platforms, *, max_rounds=None):
     return delay
 
 
+def bridge_clock_rounds(config):
+    """Whole decision rounds available on the native simulation clock."""
+    time = config.get("time_config")
+    if type(time) is not dict:
+        raise ValueError("invalid delayed seed transfer clock")
+    hours, minutes = time.get("total_simulation_hours"), time.get("minutes_per_round")
+    if (type(hours) is not int or not 1 <= hours <= 168
+            or type(minutes) is not int or not 1 <= minutes <= 1440):
+        raise ValueError("seed delay exceeds the configured clock")
+    return hours * 60 // minutes
+
+
 def seed_bridge_config_delay(config, platforms, max_rounds, *, seed_count=None):
     """Bind a delayed transfer to both the configured clock and the launch limit."""
     policy = information_bridge_option(config, platforms, seed_count, max_rounds=max_rounds)
     delay = (policy["delay_rounds"] if policy is not None
              else seed_bridge_delay(config, platforms, max_rounds=max_rounds))
-    if delay or policy is not None:
-        time = config.get("time_config")
-        if type(time) is not dict:
-            raise ValueError("invalid delayed seed transfer clock")
-        hours, minutes = time.get("total_simulation_hours"), time.get("minutes_per_round")
-        if (type(hours) is not int or not 1 <= hours <= 168
-                or type(minutes) is not int or not 1 <= minutes <= 1440
-                or delay >= hours * 60 // minutes):
-            raise ValueError("seed delay exceeds the configured clock")
+    if (delay or policy is not None) and delay >= bridge_clock_rounds(config):
+        raise ValueError("seed delay exceeds the configured clock")
     return delay
 
 

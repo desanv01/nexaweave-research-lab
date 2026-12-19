@@ -271,7 +271,21 @@ class NativeObservationReader:
                         raise NativeObservationsError('result_too_large')
                 else:
                     result = dict(pages[platform], manifest=manifest, platform=platform, offset=offset, limit=limit)
-                    if bridge_config is not None:
+                    if bridge_config is not None and 'dynamic_bridge' in bridge_config:
+                        from .native_propagation_evidence import project_propagation
+                        if restored or list(platforms) != ['twitter', 'reddit'] or 'information_bridge' in bridge_config:
+                            raise NativeObservationsError('evidence_invalid')
+                        result['propagation'] = project_propagation(bridge_config, {
+                            name: [json.loads(line) for line in data.split(b'\n') if line]
+                            for name, data in logs.items()
+                        })
+                        # Otherwise two generated worlds could share a source graph,
+                        # policy and persona files while starting with different posts.
+                        result['propagation']['initial_plan_sha256'] = digest({
+                            key: bridge_config.get(key) for key in (
+                                'agent_configs', 'event_config', 'time_config',
+                                'twitter_config', 'reddit_config', 'initial_network')})
+                    elif bridge_config is not None:
                         # Both logs have passed full manifest, count, encoding and duplicate-key
                         # checks. Derive the cross-platform view within that same file lease.
                         from .native_bridge_evidence import project_bridge_evidence

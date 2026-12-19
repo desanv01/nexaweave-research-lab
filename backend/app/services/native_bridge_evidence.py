@@ -124,6 +124,8 @@ def _subsequent(rows, start, post_id):
         if action not in _TARGETS or not row["success"]:
             continue
         target = row["action_args"].get(_TARGETS[action])
+        if action == "REPOST":
+            target = row["action_args"].get("reposted_id", target)
         if target is None:
             continue
         _require(_positive(target))

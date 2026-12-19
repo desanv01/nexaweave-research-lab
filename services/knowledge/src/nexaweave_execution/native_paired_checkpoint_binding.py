@@ -9,7 +9,7 @@ from time import monotonic
 from .native_owned_binding import NativeOwnedSessionFactory, _INPUT_LIMIT, _regular_bound_file
 from .native_run_contracts import NativeRunReceipt, NativeRunRequest, RunState
 from .native_run_store import NativeRunRecord
-from .native_seed_contracts import INFORMATION_BRIDGE, seed_bridge_index, validate_native_seed_plan
+from .native_seed_contracts import validate_native_seed_plan
 
 
 PLATFORMS = ("twitter", "reddit")
@@ -74,7 +74,7 @@ class NativePairedCheckpointFactory:
 
     def validate(self, request):
         from app.services.native_paired_checkpoint_bundle import (
-            load_paired_checkpoint, paired_anchors, paired_round_horizon,
+            load_paired_checkpoint, paired_anchors, paired_bridge_policy, paired_round_horizon,
         )
         from app.services.native_recordings import _root
         from app.services.native_twitter_restore import _disjoint_native_paths, _new_native_directory
@@ -87,11 +87,11 @@ class NativePairedCheckpointFactory:
         if (type(actors) is not list or len(actors) != 2
                 or any(type(actor) is not dict or type(actor.get("agent_id")) is not int for actor in actors)
                 or sorted(actor["agent_id"] for actor in actors) != [0, 1]
-                or "execution_controls" in config
-                or INFORMATION_BRIDGE in config
-                or seed_bridge_index(config, PLATFORMS, len(validate_native_seed_plan(config))) is not None):
+                or "execution_controls" in config):
             raise ValueError("unsupported protected paired checkpoint profile")
+        validate_native_seed_plan(config)
         paired_round_horizon(config, request.max_rounds)
+        bridge_policy = paired_bridge_policy(config, request.max_rounds)
         output = _new_native_directory(self.output_dir)
         if self.producer_record is None:
             checkpoint = _new_native_directory(self.checkpoint_dir)
@@ -105,7 +105,7 @@ class NativePairedCheckpointFactory:
         if self.producer_record is not None:
             anchors = paired_anchors(root, self.prepared.graph_id, request.simulation_id,
                                      request.seed, request.max_rounds, request.runtime_sha256,
-                                     self._scope(request))
+                                     self._scope(request), bridge_policy=bridge_policy)
             completed, _, _ = load_paired_checkpoint(
                 checkpoint, expected_digest=request.checkpoint_sha256, expected_anchors=anchors,
                 deadline=monotonic() + self.prepared.timeout_seconds,

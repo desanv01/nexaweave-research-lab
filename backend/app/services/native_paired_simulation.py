@@ -12,7 +12,7 @@ import random
 import sqlite3
 from time import monotonic
 
-from nexaweave_execution.native_seed_contracts import seed_bridge_index, validate_native_seed_plan
+from nexaweave_execution.native_seed_contracts import validate_native_seed_plan
 
 from .knowledge_report_tools import NeutralCapabilityError
 from .native_checkpoint_memory import (
@@ -20,8 +20,8 @@ from .native_checkpoint_memory import (
     restore_native_memory,
 )
 from .native_paired_checkpoint_bundle import (
-    ENGINE_VERSIONS, load_paired_checkpoint, paired_anchors, paired_round_horizon,
-    prepared_digest, publish_paired_checkpoint,
+    ENGINE_VERSIONS, _canonical, load_paired_checkpoint, paired_anchors, paired_bridge_policy,
+    paired_round_horizon, prepared_digest, publish_paired_checkpoint,
 )
 from .native_paired_rounds import PLATFORMS, PairedRoundCoordinator, PairedWriterChannel
 from .native_recording_contracts import RecordingError
@@ -143,8 +143,8 @@ class NativePairedCheckpointSession(NativeSimulationSession):
 
     Admission takes prevalidated prepared files in an owned, fresh directory,
     both trusted models, and an authenticated checkpoint digest on restoration.
-    The initial profile uses two dense actors with the cross-platform bridge
-    and optional execution controls turned off.
+    The two dense actors may share a live propagation policy. Its queue is
+    captured with the same authenticated cut as both platform owners.
     """
 
     def __init__(self, simulation_dir, *, runtime_sha256, scope, capture=None,
@@ -152,9 +152,6 @@ class NativePairedCheckpointSession(NativeSimulationSession):
         super().__init__(simulation_dir, **options)
         if (self._platforms != PLATFORMS or tuple(sorted(self._agents)) != _ACTORS
                 or self._round_capture is not None or self._controls is not None
-                or 'information_bridge' in self._config
-                or seed_bridge_index(self._config, PLATFORMS,
-                                     len(validate_native_seed_plan(self._config))) is not None
                 or type(runtime_sha256) is not str or len(runtime_sha256) != 64
                 or any(c not in "0123456789abcdef" for c in runtime_sha256)
                 or type(scope) is not dict or not scope
@@ -165,6 +162,7 @@ class NativePairedCheckpointSession(NativeSimulationSession):
             self.minutes_per_round, self.logical_rounds = paired_round_horizon(
                 self._config, self.max_rounds,
             )
+            bridge_policy = paired_bridge_policy(self._config, self.max_rounds)
         except ValueError:
             raise NeutralCapabilityError("invalid_request") from None
         if capture is not None:
@@ -187,7 +185,8 @@ class NativePairedCheckpointSession(NativeSimulationSession):
         if any(version(package) != expected for package, expected in ENGINE_VERSIONS.items()):
             raise NeutralCapabilityError("invalid_request")
         self._anchors = paired_anchors(self.simulation_dir, self.graph_id, self.simulation_id,
-                                       self.seed, self.max_rounds, runtime_sha256, scope)
+                                       self.seed, self.max_rounds, runtime_sha256, scope,
+                                       bridge_policy=bridge_policy)
 
     def platform_for(self, platform, db_path, _oasis):
         from oasis.social_platform.platform import Platform
@@ -245,6 +244,10 @@ class NativePairedCheckpointSession(NativeSimulationSession):
                 Path(cut.action_logger.log_path), _LOG_LIMIT, deadline)[0]
             _check_log_cut(members[platform + ".jsonl"], completed_round)
             await _idle(owner)
+        if "dynamic_bridge" in self._anchors:
+            # Both writers are still parked. Neither can consume a queued delivery
+            # between the journal cut and the propagation snapshot.
+            state["dynamic_bridge"] = self.dynamic_bridge.snapshot()
         if random.getstate() != _read_rng(state["random"]):
             raise RecordingError()
         if prepared_digest(self.simulation_dir) != self._anchors["prepared_sha256"]:
@@ -270,6 +273,11 @@ class NativePairedCheckpointSession(NativeSimulationSession):
             if self._restore_pair is not None:
                 await self._resume(native, logs)
                 return
+            if "dynamic_bridge" in self._anchors:
+                from .native_dynamic_bridge import DynamicBridge
+
+                self.dynamic_bridge = DynamicBridge(self._config, self._profiles, self.simulation_dir,
+                                                    max_rounds=self.max_rounds)
             self.paired_rounds = PairedRoundCoordinator()
             limit = self.max_rounds if self._capture_pair is None else self._capture_pair[1]
 
@@ -381,8 +389,11 @@ class NativePairedCheckpointSession(NativeSimulationSession):
             self._restore_pair[0], expected_digest=self._restore_pair[1],
             expected_anchors=self._anchors, deadline=self._start_deadline,
         )
+        expected_keys = {"random", "platforms"}
+        if "dynamic_bridge" in self._anchors:
+            expected_keys.add("dynamic_bridge")
         if (not 1 <= completed < self.max_rounds or type(snapshot) is not dict
-                or set(snapshot) != {"random", "platforms"}
+                or set(snapshot) != expected_keys
                 or type(snapshot["platforms"]) is not dict or set(snapshot["platforms"]) != set(PLATFORMS)):
             raise RecordingError()
         restored_random = _read_rng(snapshot["random"])
@@ -395,6 +406,20 @@ class NativePairedCheckpointSession(NativeSimulationSession):
             logger = getattr(logs, "get_" + platform + "_logger")()
             result, db = await self._open_restored(native, platform, states[platform], members, logger)
             restored[platform] = (result, str(db), logger)
+        if "dynamic_bridge" in self._anchors:
+            from .native_dynamic_bridge import DynamicBridge
+
+            # Verify the hydrated queue before the coordinator can grant a turn.
+            saved = snapshot["dynamic_bridge"]
+            expected = _canonical(saved, self._start_deadline)
+            bridge = DynamicBridge(self._config, self._profiles, self.simulation_dir,
+                                   snapshot=saved, completed_round=completed, max_rounds=self.max_rounds)
+            if _canonical(bridge.snapshot(), self._start_deadline) != expected:
+                raise RecordingError()
+            # A queued write on either side depends on the other store.
+            # Validate both histories before the first restored grant.
+            bridge.validate_restored(self._results)
+            self.dynamic_bridge = bridge
         random.setstate(restored_random)
         self.paired_rounds = PairedRoundCoordinator(start_round=completed)
 

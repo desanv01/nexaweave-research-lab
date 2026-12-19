@@ -53,6 +53,59 @@ async def test_first_introduction(factory, tmp_path, monkeypatch, source, enable
     await _seed_fidelity(factory, tmp_path, monkeypatch, rounds=2, bridge={'information_bridge': policy})
 
 
+@pytest.mark.asyncio
+@pytest.mark.native_live_bridge
+@pytest.mark.parametrize('enabled', [False, True])
+async def test_paired_live_delivery_with_same_initial_allocation(factory, tmp_path, monkeypatch, enabled):
+    live = dict(enabled=enabled, direction='both', events=['CREATE_POST'], actors=None,
+                delay_rounds=1, max_per_round=2, max_hops=2, transform='quote')
+    await _seed_fidelity(factory, tmp_path, monkeypatch, rounds=2, bridge={'dynamic_bridge': live})
+
+
+async def _live_evidence(host, dto, reference, root, expected, live):
+    from app.services.native_observations_host import NativeObservationsHost
+    observations = NativeObservationsHost(launch_host=host)
+    views, delivered, originals = [], {}, {}
+    for platform in ('twitter', 'reddit'):
+        payload = dict(reference(dto), platform=platform, offset=0, limit=3)
+        view = (await asyncio.to_thread(observations.page, payload))['propagation']
+        views.append(view)
+        assert view['dynamic_bridge'] == live
+        records = [json.loads(line) for line in (root/platform/'actions.jsonl').read_text(encoding='utf-8').splitlines()]
+        posts = [row for row in records if row.get('action_type') == 'CREATE_POST']
+        assert [(r['agent_id'], r['action_args']['content']) for r in posts if r['round'] == 0] == expected
+        first = [row for row in posts if row['round'] == 1]
+        assert first and all('propagation' not in r['action_args'] for r in first)
+        originals[platform] = {r['action_args']['post_id']: (r['agent_id'], r['action_args']['content']) for r in first}
+        copies = [r for r in posts if 'propagation' in r['action_args']]
+        delivered[platform] = [r['action_args']['propagation'] for r in copies]
+        assert bool(copies) is live['enabled']
+        path = root/(platform+'_simulation.db')
+        with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True)) as db:
+            decisions = [records.index(r) for r in posts if r['round'] == 2 and 'propagation' not in r['action_args']]
+            assert decisions
+            for row in copies:
+                rec = row['action_args']['propagation']
+                assert rec['source_round'] == 1 and rec['due_round'] == rec['delivery_round'] == row['round'] == 2
+                assert records.index(row) < min(decisions) and rec['status'] == 'delivered'
+                assert rec['destination'] == platform and rec['source'] != platform
+                assert rec['actor_id'] == row['agent_id'] and rec['content'] == row['action_args']['content']
+                assert db.execute('SELECT user_id,content FROM post WHERE post_id=?',
+                                  (rec['post_id'],)).fetchone() == (row['agent_id'], rec['content'])
+    assert views[0] == views[1]
+    links = [item for copies in delivered.values() for item in copies]
+    assert len({r['id'] for r in links}) == len(links)
+    assert sum(r['status'] == 'delivered' for r in views[0]['records']) == len(links)
+    for rec in links:
+        assert originals[rec['source']][rec['source_object_id']] == (rec['actor_id'], rec['original'])
+        assert rec['original'] in rec['content']
+    if live['enabled']:
+        assert all(len(delivered[d]) == min(len(originals[s]), live['max_per_round'])
+                   for s, d in (('twitter', 'reddit'), ('reddit', 'twitter')))
+    else:
+        assert views[0]['total'] == 0
+
+
 async def _seed_fidelity(factory, tmp_path, monkeypatch, *, rounds, bridge):
     from test_connected_preparation_native_launch import RichConnectedChat
     from test_preparation_store import real_host,request,reference as prep_ref
@@ -137,9 +190,9 @@ async def _seed_fidelity(factory, tmp_path, monkeypatch, *, rounds, bridge):
             root=prep.root/ready['receipt']['simulation_id']
             inputs={file['name']:(root/file['name']).read_bytes() for file in ready['receipt']['files']}
             config=json.loads(inputs['simulation_config.json'])
-            bridge_keys = ('twitter_to_reddit_seed_index', _DELAY, 'information_bridge')
+            bridge_keys = ('twitter_to_reddit_seed_index', _DELAY, 'information_bridge', 'dynamic_bridge')
             assert {key: config[key] for key in bridge_keys if key in config} == bridge
-            assert all(type(config[key]) is int for key in bridge if key != 'information_bridge')
+            assert all(type(config[key]) is int for key in bridge if key not in ('information_bridge', 'dynamic_bridge'))
             if bridge:
                 assert len(captured)==1
                 replaced,old_bytes=captured[0]
@@ -176,6 +229,9 @@ async def _seed_fidelity(factory, tmp_path, monkeypatch, *, rounds, bridge):
             assert type(reservation.receipt) is NativeBudgetReceipt and reservation.receipt.native_receipt==receipt
             assert host.budget.status('owner',host.account_id).accounted_ceiling_microusd==8
             policy = bridge.get('information_bridge')
+            live = bridge.get('dynamic_bridge')
+            if live:
+                await _live_evidence(host, dto, reference, root, expected, live)
             source = policy['source'] if policy else 'twitter'
             destination = 'reddit' if source == 'twitter' else 'twitter'
             ordinal = policy['seed_index'] if policy else 2
@@ -186,7 +242,7 @@ async def _seed_fidelity(factory, tmp_path, monkeypatch, *, rounds, bridge):
                 text = f'[via {source} by {actor}]\n{text}'
             source_posts=source_trace=None
             seed_text = {content for _, content in SEEDS}
-            for platform in (source, destination):
+            for platform in (() if live else (source, destination)):
                 path=root/(platform+'_simulation.db')
                 assert path.is_file()
                 transfer_round = (delay + 1 if delay else 0) if platform == destination and enabled else None

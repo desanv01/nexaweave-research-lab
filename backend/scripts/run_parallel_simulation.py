@@ -695,6 +695,15 @@ async def step_native_round(platform, result, config, db_path, action_logger,
         action_logger.log_round_start(round_num, simulated_hour)
 
     round_action_count = 0
+    live = getattr(native_dependencies, 'dynamic_bridge', None)
+    if 'dynamic_bridge' in config:
+        if live is None or action_logger is None or getattr(native_dependencies, 'paired_rounds', None) is None:
+            raise ValueError('live propagation requires a coordinated native session')
+        cursor, delivered = await live.before_round(
+            platform, result, round_num, cursor, action_logger, agent_names)
+        round_action_count += delivered
+        total_actions += delivered
+    prior_cursor = cursor
     if delayed_seed_destination(config, platform):
         seed = await apply_delayed_seed_transfer(result.env, config, round_num, cursor, action_logger, agent_names)
         cursor = seed.trace_cursor  # The curated seed record already accounts for this native trace.
@@ -706,6 +715,8 @@ async def step_native_round(platform, result, config, db_path, action_logger,
         native_dependencies.begin_capture_round(result, round_num, active_agents, cursor)
 
     if not active_agents:
+        if live is not None:
+            live.after_round(platform, result, round_num, prior_cursor, cursor, action_logger)
         if action_logger:
             action_logger.log_round_end(round_num, round_action_count)
         return cursor, total_actions, False
@@ -730,6 +741,9 @@ async def step_native_round(platform, result, config, db_path, action_logger,
 
     for action_data in actual_actions:
         if action_logger:
+            if live is not None or INFORMATION_BRIDGE in config:
+                from native_seed_posts import bind_transfer_target
+                bind_transfer_target(result.env, action_data)
             action_logger.log_action(
                 round_num=round_num,
                 agent_id=action_data['agent_id'],
@@ -739,6 +753,8 @@ async def step_native_round(platform, result, config, db_path, action_logger,
             )
             total_actions += 1
             round_action_count += 1
+    if live is not None:
+        live.after_round(platform, result, round_num, prior_cursor, cursor, action_logger)
     if action_logger:
         action_logger.log_round_end(round_num, round_action_count)
 

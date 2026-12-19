@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { configurationIdentity, MAX_SELECTED_PREPARATION_EVIDENCE, preparationIdentity, preparationInteger, preparationOptions, preparationSource, redditCheckpointText, newPreparationId, validatePreparationResult } from '../../api/simulationPreparation.js'
+import { configurationIdentity, LIVE_EVENTS, liveBridgeDraft, MAX_SELECTED_PREPARATION_EVIDENCE, preparationIdentity, preparationInteger, preparationOptions, preparationSource, redditCheckpointText, newPreparationId, validatePreparationResult } from '../../api/simulationPreparation.js'
 import { populationTypeLabels } from '../../api/populationWorkbench.js'
 import { preparationCopyFor, preparationError, suggestedPlatforms } from '../../i18n/simulationPreparation.js'
 const props = defineProps({ methods: { type: Object, required: true }, connected: Boolean, busy: Boolean, resetVersion: { type: Number, default: 0 }, locale: { type: String, default: 'en' }, source: { type: Object, default: null }, inspected: { type: Object, default: null }, sourceCatalog: { type: Array, default: null }, displayGraphId: { type: String, default: '' }, typeLabels: { type: Array, default: () => [] } })
@@ -17,6 +17,14 @@ const bridgeDefaults = () => ({ source: 'twitter', distribution: 'shared', enabl
 const bridge = ref(bridgeDefaults())
 const transferCopy = computed(() => controlled.value ? copy.value.bridge : copy.value.seedTransfer)
 const canTransferSeed = computed(() => !redditCheckpoint.value && twitter.value && reddit.value)
+const liveMode = ref(false), liveReviewed = ref(false)
+const liveDefaults = () => ({
+  enabled: true, direction: 'both', events: ['CREATE_POST'], actors: '', transform: 'verbatim',
+  delay_rounds: '1', max_per_round: '1', max_hops: '1',
+})
+const live = ref(liveDefaults())
+const liveDraft = computed(() => liveBridgeDraft(live.value, maximum.value, rounds.value))
+const liveError = key => liveReviewed.value && liveDraft.value.errors[key]
 const seedOrdinalError = computed(() => {
   if (!seedTransfer.value || !seedTransferReviewed.value) return false
   try { preparationInteger(seedOrdinal.value, Number.MAX_SAFE_INTEGER, 1); return false } catch { return true }
@@ -147,7 +155,14 @@ const locked = computed(() => !props.connected || props.busy || pending.value)
 const canStart = computed(() => !locked.value && !passagesIncomplete.value && plan.value?.state === 'planned' && plan.value.authorization.model_calls_enabled && !!plan.value.authorization.ceiling_microusd && !(attempted.value && durable.value?.operation_id === plan.value.operation_id))
 const records = computed(() => [plan.value && { key: 'plan', value: plan.value }, durable.value && durable.value.operation_id !== plan.value?.operation_id && { key: 'durable', value: durable.value }].filter(Boolean))
 function changed() { clearProfile(); clearConfiguration(); reviewEpoch++; if (plan.value) notice.value = 'changed'; plan.value = null; error.value = ''; suggestion.value = ''; emit('ready', null) }
-watch(canTransferSeed, available => { if (!available) seedTransfer.value = false }, { flush: 'sync' })
+watch(canTransferSeed, available => {
+  if (!available) { seedTransfer.value = false; liveMode.value = false }
+}, { flush: 'sync' })
+watch(liveMode, () => {
+  liveReviewed.value = false
+  live.value = liveDefaults()
+}, { flush: 'sync' })
+watch([liveMode, live], changed, { deep: true, flush: 'sync' })
 watch(seedTransfer, () => {
   bridge.value = bridgeDefaults()
   seedOrdinal.value = ''; seedDelay.value = '0'; seedTransferReviewed.value = false
@@ -208,6 +223,7 @@ function clear() {
   selected.value = []; selectedExtras.value = []; maximum.value = '10'; seed.value = '0'; rounds.value = '10'; requirement.value = ''; twitter.value = true; reddit.value = false
   redditCheckpoint.value = false; poster.value = '0'; seedPost.value = ''; comment.value = ''; checkpointReviewed.value = false
   seedTransfer.value = false; seedOrdinal.value = ''; seedTransferReviewed.value = false
+  liveMode.value = false
   passageOwner = null; passageChoices.value = {}; extraPassages.value = {}; sourceMode.value = 'whole'; passageReviewed.value = false
   if (passageDisclosure.value) passageDisclosure.value.open = false
   error.value = ''; notice.value = ''; suggestion.value = ''
@@ -243,6 +259,7 @@ function options(version, sourceContext, revisions) {
     comment: comment.value,
   }
   if (sourceContext) draft.source_context = sourceContext
+  if (liveMode.value) draft.dynamic_bridge = liveDraft.value.policy
   if (canTransferSeed.value && seedTransfer.value) {
     const index = preparationInteger(seedOrdinal.value, Number.MAX_SAFE_INTEGER, 1) - 1
     const delay = preparationInteger(seedDelay.value, 23)
@@ -265,7 +282,9 @@ async function review() {
   }
   if (redditCheckpoint.value) checkpointReviewed.value = true
   if (seedTransfer.value) seedTransferReviewed.value = true
-  if (Object.values(checkpointInvalid.value).some(Boolean) || seedOrdinalError.value || seedDelayError.value) {
+  if (liveMode.value) liveReviewed.value = true
+  if (Object.values(checkpointInvalid.value).some(Boolean) || seedOrdinalError.value || seedDelayError.value ||
+      liveMode.value && Object.keys(liveDraft.value.errors).length) {
     await nextTick()
     reviewForm.value?.querySelector('[aria-invalid="true"]')?.focus()
     return
@@ -310,7 +329,7 @@ async function durableRequest(starting) {
     durable.value = admitted
     const currentPlan = plan.value?.operation_id === admitted.operation_id && plan.value.plan_sha256 === admitted.plan_sha256
     if (currentPlan) plan.value = admitted
-    const requiresCurrentDraft = controlled.value || admitted.options.source_context ||
+    const requiresCurrentDraft = liveMode.value || admitted.options.dynamic_bridge || controlled.value || admitted.options.source_context ||
       admitted.options.information_bridge || admitted.options.twitter_to_reddit_seed_index !== undefined
     if (admitted.state === 'ready' &&
         (!requiresCurrentDraft || (epoch === reviewEpoch && currentPlan)) && (!admitted.options.reddit_checkpoint ||
@@ -456,7 +475,49 @@ async function inspectConfiguration(event) {
             <span v-if="checkpointError('comment')" id="preparation-reddit-comment-error" class="feedback">{{ copy.redditCheckpoint.textError }}</span>
           </label>
         </fieldset>
-        <div v-if="canTransferSeed">
+        <label v-if="canTransferSeed && !seedTransfer" class="checkpoint-choice" for="preparation-live">
+          <input id="preparation-live" type="checkbox" v-model="liveMode" :aria-controls="liveMode ? 'live-settings' : undefined">
+          {{ copy.live.label }}
+        </label>
+        <fieldset v-if="liveMode" id="live-settings" aria-describedby="live-help">
+          <legend>{{ copy.live.title }}</legend>
+          <p id="live-help" class="limitations">{{ copy.live.help }}</p>
+          <label class="checkpoint-choice" for="live-enabled">
+            <input id="live-enabled" type="checkbox" v-model="live.enabled">{{ copy.live.enabled }}
+          </label>
+          <p v-if="!live.enabled" class="limitations" role="status">{{ copy.live.off }}</p>
+          <div class="options">
+            <label v-for="key in ['direction', 'transform']" :key="key" :for="'live-' + key">{{ copy.live[key] }}
+              <select :id="'live-' + key" v-model="live[key]">
+                <option v-for="(label, value) in copy.live.choices[key]" :key="value" :value="value">{{ label }}</option>
+              </select>
+            </label>
+          </div>
+          <fieldset class="live-events">
+            <legend>{{ copy.live.events }}</legend>
+            <label v-for="event in LIVE_EVENTS" :key="event" class="checkpoint-choice" :for="'live-' + event">
+              <input :id="'live-' + event" v-model="live.events" type="checkbox" :value="event"
+                :aria-invalid="liveError('events') || undefined" :aria-describedby="liveError('events') ? 'live-events-error' : undefined">
+              {{ copy.live.kinds[event] }}
+            </label>
+          </fieldset>
+          <p v-if="liveError('events')" id="live-events-error" class="feedback">{{ copy.live.errors.events }}</p>
+          <label for="live-actors">{{ copy.live.actors }}
+            <input id="live-actors" v-model="live.actors" type="text" maxlength="400" :aria-invalid="liveError('actors') || undefined"
+              :aria-describedby="liveError('actors') ? 'live-actor-help live-actors-error' : 'live-actor-help'">
+          </label>
+          <p id="live-actor-help" class="limitations">{{ copy.live.actorHelp }}</p>
+          <p v-if="liveError('actors')" id="live-actors-error" class="feedback">{{ copy.live.errors.actors }}</p>
+          <div class="options">
+            <label v-for="key in ['delay_rounds', 'max_per_round', 'max_hops']" :key="key" :for="'live-' + key">{{ copy.live[key] }}
+              <input :id="'live-' + key" v-model="live[key]" type="text" inputmode="numeric" maxlength="2"
+                :aria-invalid="liveError(key) || undefined" :aria-describedby="liveError(key) ? 'live-' + key + '-error' : undefined">
+              <span v-if="liveError(key)" :id="'live-' + key + '-error'" class="feedback">{{ copy.live.errors[key] }}</span>
+            </label>
+          </div>
+          <p class="limitations">{{ copy.live.limits }}</p>
+        </fieldset>
+        <div v-if="canTransferSeed && !liveMode">
           <label v-if="!controlled" class="checkpoint-choice" for="preparation-seed-transfer">
             <input id="preparation-seed-transfer" v-model="seedTransfer" type="checkbox" aria-describedby="preparation-seed-transfer-help">
             {{ copy.seedTransfer.label }}
@@ -523,6 +584,14 @@ async function inspectConfiguration(event) {
       <section v-if="record.value.options.information_bridge" class="frozen-bridge">
         <h4>{{ copy.bridge.label }}</h4>
         <p v-for="line in copy.bridge.preview(record.value.options.information_bridge)" :key="line">{{ line }}</p>
+      </section>
+      <section v-if="record.value.options.dynamic_bridge" class="frozen-live" :aria-labelledby="'live-preview-' + record.key">
+        <h4 :id="'live-preview-' + record.key">{{ copy.live.title }}</h4>
+        <dl>
+          <template v-for="[label, value] in copy.live.preview(record.value.options.dynamic_bridge, record.value.actors)" :key="label">
+            <dt>{{ label }}</dt><dd>{{ value }}</dd>
+          </template>
+        </dl>
       </section>
        <dl v-if="record.value.options.reddit_checkpoint" class="reddit-checkpoint-inputs">
          <dt>{{ copy.redditCheckpoint.poster }}</dt><dd>{{ record.value.options.reddit_checkpoint.seed_post.poster_agent_id }}</dd>
@@ -620,6 +689,7 @@ async function inspectConfiguration(event) {
 .preparation-workbench{background:var(--surface,#fff);color:var(--ink,#172638);border:1px solid var(--border,#b9c4d2);border-radius:8px;padding:24px;margin-bottom:24px;min-width:0;overflow-wrap:anywhere;font:16px/1.5 system-ui,sans-serif}.preparation-workbench *{box-sizing:border-box}h2{font-size:1.25rem;margin:0 0 16px}h3{font-size:1.1rem}p{margin:8px 0}fieldset{border:0;padding:0;margin:16px 0;min-width:0}legend{color:var(--muted,#526174)}label{display:flex;flex-direction:column;gap:6px;font-weight:550;min-width:0}.options{display:grid;gap:12px}.type-choices,.platforms{display:flex;flex-wrap:wrap;gap:8px 16px}.type-choices label,.platforms label{flex-direction:row;align-items:center;min-height:44px}input,textarea{min-width:0;width:100%;border:1px solid var(--control-border,#7b8797);border-radius:5px;min-height:44px;padding:10px 12px;font:inherit;background:var(--surface,#fff);color:inherit}input[type=checkbox]{width:20px;min-height:20px}textarea{resize:vertical}button{min-height:44px;padding:10px 16px;border:1px solid var(--border,#b9c4d2);border-radius:5px;font:inherit;color:var(--primary,#174d96);background:var(--surface,#fff);cursor:pointer;max-width:100%;overflow-wrap:anywhere}.primary{color:white;background:var(--primary,#174d96);border-color:var(--primary,#174d96)}button:disabled{opacity:.65;cursor:default}button:hover:not(:disabled){filter:brightness(.92)}:is(button,input,textarea,summary,.feedback):focus-visible{outline:3px solid var(--primary,#174d96);outline-offset:3px}.actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}.limitations{color:var(--muted,#526174);font-size:.875rem}.source,.plan{border-top:1px solid var(--border,#b9c4d2);padding-top:16px;margin-top:16px}.feedback{border-left:3px solid var(--primary,#174d96);padding:8px 12px}.feedback:empty{display:none}.mono{font:.875rem/1.6 ui-monospace,Consolas,monospace}dl{display:grid;gap:4px 16px}dt{font-weight:550}dd{margin:0 0 8px;min-width:0}summary{min-height:44px;padding:10px 0;cursor:pointer}li{margin:12px 0}.ready{border-left:3px solid var(--primary,#174d96);padding:8px 12px}@media(min-width:768px){.options{grid-template-columns:repeat(3,minmax(0,1fr))}dl{grid-template-columns:minmax(140px,1fr) minmax(0,3fr)}}@media(max-width:480px){.preparation-workbench{padding:16px}}
 .source-choice{flex-direction:row;align-items:center;gap:12px;min-height:44px;margin:8px 0}.source-choice input{flex-shrink:0}.source-choice span{min-width:0}
 .checkpoint-choice{flex-direction:row;align-items:center;min-height:44px}.checkpoint-choice input{flex-shrink:0}
+.live-events{display:flex;flex-wrap:wrap;gap:4px 16px}
 .reddit-checkpoint label + label{margin-top:12px}.reddit-checkpoint-inputs dd{white-space:pre-wrap}
 .prepared-configuration,.prepared-profiles{border-top:1px solid var(--border,#b9c4d2);margin-top:16px;padding-top:16px}.preparation-workbench select{min-width:0;max-width:100%;width:100%;border:1px solid var(--control-border,#7b8797);border-radius:5px;min-height:44px;padding:8px 12px;font:inherit;background:var(--surface,#fff);color:inherit}.preparation-workbench select:focus-visible{outline:3px solid var(--primary,#174d96);outline-offset:3px}.profile-description,.profile-persona,.profile-summary{white-space:pre-wrap}
 .configuration-goal,.proposed-hot-topics li{white-space:pre-wrap}

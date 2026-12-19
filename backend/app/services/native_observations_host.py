@@ -89,20 +89,24 @@ class NativeObservationsHost:
         else:
             output_root = base / ('native_child_' + row.run_id.hex) if restored else prepared_root
         reader_options = {"restored": True} if restored else {}
-        if 'information_bridge' in prep.frozen['public'].get('options', {}):
+        options = prep.frozen['public'].get('options', {})
+        policies = {'information_bridge', 'dynamic_bridge'}.intersection(options)
+        if policies:
             from nexaweave_execution.native_owned_binding import _regular_bound_file
             from .native_recording_contracts import MAX_JSON, strict_json
             try:
                 name = 'simulation_config.json'
                 pin = next(item for item in prep.receipt['files'] if item['name'] == name)
                 raw = _regular_bound_file(prepared_root, name, MAX_JSON)
+                mode, = policies
                 if (len(raw) != pin['size'] or hashlib.sha256(raw).hexdigest() != pin['sha256']
-                        or launch['schema_version'] != 1):
+                        or not (launch['schema_version'] == 1 or
+                                mode == 'dynamic_bridge' and launch['schema_version'] == PAIRED_OBSERVATION_VERSION)):
                     raise ValueError
                 config = strict_json(raw)
-                if canonical(config['information_bridge']) != canonical(prep.frozen['public']['options']['information_bridge']):
+                if canonical(config[mode]) != canonical(options[mode]):
                     raise ValueError
-                reader_options['bridge_config'] = config
+                reader_options['bridge_config'] = dict(config, max_rounds=row.request.max_rounds)
             except (KeyError, StopIteration, TypeError, ValueError, OSError):
                 raise NativeObservationsError('evidence_invalid') from None
         with self.reader.page(output_root, row.request.platforms, payload['platform'], payload['offset'],

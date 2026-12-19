@@ -1,7 +1,7 @@
 // Identifier-only native launch contract. No model, provider or storage access.
 import { WorkbenchError } from './workbench.js'
 import { sha256 } from './sourceLibrary.js'
-import { preparationIdentity, validatePreparationResult } from './simulationPreparation.js'
+import { preparationIdentity, validateDynamicBridge, validatePreparationResult } from './simulationPreparation.js'
 import { verifiedEnsemblePreparation } from './nativeEnsemble.js'
 const enc = new TextEncoder()
 const bad = (code = 'invalid_reply') => { throw new WorkbenchError(code) }
@@ -29,9 +29,14 @@ export const nativeLaunchIdentity = plan => ({ schema_version: plan.schema_versi
 const completed = launch => launch.state === 'completed' && launch.receipt?.outcome === 'completed'
 const hasSeedBridge = options => Object.hasOwn(options, 'twitter_to_reddit_seed_index') ||
   Object.hasOwn(options, 'information_bridge')
+function supportsLiveLaunch(ready, version) {
+  if (!Object.hasOwn(ready.options, 'dynamic_bridge')) return true
+  if (![1, 5].includes(version) || !Array.isArray(ready.actors)) return false
+  try { validateDynamicBridge(ready.options, ready.actors.length); return true } catch { return false }
+}
 export function checkpointVersion(ready) {
   if (ready?.state !== 'ready' || !Array.isArray(ready.options?.platforms) ||
-      hasSeedBridge(ready.options)) return null
+      hasSeedBridge(ready.options) || !supportsLiveLaunch(ready, 5)) return null
   const { platforms, max_rounds: rounds, reddit_checkpoint: redditCheckpoint } = ready.options
   if (rounds === 2 && !redditCheckpoint && same(platforms, ['twitter', 'reddit']) &&
       Array.isArray(ready.actors) && ready.actors.length === 2) return 5
@@ -49,7 +54,7 @@ const readyBinding = ready => ({ operation_id: ready.operation_id, plan_sha256: 
 export function validateCheckpointLaunchPlan(payload, ready, capture) {
   const version = payload.schema_version
   const reddit = version === 4
-  if (reddit !== !!ready.options.reddit_checkpoint ||
+  if (!supportsLiveLaunch(ready, version) || reddit !== !!ready.options.reddit_checkpoint ||
       version !== 1 && hasSeedBridge(ready.options)) bad('invalid_request')
   if (!reddit && version !== 5) return
   if (checkpointVersion(ready) !== version) bad('invalid_request')
@@ -133,7 +138,7 @@ export async function validateNativeLaunchResult(value, { graph, payload, prepar
     const derived = verifiedEnsemblePreparation(preparation, graph)
     value = detached(value); payload = detached(payload); if (known) known = detached(known); if (capture) capture = detached(capture)
     const ready = derived ?? await nativeReadyPreparation(preparation, graph)
-    if (derived && payload.schema_version !== 1) bad()
+    if (derived && (payload.schema_version !== 1 || Object.hasOwn(ready.options, 'dynamic_bridge'))) bad()
     if (enc.encode(JSON.stringify(value)).length > 65536) bad()
     nativeLaunchPayload(payload, planning)
     const checkpointed = payload.schema_version >= 2

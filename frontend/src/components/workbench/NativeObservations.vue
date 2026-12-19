@@ -1,7 +1,8 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { nativeObservationEventLocator, nativeObservationSelection, nativeObservationsPayload,
-  parseObservationRecord, validateNativeObservationsResult, bridgeReport, compareBridgeReport } from '../../api/nativeObservations.js'
+  parseObservationRecord, validateNativeObservationsResult, bridgeReport, compareBridgeReport,
+  propagationReport, comparePropagationReport, PROPAGATION_FILE_BYTES } from '../../api/nativeObservations.js'
 import { nativeObservationsCopyFor, nativeObservationsError } from '../../i18n/nativeObservations.js'
 const props = defineProps({ methods: { type: Object, required: true }, selection: { type: Object, default: null }, connected: Boolean, busy: Boolean, displayGraphId: { type: String, default: '' }, resetVersion: { type: Number, default: 0 }, locale: { type: String, default: 'en' } })
 const copy = computed(() => nativeObservationsCopyFor(props.locale))
@@ -15,7 +16,116 @@ const bridge = computed(() => page.value?.bridge_evidence)
 const comparison = ref(null)
 const bridgeStatus = evidence => evidence.delivery.delivered === true
   ? copy.value.bridge.delivered : evidence.delivery.delivered === false ? copy.value.bridge.disabled : copy.value.bridge.unknown
-watch(page, () => { comparison.value = null }, { flush: 'sync' })
+const propagation = computed(() => page.value?.propagation)
+const timeline = computed(() => copy.value.propagation)
+const lanes = ['twitter', 'reddit']
+const emptyFilters = () => ({ source: '', source_round: '', actor_id: '', kind: '', status: '' })
+const filters = ref(emptyFilters())
+const transfer = ref(null), imported = ref(null), fileError = ref('')
+let fileEpoch = 0
+const transfers = computed(() => (propagation.value?.records ?? []).map((record, index) => ({
+  ...record, number: index + 1,
+})))
+const filterOptions = computed(() => {
+  const options = {}
+  for (const key of Object.keys(filters.value)) {
+    const values = [...new Set(transfers.value.map(item => item[key]))]
+    if (typeof values[0] === 'number') values.sort((a, b) => a - b)
+    options[key] = values
+  }
+  return options
+})
+const filtered = computed(() => transfers.value.filter(item =>
+  Object.entries(filters.value).every(([key, value]) => value === '' || item[key] === value)))
+const activeTransfer = computed(() => filtered.value.find(item => item.id === transfer.value) ?? filtered.value[0])
+const timelineRows = computed(() => {
+  const rounds = new Map()
+  function add(round, platform, item, arrival) {
+    if (!rounds.has(round)) rounds.set(round, { round, twitter: [], reddit: [] })
+    rounds.get(round)[platform].push({ item, arrival })
+  }
+  for (const item of filtered.value) {
+    add(item.source_round, item.source, item, false)
+    if (item.status === 'delivered') add(item.delivery_round, item.destination, item, true)
+  }
+  return [...rounds.values()].sort((a, b) => a.round - b.round)
+})
+const path = computed(() => {
+  const result = []
+  let item = activeTransfer.value
+  while (item) {
+    result.unshift(item)
+    item = transfers.value.find(other => other.id === item.parent)
+  }
+  return result
+})
+const detailTitle = ref(null), laneTable = ref(null)
+function returnToTransfer() {
+  laneTable.value?.querySelector('[aria-pressed="true"]')?.focus()
+}
+async function inspectTransfer(id) {
+  transfer.value = id
+  await nextTick()
+  detailTitle.value?.focus()
+}
+function showAncestor(id) {
+  filters.value = emptyFilters()
+  inspectTransfer(id)
+}
+watch(page, () => {
+  fileEpoch++
+  comparison.value = null
+  imported.value = null
+  fileError.value = ''
+  filters.value = emptyFilters()
+  transfer.value = null
+}, { flush: 'sync' })
+function transferCounts(view) {
+  const delivered = view.records.filter(record => record.status === 'delivered')
+  const observed = delivered.filter(item => item.appearances !== null)
+  return {
+    total: view.total, omitted: view.omitted,
+    twitter_to_reddit: delivered.filter(item => item.source === 'twitter').length,
+    reddit_to_twitter: delivered.filter(item => item.source === 'reddit').length,
+    appearances: observed.length ? observed.reduce((count, item) => count + item.appearances, 0) : '—',
+    unknown: delivered.length - observed.length,
+    subsequent_actions: delivered.reduce((count, item) => count + item.subsequent_actions, 0),
+  }
+}
+const currentCounts = computed(() => propagation.value && transferCounts(propagation.value))
+const importedCounts = computed(() => imported.value && transferCounts(imported.value.projection))
+async function handleTrace(event) {
+  const file = event?.target.files?.[0]
+  if (event) event.target.value = ''
+  if ((event && !file) || locked.value || stale.value || !propagation.value) return
+  const life = ++fileEpoch
+  const owns = () => life === fileEpoch && !locked.value && !stale.value
+  fileError.value = ''
+  if (file) imported.value = null
+  try {
+    if (file) {
+      if (file.size > PROPAGATION_FILE_BYTES) throw new Error()
+      const raw = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+      if (!owns()) return
+      const report = await comparePropagationReport(raw, selected.value, page.value)
+      if (owns()) imported.value = report
+      return
+    }
+    const report = await propagationReport(selected.value, page.value)
+    if (!owns()) return
+    const blob = new Blob([JSON.stringify(report)], { type: 'application/json' })
+    if (blob.size > PROPAGATION_FILE_BYTES) throw new Error()
+    const url = URL.createObjectURL(blob)
+    try {
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'NexaWeave-propagation-' + report.run_id + '.json'
+      link.click()
+    } finally { setTimeout(() => URL.revokeObjectURL(url), 1000) }
+  } catch {
+    if (owns()) fileError.value = file ? 'badPair' : 'exportFailed'
+  }
+}
 function exportBridge() {
   if (locked.value || stale.value || !bridge.value) return
   const report = bridgeReport(selected.value, page.value)
@@ -177,6 +287,110 @@ async function readEventStatus(record, version = 3) {
       <span v-if="stale"> {{ redditTrace ? copy.redditTrace.stale : copy.stale }}</span>
     </p>
     <template v-if="page">
+      <section v-if="propagation" class="propagation" aria-labelledby="propagation-title">
+        <h3 id="propagation-title">{{ timeline.title }}</h3>
+        <p class="policy">
+          <strong>{{ propagation.dynamic_bridge.enabled ? timeline.enabled : copy.bridge.disabled }}</strong>
+          · {{ timeline.routes[propagation.dynamic_bridge.direction] }} · {{ timeline.transforms[propagation.dynamic_bridge.transform] }}
+          · {{ timeline.policy(propagation.dynamic_bridge) }}
+        </p>
+        <p>{{ propagation.dynamic_bridge.events.map(kind => timeline.kind[kind]).join(' · ') }}
+          · {{ timeline.actors }} {{ propagation.dynamic_bridge.actors?.join(', ') ?? timeline.all }}
+        </p>
+        <p class="limitations">{{ timeline.limits }}</p>
+        <template v-if="transfers.length">
+          <div class="timeline-filters">
+            <label v-for="(values, key) in filterOptions" :key="key">{{ timeline.filters[key] }}
+              <select :class="'filter-' + key" v-model="filters[key]" :disabled="locked || stale">
+                <option value="">{{ timeline.all }}</option>
+                <option v-for="value in values" :key="value" :value="value">{{ timeline[key]?.[value] ?? value }}</option>
+              </select>
+            </label>
+            <button type="button" :disabled="locked || stale" @click="filters = emptyFilters()">{{ timeline.reset }}</button>
+          </div>
+          <p role="status">{{ timeline.coverage(filtered.length, propagation.total, propagation.omitted) }}</p>
+          <p v-if="!filtered.length">{{ timeline.noMatch }}</p>
+          <table v-else ref="laneTable" class="lanes">
+            <caption>{{ timeline.legend }}</caption>
+            <thead><tr><th scope="col">{{ copy.bridge.round }}</th>
+              <th v-for="lane in lanes" :key="lane" scope="col">{{ timeline.source[lane] }}</th>
+            </tr></thead>
+            <tbody>
+              <tr v-for="row in timelineRows" :key="row.round">
+                <th scope="row">{{ row.round }}</th>
+                <td v-for="lane in lanes" :key="lane">
+                  <button v-for="{ item, arrival } in row[lane]" :key="item.id" type="button"
+                    :class="{ arrival }" :aria-pressed="activeTransfer.id === item.id"
+                    :disabled="locked || stale" aria-controls="transfer-detail" @click="inspectTransfer(item.id)">
+                    <strong>#{{ item.number }} {{ item.source === 'twitter' ? '→' : '←' }}
+                      {{ arrival ? timeline.arrival : timeline.kind[item.kind] }}</strong>
+                    <span>{{ copy.bridge.actor }} {{ item.actor_id }} · {{ timeline.status[item.status] }}</span>
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <article v-if="activeTransfer" id="transfer-detail" aria-labelledby="transfer-heading">
+            <h4 id="transfer-heading" ref="detailTitle" tabindex="-1">
+              #{{ activeTransfer.number }} · {{ timeline.source[activeTransfer.source] }} → {{ timeline.source[activeTransfer.destination] }}
+              · {{ timeline.status[activeTransfer.status] }}
+            </h4>
+            <p>{{ timeline.kind[activeTransfer.kind] }} · {{ copy.bridge.actor }} {{ activeTransfer.actor_id }}
+              · {{ timeline.hop }} {{ activeTransfer.hop }} · {{ timeline.transforms[activeTransfer.transform] }}</p>
+            <div class="trace-preview">
+              <div><strong>{{ timeline.original }}</strong><pre>{{ activeTransfer.original || '—' }}</pre></div>
+              <div><strong>{{ timeline.derived }}</strong><pre>{{ activeTransfer.content || '—' }}</pre></div>
+            </div>
+            <dl class="provenance">
+              <dt>{{ timeline.rounds }}</dt>
+              <dd>{{ activeTransfer.source_round }} → {{ activeTransfer.due_round }} → {{ activeTransfer.delivery_round ?? '—' }}</dd>
+              <dt>{{ timeline.origin }}</dt><dd>{{ activeTransfer.kind === 'CREATE_COMMENT' ? copy.commentId : copy.bridge.post }}
+                {{ activeTransfer.source_object_id }} · {{ copy.bridge.trace }} {{ activeTransfer.source_trace_id }}</dd>
+              <dt>{{ timeline.destination }}</dt>
+              <dd v-if="activeTransfer.status === 'delivered'">{{ copy.bridge.post }} {{ activeTransfer.post_id }}
+                · {{ copy.bridge.trace }} {{ activeTransfer.trace_id }}</dd><dd v-else>—</dd>
+              <dt>{{ timeline.appearances }}</dt>
+              <dd>{{ activeTransfer.status === 'delivered' ? (activeTransfer.appearances ?? copy.bridge.unknown) : '—' }}
+                <span v-if="activeTransfer.first_actor !== null"> · {{ timeline.first }} {{ activeTransfer.first_actor }}</span></dd>
+              <dt>{{ copy.bridge.later }}</dt><dd>{{ activeTransfer.status === 'delivered' ? activeTransfer.subsequent_actions : '—' }}</dd>
+              <dt>{{ timeline.path }}</dt>
+              <dd class="lineage"><template v-for="item in path" :key="item.id">
+                <button v-if="item.id !== activeTransfer.id" :disabled="locked || stale" type="button" @click="showAncestor(item.id)">
+                  #{{ item.number }} {{ timeline.source[item.source] }} · {{ copy.bridge.round }} {{ item.source_round }}
+                </button>
+                <span v-else>#{{ item.number }} {{ timeline.source[item.source] }} · {{ copy.bridge.round }} {{ item.source_round }}</span>
+              </template></dd>
+              <dt>{{ timeline.eventId }}</dt><dd class="mono">{{ activeTransfer.id }}</dd>
+              <dt>{{ timeline.root }}</dt><dd class="mono">{{ activeTransfer.root }}</dd>
+              <dt>{{ timeline.parent }}</dt><dd class="mono">{{ activeTransfer.parent ?? '—' }}</dd>
+            </dl>
+            <button type="button" :disabled="locked || stale" @click="returnToTransfer">
+              {{ timeline.back }}
+            </button>
+          </article>
+        </template>
+        <p v-else>{{ propagation.dynamic_bridge.enabled ? timeline.none : timeline.off }}</p>
+        <div class="actions">
+          <button class="export-trace" type="button" :disabled="locked || stale" @click="handleTrace()">{{ timeline.export }}</button>
+          <label>{{ copy.bridge.compare }}<input type="file" accept=".json" :disabled="locked || stale" @change="handleTrace"></label>
+        </div>
+        <p class="limitations">{{ timeline.match }}</p>
+        <p v-if="fileError" role="alert">{{ timeline[fileError] }}</p>
+        <template v-if="imported && !stale">
+          <p role="status">{{ copy.bridge.imported }} · {{ imported.run_id }}<br>
+            {{ copy.evidence }} <span class="mono">{{ imported.evidence_sha256 }}</span></p>
+          <table class="comparison">
+            <caption>{{ timeline.comparison }}</caption>
+            <thead><tr><th scope="col">{{ timeline.metric }}</th>
+              <th scope="col">{{ timeline.current }} · {{ propagation.dynamic_bridge.enabled ? timeline.enabled : copy.bridge.disabled }}</th>
+              <th scope="col">{{ timeline.saved }} · {{ imported.projection.dynamic_bridge.enabled ? timeline.enabled : copy.bridge.disabled }}</th>
+            </tr></thead>
+            <tbody><tr v-for="(count, key) in currentCounts" :key="key">
+              <th scope="row">{{ timeline.metrics[key] }}</th><td>{{ count }}</td><td>{{ importedCounts[key] }}</td>
+            </tr></tbody>
+          </table>
+        </template>
+      </section>
       <section v-if="bridge" class="bridge-evidence" aria-labelledby="bridge-title">
         <h3 id="bridge-title">{{ copy.bridge.title }}</h3>
         <p>{{ copy.bridge.item }} {{ bridge.information_bridge.seed_index + 1 }} · {{ copy.bridge.actor }} {{ bridge.agent_id }}</p>
@@ -263,6 +477,46 @@ async function readEventStatus(record, version = 3) {
   </section>
 </template>
 <style scoped>
+.propagation {
+  margin-block: 1rem 2rem;
+  border-block: 1px solid var(--border, #b9c4d2);
+  padding-block: 1rem;
+}
+.propagation h3, .propagation h4 { margin: 0; font-size: 1.125rem; line-height: 1.45 }
+.propagation .policy { margin-bottom: 0 }
+.propagation .policy + p { margin-top: .25rem }
+.propagation input { max-width: 100%; min-width: 0 }
+.timeline-filters, .lineage { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem }
+.timeline-filters label { display: grid; gap: .25rem; min-width: 0; flex: 1 1 8rem }
+.timeline-filters select { width: 100% }
+.propagation table { width: 100%; table-layout: fixed; border-collapse: collapse }
+.propagation caption { text-align: start; line-height: 1.5; margin-bottom: .75rem }
+.propagation th, .propagation td { padding: .5rem; border-bottom: 1px solid var(--border, #b9c4d2); vertical-align: top }
+.propagation th { text-align: start }
+.lanes th:first-child { width: 16%; text-align: center }
+.lanes td + td { border-inline-start: 1px solid var(--border, #b9c4d2) }
+.lanes td button { display: grid; gap: .3rem; text-align: start; width: 100%; padding: .625rem }
+.lanes td button + button { margin-top: .5rem }
+.lanes td button.arrival { border-style: dashed }
+.lanes td button[aria-pressed="true"] {
+  border-color: var(--accent, #2563eb);
+  box-shadow: inset 3px 0 var(--accent, #2563eb);
+  background: color-mix(in srgb, var(--accent, #2563eb) 8%, var(--surface, #fff));
+}
+.lanes td span { font-size: .875rem; line-height: 1.45 }
+#transfer-detail { padding-block: 1rem }
+.trace-preview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem }
+.trace-preview > div { border-inline-start: 3px solid var(--border, #b9c4d2); padding-inline: .75rem }
+.trace-preview pre { font-family: inherit; line-height: 1.5; margin: .5rem 0 0 }
+.lineage { align-items: center }
+.comparison th:first-child { width: 44% }
+.comparison td { font-variant-numeric: tabular-nums }
+@media (max-width: 600px) {
+  .trace-preview { grid-template-columns: minmax(0, 1fr) }
+  .propagation th, .propagation td { padding: .35rem .15rem }
+  .lanes td button { padding: .5rem .375rem }
+  .timeline-filters label { flex-basis: 6.5rem }
+}
 .bridge-evidence{margin-block:1rem;padding:1rem;border:1px solid var(--border,#b9c4d2);border-radius:.5rem;overflow-wrap:anywhere}.bridge-evidence h3{margin:0}.bridge-evidence input{display:block;max-width:100%}
 .native-observations{background:var(--surface,#fff);color:var(--ink,#172638);border:1px solid var(--border,#b9c4d2);border-radius:8px;padding:24px;margin-bottom:24px;min-width:0;overflow-wrap:anywhere}.native-observations h2{font-size:24px;margin:0 0 12px}.native-observations p{line-height:1.6}.actions{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}.native-observations button,.native-observations select{font:inherit;min-height:44px;max-width:100%;padding:10px 14px;border:1px solid var(--border,#b9c4d2);border-radius:4px;background:var(--surface,#fff);color:inherit;white-space:normal;overflow-wrap:anywhere}.native-observations button{cursor:pointer}.native-observations button:disabled,.native-observations select:disabled{opacity:.6;cursor:not-allowed}.native-observations :focus-visible,.feedback:focus{outline:3px solid var(--accent,#2563eb);outline-offset:3px;scroll-margin:24px}.native-observations label{display:flex;flex-wrap:wrap;align-items:center;gap:12px}.provenance,.counts{display:grid;grid-template-columns:minmax(120px,1fr) minmax(0,3fr);gap:8px 16px}.native-observations dd{margin:0;min-width:0}.mono{font-family:monospace;overflow-wrap:anywhere}.feedback{min-height:24px}.limitations{color:var(--muted,#46566b);font-size:14px}.records{padding-left:28px}.records li{padding:12px 0;border-top:1px solid var(--border,#b9c4d2);min-width:0}.event-label{font-weight:600}.native-observations summary{cursor:pointer;min-height:44px;display:list-item;align-content:center;line-height:1.5}.native-observations pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;max-width:100%;min-width:0}.manifest ul{padding-left:20px}.manifest li{margin:12px 0}@media(max-width:600px){.native-observations{padding:16px}.provenance,.counts{grid-template-columns:minmax(0,1fr)}.native-observations dd{margin-bottom:8px}.actions button{flex:1 1 140px}}
 </style>

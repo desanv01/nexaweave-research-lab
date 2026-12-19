@@ -77,7 +77,7 @@ def options(value, schema_version, *, revisions=None):
 
     bridge_key = 'twitter_to_reddit_seed_index'
     delay_key = 'twitter_to_reddit_seed_delay_rounds'
-    optional = {bridge_key, delay_key, 'information_bridge'}
+    optional = {bridge_key, delay_key, 'information_bridge', 'dynamic_bridge'}
     if schema_version == 2:
         optional.update({REDDIT_CHECKPOINT, 'source_context'})
     if type(value) is not dict or set(value) - optional != {'types', 'max_agents', 'seed', 'platforms', 'max_rounds', 'simulation_requirement'}:
@@ -89,7 +89,10 @@ def options(value, schema_version, *, revisions=None):
     integer(value['max_rounds'], 1, 24)
     if type(value['platforms']) is not list or value['platforms'] not in [['twitter'], ['reddit'], ['twitter', 'reddit']]:
         raise ValueError
-    if 'information_bridge' in value:
+    if 'dynamic_bridge' in value:
+        from nexaweave_execution.dynamic_bridge_contract import dynamic_bridge_option
+        dynamic_bridge_option(value, value['max_agents'])
+    elif 'information_bridge' in value:
         from nexaweave_execution.native_seed_contracts import information_bridge_option
         information_bridge_option(value, value['platforms'], max_rounds=value['max_rounds'])
     elif bridge_key in value or delay_key in value:
@@ -299,6 +302,9 @@ def validate_result(value, graph_id, scope, payload, method):
         actors = value['actors']
         if type(actors) is not list or not 1 <= len(actors) <= value['options']['max_agents']:
             raise ValueError
+        if 'dynamic_bridge' in value['options']:
+            from nexaweave_execution.dynamic_bridge_contract import dynamic_bridge_option
+            dynamic_bridge_option(value['options'], len(actors))
         ids = []
         for actor in actors:
             if type(actor) is not dict or set(actor) != {'source_entity_uuid', 'name', 'labels'}:

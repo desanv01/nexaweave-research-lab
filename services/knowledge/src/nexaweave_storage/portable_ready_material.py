@@ -9,9 +9,9 @@ import io
 import re
 from urllib.parse import urlsplit
 
+from nexaweave_execution.dynamic_bridge_contract import TRANSFER_FIELDS, dynamic_bridge
 from nexaweave_execution.native_seed_contracts import (
-    BRIDGE_FIELDS, seed_bridge_config_delay, seed_bridge_index,
-    validate_native_seed_plan,
+    seed_bridge_config_delay, seed_bridge_index, validate_native_seed_plan,
 )
 
 from .portable_ready_bundle import SCHEMA_VERSION as READY_VERSION, SELECTED_SCHEMA_VERSION as SELECTED_READY_VERSION
@@ -135,7 +135,7 @@ def _state(value, identity, platforms):
 
 def _config(value, identity, platforms, count, max_rounds):
     fields = _CONFIG_FIELDS
-    for key in BRIDGE_FIELDS:
+    for key in TRANSFER_FIELDS:
         if key in value:
             fields += " " + key
     _fields(value, fields)
@@ -188,6 +188,9 @@ def _config(value, identity, platforms, count, max_rounds):
         _text(post["content"], MAX_TEXT_BYTES)
     seed_bridge_index(value, platforms, len(seeds))
     seed_bridge_config_delay(value, platforms, max_rounds, seed_count=len(seeds))
+    if "dynamic_bridge" in value:
+        dynamic_bridge(value["dynamic_bridge"], platforms, max_rounds=max_rounds,
+                       actor_count=count, config=value)
 
     for platform in ("twitter", "reddit"):
         config = value[platform + "_config"]

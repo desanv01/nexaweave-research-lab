@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { webcrypto, createHash } from 'node:crypto'
 import { createWorkbenchClient } from '../src/api/workbench.js'
 import { preparationPayload, preparationInteger, preparationIdentity, preparationSources, validatePreparationResult } from '../src/api/simulationPreparation.js'
-import { checkpointVersion, nativeReadyPreparation } from '../src/api/nativeLaunch.js'
+import { checkpointVersion, nativeReadyPreparation, validateCheckpointLaunchPlan, validateNativeLaunchResult } from '../src/api/nativeLaunch.js'
 globalThis.crypto ||= webcrypto
 const uid = n => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`
 const hash = 'a'.repeat(64), clone = v => JSON.parse(JSON.stringify(v)), code = expected => e => e.code === expected
@@ -245,6 +245,55 @@ test('controlled seed distribution binds the exact paired plan to fresh launch o
     assert.equal((await client.nativeLaunchPlan(launch, admitted)).schema_version, 1)
     assert.equal(launches, 1)
   } finally { client.disconnect() }
+})
+
+test('live propagation binds the actual roster and admits fresh or matching paired V5 only', async () => {
+  const policy = { enabled: true, direction: 'both', events: ['CREATE_POST', 'REPOST'], actors: [0, 1],
+    delay_rounds: 1, max_per_round: 8, max_hops: 2, transform: 'summary' }
+  const options = { ...payload.options, max_rounds: 2, dynamic_bridge: policy }
+  const request = { ...payload, options }
+  assert.equal(preparationPayload(request, true), JSON.stringify(request))
+  const updated = changes => ({ ...options, dynamic_bridge: { ...policy, ...changes } })
+  const off = { ...selectedPayload(), options: updated({ enabled: false, actors: null, direction: 'twitter_to_reddit' }) }
+  assert.equal(preparationPayload(off, true), JSON.stringify(off))
+  for (const change of [{ platforms: ['twitter'] }, { platforms: ['reddit', 'twitter'] }, { max_rounds: 1 },
+    { twitter_to_reddit_seed_index: 0 }, { twitter_to_reddit_seed_delay_rounds: 1 },
+    { information_bridge: { source: 'reddit', distribution: 'shared', seed_index: 0, enabled: false, delay_rounds: 0, transform: 'quote' } },
+    { dynamic_bridge: null }, ...[{ enabled: 1 }, { direction: 'all' }, { events: [] }, { events: ['LIKE_POST'] },
+      { events: ['REPOST', 'CREATE_POST'] }, { events: ['CREATE_COMMENT', 'CREATE_COMMENT'] }, { actors: [] },
+      { actors: [0, 0] }, { actors: [1, 0] }, { actors: [false] }, { actors: [10] }, { actors: [-1] },
+      { delay_rounds: 0 }, { enabled: false, delay_rounds: 2 }, { delay_rounds: '1' }, { max_hops: 0 },
+      { max_per_round: 9 }, { max_per_round: 1.5 }, { transform: 'model' }, { extra: 0 }].map(updated)]) {
+    assert.throws(() => preparationPayload({ ...request, options: { ...options, ...change } }, true), code('invalid_request'))
+  }
+  const ready = readyFixture(options)
+  await assert.rejects(nativeReadyPreparation(ready, 'graph_1'), code('invalid_reply'))
+  ready.actors.push({ source_entity_uuid: uid(8), name: 'Second actor', labels: ['Person'] })
+  ready.plan_sha256 = producerPlanSha(ready)
+  const admitted = await nativeReadyPreparation(ready, 'graph_1')
+  assert.equal(checkpointVersion(admitted), 5)
+  assert.equal(checkpointVersion({ ...admitted, options: { ...options, max_rounds: 3 } }), null)
+  assert.equal(checkpointVersion({ ...admitted, options: updated({ actors: [2] }) }), null)
+  const changed = clone(ready)
+  changed.options.dynamic_bridge.enabled = false
+  changed.plan_sha256 = producerPlanSha(changed)
+  await assert.rejects(validatePreparationResult(changed, { graph: 'graph_1',
+    payload: preparationIdentity(admitted), known: admitted }), code('invalid_reply'))
+  const fresh = { schema_version: 1, launch_id: uid(90),
+    preparation: { operation_id: ready.operation_id, plan_sha256: ready.plan_sha256 } }
+  const plan = nativePlanFor(ready, fresh)
+  await validateNativeLaunchResult(plan, { graph: 'graph_1', payload: fresh, preparation: admitted, planning: true })
+  const capture = { ...fresh, schema_version: 5, checkpoint: { mode: 'capture' } }
+  validateCheckpointLaunchPlan(capture, admitted)
+  for (const schema_version of [2, 3, 4]) {
+    assert.throws(() => validateCheckpointLaunchPlan({ ...capture, schema_version }, admitted), code('invalid_request'))
+  }
+  const producer = { ...plan, schema_version: 5, checkpoint: capture.checkpoint, state: 'completed',
+    workflow: { native_run_id: fresh.launch_id }, receipt: { outcome: 'completed', evidence_sha256: hash } }
+  const resume = { ...capture, launch_id: uid(91),
+    checkpoint: { mode: 'continue', source_run_id: fresh.launch_id, checkpoint_sha256: hash } }
+  validateCheckpointLaunchPlan(resume, admitted, producer)
+  assert.throws(() => validateCheckpointLaunchPlan(resume, changed, producer), code('invalid_request'))
 })
 
 test('checkpoint preparation accepts only bounded explicit Reddit V2 inputs and binds actual actor slots', async () => {

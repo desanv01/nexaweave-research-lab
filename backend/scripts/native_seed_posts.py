@@ -247,6 +247,33 @@ async def _commit_seed(env, post, actor, logger, names, *, round_num=0, bridge=N
     return post_id, trace_id
 
 
+def bind_transfer_target(env, action):
+    """Restore response targets omitted by the compact native trace projection.
+
+    A response still counts when its actor or event type is excluded from
+    forwarding. Use the committed object's owner and link, never its text.
+    """
+    kind = action['action_type']
+    if kind not in ('CREATE_COMMENT', 'REPOST'):
+        return
+    args = action['action_args']
+    if kind == 'CREATE_COMMENT':
+        oid = args.get('comment_id')
+        query = 'SELECT user_id, post_id FROM comment WHERE comment_id = ?'
+        field = 'post_id'
+    else:
+        oid = args.get('new_post_id')
+        query = 'SELECT user_id, original_post_id FROM post WHERE post_id = ?'
+        field = 'reposted_id'
+    if type(oid) is not int or oid < 1:
+        raise NativeSeedError('native_response_target_mismatch')
+    row = env.platform.db.execute(query, (oid,)).fetchone()
+    if (not row or row[0] != action['agent_id'] or type(row[1]) is not int or row[1] < 1
+            or (field in args and (type(args[field]) is not int or args[field] != row[1]))):
+        raise NativeSeedError('native_response_target_mismatch')
+    args[field] = row[1]
+
+
 def record_bridge_feeds(env, platform, round_num, cursor, logger):
     """Keep only the transferred ID and the actor/trace of each returned feed.
 

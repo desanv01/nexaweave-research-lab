@@ -356,7 +356,7 @@ def validate_result(value, graph_id, scope, payload, principal):
     try:
         if payload['schema_version'] == REDDIT_OBSERVATION_VERSION:
             return _validate_reddit_page(value, graph_id, scope, payload, principal)
-        if type(value) is not dict or set(value) - {'bridge_evidence'} != {'schema_version', 'launch', 'manifest', 'platform', 'offset', 'limit',
+        if type(value) is not dict or set(value) - {'bridge_evidence', 'propagation'} != {'schema_version', 'launch', 'manifest', 'platform', 'offset', 'limit',
                 'total_records', 'next_offset', 'counts', 'records'}:
             raise ValueError
         if len(encoded(value)) > RESULT_BYTES:
@@ -370,6 +370,16 @@ def validate_result(value, graph_id, scope, payload, principal):
             raise ValueError
         platforms = launch['request']['platforms']
         restored = version == 2
+        if 'propagation' in value:
+            if version not in (1, PAIRED_OBSERVATION_VERSION) or 'bridge_evidence' in value:
+                raise ValueError
+            from .native_propagation_evidence import validate_propagation_view
+            projection = value['propagation']
+            if type(projection) is not dict:
+                raise ValueError
+            sha(projection['initial_plan_sha256'])
+            validate_propagation_view({key: item for key, item in projection.items()
+                                       if key != 'initial_plan_sha256'}, launch['request']['max_rounds'])
         if 'bridge_evidence' in value:
             if version != 1:
                 raise ValueError

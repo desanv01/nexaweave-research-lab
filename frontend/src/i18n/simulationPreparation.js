@@ -16,8 +16,49 @@ function bridgeCopy(labels) {
     },
   }
 }
+function liveCopy(labels) {
+  const choices = {
+    direction: { both: labels.both, twitter_to_reddit: 'Twitter → Reddit', reddit_to_twitter: 'Reddit → Twitter' },
+    transform: labels.formats,
+  }
+  return {
+    ...labels, choices,
+    preview(policy, roster) {
+      const actors = policy.actors === null ? labels.all(roster.length)
+        : policy.actors.map(id => id + ' · ' + roster[id].name).join(', ')
+      return [
+        [labels.delivery, policy.enabled ? labels.earliest(policy.delay_rounds + 1) : labels.off],
+        [labels.direction, choices.direction[policy.direction]],
+        [labels.events, policy.events.map(key => labels.kinds[key]).join(', ')],
+        [labels.actors, actors],
+        [labels.transform, choices.transform[policy.transform]],
+        ...['delay_rounds', 'max_per_round', 'max_hops'].map(key => [labels[key], policy[key]]),
+      ]
+    },
+  }
+}
 export const preparationCopy = {
   en: {
+    live: liveCopy({
+      label: 'Set up live sharing between platforms', title: 'Live sharing rules',
+      help: 'Share new activity from a paired run. Both platforms finish the round before transfers are scheduled. No extra model calls are made.',
+      enabled: 'Deliver matching activity as new posts', off: 'Delivery off. The run keeps these rules without sharing any posts.',
+      direction: 'Direction', both: 'Both ways', events: 'Activity to share',
+      kinds: { CREATE_POST: 'Posts', CREATE_COMMENT: 'Comments', QUOTE_POST: 'Quotes', REPOST: 'Reposts' },
+      transform: 'Destination post format',
+      formats: { verbatim: 'Original text', quote: 'Attributed quote', summary: 'First sentence', paraphrase: 'Rule-based paraphrase', commentary: 'Simulated commentary' },
+      actors: 'Source actor IDs', all: n => `All actors (${n})`,
+      actorHelp: 'Leave blank for everyone or enter IDs separated by commas, starting at 0. Check the names in the reviewed plan before starting.',
+      delay_rounds: 'Delay in rounds (1–23)', max_per_round: 'Posts per direction per round (1–8)', max_hops: 'Maximum crossings per chain (1–8)',
+      limits: 'A one-round delay sends round 1 activity before round 2 decisions. Copies do not travel back automatically. Reactions can cross again up to the chain limit.',
+      delivery: 'First possible delivery', earliest: n => `Before decisions in round ${n}, if round 1 has matching activity`,
+      errors: {
+        events: 'Select at least one activity type.',
+        actors: 'Use unique whole numbers from 0 up to one less than the maximum actor count.',
+        delay_rounds: 'Choose at least two rounds and a whole number from 1 to 23 below the round count.',
+        max_per_round: 'Enter a whole number from 1 to 8.', max_hops: 'Enter a whole number from 1 to 8.',
+      },
+    }),
     passageContext: {
       title: 'Source text used for preparation', whole: 'Whole documents', selected: 'Selected passages',
       count: (selected, limit) => `${selected} of ${limit} passages selected`,
@@ -95,6 +136,25 @@ export const preparationCopy = {
     errors: { invalid_request: 'Check the selected source and preparation options.', not_found: 'This owned operation or source was not found.', unauthorized: 'Authorization expired. Reconnect.', origin_denied: 'The protected connection was denied.', conflict: 'The plan or project revision changed, or Start was already attempted.', busy: 'The preparation service is busy.', tombstoned: 'This source binding is no longer available.', empty_selection: 'No eligible actors match these types.', result_too_large: 'The bounded preparation result is too large.', preparation_unavailable: 'Trusted preparation is unavailable on this host.', model_calls_disabled: 'Trusted model calls are disabled.', budget_denied: 'The shared spending cap denied the reservation.', preparation_failed: 'Preparation failed; no ready publication is authorized.', preparation_cancelled: 'Durable preparation was cancelled.', preparation_uncertain: 'The outcome is uncertain. Refresh; do not restart.', timeout: 'The request timed out. Refresh a started operation.', transport_failure: 'The reply was lost. Refresh a started operation.', invalid_reply: 'The reply did not match the complete preparation contract.', internal_error: 'The preparation service could not complete this request.' }
   },
   zh: {
+    live: liveCopy({
+      label: '设置跨平台实时分享', title: '实时分享规则',
+      help: '分享双平台运行中新产生的动态。两个平台都结束本轮后才安排分享，无需额外调用模型。',
+      enabled: '将符合条件的动态发布为新帖子', off: '已关闭发布。本次运行保留这些规则，但不会分享帖子。',
+      direction: '分享方向', both: '双向', events: '分享的动态类型',
+      kinds: { CREATE_POST: '帖子', CREATE_COMMENT: '评论', QUOTE_POST: '引用帖', REPOST: '转帖' },
+      transform: '目标平台帖子格式',
+      formats: { verbatim: '原文', quote: '注明出处的引用', summary: '首句摘要', paraphrase: '按规则改写', commentary: '模拟评论' },
+      actors: '来源角色 ID', all: n => `全部角色（${n} 位）`,
+      actorHelp: '留空表示全部角色。也可输入从 0 开始的角色 ID，用英文逗号分隔。启动前请在审核方案中核对姓名。',
+      delay_rounds: '延迟轮数（1–23）', max_per_round: '每轮每个方向的帖子上限（1–8）', max_hops: '每条传播链的跨平台次数上限（1–8）',
+      limits: '延迟一轮时，第 1 轮动态会在第 2 轮决策前送达。分享的帖子不会自动传回。对帖子的回应可继续跨平台传播，直至达到次数上限。',
+      delivery: '最早送达时间', earliest: n => `若第 1 轮有符合条件的动态，则在第 ${n} 轮决策前送达`,
+      errors: {
+        events: '请至少选择一种动态类型。', actors: '请输入从 0 开始、小于角色上限且不重复的整数。',
+        delay_rounds: '请设置至少两轮，并输入 1 至 23 之间且小于总轮数的整数。',
+        max_per_round: '请输入 1 至 8 之间的整数。', max_hops: '请输入 1 至 8 之间的整数。',
+      },
+    }),
     passageContext: {
       title: '用于准备的来源文本', whole: '完整文档', selected: '选定片段',
       count: (selected, limit) => `已选 ${selected} 个片段，上限 ${limit} 个`,
@@ -172,6 +232,25 @@ export const preparationCopy = {
     errors: { invalid_request: '请检查来源和准备选项。', not_found: '未找到属于此项目的操作或来源。', unauthorized: '授权已过期，请重新连接。', origin_denied: '受保护连接被拒绝。', conflict: '计划或项目版本已更改，或已尝试启动。', busy: '准备服务正忙。', tombstoned: '此来源绑定已不可用。', empty_selection: '没有符合所选类型的角色。', result_too_large: '准备结果超出限制。', preparation_unavailable: '此主机的可信准备服务不可用。', model_calls_disabled: '可信模型调用已禁用。', budget_denied: '共享支出上限拒绝了预留。', preparation_failed: '准备失败，没有已授权的就绪发布。', preparation_cancelled: '持久准备任务已取消。', preparation_uncertain: '结果不确定，请刷新，不要重新启动。', timeout: '请求超时，请刷新已启动操作。', transport_failure: '回复丢失，请刷新已启动操作。', invalid_reply: '回复不符合完整准备协议。', internal_error: '准备服务无法完成此请求。' }
   },
   ms: {
+    live: liveCopy({
+      label: 'Tetapkan perkongsian langsung antara platform', title: 'Peraturan perkongsian langsung',
+      help: 'Kongsi aktiviti baharu dalam larian berpasangan. Pemindahan dijadualkan selepas kedua-dua platform selesai setiap pusingan. Tiada panggilan model tambahan.',
+      enabled: 'Terbitkan aktiviti yang sepadan sebagai siaran baharu', off: 'Penghantaran dimatikan. Peraturan dikekalkan tanpa berkongsi siaran.',
+      direction: 'Arah', both: 'Dua hala', events: 'Aktiviti untuk dikongsi',
+      kinds: { CREATE_POST: 'Siaran', CREATE_COMMENT: 'Komen', QUOTE_POST: 'Petikan', REPOST: 'Siaran semula' },
+      transform: 'Format siaran di destinasi',
+      formats: { verbatim: 'Teks asal', quote: 'Petikan dengan sumber', summary: 'Ayat pertama', paraphrase: 'Parafrasa berasaskan peraturan', commentary: 'Ulasan simulasi' },
+      actors: 'ID pelaku sumber', all: n => `Semua pelaku (${n})`,
+      actorHelp: 'Biarkan kosong untuk semua pelaku atau masukkan ID bermula dari 0 dan pisahkan dengan koma. Semak nama dalam pelan sebelum bermula.',
+      delay_rounds: 'Kelewatan dalam pusingan (1–23)', max_per_round: 'Had siaran setiap arah bagi setiap pusingan (1–8)', max_hops: 'Had lintasan setiap rantaian (1–8)',
+      limits: 'Kelewatan satu pusingan menghantar aktiviti pusingan 1 sebelum keputusan pusingan 2. Salinan tidak dihantar balik secara automatik. Reaksi boleh merentas platform sehingga had rantaian.',
+      delivery: 'Penghantaran terawal', earliest: n => `Sebelum keputusan pusingan ${n} jika ada aktiviti yang sepadan dalam pusingan 1`,
+      errors: {
+        events: 'Pilih sekurang-kurangnya satu jenis aktiviti.', actors: 'Gunakan nombor bulat unik bermula dari 0 dan kurang daripada had pelaku.',
+        delay_rounds: 'Pilih sekurang-kurangnya dua pusingan dan masukkan nombor bulat dari 1 hingga 23 yang kurang daripada jumlah pusingan.',
+        max_per_round: 'Masukkan nombor bulat dari 1 hingga 8.', max_hops: 'Masukkan nombor bulat dari 1 hingga 8.',
+      },
+    }),
     passageContext: {
       title: 'Teks sumber yang digunakan untuk penyediaan', whole: 'Dokumen penuh', selected: 'Petikan terpilih',
       count: (selected, limit) => `${selected} daripada ${limit} petikan dipilih`,

@@ -50,19 +50,72 @@ function selectedContext(value, revisions) {
   if (seenEvidence.size > MAX_SELECTED_PREPARATION_EVIDENCE ||
       revisions && !equal([...seenSources], revisions)) bad()
 }
+export const LIVE_EVENTS = Object.freeze(['CREATE_POST', 'CREATE_COMMENT', 'QUOTE_POST', 'REPOST'])
+const liveTransforms = ['verbatim', 'quote', 'summary', 'paraphrase', 'commentary']
+export function validateDynamicBridge(options, actorCount) {
+  if (!equal(options.platforms, ['twitter', 'reddit']) ||
+      ['information_bridge', 'twitter_to_reddit_seed_index', 'twitter_to_reddit_seed_delay_rounds', 'reddit_checkpoint']
+        .some(key => Object.hasOwn(options, key))) bad()
+  int(options.max_rounds, 24, 2)
+  int(actorCount, 100, 1)
+  const policy = options.dynamic_bridge
+  fields(policy, 'enabled direction events actors delay_rounds max_per_round max_hops transform')
+  if (typeof policy.enabled !== 'boolean' ||
+      !['both', 'twitter_to_reddit', 'reddit_to_twitter'].includes(policy.direction) ||
+      !liveTransforms.includes(policy.transform)) bad()
+  let previous = -1
+  list(policy.events, LIVE_EVENTS.length, event => {
+    const index = LIVE_EVENTS.indexOf(event)
+    if (index <= previous) bad()
+    previous = index
+  }, 1)
+  if (policy.actors !== null) list(policy.actors, actorCount, (id, i) => {
+    int(id, actorCount - 1)
+    if (i && policy.actors[i - 1] >= id) bad()
+  }, 1)
+  int(policy.delay_rounds, options.max_rounds - 1, 1)
+  int(policy.max_per_round, 8, 1)
+  int(policy.max_hops, 8, 1)
+}
+
+// Only the form accepts unordered choices. Wire validation never repairs a reply.
+export function liveBridgeDraft(draft, maximum, rounds) {
+  const errors = {}
+  const events = LIVE_EVENTS.filter(event => draft.events.includes(event))
+  if (!events.length) errors.events = true
+  let actors = null
+  if (draft.actors.trim()) {
+    try {
+      const limit = preparationInteger(maximum, 100, 1)
+      actors = draft.actors.split(',').map(id => preparationInteger(id.trim(), limit - 1)).sort((a, b) => a - b)
+      if (new Set(actors).size !== actors.length) errors.actors = true
+    } catch { errors.actors = true }
+  }
+  const policy = { enabled: draft.enabled, direction: draft.direction, events, actors, transform: draft.transform }
+  for (const key of ['delay_rounds', 'max_per_round', 'max_hops']) {
+    try {
+      const limit = key === 'delay_rounds' ? preparationInteger(rounds, 24, 2) - 1 : 8
+      policy[key] = preparationInteger(draft[key], limit, 1)
+    } catch { errors[key] = true }
+  }
+  return { policy, errors }
+}
 export function preparationOptions(v, version = 1, revisions) {
   const checkpoint = version === 2 && v && Object.hasOwn(v, 'reddit_checkpoint')
   const selected = version === 2 && v && Object.hasOwn(v, 'source_context')
   const seedTransfer = v && Object.hasOwn(v, 'twitter_to_reddit_seed_index')
   const seedDelay = v && Object.hasOwn(v, 'twitter_to_reddit_seed_delay_rounds')
   const controlled = v && Object.hasOwn(v, 'information_bridge')
+  const live = v && Object.hasOwn(v, 'dynamic_bridge')
   fields(v, 'types max_agents seed platforms max_rounds simulation_requirement' + (checkpoint ? ' reddit_checkpoint' : '') +
     (selected ? ' source_context' : '') + (seedTransfer ? ' twitter_to_reddit_seed_index' : '') +
-    (seedDelay ? ' twitter_to_reddit_seed_delay_rounds' : '') + (controlled ? ' information_bridge' : ''))
+    (seedDelay ? ' twitter_to_reddit_seed_delay_rounds' : '') + (controlled ? ' information_bridge' : '') +
+    (live ? ' dynamic_bridge' : ''))
   if (selected) selectedContext(v.source_context, revisions)
   if (v.types !== null) { list(v.types, 50, label); if (new Set(v.types).size !== v.types.length) bad() }
   int(v.max_agents, 100, 1); int(v.seed, 4294967295); int(v.max_rounds, 24, 1)
   if (![['twitter'], ['reddit'], ['twitter', 'reddit']].some(p => equal(p, v.platforms))) bad()
+  if (live) validateDynamicBridge(v, v.max_agents)
   if (controlled) {
     if (checkpoint || seedTransfer || seedDelay || !equal(v.platforms, ['twitter', 'reddit'])) bad()
     const bridge = v.information_bridge
@@ -250,6 +303,7 @@ export async function validatePreparationResult(value, { graph, payload, source,
       list(actor.labels, 50, label, 1)
       if (new Set(actor.labels).size !== actor.labels.length || index && value.actors[index - 1].source_entity_uuid >= actor.source_entity_uuid || value.options.types?.length && !actor.labels.some(l => value.options.types.includes(l))) bad()
     }, 1)
+    if (value.options.dynamic_bridge) validateDynamicBridge(value.options, value.actors.length)
     if (value.options.reddit_checkpoint && (value.actors.length < 2 ||
         value.options.reddit_checkpoint.seed_post.poster_agent_id >= value.actors.length)) bad()
     const stages = { planned: ['planned'], queued: ['queued'], preparing: ['reading', 'generating_profiles', 'generating_config', 'publishing'], ready: ['ready'], failed: ['failed'], cancelled: ['cancelled'], uncertain: ['uncertain'] }

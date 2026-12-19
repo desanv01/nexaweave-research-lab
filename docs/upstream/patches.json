@@ -215,10 +215,10 @@
     {
       "imported_path": "backend/scripts/run_parallel_simulation.py",
       "original_sha256": "e1ee10de9a4599a8b18d01f0678f9f9caf4e0846c2355f302aaf0d56ed95e942",
-      "current_sha256": "0833f1486565183557eddb6f938f12ece0e2b53e328fbc68786b7de49091dcc9",
+      "current_sha256": "8e286f3ea6260b3910ac5fa37d51e5078664d212c9ad9aff3b1f8f12bb31c62e",
       "reason": "Delegate file IPC to shared bounded transport, preserving parallel platform selection, interview dispatch and availability status flags. U03m defers native/CLI setup to execution, closes owned environments, and supplies a trusted injected native session without changing inherited action algorithms. U03n uses an explicit trusted neutral Reddit graph seam for honestly partial native profiles; legacy loader remains unchanged. U07a trusted opt-in initial native follows, full-minute local eligibility/probability and initial-event trace cursor; missing controls/direct CLI defaults preserved. U07f shared whole-batch seed admission, sequential native response/post/trace-proven execution, exact repeated/interleaved seed preservation and initial trace cursor; autonomous loops/catalogs unchanged; installed execution preferred with trusted legacy fallback. W4.2 adds trusted opt-in first-round capture hooks and deadline-bound trace projection; ordinary action algorithms and CLI defaults are retained. Capture-only runner position is forwarded through the existing owned W4.2 boundary when explicitly enabled. W4.3 extracts existing platform action trace reads. Issue #106 shares the native round step among both legacy loops and the opt-in paired checkpoint scheduler. W4.6 optionally delivers the selected native Twitter seed before Reddit decisions after the reviewed completed-round delay, retaining the existing round-zero transfer and bridge-off behavior.",
       "phase": "U02c/U03m/U03n/U07a/U07f/W4.2/W4.6",
-      "review_status": "W4.6-A adds direction-aware seed scheduling and source-only distribution. Prior installed proofs cover the legacy forward route only."
+      "review_status": "W4.6-A verified controlled transfers in both directions with native feed evidence. W4.6-B adds bounded propagation before decisions and collection of committed events after decisions under the paired coordinator."
     },
     {
       "imported_path": "backend/scripts/run_reddit_simulation.py",
