@@ -21,7 +21,24 @@ from tools.run_unit_tests import LoopbackOnlySockets, _unit_environment
 
 ENGINE_TESTS = ROOT / "backend" / "engine_tests"
 OWNED_PROCESS_TEST = ENGINE_TESTS / "test_owned_native_process.py"
-HOSTED_PARTITIONS = ("complement", "owned-process")
+PAIRED_CHECKPOINT_TEST = ENGINE_TESTS / "test_native_paired_checkpoint.py"
+# Each paired reference, capture and continuation launches three real native
+# processes. Keep the same per-child deadline and prove that partition separately.
+PARTITION_FILES = {"paired-checkpoint": PAIRED_CHECKPOINT_TEST, "owned-process": OWNED_PROCESS_TEST}
+HOSTED_PARTITIONS = ("complement", *PARTITION_FILES)
+
+
+def partition_for(path):
+    return next((name for name, target in PARTITION_FILES.items() if path == target), "complement")
+
+
+def engine_selection(partition):
+    if partition is None:
+        return [str(ENGINE_TESTS)]
+    if partition == "complement":
+        excluded = [arg for path in PARTITION_FILES.values() for arg in ("--ignore", str(path))]
+        return [*excluded, str(ENGINE_TESTS)]
+    return [str(PARTITION_FILES[partition])]
 
 
 class PartitionEvidence:
@@ -60,10 +77,8 @@ class PartitionEvidence:
     def pytest_collection_finish(self, session):
         nodeids = [item.nodeid for item in session.items]
         self.collected = set(nodeids)
-        expected_owned = self.partition == "owned-process"
         self.valid_collection = (bool(nodeids) and len(nodeids) == len(self.collected)
-                                 and all((item.path == OWNED_PROCESS_TEST) == expected_owned
-                                         for item in session.items))
+                                 and all(partition_for(item.path) == self.partition for item in session.items))
         digest = hashlib.sha256("\n".join(sorted(self.collected)).encode()).hexdigest()
         self.diagnostic("collected", nodes=len(nodeids), inventory_sha256=digest)
 
@@ -106,9 +121,7 @@ def child(partition=None) -> int:
             "--ignore", str(ROOT / "backend" / "engine_tests" / "test_connected_report_process.py"),
         ]
         evidence = PartitionEvidence(partition) if partition else None
-        if partition == "complement":
-            args.extend(["--ignore", str(OWNED_PROCESS_TEST)])
-        args.append(str(OWNED_PROCESS_TEST if partition == "owned-process" else ENGINE_TESTS))
+        args.extend(engine_selection(partition))
         result = int(pytest.main(args, plugins=[evidence] if evidence else []))
     finally:
         guard.restore()
