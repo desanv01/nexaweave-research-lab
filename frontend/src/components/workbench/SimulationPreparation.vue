@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { configurationIdentity, LIVE_EVENTS, liveBridgeDraft, MAX_SELECTED_PREPARATION_EVIDENCE, preparationIdentity, preparationInteger, preparationOptions, preparationSource, redditCheckpointText, newPreparationId, validatePreparationResult } from '../../api/simulationPreparation.js'
+import { configurationIdentity, LIVE_EVENTS, liveBridgeDraft, MAX_SELECTED_PREPARATION_EVIDENCE, pairedCheckpointRound, preparationIdentity, preparationInteger, preparationOptions, preparationSource, redditCheckpointText, newPreparationId, validatePreparationResult } from '../../api/simulationPreparation.js'
 import { populationTypeLabels } from '../../api/populationWorkbench.js'
 import { preparationCopyFor, preparationError, suggestedPlatforms } from '../../i18n/simulationPreparation.js'
 const props = defineProps({ methods: { type: Object, required: true }, connected: Boolean, busy: Boolean, resetVersion: { type: Number, default: 0 }, locale: { type: String, default: 'en' }, source: { type: Object, default: null }, inspected: { type: Object, default: null }, sourceCatalog: { type: Array, default: null }, displayGraphId: { type: String, default: '' }, typeLabels: { type: Array, default: () => [] } })
@@ -17,6 +17,23 @@ const bridgeDefaults = () => ({ source: 'twitter', distribution: 'shared', enabl
 const bridge = ref(bridgeDefaults())
 const transferCopy = computed(() => controlled.value ? copy.value.bridge : copy.value.seedTransfer)
 const canTransferSeed = computed(() => !redditCheckpoint.value && twitter.value && reddit.value)
+const pairedCut = ref('')
+const pairedLimit = computed(() => {
+  if (!canTransferSeed.value || seedTransfer.value) return 0
+  try {
+    preparationInteger(maximum.value, 8, 2)
+    return preparationInteger(rounds.value, 24, 2) - 1
+  } catch { return 0 }
+})
+const invalidCut = computed(() => {
+  if (!pairedCut.value) return false
+  try { preparationInteger(pairedCut.value, pairedLimit.value, 1); return false } catch { return true }
+})
+function frozenCut(value) {
+  const cut = pairedCheckpointRound(value.options, value.actors.length)
+  const labels = copy.value.pairedCheckpoint
+  return cut === null ? labels.unavailable : labels.preview(cut, value.options.max_rounds, value.actors.length)
+}
 const liveMode = ref(false), liveReviewed = ref(false)
 const liveDefaults = () => ({
   enabled: true, direction: 'both', events: ['CREATE_POST'], actors: '', transform: 'verbatim',
@@ -156,8 +173,9 @@ const canStart = computed(() => !locked.value && !passagesIncomplete.value && pl
 const records = computed(() => [plan.value && { key: 'plan', value: plan.value }, durable.value && durable.value.operation_id !== plan.value?.operation_id && { key: 'durable', value: durable.value }].filter(Boolean))
 function changed() { clearProfile(); clearConfiguration(); reviewEpoch++; if (plan.value) notice.value = 'changed'; plan.value = null; error.value = ''; suggestion.value = ''; emit('ready', null) }
 watch(canTransferSeed, available => {
-  if (!available) { seedTransfer.value = false; liveMode.value = false }
+  if (!available) { seedTransfer.value = false; liveMode.value = false; pairedCut.value = '' }
 }, { flush: 'sync' })
+watch(pairedCut, changed, { flush: 'sync' })
 watch(liveMode, () => {
   liveReviewed.value = false
   live.value = liveDefaults()
@@ -224,6 +242,7 @@ function clear() {
   redditCheckpoint.value = false; poster.value = '0'; seedPost.value = ''; comment.value = ''; checkpointReviewed.value = false
   seedTransfer.value = false; seedOrdinal.value = ''; seedTransferReviewed.value = false
   liveMode.value = false
+  pairedCut.value = ''
   passageOwner = null; passageChoices.value = {}; extraPassages.value = {}; sourceMode.value = 'whole'; passageReviewed.value = false
   if (passageDisclosure.value) passageDisclosure.value.open = false
   error.value = ''; notice.value = ''; suggestion.value = ''
@@ -259,6 +278,7 @@ function options(version, sourceContext, revisions) {
     comment: comment.value,
   }
   if (sourceContext) draft.source_context = sourceContext
+  if (pairedCut.value) draft.paired_checkpoint_round = preparationInteger(pairedCut.value, pairedLimit.value, 1)
   if (liveMode.value) draft.dynamic_bridge = liveDraft.value.policy
   if (canTransferSeed.value && seedTransfer.value) {
     const index = preparationInteger(seedOrdinal.value, Number.MAX_SAFE_INTEGER, 1) - 1
@@ -283,7 +303,7 @@ async function review() {
   if (redditCheckpoint.value) checkpointReviewed.value = true
   if (seedTransfer.value) seedTransferReviewed.value = true
   if (liveMode.value) liveReviewed.value = true
-  if (Object.values(checkpointInvalid.value).some(Boolean) || seedOrdinalError.value || seedDelayError.value ||
+  if (invalidCut.value || Object.values(checkpointInvalid.value).some(Boolean) || seedOrdinalError.value || seedDelayError.value ||
       liveMode.value && Object.keys(liveDraft.value.errors).length) {
     await nextTick()
     reviewForm.value?.querySelector('[aria-invalid="true"]')?.focus()
@@ -329,7 +349,8 @@ async function durableRequest(starting) {
     durable.value = admitted
     const currentPlan = plan.value?.operation_id === admitted.operation_id && plan.value.plan_sha256 === admitted.plan_sha256
     if (currentPlan) plan.value = admitted
-    const requiresCurrentDraft = liveMode.value || admitted.options.dynamic_bridge || controlled.value || admitted.options.source_context ||
+    const requiresCurrentDraft = pairedCut.value || pairedCheckpointRound(admitted.options, admitted.actors.length) !== null ||
+      liveMode.value || admitted.options.dynamic_bridge || controlled.value || admitted.options.source_context ||
       admitted.options.information_bridge || admitted.options.twitter_to_reddit_seed_index !== undefined
     if (admitted.state === 'ready' &&
         (!requiresCurrentDraft || (epoch === reviewEpoch && currentPlan)) && (!admitted.options.reddit_checkpoint ||
@@ -475,6 +496,20 @@ async function inspectConfiguration(event) {
             <span v-if="checkpointError('comment')" id="preparation-reddit-comment-error" class="feedback">{{ copy.redditCheckpoint.textError }}</span>
           </label>
         </fieldset>
+        <div v-if="canTransferSeed">
+          <label v-if="pairedLimit || pairedCut" for="preparation-paired-checkpoint-round">
+            {{ copy.pairedCheckpoint.label }} {{ pairedLimit ? copy.pairedCheckpoint.range(pairedLimit) : '' }}
+            <select id="preparation-paired-checkpoint-round" v-model="pairedCut"
+              :aria-invalid="invalidCut || undefined" :aria-describedby="invalidCut ? 'paired-cut-help paired-cut-error' : 'paired-cut-help'">
+              <option value="">{{ copy.pairedCheckpoint.default }}</option>
+              <option v-if="invalidCut" :value="pairedCut" disabled>{{ pairedCut }}</option>
+              <option v-for="n in pairedLimit" :key="n" :value="String(n)">{{ n }}</option>
+            </select>
+          </label>
+          <p v-if="invalidCut" id="paired-cut-error" class="feedback" role="alert">{{ copy.pairedCheckpoint.error }}</p>
+          <p id="paired-cut-help" class="limitations">{{ copy.pairedCheckpoint.help }}</p>
+        </div>
+        <p v-else-if="twitter && !redditCheckpoint" class="limitations">{{ copy.pairedCheckpoint.twitter }}</p>
         <label v-if="canTransferSeed && !seedTransfer" class="checkpoint-choice" for="preparation-live">
           <input id="preparation-live" type="checkbox" v-model="liveMode" :aria-controls="liveMode ? 'live-settings' : undefined">
           {{ copy.live.label }}
@@ -519,12 +554,12 @@ async function inspectConfiguration(event) {
         </fieldset>
         <div v-if="canTransferSeed && !liveMode">
           <label v-if="!controlled" class="checkpoint-choice" for="preparation-seed-transfer">
-            <input id="preparation-seed-transfer" v-model="seedTransfer" type="checkbox" aria-describedby="preparation-seed-transfer-help">
+            <input id="preparation-seed-transfer" v-model="seedTransfer" type="checkbox" :disabled="!!pairedCut" aria-describedby="preparation-seed-transfer-help paired-cut-help">
             {{ copy.seedTransfer.label }}
           </label>
           <p v-if="!controlled" id="preparation-seed-transfer-help" class="limitations">{{ copy.seedTransfer.help }}</p>
           <label v-if="!seedTransfer || controlled" class="checkpoint-choice" for="preparation-bridge">
-            <input id="preparation-bridge" v-model="seedTransfer" true-value="controlled" type="checkbox">
+            <input id="preparation-bridge" v-model="seedTransfer" true-value="controlled" type="checkbox" :disabled="!!pairedCut" aria-describedby="paired-cut-help">
             {{ copy.bridge.label }}
           </label>
           <fieldset v-if="controlled">
@@ -577,6 +612,9 @@ async function inspectConfiguration(event) {
       <dl><dt>{{ copy.project }}</dt><dd class="mono">{{ record.value.scope.project_id }}</dd><dt>{{ copy.revision }}</dt><dd>{{ record.value.project_revision }}</dd><dt>{{ copy.source }}</dt><dd>{{ record.value.source.source_name }}<br><span class="mono">{{ record.value.source.source_revision }}<br>{{ record.value.source.source_sha256 }}</span></dd><dt>{{ copy.operation }}</dt><dd class="mono">{{ record.value.operation_id }}</dd><dt>{{ copy.projection }}</dt><dd class="mono">{{ record.value.projection_sha256 }}</dd><dt>{{ copy.digest }}</dt><dd class="mono">{{ record.value.plan_sha256 }}</dd><dt>{{ copy.ceiling }}</dt><dd>{{ record.value.authorization.ceiling_microusd || '—' }}</dd></dl>
       <p>{{ copy.progress }}: {{ copy.stages[record.value.progress.stage] }} · {{ record.value.progress.completed }} / {{ record.value.progress.total }}</p>
       <dl><dt>{{ copy.maximum }}</dt><dd>{{ record.value.options.max_agents }}</dd><dt>{{ copy.seed }}</dt><dd>{{ record.value.options.seed }}</dd><dt>{{ copy.platforms }}</dt><dd>{{ record.value.options.platforms.join(', ') }}</dd><dt>{{ copy.rounds }}</dt><dd>{{ record.value.options.max_rounds }}</dd><dt>{{ copy.requirement }}</dt><dd>{{ record.value.options.simulation_requirement }}</dd></dl>
+      <p v-if="record.value.options.platforms.length === 2" class="frozen-paired-checkpoint">
+        {{ frozenCut(record.value) }}
+      </p>
       <dl v-if="record.value.options.twitter_to_reddit_seed_index !== undefined" class="frozen-seed-transfer">
         <dt>{{ copy.seedTransfer.ordinal }}</dt><dd>{{ record.value.options.twitter_to_reddit_seed_index + 1 }}</dd>
         <dt>{{ copy.seedTransfer.delay }}</dt><dd class="seed-delay">{{ record.value.options.twitter_to_reddit_seed_delay_rounds ?? 0 }}</dd>

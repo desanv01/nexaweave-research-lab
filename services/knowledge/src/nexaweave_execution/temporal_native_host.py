@@ -145,6 +145,46 @@ class TemporalNativeHost:
                 raise NativeTemporalHostError("workflow_exists") from None
             raise NativeTemporalHostError("temporal_unavailable") from None
 
+    async def recover(self, value: object, ref=None) -> NativeWorkflowRef:
+        """Read the original execution only. Never start, signal or follow a successor."""
+        request = self._request(value)
+        if ref is not None:
+            raise NativeTemporalHostError("invalid_workflow_ref")
+        try:
+            return await asyncio.wait_for(self._original_execution(request), timeout=8)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            raise NativeTemporalHostError("workflow_identity_unavailable") from None
+
+    async def _original_execution(self, request: NativeRunRequest) -> NativeWorkflowRef:
+        workflow_id = native_workflow_id(request)
+        description = await self._client.get_workflow_handle(workflow_id).describe()
+        run_id = description.run_id
+        if (description.id != workflow_id or type(run_id) is not str or str(UUID(run_id)) != run_id
+                or description.workflow_type != "mirofish_native_execution_v1"
+                or description.task_queue != self._queue
+                or description.status.name not in {"RUNNING", "COMPLETED", "FAILED", "CANCELED",
+                                                   "TERMINATED", "TIMED_OUT"}):
+            raise ValueError
+        # Pin the history request to the described execution. An ID alone
+        # cannot distinguish a reset, retry, or continue-as-new execution.
+        handle = self._client.get_workflow_handle(workflow_id, run_id=run_id)
+        first = await anext(handle.fetch_history_events(page_size=1))
+        start = first.workflow_execution_started_event_attributes
+        if (first.event_id != 1 or not first.HasField("workflow_execution_started_event_attributes")
+                or start.first_execution_run_id != run_id or start.original_execution_run_id != run_id
+                or start.continued_execution_run_id or start.attempt != 1
+                or start.HasField("parent_workflow_execution")
+                or getattr(start, "workflow_id", "") not in ("", workflow_id)
+                or start.workflow_type.name != description.workflow_type
+                or start.task_queue.name != self._queue or len(start.input.payloads) != 1):
+            raise ValueError
+        wire, = await self._client.data_converter.decode(start.input.payloads)
+        if type(wire) is not dict or self._request(wire) != request or wire != request.to_wire():
+            raise ValueError
+        return NativeWorkflowRef(workflow_id, run_id, str(request.run_id))
+
     async def status(self, value: object, ref: NativeWorkflowRef) -> NativeWorkflowStatus:
         request, handle = self._handle(value, ref)
         try:

@@ -5,6 +5,7 @@ from .services.native_launch_client import (NativeLaunchError, REQUEST_BYTES, RE
     ENVELOPE_OVERHEAD, encoded, validate_fork_preview_result, validate_interview_result,
     validate_payload, validate_result, CODES)
 from .services.native_launch_facade import NativeLaunchFacade
+from .services.checkpoint_history import METHODS, MAX_BYTES, reply_for, request_for
 from .services.knowledge_transport import _json_object
 
 STATUS = dict(zip(('invalid_request not_found unauthorized origin_denied conflict busy tombstoned '
@@ -41,9 +42,12 @@ def register_native_launch_routes(app, settings, *, native_launch_facade=None):
             raw = request.stream.read(REQUEST_BYTES + 1)
             if len(raw) != request.content_length or len(raw) > REQUEST_BYTES:
                 raise NativeLaunchError('invalid_request')
-            payload = validate_payload(method, _json_object(raw))
+            checkpoint = method in METHODS
+            payload = (request_for if checkpoint else validate_payload)(method, _json_object(raw))
             result = facade.execute(method, graph_id, payload)
-            if method == 'interview':
+            if checkpoint:
+                data = reply_for(method, result, settings, payload)
+            elif method == 'interview':
                 data = validate_interview_result(result, graph_id, settings.scope, payload)
             elif method == 'fork_preview':
                 data = validate_fork_preview_result(result, payload)
@@ -52,7 +56,7 @@ def register_native_launch_routes(app, settings, *, native_launch_facade=None):
                 if data['request']['principal'] != settings.principal:
                     raise NativeLaunchError('invalid_reply')
             body = encoded({'success': True, 'data': data})
-            if len(body) > RESULT_BYTES + ENVELOPE_OVERHEAD:
+            if len(body) > (MAX_BYTES if checkpoint else RESULT_BYTES + ENVELOPE_OVERHEAD):
                 raise NativeLaunchError('result_too_large')
             return Response(body, content_type='application/json')
         except NativeLaunchError as error:
@@ -62,7 +66,7 @@ def register_native_launch_routes(app, settings, *, native_launch_facade=None):
         except Exception:
             return failure('internal_error')
 
-    for method in ('plan', 'start', 'status', 'cancel', 'interview'):
+    for method in ('plan', 'start', 'status', 'cancel', 'interview', *sorted(METHODS)):
         app.add_url_rule('/api/native-launch/' + method + '/<graph_id>', 'native_launch_' + method,
                         lambda graph_id, method=method: run(method, graph_id), methods=['POST'])
     app.add_url_rule('/api/native-launch/fork-preview/<graph_id>', 'native_launch_fork_preview',

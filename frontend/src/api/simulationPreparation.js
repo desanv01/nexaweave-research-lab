@@ -100,6 +100,19 @@ export function liveBridgeDraft(draft, maximum, rounds) {
   }
   return { policy, errors }
 }
+// An explicit cut constrains the draft cap. Older plans qualify by actual roster.
+export function pairedCheckpointRound(options, actorCount) {
+  const rounds = options.max_rounds
+  const selected = Object.hasOwn(options, 'paired_checkpoint_round')
+  if (selected && (!Number.isSafeInteger(options.max_agents) || options.max_agents > 8)) return null
+  if (!equal(options.platforms, ['twitter', 'reddit']) || !Number.isSafeInteger(rounds) ||
+      rounds < 2 || rounds > 24 || options.max_agents < 2 ||
+      actorCount !== undefined && (!Number.isSafeInteger(actorCount) || actorCount < 2 || actorCount > 8 || actorCount > options.max_agents) ||
+      ['twitter_to_reddit_seed_index', 'twitter_to_reddit_seed_delay_rounds', 'information_bridge',
+        'reddit_checkpoint', 'reddit_checkpoint_comment', 'execution_controls'].some(key => Object.hasOwn(options, key))) return null
+  const cut = selected ? options.paired_checkpoint_round : 1
+  return Number.isSafeInteger(cut) && cut >= 1 && cut < rounds ? cut : null
+}
 export function preparationOptions(v, version = 1, revisions) {
   const checkpoint = version === 2 && v && Object.hasOwn(v, 'reddit_checkpoint')
   const selected = version === 2 && v && Object.hasOwn(v, 'source_context')
@@ -107,15 +120,17 @@ export function preparationOptions(v, version = 1, revisions) {
   const seedDelay = v && Object.hasOwn(v, 'twitter_to_reddit_seed_delay_rounds')
   const controlled = v && Object.hasOwn(v, 'information_bridge')
   const live = v && Object.hasOwn(v, 'dynamic_bridge')
+  const pairedCut = v && Object.hasOwn(v, 'paired_checkpoint_round')
   fields(v, 'types max_agents seed platforms max_rounds simulation_requirement' + (checkpoint ? ' reddit_checkpoint' : '') +
     (selected ? ' source_context' : '') + (seedTransfer ? ' twitter_to_reddit_seed_index' : '') +
     (seedDelay ? ' twitter_to_reddit_seed_delay_rounds' : '') + (controlled ? ' information_bridge' : '') +
-    (live ? ' dynamic_bridge' : ''))
+    (live ? ' dynamic_bridge' : '') + (pairedCut ? ' paired_checkpoint_round' : ''))
   if (selected) selectedContext(v.source_context, revisions)
   if (v.types !== null) { list(v.types, 50, label); if (new Set(v.types).size !== v.types.length) bad() }
   int(v.max_agents, 100, 1); int(v.seed, 4294967295); int(v.max_rounds, 24, 1)
   if (![['twitter'], ['reddit'], ['twitter', 'reddit']].some(p => equal(p, v.platforms))) bad()
   if (live) validateDynamicBridge(v, v.max_agents)
+  if (pairedCut && pairedCheckpointRound(v) === null) bad()
   if (controlled) {
     if (checkpoint || seedTransfer || seedDelay || !equal(v.platforms, ['twitter', 'reddit'])) bad()
     const bridge = v.information_bridge
@@ -304,6 +319,8 @@ export async function validatePreparationResult(value, { graph, payload, source,
       if (new Set(actor.labels).size !== actor.labels.length || index && value.actors[index - 1].source_entity_uuid >= actor.source_entity_uuid || value.options.types?.length && !actor.labels.some(l => value.options.types.includes(l))) bad()
     }, 1)
     if (value.options.dynamic_bridge) validateDynamicBridge(value.options, value.actors.length)
+    if (Object.hasOwn(value.options, 'paired_checkpoint_round') &&
+        pairedCheckpointRound(value.options, value.actors.length) === null) bad()
     if (value.options.reddit_checkpoint && (value.actors.length < 2 ||
         value.options.reddit_checkpoint.seed_post.poster_agent_id >= value.actors.length)) bad()
     const stages = { planned: ['planned'], queued: ['queued'], preparing: ['reading', 'generating_profiles', 'generating_config', 'publishing'], ready: ['ready'], failed: ['failed'], cancelled: ['cancelled'], uncertain: ['uncertain'] }

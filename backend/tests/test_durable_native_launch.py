@@ -243,6 +243,22 @@ def test_authoritative_row_validates_closed_and_claimed_states(tmp_path):
     assert _record(tuple(uncertain.__dict__.values()))==uncertain
 
 
+def test_historical_paired_success_waits_for_its_reference_without_overwriting_receipt(tmp_path, monkeypatch):
+    host, payload, calls, _ = host_fixture(tmp_path)
+    monkeypatch.setattr(host, '_checkpoint_factory', lambda *args, **kwargs: None)
+    planned = host.plan(dict(payload, schema_version=5, checkpoint={'mode': 'capture'}))
+    row = host.store.get('owner', payload['launch_id'])
+    receipt = dict(run_id=str(row.run_id), attempt_id=str(uuid4()), instance_id=str(uuid4()),
+                   request_fingerprint=row.request.fingerprint, outcome='completed', evidence_sha256='e' * 64)
+    saved = host.store.save(replace(row, state='completed', dispatch_claimed=True,
+                                    budget_attempt_id=uuid4(), receipt=receipt))
+    host.temporal = host.temporal_call = None
+    status = host.status(reference(planned))
+    assert status['state'] == 'uncertain' and status['error_code'] == 'native_launch_uncertain'
+    assert status['workflow'] is status['receipt'] is None and not calls
+    assert host.store.get('owner', row.run_id) == saved and saved.receipt == receipt
+
+
 def test_spawn_gate_module_import_is_lightweight():
     import subprocess
     import sys

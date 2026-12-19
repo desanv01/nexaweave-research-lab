@@ -272,7 +272,10 @@ test('live propagation binds the actual roster and admits fresh or matching pair
   ready.plan_sha256 = producerPlanSha(ready)
   const admitted = await nativeReadyPreparation(ready, 'graph_1')
   assert.equal(checkpointVersion(admitted), 5)
-  assert.equal(checkpointVersion({ ...admitted, options: { ...options, max_rounds: 3 } }), null)
+  for (const max_rounds of [3, 4, 24]) {
+    assert.equal(checkpointVersion({ ...admitted, options: { ...options, max_rounds } }), 5)
+  }
+  assert.equal(checkpointVersion({ ...admitted, options: { ...options, max_rounds: 25 } }), null)
   assert.equal(checkpointVersion({ ...admitted, options: updated({ actors: [2] }) }), null)
   const changed = clone(ready)
   changed.options.dynamic_bridge.enabled = false
@@ -294,6 +297,54 @@ test('live propagation binds the actual roster and admits fresh or matching pair
     checkpoint: { mode: 'continue', source_run_id: fresh.launch_id, checkpoint_sha256: hash } }
   validateCheckpointLaunchPlan(resume, admitted, producer)
   assert.throws(() => validateCheckpointLaunchPlan(resume, changed, producer), code('invalid_request'))
+})
+
+test('paired capture freezes a bounded optional round against the actual roster and the live policy', async () => {
+  const options = { ...payload.options, max_agents: 8, max_rounds: 4, paired_checkpoint_round: 3,
+    dynamic_bridge: { enabled: true, direction: 'both', events: ['CREATE_POST'], actors: [0, 1],
+      delay_rounds: 2, max_per_round: 1, max_hops: 1, transform: 'quote' } }
+  const request = { ...payload, options }
+  assert.equal(preparationPayload(request, true), JSON.stringify(request))
+  const multi = { ...selectedPayload(), options }
+  assert.equal(preparationPayload(multi, true), JSON.stringify(multi))
+  const plain = { ...options }
+  delete plain.dynamic_bridge
+  for (const change of [{ platforms: ['twitter'] }, { platforms: ['reddit'] }, { platforms: ['reddit', 'twitter'] },
+    { max_agents: 1 }, { max_agents: 9 }, { max_rounds: 1 }, { max_rounds: 25 },
+    { execution_controls: {} }, { twitter_to_reddit_seed_index: 0 },
+    { information_bridge: { source: 'reddit', distribution: 'shared', seed_index: 0, enabled: false, delay_rounds: 0, transform: 'quote' } },
+    ...[true, null, '2', -1, 0, 1.5, 4, 24].map(paired_checkpoint_round => ({ paired_checkpoint_round }))]) {
+    assert.throws(() => preparationPayload({ ...payload, options: { ...plain, ...change } }, true), code('invalid_request'))
+  }
+  const ready = readyFixture(plain)
+  await assert.rejects(nativeReadyPreparation(ready, 'graph_1'), code('invalid_reply'))
+  const plan = fixture('planned', options)
+  ready.options = clone(options)
+  for (const v of [plan, ready]) {
+    v.actors.push({ source_entity_uuid: uid(8), name: 'Second actor', labels: ['Person'] })
+    v.plan_sha256 = producerPlanSha(v)
+  }
+  const known = await validatePreparationResult(plan, { graph: 'graph_1', payload: request, source, planning: true })
+  const context = { graph: 'graph_1', payload: preparationIdentity(known), known }
+  const admitted = await validatePreparationResult(ready, context)
+  assert.equal(checkpointVersion(admitted), 5)
+  for (const cut of [1, undefined]) {
+    const changed = clone(ready)
+    if (cut) changed.options.paired_checkpoint_round = cut
+    else delete changed.options.paired_checkpoint_round
+    changed.plan_sha256 = producerPlanSha(changed)
+    await assert.rejects(validatePreparationResult(changed, context), code('invalid_reply'))
+  }
+  for (let rounds = 2; rounds <= 24; rounds++) {
+    const opts = { ...plain, max_rounds: rounds, paired_checkpoint_round: rounds - 1 }
+    assert.doesNotThrow(() => preparationPayload({ ...payload, options: opts }, true))
+    assert.equal(checkpointVersion({ ...admitted, options: opts }), 5)
+    assert.equal(checkpointVersion({ ...admitted, options: { ...opts, paired_checkpoint_round: rounds } }), null)
+  }
+  const ordinary = { ...admitted, options: payload.options }
+  assert.equal(checkpointVersion(ordinary), 5)
+  assert.equal(checkpointVersion({ ...ordinary, actors: Array(9).fill(ready.actors[0]) }), null)
+  assert.equal(checkpointVersion({ ...ordinary, options: { ...payload.options, execution_controls: {} } }), null)
 })
 
 test('checkpoint preparation accepts only bounded explicit Reddit V2 inputs and binds actual actor slots', async () => {

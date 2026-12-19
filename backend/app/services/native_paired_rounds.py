@@ -12,6 +12,10 @@ from .native_recording_contracts import RecordingError
 PLATFORMS = ("twitter", "reddit")
 
 
+class _CapturedBoundary(Exception):
+    """Internal return from a runner parked at an earlier committed cut."""
+
+
 @dataclass
 class _WriterFence:
     writer: asyncio.Task
@@ -99,7 +103,19 @@ class PairedRoundCoordinator:
     async def _report(self, platform):
         permission = asyncio.get_running_loop().create_future()
         self._reports[platform].put_nowait(permission)
-        await permission
+        if await permission:
+            raise _CapturedBoundary()
+
+    async def run_platform(self, runner, platform, *args, **kwargs):
+        """Finish the ordinary runner without authorizing an extra decision."""
+        self._require_owner(platform)
+        try:
+            return await runner(*args, **kwargs)
+        except _CapturedBoundary:
+            state = self._states[platform]
+            state.action_logger.log_simulation_end(state.completed_round, state.total_actions)
+            state.result.total_actions = state.total_actions
+            return state.result
 
     async def ready(self, platform, result, agent_names, db_path, action_logger,
                     cursor, total_actions, logical_rounds, minutes_per_round,
@@ -144,8 +160,8 @@ class PairedRoundCoordinator:
                 report.cancel()
                 await asyncio.gather(report, return_exceptions=True)
 
-    def _release(self, platform):
-        self._gates.pop(platform).set_result(None)
+    def _release(self, platform, *, finish=False):
+        self._gates.pop(platform).set_result(finish)
 
     async def run(self, start_platform, *, before_turn=None, at_cut=None):
         if self._tasks:
@@ -158,6 +174,7 @@ class PairedRoundCoordinator:
             if (twitter.logical_rounds, twitter.minutes_per_round, twitter.total_rounds) != (
                     reddit.logical_rounds, reddit.minutes_per_round, reddit.total_rounds):
                 raise RecordingError()
+            finish = False
             for completed_round in range(self.start_round + 1, twitter.total_rounds + 1):
                 for platform in PLATFORMS:
                     if before_turn is not None:
@@ -166,10 +183,13 @@ class PairedRoundCoordinator:
                     await self._acknowledgement(platform)
                     if self._states[platform].completed_round != completed_round:
                         raise RecordingError()
-                if at_cut is not None:
-                    await at_cut(completed_round, twitter, reddit)
+                if at_cut is not None and await at_cut(completed_round, twitter, reddit) is True:
+                    # Both gates are still held. A completed early capture must
+                    # unwind the loops without releasing either next round.
+                    finish = completed_round < twitter.total_rounds
+                    break
             for platform in PLATFORMS:
-                self._release(platform)
+                self._release(platform, finish=finish)
             return await asyncio.gather(*(self._tasks[platform] for platform in PLATFORMS))
         finally:
             for task in self._tasks.values():

@@ -7,6 +7,7 @@ import { citedComparisonReportMedia, comparisonReportBytes, comparisonReportMedi
 import { populationOptions, validatePopulationPreview, validatePopulationExport } from './populationWorkbench.js'
 import { preparationPayload, preparationSource, preparationSources, configurationPayload, validateConfigurationResult, validatePreparationResult, PREPARATION_CODES } from './simulationPreparation.js'
 import { preparedProfilePayload, validatePreparedProfiles } from './preparedProfiles.js'
+import { checkpointRoutes, checkpointRequest, validateCheckpointReply } from './checkpointHistory.js'
 import { completedCapture, validateCheckpointLaunchPlan, nativeForkPreviewPayload, nativeLaunchPayload, validateNativeForkPreviewResult, validateNativeLaunchResult, NATIVE_LAUNCH_CODES, NATIVE_ERROR_STATUS } from './nativeLaunch.js'
 import { createNativeObservationsChannel } from './nativeObservations.js'
 import { createConnectedReportsChannel } from './connectedReports.js'
@@ -269,11 +270,20 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     const original = ['sourceRetainOriginal', 'sourceOriginalMetadata', 'sourceOriginalRead'].includes(method)
     const preparation = method.startsWith('preparation')
     const native = method.startsWith('nativeLaunch')
+    const checkpointRoute = checkpointRoutes[method]
     const previewingFork = method === 'nativeLaunchForkPreview'
     const admittedFork = forkPreview
     if (!background) forkPreview = null
     let nativeRaw, nativeContext
-    if (native) {
+    if (checkpointRoute) {
+      nativeRaw = checkpointRequest(checkpointRoute, payload)
+      payload = JSON.parse(nativeRaw)
+      if (checkpointRoute === 'request-cut') {
+        const known = nativePlans.get(payload.launch_id)?.plan
+        if (!known || known.launch_sha256 !== payload.launch_sha256 || known.schema_version !== 5 ||
+            known.checkpoint?.mode !== 'capture' || !monitorStates.includes(known.state)) fail('conflict')
+      }
+    } else if (native) {
       nativeRaw = previewingFork ? nativeForkPreviewPayload(payload) : nativeLaunchPayload(payload, method === 'nativeLaunchPlan')
       payload = JSON.parse(nativeRaw)
       const known = nativePlans.get(payload.launch_id)
@@ -398,7 +408,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       }
       const sourcePaths = { sourceList: 'library', sourceGet: 'item', sourceRetain: 'retain', sourceRetainOriginal: 'retain-original', sourceOriginalMetadata: 'original-metadata', sourceOriginalRead: 'original', sourceOntologyLoad: 'ontology', sourceOntologySave: 'ontology' }
       const ingestionPaths = { ingestionPlan: 'plan', ingestionExecute: 'execute', ingestionStatus: 'operation' }
-      const path = native ? `/api/native-launch/${{ nativeLaunchPlan: 'plan', nativeLaunchForkPreview: 'fork-preview', nativeLaunchStart: 'start', nativeLaunchStatus: 'status', nativeLaunchCancel: 'cancel' }[method]}/${current.graph}` : preparation ? `/api/preparation/${current.graph}/${{ preparationPlan: 'plan', preparationStart: 'start', preparationStatus: 'status', preparationProfiles: 'profiles', preparationConfiguration: 'configuration' }[method]}` : population ? `/api/graph/population/${current.graph}/${method === 'populationPreview' ? 'preview' : 'export'}` : experiment ? `/api/experiments/${method === 'experimentCatalog' ? 'catalog' : 'compare'}` : ingestion ? `/api/source/ingestion/${ingestionPaths[method]}/${current.graph}${method === 'ingestionStatus' ? '/' + payload.operation_id : ''}` : source ? `/api/source/${sourcePaths[method]}/${current.graph}${['sourceGet', 'sourceOriginalMetadata', 'sourceOriginalRead'].includes(method) ? '/' + sourceRequest.source_revision : ''}` : `/api/graph/${paths[method]}/${current.graph}`
+      const path = checkpointRoute ? `/api/native-launch/${checkpointRoute}/${current.graph}` : native ? `/api/native-launch/${{ nativeLaunchPlan: 'plan', nativeLaunchForkPreview: 'fork-preview', nativeLaunchStart: 'start', nativeLaunchStatus: 'status', nativeLaunchCancel: 'cancel' }[method]}/${current.graph}` : preparation ? `/api/preparation/${current.graph}/${{ preparationPlan: 'plan', preparationStart: 'start', preparationStatus: 'status', preparationProfiles: 'profiles', preparationConfiguration: 'configuration' }[method]}` : population ? `/api/graph/population/${current.graph}/${method === 'populationPreview' ? 'preview' : 'export'}` : experiment ? `/api/experiments/${method === 'experimentCatalog' ? 'catalog' : 'compare'}` : ingestion ? `/api/source/ingestion/${ingestionPaths[method]}/${current.graph}${method === 'ingestionStatus' ? '/' + payload.operation_id : ''}` : source ? `/api/source/${sourcePaths[method]}/${current.graph}${['sourceGet', 'sourceOriginalMetadata', 'sourceOriginalRead'].includes(method) ? '/' + sourceRequest.source_revision : ''}` : `/api/graph/${paths[method]}/${current.graph}`
       // Fence before invoking fetch, including synchronous throws and lost replies.
       if (method === 'preparationStart') preparationStarted.add(payload.operation_id)
       if (method === 'nativeLaunchStart' || method === 'nativeLaunchCancel') nativeStarted.add(payload.launch_id)
@@ -416,7 +426,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       const reportOk = comparisonExport && response.status === 200 && response.headers.get('content-type') === reportMedia
       if (method === 'populationExport' && response.ok && !exportOk || comparisonExport && response.ok && !reportOk) fail()
       if (response.redirected || response.type === 'opaqueredirect' || (!exportOk && !reportOk && !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '')) || !response.body?.getReader) fail()
-      const cap = comparisonExport ? comparisonReportBytes : native ? 65664 : preparation ? 263168 : population ? 2097152 + (method === 'populationPreview' ? 1024 : 0) : experiment ? (method === 'experimentCatalog' ? 32768 : 524288) + 16384 : ingestion ? 263168 : (source || method === 'dossier' ? 4194304 : 2097152) + 1024
+      const cap = comparisonExport ? comparisonReportBytes : checkpointRoute ? 409600 : native ? 65664 : preparation ? 263168 : population ? 2097152 + (method === 'populationPreview' ? 1024 : 0) : experiment ? (method === 'experimentCatalog' ? 32768 : 524288) + 16384 : ingestion ? 263168 : (source || method === 'dossier' ? 4194304 : 2097152) + 1024
       const length = response.headers.get('content-length')
       if (length && (!/^\d+$/.test(length) || Number(length) > cap)) fail('result_too_large')
       reader = response.body.getReader()
@@ -468,6 +478,9 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       let result
       if (twoHop) {
         result = await guarded(validateTwoHopResult(value.data, requestedPath, { shape, coverage, passage, citation, text, awareTimestamp, fail }))
+      } else if (checkpointRoute) {
+        if (response.status !== 200) fail()
+        result = await guarded(validateCheckpointReply(checkpointRoute, value.data, payload, current.graph, nativePlans))
       } else if (previewingFork) {
         result = validateNativeForkPreviewResult(value.data, payload, nativeContext.capture)
       } else if (native) {
@@ -491,7 +504,21 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
         if (returned.title !== payload.title || returned.sections.length !== payload.sections.length || returned.sections.some((s, i) => s.heading !== payload.sections[i].heading || s.query !== payload.sections[i].query || s.top_k !== (payload.sections[i].top_k ?? 10)) || !sameAwareTimestamp(returned.valid_at, payload.valid_at) || !sameAwareTimestamp(returned.recorded_before, payload.recorded_before)) fail()
       }
       owned()
-      if (previewingFork) {
+      if (checkpointRoute) {
+        if (checkpointRoute === 'reopen') {
+          const ready = result.preparation
+          const rows = [result.capture, result.continuation].filter(Boolean)
+          if (!preparationPlans.has(ready.operation_id) && preparationPlans.size >= 100 ||
+              nativePlans.size + rows.filter(r => !nativePlans.has(r.request.run_id)).length > 100) fail('busy')
+          const prepared = JSON.parse(JSON.stringify(ready))
+          preparationPlans.set(ready.operation_id, prepared)
+          preparationStarted.add(ready.operation_id)
+          for (const row of rows) {
+            nativePlans.set(row.request.run_id, { plan: JSON.parse(JSON.stringify(row)), preparation: prepared })
+            if (row.state !== 'planned') nativeStarted.add(row.request.run_id)
+          }
+        }
+      } else if (previewingFork) {
         forkPreview = { declaration: JSON.parse(JSON.stringify(result)), capture: nativeContext.capture }
       } else if (native) {
         if (background && (result.state === 'planned' || monitorStates.includes(result.state)
@@ -561,6 +588,10 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     preparationProfiles: (payload, ready, options = {}) => request('preparationProfiles', payload, ready, options),
     preparationConfiguration: (payload, ready, options = {}) => request('preparationConfiguration', payload, ready, options),
     nativeLaunchForkPreview: payload => request('nativeLaunchForkPreview', payload),
+    nativeLaunchHistory: payload => request('nativeLaunchHistory', payload),
+    nativeLaunchReopen: payload => request('nativeLaunchReopen', payload),
+    nativeLaunchCut: payload => request('nativeLaunchCut', payload),
+    nativeLaunchProfile: payload => request('nativeLaunchProfile', payload),
     nativeLaunchPlan: (payload, ready) => request('nativeLaunchPlan', payload, ready),
     nativeLaunchStart: payload => request('nativeLaunchStart', payload),
     nativeLaunchStatus: payload => request('nativeLaunchStatus', payload),

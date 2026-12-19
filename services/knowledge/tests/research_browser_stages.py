@@ -174,10 +174,38 @@ def paired_result(session, stage, events, reply, require):
     """Bind the browser's selected run and rendered page to the Flask witness."""
     witnessed = [(path, data) for _, path, data in events
                  if path.startswith(('/api/native-launch/', '/api/native-observations/'))]
-    require(len(witnessed) == 1 and witnessed[0][0] == browser_route(session, stage))
-    _, data = witnessed[0]
     mode, version, platforms, rounds = ('reddit', 4, ['reddit'], 1) if session.reddit_checkpoint else (
-        'paired', 5, ['twitter', 'reddit'], 2)
+        'paired', 5, ['twitter', 'reddit'], getattr(session, 'paired_checkpoint_rounds', 2))
+    require(rounds in ((1,) if session.reddit_checkpoint else (2, 3)))
+    route = browser_route(session, stage)
+    if stage == 'paired-continue-review' and rounds == 3:
+        expected = ['/api/native-launch/' + key + '/' + session.prep.display_graph_id
+                    for key in ('history', 'reopen', 'plan')]
+        require([path for path, _ in witnessed] == expected)
+        require(reply['proof'] == {'rediscovered': session.references['paired-capture-ready']})
+        require(witnessed[1][1]['continuation'] is None)
+        _, data = witnessed[-1]
+    elif stage.startswith('paired-inspect-'):
+        require(1 <= len(witnessed) <= 4 and all(path == route for path, _ in witnessed))
+        _, data = witnessed[0]
+        total = data['total_records']
+        require(type(total) is int and 1 <= total <= 64)
+        offset = 0
+        for _, page in witnessed:
+            count = min(20, total - offset)
+            require(0 < count == len(page['records']) and page['offset'] == offset
+                    and page['limit'] == 20 and page['platform'] == data['platform']
+                    and page['schema_version'] == version and page['total_records'] == total
+                    and page['manifest'] == data['manifest'] and page['counts'] == data['counts']
+                    and all(page['launch'][key] == data['launch'][key] for key in
+                            ('request', 'launch_sha256', 'preparation', 'workflow', 'receipt'))
+                    and [r['index'] for r in page['records']] == list(range(offset, offset + count)))
+            offset += count
+            require(page['next_offset'] == (offset if offset < total else None))
+        require(offset == total)
+    else:
+        require(len(witnessed) == 1 and witnessed[0][0] == route)
+        _, data = witnessed[0]
     inspecting = stage in _REDDIT_INSPECT or stage.startswith('paired-inspect-')
     launch = data['launch'] if inspecting else data
     wire = launch['request']

@@ -27,7 +27,10 @@ PG_STORE_TARGET = ROOT / 'services/knowledge/tests/test_report_store.py'
 ORDINARY_JOURNEY_NODE = 'test_actual_native_receipt_to_inherited_report_preserves_inputs_and_disabled_reads[ordinary]'
 SINGLE_BROWSER_TARGET = ROOT / 'services/knowledge/tests/test_connected_native_single_platform_browser.py'
 PAIRED_BROWSER_TARGET = ROOT / 'services/knowledge/tests/test_connected_native_paired_checkpoint_browser.py'
-PAIRED_BROWSER_NODE = 'test_owned_paired_checkpoint_browser_journey'
+PAIRED_BROWSER_NODES = {
+    'paired-checkpoint': 'test_owned_paired_checkpoint_browser_journey',
+    'paired-checkpoint-three-round': 'test_owned_paired_three_round_checkpoint_browser_journey',
+}
 REDDIT_CHECKPOINT_TARGET = ROOT / 'services/knowledge/tests/test_connected_native_reddit_checkpoint_browser.py'
 REDDIT_CHECKPOINT_NODE = 'test_owned_reddit_checkpoint_browser_journey'
 SINGLE_BROWSER_NODES = {
@@ -124,9 +127,10 @@ def require_installed_freshness(package_specs, *, root=None, prefix=None):
 
 def child(mode: str, journey: bool = False, actual_graph: bool = False, store_only: bool = False,
           browser: bool = False, caller_cancel: bool = False, single_browser: str | None = None) -> int:
-    browser_target = PAIRED_BROWSER_TARGET if single_browser == 'paired-checkpoint' else SINGLE_BROWSER_TARGET
-    browser_node = PAIRED_BROWSER_NODE if single_browser == 'paired-checkpoint' else SINGLE_BROWSER_NODES.get(single_browser)
-    if single_browser == 'reddit-checkpoint':
+    browser_target, browser_node = SINGLE_BROWSER_TARGET, SINGLE_BROWSER_NODES.get(single_browser)
+    if single_browser in PAIRED_BROWSER_NODES:
+        browser_target, browser_node = PAIRED_BROWSER_TARGET, PAIRED_BROWSER_NODES[single_browser]
+    elif single_browser == 'reddit-checkpoint':
         browser_target, browser_node = REDDIT_CHECKPOINT_TARGET, REDDIT_CHECKPOINT_NODE
     elif single_browser == 'paired-seed-bridge':
         browser_target, browser_node = PG_TARGET, ORDINARY_JOURNEY_NODE
@@ -215,8 +219,8 @@ def child(mode: str, journey: bool = False, actual_graph: bool = False, store_on
                         item.module._research_browser_journey = browser
                         item.module._paired_seed_bridge_browser = single_browser == 'paired-seed-bridge'
                     elif single_browser and Path(item.path).resolve() == browser_target.resolve():
-                        if single_browser == 'paired-checkpoint':
-                            item.module._paired_browser = True
+                        if single_browser in PAIRED_BROWSER_NODES:
+                            item.module._paired_browser = single_browser
                         elif single_browser == 'reddit-checkpoint':
                             item.module._reddit_checkpoint_browser = True
                         else:
@@ -345,6 +349,9 @@ def main() -> int:
                                   const='twitter-checkpoint', help='Select the owned Twitter Capture, Continue and Inspect case')
     platform_browser.add_argument('--paired-checkpoint-browser', dest='single_browser', action='store_const',
                                   const='paired-checkpoint', help='Select the owned paired capture, continue and Inspect case')
+    platform_browser.add_argument('--paired-checkpoint-three-round-browser', dest='single_browser', action='store_const',
+                                  const='paired-checkpoint-three-round',
+                                  help='Select the three-round paired capture, reload, continue and Inspect case')
     platform_browser.add_argument('--reddit-checkpoint-browser', dest='single_browser', action='store_const',
                                   const='reddit-checkpoint', help='Select the owned standalone Reddit V4 checkpoint case')
     platform_browser.add_argument('--paired-seed-bridge-browser', dest='single_browser', action='store_const',
@@ -431,7 +438,7 @@ def main() -> int:
         )
         if args.layout_pdf:
             browser_sources += ((ROOT / 'services/knowledge/tests/research_browser_intake.py', 22233),)
-        if args.single_browser == 'paired-checkpoint':
+        if args.single_browser in PAIRED_BROWSER_NODES:
             browser_sources += ((PAIRED_BROWSER_TARGET, 50000),
                                 (ROOT / 'frontend/tests/research-browser-paired-checkpoint.mjs', 50000))
         elif args.single_browser == 'reddit-checkpoint':

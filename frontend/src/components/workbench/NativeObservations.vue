@@ -1,11 +1,50 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { CHECKPOINT_EVIDENCE_BYTES, checkpointReport, includeCheckpointPage, openCheckpointEvidence,
+  phaseOf } from '../../api/checkpointEvidence.js'
+import { checkpointCopyFor } from '../../i18n/checkpointEvidence.js'
 import { nativeObservationEventLocator, nativeObservationSelection, nativeObservationsPayload,
   parseObservationRecord, validateNativeObservationsResult, bridgeReport, compareBridgeReport,
   propagationReport, comparePropagationReport, PROPAGATION_FILE_BYTES } from '../../api/nativeObservations.js'
 import { nativeObservationsCopyFor, nativeObservationsError } from '../../i18n/nativeObservations.js'
 const props = defineProps({ methods: { type: Object, required: true }, selection: { type: Object, default: null }, connected: Boolean, busy: Boolean, displayGraphId: { type: String, default: '' }, resetVersion: { type: Number, default: 0 }, locale: { type: String, default: 'en' } })
 const copy = computed(() => nativeObservationsCopyFor(props.locale))
+const CheckpointEvidence = defineAsyncComponent(() => import('./CheckpointEvidence.vue'))
+const checkpointCopy = computed(() => checkpointCopyFor(props.locale))
+const report = shallowRef(null), offline = shallowRef(null), openError = ref(false), opening = ref(false)
+const staleLanes = ref(new Set())
+const recordList = ref(null), archivePicker = ref(null)
+let openEpoch = 0
+function closeArchive() {
+  openEpoch++
+  offline.value = null
+  openError.value = false
+  opening.value = false
+}
+function dismissArchive() {
+  closeArchive()
+  archivePicker.value?.focus()
+}
+async function reopen(event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  if (!file || props.busy || pending.value || eventPending.value) return
+  closeArchive()
+  const life = openEpoch
+  opening.value = true
+  try {
+    if (file.size > CHECKPOINT_EVIDENCE_BYTES) throw new Error()
+    const bytes = await file.arrayBuffer()
+    if (life !== openEpoch) return
+    const value = await openCheckpointEvidence(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    if (life === openEpoch) offline.value = value
+  } catch {
+    if (life === openEpoch) openError.value = true
+  } finally {
+    if (life === openEpoch) opening.value = false
+  }
+}
+const currentLane = computed(() => report.value?.lanes.find(lane => lane.platform === platform.value))
 const selected = ref(null), platform = ref(''), page = ref(null), pending = ref(false), error = ref(''), stale = ref(false), feedback = ref(null)
 let epoch = 0
 const eventPending = ref(false), eventStatus = ref(null), eventAbsent = ref(false)
@@ -190,6 +229,9 @@ function clearEventStatus() {
 }
 function clear() {
   epoch++; props.methods.clear?.(); clearEventStatus()
+  closeArchive()
+  report.value = null
+  staleLanes.value.clear()
   selected.value = null; platform.value = ''; page.value = null
   pending.value = false; error.value = ''; stale.value = false
 }
@@ -201,6 +243,7 @@ async function select(value) {
   try {
     const admitted = await nativeObservationSelection(value, props.displayGraphId)
     if (life !== epoch || !props.connected) return
+    report.value = checkpointReport(admitted)
     selected.value = admitted; platform.value = admitted.launch.request.platforms[0]
   } catch (e) { if (life === epoch) { error.value = e?.code || 'invalid_reply'; await announce() } }
 }
@@ -209,10 +252,29 @@ watch(() => props.resetVersion, clear, { flush: 'sync' })
 watch(() => props.connected, value => { if (!value) clear() }, { flush: 'sync' })
 watch(() => props.displayGraphId, clear, { flush: 'sync' })
 onBeforeUnmount(clear)
-function changePlatform(event) {
-  if (locked.value || !selected.value.launch.request.platforms.includes(event.target.value)) return
+function selectPlatform(name) {
+  if (locked.value || !selected.value.launch.request.platforms.includes(name)) return
   clearEventStatus()
-  epoch++; props.methods.clear?.(); platform.value = event.target.value; page.value = null; error.value = ''; stale.value = false
+  epoch++; props.methods.clear?.(); platform.value = name; page.value = null; error.value = ''; stale.value = false
+}
+async function inspectCitation(name, index) {
+  if (locked.value || !report.value || staleLanes.value.size) return
+  const lane = report.value.lanes.find(item => item.platform === name)
+  const part = lane?.windows.find(item => item.records.some(record => record.index === index))
+  if (!part) return
+  if (name !== platform.value) selectPlatform(name)
+  const life = epoch
+  if (page.value?.offset !== part.offset) await load(part.offset)
+  await nextTick()
+  if (life !== epoch || stale.value || page.value?.offset !== part.offset) return
+  const row = recordList.value?.querySelector('[data-index="' + index + '"]')
+  const details = row?.querySelector('details')
+  if (details) details.open = true
+  row?.focus()
+}
+function permissionLost(code) {
+  return ['unauthorized', 'origin_denied', 'disconnected', 'tombstoned'].includes(code) ||
+    (report.value && ['not_found', 'conflict'].includes(code))
 }
 async function load(offset = 0) {
   if (locked.value) return
@@ -225,11 +287,18 @@ async function load(offset = 0) {
     const value = await props.methods.page(JSON.parse(JSON.stringify(payload)), selection, knownPage)
     const admitted = await validateNativeObservationsResult(value, { graph: props.displayGraphId, payload, selection, knownPage })
     if (life !== epoch) return
+    if (report.value) {
+      report.value = includeCheckpointPage(report.value, admitted)
+      staleLanes.value.delete(admitted.platform)
+    }
     page.value = admitted
   } catch (e) {
     if (life !== epoch) return
-    if (['unauthorized', 'origin_denied', 'disconnected', 'tombstoned'].includes(e?.code)) { clear(); error.value = e.code; await announce() }
-    else stale.value = !!page.value
+    if (permissionLost(e?.code)) { clear(); error.value = e.code; await announce() }
+    else {
+      stale.value = !!page.value
+      if (currentLane.value?.windows.length) staleLanes.value.add(platform.value)
+    }
     error.value = e?.code || 'invalid_reply'
   } finally { if (life === epoch) { pending.value = false; await announce() } }
 }
@@ -251,7 +320,7 @@ async function readEventStatus(record, version = 3) {
     eventStatus.value = value
   } catch (e) {
     if (!owns()) return
-    if (['unauthorized', 'origin_denied', 'disconnected', 'tombstoned'].includes(e?.code)) {
+    if (permissionLost(e?.code)) {
       clear()
       error.value = e.code
       await announce()
@@ -272,7 +341,7 @@ async function readEventStatus(record, version = 3) {
     <p v-if="!selected">{{ copy.missing }}</p>
     <template v-if="selected">
       <dl class="provenance"><dt>{{ copy.run }}</dt><dd class="mono">{{ selected.launch.request.run_id }}</dd><dt>{{ copy.source }}</dt><dd>{{ selected.preparation.source.source_name }}<br><span class="mono">{{ selected.preparation.source.source_revision }}<br>{{ selected.preparation.source.source_sha256 }}</span></dd><dt>{{ copy.evidence }}</dt><dd class="mono">{{ selected.launch.receipt.evidence_sha256 }}</dd></dl>
-      <label for="observations-platform">{{ copy.platform }}<select id="observations-platform" :value="platform" :disabled="locked" @change="changePlatform"><option v-for="name in selected.launch.request.platforms" :key="name" :value="name">{{ name }}</option></select></label>
+      <label for="observations-platform">{{ copy.platform }}<select id="observations-platform" :value="platform" :disabled="locked" @change="selectPlatform($event.target.value)"><option v-for="name in selected.launch.request.platforms" :key="name" :value="name">{{ name }}</option></select></label>
       <div class="actions"><button class="load" type="button" :disabled="locked" @click="load(0)">{{ copy.load }}</button><button class="refresh" type="button" :disabled="locked || !page" @click="load(0)">{{ copy.refresh }}</button></div>
     </template>
     <p ref="feedback" class="feedback" role="status" aria-live="polite" aria-atomic="true" tabindex="-1">
@@ -286,6 +355,8 @@ async function readEventStatus(record, version = 3) {
       <span v-if="eventStatus?.timing"> {{ eventStatus.timing.status === 'measured' ? copy.eventTiming.measured : copy.eventTiming.reasons[eventStatus.timing.reason] }}</span>
       <span v-if="stale"> {{ redditTrace ? copy.redditTrace.stale : copy.stale }}</span>
     </p>
+    <CheckpointEvidence v-if="report" :report="report" :locale="locale" :locked="locked"
+      :stale-platforms="[...staleLanes]" :platform="platform" :offset="page?.offset" @inspect="inspectCitation" />
     <template v-if="page">
       <section v-if="propagation" class="propagation" aria-labelledby="propagation-title">
         <h3 id="propagation-title">{{ timeline.title }}</h3>
@@ -427,8 +498,9 @@ async function readEventStatus(record, version = 3) {
       <p v-if="!page.total_records" class="empty">{{ copy.empty }}</p>
       <p v-else-if="page.records.length" class="range">{{ copy.range }}: {{ page.offset }}–{{ page.offset + page.records.length - 1 }}</p>
       <p v-if="page.records.length < page.total_records">{{ redditTrace ? copy.redditTrace.partial : copy.partial }}</p>
-      <ol class="records" :start="page.offset + 1">
-        <li v-for="{ record, label, redditAction, target } in recordViews" :key="record.index" :data-index="record.index">
+      <ol ref="recordList" class="records" :start="page.offset + 1">
+        <li v-for="{ record, label, redditAction, target } in recordViews" :key="record.index" :data-index="record.index" tabindex="-1">
+          <span v-if="currentLane" class="record-phase">{{ checkpointCopy[phaseOf(currentLane, record.index)] }} · {{ platform }} #{{ record.index }}</span>
           <template v-if="redditTrace">
             <p class="event-label">{{ copy.redditTrace.actions[record.action] }}</p>
             <dl class="event-target">
@@ -474,9 +546,17 @@ async function readEventStatus(record, version = 3) {
     </template>
     <p class="limitations">{{ redditTrace ? copy.redditTrace.distinction : copy.distinction }}</p><p class="limitations">{{ redditTrace ? copy.redditTrace.bounds : copy.bounds }}</p>
     <div class="actions"><button class="clear" type="button" @click="clear">{{ copy.clear }}</button></div>
+    <label class="reopen-evidence">{{ checkpointCopy.open }}
+      <input ref="archivePicker" type="file" accept=".json" :disabled="busy || pending || eventPending || opening" @change="reopen">
+    </label>
+    <p v-if="opening" role="status">{{ checkpointCopy.opening }}</p>
+    <p v-if="openError" role="alert">{{ checkpointCopy.invalid }}</p>
+    <CheckpointEvidence v-if="offline" :report="offline" :locale="locale" offline @close="dismissArchive" />
   </section>
 </template>
 <style scoped>
+.reopen-evidence input { min-width: 0; max-width: 100%; min-height: 44px; padding-block: .625rem }
+.record-phase { font-size: .875rem; color: var(--muted, #46566b) }
 .propagation {
   margin-block: 1rem 2rem;
   border-block: 1px solid var(--border, #b9c4d2);

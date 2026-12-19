@@ -39,6 +39,15 @@ function liveCopy(labels) {
 }
 export const preparationCopy = {
   en: {
+    pairedCheckpoint: {
+      label: 'Latest round for paired capture', range: last => last === 1 ? '(round 1)' : `(rounds 1–${last})`,
+      default: 'Use default (round 1 if eligible)',
+      help: 'To choose a round, set the actor maximum to 2–8 and the run length to 2–24 rounds. Capture needs 2–8 prepared actors and enough time on the simulation clock. Live sharing is supported. Seed transfers and execution controls require an ordinary run. Choose the default to change seed transfers.',
+      error: 'Choose a round before the final round with an actor maximum of 2–8, or restore the default.',
+      preview: (cut, rounds, actors) => `Paired capture · ${actors} actors · Both platforms stop together by the end of round ${cut} of ${rounds}. ${cut > 1 ? 'You can request an earlier safe stop. ' : ''}The ordinary run keeps its original round limit.`,
+      unavailable: 'Paired capture is unavailable for these settings or this roster. You can still review an ordinary run.',
+      twitter: 'Twitter capture requires exactly two prepared actors, a one-round plan and enough time for another step.',
+    },
     live: liveCopy({
       label: 'Set up live sharing between platforms', title: 'Live sharing rules',
       help: 'Share new activity from a paired run. Both platforms finish the round before transfers are scheduled. No extra model calls are made.',
@@ -136,6 +145,15 @@ export const preparationCopy = {
     errors: { invalid_request: 'Check the selected source and preparation options.', not_found: 'This owned operation or source was not found.', unauthorized: 'Authorization expired. Reconnect.', origin_denied: 'The protected connection was denied.', conflict: 'The plan or project revision changed, or Start was already attempted.', busy: 'The preparation service is busy.', tombstoned: 'This source binding is no longer available.', empty_selection: 'No eligible actors match these types.', result_too_large: 'The bounded preparation result is too large.', preparation_unavailable: 'Trusted preparation is unavailable on this host.', model_calls_disabled: 'Trusted model calls are disabled.', budget_denied: 'The shared spending cap denied the reservation.', preparation_failed: 'Preparation failed; no ready publication is authorized.', preparation_cancelled: 'Durable preparation was cancelled.', preparation_uncertain: 'The outcome is uncertain. Refresh; do not restart.', timeout: 'The request timed out. Refresh a started operation.', transport_failure: 'The reply was lost. Refresh a started operation.', invalid_reply: 'The reply did not match the complete preparation contract.', internal_error: 'The preparation service could not complete this request.' }
   },
   zh: {
+    pairedCheckpoint: {
+      label: '双平台最晚保存检查点的轮次', range: last => last === 1 ? '（第 1 轮）' : `（第 1 至 ${last} 轮）`,
+      default: '使用默认值（符合条件时为第 1 轮）',
+      help: '如需选择轮次，请将角色上限设为 2 至 8，运行轮数设为 2 至 24。保存检查点需要 2 至 8 位已准备好的角色，且模拟时钟须覆盖全部轮次。支持实时分享。初始帖子转移和执行控制仅适用于普通运行。如需更改初始帖子转移，请先恢复默认轮次。',
+      error: '请将角色上限设为 2 至 8 并选择最后一轮之前的轮次，或恢复默认值。',
+      preview: (cut, rounds, actors) => `双平台检查点 · ${actors} 位角色 · 共 ${rounds} 轮，两个平台最迟在第 ${cut} 轮结束时一起停止。${cut > 1 ? '可请求提前安全停止。' : ''}普通运行保留原有轮数上限。`,
+      unavailable: '当前设置或角色名单不支持双平台检查点。仍可审核普通运行。',
+      twitter: 'Twitter 检查点要求刚好两位已准备好的角色、单轮方案，且模拟时钟须允许再执行一步。',
+    },
     live: liveCopy({
       label: '设置跨平台实时分享', title: '实时分享规则',
       help: '分享双平台运行中新产生的动态。两个平台都结束本轮后才安排分享，无需额外调用模型。',
@@ -232,6 +250,15 @@ export const preparationCopy = {
     errors: { invalid_request: '请检查来源和准备选项。', not_found: '未找到属于此项目的操作或来源。', unauthorized: '授权已过期，请重新连接。', origin_denied: '受保护连接被拒绝。', conflict: '计划或项目版本已更改，或已尝试启动。', busy: '准备服务正忙。', tombstoned: '此来源绑定已不可用。', empty_selection: '没有符合所选类型的角色。', result_too_large: '准备结果超出限制。', preparation_unavailable: '此主机的可信准备服务不可用。', model_calls_disabled: '可信模型调用已禁用。', budget_denied: '共享支出上限拒绝了预留。', preparation_failed: '准备失败，没有已授权的就绪发布。', preparation_cancelled: '持久准备任务已取消。', preparation_uncertain: '结果不确定，请刷新，不要重新启动。', timeout: '请求超时，请刷新已启动操作。', transport_failure: '回复丢失，请刷新已启动操作。', invalid_reply: '回复不符合完整准备协议。', internal_error: '准备服务无法完成此请求。' }
   },
   ms: {
+    pairedCheckpoint: {
+      label: 'Pusingan terakhir untuk menyimpan titik semak berpasangan', range: last => last === 1 ? '(pusingan 1)' : `(pusingan 1–${last})`,
+      default: 'Gunakan nilai lalai (pusingan 1 jika layak)',
+      help: 'Untuk memilih pusingan, tetapkan had pelaku kepada 2–8 dan tempoh larian kepada 2–24 pusingan. Titik semak memerlukan 2–8 pelaku yang disediakan dan masa simulasi yang mencukupi. Perkongsian langsung disokong. Pemindahan siaran awal dan kawalan pelaksanaan memerlukan larian biasa. Pilih nilai lalai untuk mengubah pemindahan siaran awal.',
+      error: 'Pilih pusingan sebelum pusingan akhir dengan had 2–8 pelaku atau kembali kepada nilai lalai.',
+      preview: (cut, rounds, actors) => `Titik semak berpasangan · ${actors} pelaku · Kedua-dua platform berhenti bersama selewat-lewatnya pada akhir pusingan ${cut} daripada ${rounds}. ${cut > 1 ? 'Anda boleh meminta hentian selamat lebih awal. ' : ''}Larian biasa mengekalkan had pusingan asal.`,
+      unavailable: 'Tetapan atau senarai pelaku ini tidak menyokong titik semak berpasangan. Anda masih boleh menyemak larian biasa.',
+      twitter: 'Titik semak Twitter memerlukan tepat dua pelaku yang disediakan, pelan satu pusingan dan masa untuk satu langkah lagi.',
+    },
     live: liveCopy({
       label: 'Tetapkan perkongsian langsung antara platform', title: 'Peraturan perkongsian langsung',
       help: 'Kongsi aktiviti baharu dalam larian berpasangan. Pemindahan dijadualkan selepas kedua-dua platform selesai setiap pusingan. Tiada panggilan model tambahan.',

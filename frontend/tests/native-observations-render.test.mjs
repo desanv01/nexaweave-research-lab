@@ -12,9 +12,16 @@ const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http:
 for (const name of ['window', 'document', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Document', 'ShadowRoot']) globalThis[name] = name === 'window' ? dom.window : dom.window[name]
 const { createApp, h, nextTick, reactive } = await import('vue')
 const file = new URL('../src/components/workbench/NativeObservations.vue', import.meta.url)
+const evidenceFile = new URL('./CheckpointEvidence.vue', file)
+const evidence = parse(readFileSync(evidenceFile, 'utf8'), { filename: evidenceFile.pathname })
+const evidenceCode = compileScript(evidence.descriptor, { id: 'checkpoint-evidence', inlineTemplate: true })
+  .content.replace(/from (['"])vue\1/g, `from ${JSON.stringify(import.meta.resolve('vue'))}`)
+  .replace(/from (['"])(\.{1,2}\/[^'"]+)\1/g, (_, q, path) => `from ${JSON.stringify(new URL(path, evidenceFile).href)}`)
+const evidenceUrl = 'data:text/javascript;base64,' + Buffer.from(evidenceCode).toString('base64')
 const { descriptor } = parse(readFileSync(file, 'utf8'), { filename: file.pathname })
 const compiled = compileScript(descriptor, { id: 'native-observations', inlineTemplate: true, genDefaultAs: '__component' })
 let code = compiled.content.replace(/from (['"])vue\1/g, `from ${JSON.stringify(import.meta.resolve('vue'))}`)
+code = code.replace(/import\((['"])\.\/CheckpointEvidence\.vue\1\)/, () => `import('${evidenceUrl}')`)
 code = code.replace(/from (['"])(\.{1,2}\/[^'"]+)\1/g, (_m, _q, relative) => `from ${JSON.stringify(new URL(relative, file).href)}`)
 const activeValidations = new Set(); let validationCalls = 0
 globalThis.__u07eTrackValidation = (...args) => {
@@ -62,6 +69,7 @@ function fixture(restored = false, logs = platformLogs, bridge = null, dynamic =
   const preparation = { schema_version: 1, display_graph_id: 'graph_1', scope: { schema_version: 1, workspace_id: uid(1), project_id: uid(2), graph_id: uid(3), run_id: null, branch_id: null, layer: 'source' }, project_revision: 1, operation_id: uid(9), source: { source_revision: uid(5), source_name: hostile, source_sha256: hash }, options: { types: null, max_agents: 10, seed: 0, platforms: ['twitter', 'reddit'], max_rounds: 24, simulation_requirement: hostile }, actors: [{ source_entity_uuid: uid(7), name: hostile, labels: ['Person'] }], projection_sha256: hash, plan_sha256: null, state: 'ready', progress: { stage: 'ready', completed: 100, total: 100 }, error_code: null, authorization: { model_calls_enabled: true, ceiling_microusd: '12345' }, receipt: { simulation_id: 'sim_' + uid(9).replaceAll('-', ''), artifact_sha256: digest({ schema_version: 1, files }), files }, graph_snapshot_atomic: false, model_calls_started: true, simulation_executed: false }
   if (restored) {
     files.pop()
+    preparation.actors.push({ source_entity_uuid: uid(8), name: 'Second actor', labels: ['Person'] })
     Object.assign(preparation.options, { platforms: ['twitter'], max_rounds: 1 })
     preparation.receipt.artifact_sha256 = digest({ schema_version: 1, files })
   }
@@ -295,16 +303,19 @@ test('mounted restored observations request version two and render the bound out
     assert.ok(m.root.querySelector('.manifest').textContent.includes('native.sqlite3'))
     assert.ok(m.root.querySelector('.manifest').textContent.includes('actions.jsonl'))
     assert.equal(m.root.querySelector('.manifest').textContent.includes('twitter/actions.jsonl'), false)
-    assert.equal(m.root.textContent.includes(f.selection.launch.checkpoint.checkpoint_sha256), false)
+    await waitFor(() => m.root.querySelector('.checkpoint-pins'))
+    assert.ok(m.root.querySelector('.checkpoint-pins').textContent.includes(f.selection.launch.checkpoint.checkpoint_sha256))
+    assert.equal(m.root.querySelectorAll('.citations [data-phase="unknown"]').length, 20)
   } finally { m.cleanup() }
 })
 test('mounted paired Inspect loads and refreshes only the explicitly selected platform', async () => {
   const twitter = [
+    JSON.stringify({ round: 1, event_type: 'round_end' }),
     JSON.stringify({ round: 2, event_type: 'round_start' }),
     JSON.stringify({ round: 2, action_type: 'CREATE_POST', success: true, content: hostile }),
     JSON.stringify({ round: 2, event_type: 'round_end' }),
   ]
-  const reddit = redditLines.slice(0, 2)
+  const reddit = [twitter[0], twitter[1], ...redditLines.slice(0, 2).map(raw => raw.replace('"round":1', '"round":2'))]
   const f = fixture(false, { twitter, reddit }), { launch, preparation } = f.selection
   Object.assign(preparation.options, { max_agents: 2, max_rounds: 2, seed: 7 })
   preparation.actors.push({ source_entity_uuid: uid(8), name: 'Second actor', labels: ['Person'] })
@@ -314,6 +325,8 @@ test('mounted paired Inspect loads and refreshes only the explicitly selected pl
   launch.checkpoint = { mode: 'continue', source_run_id: uid(20), checkpoint_sha256: 'c'.repeat(64) }
   Object.assign(launch.request, { schema_version: 5, max_rounds: 2, seed: 7,
     source_run_id: launch.checkpoint.source_run_id, checkpoint_sha256: launch.checkpoint.checkpoint_sha256 })
+  f.selection.checkpoint_info = { completed_round: 1, prefix_records: { twitter: 1, reddit: 1 },
+    source_run_id: uid(20), checkpoint_sha256: 'c'.repeat(64) }
   launch.launch_sha256 = digest(pick(launch, 'schema_version display_graph_id scope preparation request limits ceiling_microusd model_label checkpoint'))
   launch.receipt.request_fingerprint = digest(launch.request)
   launch.workflow = { workflow_id: 'mf-native-v1-' + launch.request.run_id.replaceAll('-', '') + '-' + launch.receipt.request_fingerprint,
@@ -357,6 +370,13 @@ test('mounted paired Inspect loads and refreshes only the explicitly selected pl
       schema_version: 5, launch_id: launch.request.run_id, launch_sha256: launch.launch_sha256, platform, offset: 0, limit: 20,
     })))
     assert.deepEqual(calls.map(({ knownPage }) => knownPage?.platform ?? null), [null, null, 'reddit'])
+    await waitFor(() => m.root.querySelectorAll('.citations li').length === 8)
+    assert.equal(m.root.querySelectorAll('.citations [data-phase="inherited"]').length, 2)
+    assert.equal(m.root.querySelectorAll('.citations [data-phase="resumed"]').length, 6)
+    assert.equal(m.root.querySelector('.export-checkpoint').disabled, false)
+    m.props.resetVersion++
+    await nextTick()
+    assert.equal(m.root.querySelector('.checkpoint-evidence'), null)
     assert.equal(m.root.querySelector('.event-status-read, .event-timing-read'), null)
   } finally { m.cleanup() }
 })
@@ -368,7 +388,7 @@ function redditTraceFixture() {
   preparation.sources = [clone(preparation.source)]
   Object.assign(preparation.options, { platforms: ['reddit'], max_agents: 2, max_rounds: 1, seed: 7,
     reddit_checkpoint: { seed_post: { poster_agent_id: 0, content: opening }, comment: reply } })
-  preparation.actors.push({ source_entity_uuid: uid(8), name: 'Private participant profile', labels: ['Person'] })
+  preparation.actors[1].name = 'Private participant profile'
   preparation.receipt.files.at(-1).name = 'reddit_profiles.json'
   preparation.receipt.artifact_sha256 = digest({ schema_version: 1, files: preparation.receipt.files })
   preparation.plan_sha256 = digest(pick(preparation, 'schema_version display_graph_id scope project_revision operation_id source sources options actors projection_sha256'))

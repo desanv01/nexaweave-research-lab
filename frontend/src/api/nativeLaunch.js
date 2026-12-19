@@ -1,7 +1,7 @@
 // Identifier-only native launch contract. No model, provider or storage access.
 import { WorkbenchError } from './workbench.js'
 import { sha256 } from './sourceLibrary.js'
-import { preparationIdentity, validateDynamicBridge, validatePreparationResult } from './simulationPreparation.js'
+import { pairedCheckpointRound, preparationIdentity, validateDynamicBridge, validatePreparationResult } from './simulationPreparation.js'
 import { verifiedEnsemblePreparation } from './nativeEnsemble.js'
 const enc = new TextEncoder()
 const bad = (code = 'invalid_reply') => { throw new WorkbenchError(code) }
@@ -28,7 +28,7 @@ const identityKeys = 'schema_version display_graph_id scope preparation request 
 export const nativeLaunchIdentity = plan => ({ schema_version: plan.schema_version, launch_id: plan.request.run_id, launch_sha256: plan.launch_sha256 })
 const completed = launch => launch.state === 'completed' && launch.receipt?.outcome === 'completed'
 const hasSeedBridge = options => Object.hasOwn(options, 'twitter_to_reddit_seed_index') ||
-  Object.hasOwn(options, 'information_bridge')
+  Object.hasOwn(options, 'twitter_to_reddit_seed_delay_rounds') || Object.hasOwn(options, 'information_bridge')
 function supportsLiveLaunch(ready, version) {
   if (!Object.hasOwn(ready.options, 'dynamic_bridge')) return true
   if (![1, 5].includes(version) || !Array.isArray(ready.actors)) return false
@@ -38,11 +38,13 @@ export function checkpointVersion(ready) {
   if (ready?.state !== 'ready' || !Array.isArray(ready.options?.platforms) ||
       hasSeedBridge(ready.options) || !supportsLiveLaunch(ready, 5)) return null
   const { platforms, max_rounds: rounds, reddit_checkpoint: redditCheckpoint } = ready.options
-  if (rounds === 2 && !redditCheckpoint && same(platforms, ['twitter', 'reddit']) &&
-      Array.isArray(ready.actors) && ready.actors.length === 2) return 5
-  if (rounds !== 1) return null
+  if (!Array.isArray(ready.actors) || Object.hasOwn(ready.options, 'execution_controls')) return null
+  const count = ready.actors.length
+  if (count < 2 || count > 8 || !Array.from(ready.actors).every(actor => actor && typeof actor === 'object')) return null
+  if (pairedCheckpointRound(ready.options, count) !== null) return 5
+  if (rounds !== 1 || Object.hasOwn(ready.options, 'paired_checkpoint_round')) return null
   if (redditCheckpoint) return ready.schema_version === 2 && same(platforms, ['reddit']) ? 4 : null
-  return same(platforms, ['twitter']) ? 2 : null
+  return count === 2 && same(platforms, ['twitter']) ? 2 : null
 }
 export const checkpointReady = ready => checkpointVersion(ready) === 2
 export const completedCapture = (launch, version = 2) => (version === 2 || version === 4 || version === 5) &&
@@ -56,8 +58,12 @@ export function validateCheckpointLaunchPlan(payload, ready, capture) {
   const reddit = version === 4
   if (!supportsLiveLaunch(ready, version) || reddit !== !!ready.options.reddit_checkpoint ||
       version !== 1 && hasSeedBridge(ready.options)) bad('invalid_request')
+  if (version === 1) {
+    if (Object.hasOwn(ready.options, 'paired_checkpoint_round') && checkpointVersion(ready) !== 5) bad('invalid_request')
+    return
+  }
+  if (checkpointVersion(ready) !== (version === 3 ? 2 : version)) bad('invalid_request')
   if (!reddit && version !== 5) return
-  if (checkpointVersion(ready) !== version) bad('invalid_request')
   if (payload.checkpoint.mode === 'capture') return
   if (!completedCapture(capture, version) || capture.display_graph_id !== ready.display_graph_id ||
       !same(capture.scope, ready.scope) || !same(capture.preparation, readyBinding(ready)) ||

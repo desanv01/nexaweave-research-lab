@@ -1,6 +1,7 @@
 """Bind a protected paired checkpoint to its prepared inputs and owned producer."""
 
 from dataclasses import dataclass, field, replace
+from hmac import compare_digest
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,43 @@ PLATFORMS = ("twitter", "reddit")
 def _base_request(request, run_id):
     return replace(request, schema_version=1, run_id=run_id, source_run_id=None,
                    checkpoint_sha256=None, intervention=None)
+
+
+def _capture_stop_reader(prepared, request):
+    """Bind the single-use host signal to the original preparation, never its output copy."""
+    from app.services.native_paired_checkpoint_bundle import _directory_id, _same_directory
+    from app.services.native_twitter_restore import _read_lineage_input
+
+    root = prepared._root()
+    parent = root.parent
+    parent_id, root_id = _directory_id(parent), _directory_id(root)
+    path = parent / ("native_paired_stop_" + request.run_id.hex)
+    expected = request.fingerprint.encode("ascii")
+    consumed = False
+
+    def requested(deadline):
+        nonlocal consumed
+        if consumed:
+            raise ValueError("paired stop already consumed")
+        _same_directory(parent, parent_id)
+        _same_directory(root, root_id)
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            _same_directory(parent, parent_id)
+            _same_directory(root, root_id)
+            return False
+        # This bounded reader rejects symlinks, reparse points, extra hard
+        # links and changed identities. Only the publishing host owns cleanup.
+        raw, _, _ = _read_lineage_input(path, len(expected), deadline)
+        _same_directory(parent, parent_id)
+        _same_directory(root, root_id)
+        if not compare_digest(raw, expected):
+            raise ValueError("invalid paired stop binding")
+        consumed = True
+        return True
+
+    return requested
 
 
 @dataclass
@@ -74,7 +112,7 @@ class NativePairedCheckpointFactory:
 
     def validate(self, request):
         from app.services.native_paired_checkpoint_bundle import (
-            load_paired_checkpoint, paired_anchors, paired_bridge_policy, paired_round_horizon,
+            load_paired_checkpoint, paired_anchors, paired_bridge_policy, paired_checkpoint_plan,
         )
         from app.services.native_recordings import _root
         from app.services.native_twitter_restore import _disjoint_native_paths, _new_native_directory
@@ -83,14 +121,8 @@ class NativePairedCheckpointFactory:
         self.prepared.validate(base)
         root = self.prepared._root()
         config = json.loads(_regular_bound_file(root, "simulation_config.json", _INPUT_LIMIT))
-        actors = config.get("agent_configs")
-        if (type(actors) is not list or len(actors) != 2
-                or any(type(actor) is not dict or type(actor.get("agent_id")) is not int for actor in actors)
-                or sorted(actor["agent_id"] for actor in actors) != [0, 1]
-                or "execution_controls" in config):
-            raise ValueError("unsupported protected paired checkpoint profile")
         validate_native_seed_plan(config)
-        paired_round_horizon(config, request.max_rounds)
+        planned, _ = paired_checkpoint_plan(config, request.max_rounds)
         bridge_policy = paired_bridge_policy(config, request.max_rounds)
         output = _new_native_directory(self.output_dir)
         if self.producer_record is None:
@@ -110,7 +142,7 @@ class NativePairedCheckpointFactory:
                 checkpoint, expected_digest=request.checkpoint_sha256, expected_anchors=anchors,
                 deadline=monotonic() + self.prepared.timeout_seconds,
             )
-            if completed != 1:
+            if not 1 <= completed <= planned:
                 raise ValueError("invalid protected paired checkpoint cut")
 
     def create_session(self, request):
@@ -130,7 +162,7 @@ class _ProtectedPairedSession:
         self._session = None
 
     def start(self):
-        from app.services.native_paired_checkpoint_bundle import PREPARED_FILES
+        from app.services.native_paired_checkpoint_bundle import PREPARED_FILES, paired_checkpoint_plan
         from app.services.native_paired_simulation import NativePairedCheckpointSession
 
         factory, request = self._factory, self._request
@@ -145,8 +177,13 @@ class _ProtectedPairedSession:
             with (output / name).open("xb") as stream:
                 stream.write(raw)
         replace(prepared, simulation_dir=str(output)).validate(base)
-        transfer = ({"capture": (factory.checkpoint_dir, 1)} if factory.producer_record is None
-                    else {"restore": (factory.checkpoint_dir, request.checkpoint_sha256)})
+        if factory.producer_record is None:
+            config = json.loads(_regular_bound_file(output, "simulation_config.json", _INPUT_LIMIT))
+            planned, _ = paired_checkpoint_plan(config, request.max_rounds)
+            transfer = {"capture": (factory.checkpoint_dir, planned),
+                        "capture_stop": _capture_stop_reader(prepared, request)}
+        else:
+            transfer = {"restore": (factory.checkpoint_dir, request.checkpoint_sha256)}
         if factory.producer_record is not None and os.getpid() == factory.producer_record.child.process_id:
             raise ValueError("paired continuation requires a fresh process")
         self._session = NativePairedCheckpointSession(

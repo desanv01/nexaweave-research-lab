@@ -124,7 +124,8 @@ export async function inspectReadyConfiguration({
     const platforms = singlePlatform ? [singlePlatform] : ['twitter', 'reddit']
     requireTrue(same(effective.platforms, platforms) && same(effective.platforms, preparation.options.platforms) &&
       effective.seed === preparation.options.seed &&
-      effective.max_rounds === (paired || Object.hasOwn(preparation.options, bridgeKeys[1]) || preparation.options.information_bridge ? 2 : 1) &&
+      (paired ? [2, 3].includes(effective.max_rounds)
+        : effective.max_rounds === (Object.hasOwn(preparation.options, bridgeKeys[1]) || preparation.options.information_bridge ? 2 : 1)) &&
       effective.max_rounds === preparation.options.max_rounds)
 
     const activity = value.time_activity

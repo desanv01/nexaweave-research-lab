@@ -21,7 +21,7 @@ from .native_checkpoint_memory import (
 )
 from .native_paired_checkpoint_bundle import (
     ENGINE_VERSIONS, _canonical, load_paired_checkpoint, paired_anchors, paired_bridge_policy,
-    paired_round_horizon, prepared_digest, publish_paired_checkpoint,
+    paired_checkpoint_plan, paired_round_horizon, prepared_digest, publish_paired_checkpoint,
 )
 from .native_paired_rounds import PLATFORMS, PairedRoundCoordinator, PairedWriterChannel
 from .native_recording_contracts import RecordingError
@@ -36,7 +36,6 @@ _EPOCH = datetime(2026, 1, 1)
 _DB_LIMIT = 64 * 1024 * 1024
 _LOG_LIMIT = 8 * 1024 * 1024
 _MEMORY_LIMIT = 1024 * 1024
-_ACTORS = (0, 1)
 
 
 class _PairedClock:
@@ -78,22 +77,22 @@ def _read_rng(value):
     return value[0], tuple(value[1]), value[2]
 
 
-def _topology(graph):
+def _topology(graph, actors):
     native = graph.graph
     if (graph.backend != "igraph" or not native.is_directed()
-            or native.vcount() != len(_ACTORS) or tuple(native.vs["name"]) != _ACTORS
-            or native.ecount() > 2 or native.edge_attributes()
+            or native.vcount() != len(actors) or tuple(native.vs["name"]) != actors
+            or native.ecount() > len(actors) * (len(actors) - 1) or native.edge_attributes()
             or set(native.vertex_attributes()) != {"name"}):
         raise RecordingError()
     edges = [list(edge) for edge in graph.get_edges()]
-    _validate_edges(edges)
+    _validate_edges(edges, actors)
     return edges
 
 
-def _validate_edges(edges):
-    if (type(edges) is not list or len(edges) > 2
+def _validate_edges(edges, actors):
+    if (type(edges) is not list or len(edges) > len(actors) * (len(actors) - 1)
             or any(type(edge) is not list or len(edge) != 2
-                   or any(type(actor) is not int or actor not in _ACTORS for actor in edge)
+                   or any(type(actor) is not int or actor not in actors for actor in edge)
                    or edge[0] == edge[1] for edge in edges)
             or len({tuple(edge) for edge in edges}) != len(edges)):
         raise RecordingError()
@@ -114,28 +113,28 @@ def _check_log_cut(raw, completed_round):
         raise RecordingError()
 
 
-def _validate_store(connection, cursor, deadline):
-    if (type(cursor) is not int or cursor < len(_ACTORS)
+def _validate_store(connection, cursor, actors, deadline):
+    if (type(cursor) is not int or cursor < len(actors)
             or connection.in_transaction
             or connection.execute("PRAGMA journal_mode").fetchone() != ("delete",)):
         raise RecordingError()
     _bound_schema(connection, deadline)
     if (connection.execute("SELECT MAX(rowid) FROM trace").fetchone() != (cursor,)
-            or connection.execute("SELECT agent_id, user_id FROM user ORDER BY agent_id LIMIT 3").fetchall()
-            != [(0, 0), (1, 1)]):
+            or connection.execute("SELECT agent_id, user_id FROM user ORDER BY agent_id LIMIT 9").fetchall()
+            != [(actor, actor) for actor in actors]):
         raise RecordingError()
 
 
-def _valid_round_state(state, completed_round, platform, seeded_twitter):
+def _valid_round_state(state, completed_round, platform, seeded_twitter, actors):
     initial_tick = int(platform == "twitter" and seeded_twitter)
     if (type(state) is not dict or set(state) != {"cursor", "actions", "tick", "edges", "memory"}
             or any(type(state[k]) is not int or not 0 <= state[k] < 2**63
                    for k in ("cursor", "actions", "tick"))
             or not initial_tick <= state["tick"] <= completed_round + initial_tick
             or (platform == "reddit" and state["tick"] != completed_round)
-            or type(state["memory"]) is not list or len(state["memory"]) != len(_ACTORS)):
+            or type(state["memory"]) is not list or len(state["memory"]) != len(actors)):
         raise RecordingError()
-    _validate_edges(state["edges"])
+    _validate_edges(state["edges"], actors)
 
 
 class NativePairedCheckpointSession(NativeSimulationSession):
@@ -143,14 +142,15 @@ class NativePairedCheckpointSession(NativeSimulationSession):
 
     Admission takes prevalidated prepared files in an owned, fresh directory,
     both trusted models, and an authenticated checkpoint digest on restoration.
-    The two dense actors may share a live propagation policy. Its queue is
+    The dense cohort may share a live propagation policy. Its queue is
     captured with the same authenticated cut as both platform owners.
     """
 
     def __init__(self, simulation_dir, *, runtime_sha256, scope, capture=None,
-                 restore=None, **options):
+                 restore=None, capture_stop=None, **options):
         super().__init__(simulation_dir, **options)
-        if (self._platforms != PLATFORMS or tuple(sorted(self._agents)) != _ACTORS
+        if (self._platforms != PLATFORMS
+                or (capture_stop is not None and (capture is None or not callable(capture_stop)))
                 or self._round_capture is not None or self._controls is not None
                 or type(runtime_sha256) is not str or len(runtime_sha256) != 64
                 or any(c not in "0123456789abcdef" for c in runtime_sha256)
@@ -162,12 +162,15 @@ class NativePairedCheckpointSession(NativeSimulationSession):
             self.minutes_per_round, self.logical_rounds = paired_round_horizon(
                 self._config, self.max_rounds,
             )
+            self._planned_cut, self._actor_ids = paired_checkpoint_plan(self._config, self.max_rounds)
+            if tuple(sorted(self._agents)) != self._actor_ids:
+                raise ValueError("changed paired cohort")
             bridge_policy = paired_bridge_policy(self._config, self.max_rounds)
         except ValueError:
             raise NeutralCapabilityError("invalid_request") from None
         if capture is not None:
             if (type(capture) is not tuple or len(capture) != 2 or type(capture[1]) is not int
-                    or not 1 <= capture[1] < self.max_rounds):
+                    or capture[1] != self._planned_cut):
                 raise NeutralCapabilityError("invalid_request")
         if restore is not None and (type(restore) is not tuple or len(restore) != 2):
             raise NeutralCapabilityError("invalid_request")
@@ -179,6 +182,7 @@ class NativePairedCheckpointSession(NativeSimulationSession):
                     or self.simulation_dir.is_relative_to(destination)):
                 raise NeutralCapabilityError("invalid_request")
         self._capture_pair = capture
+        self._capture_stop = capture_stop
         self._restore_pair = restore
         self.paired_rounds = None
         self.checkpoint_sha256 = None
@@ -201,8 +205,9 @@ class NativePairedCheckpointSession(NativeSimulationSession):
             state.result.env.platform.sandbox_clock.time_step = state.completed_round + 1
 
     async def _record_cut(self, completed_round, twitter, reddit):
-        if completed_round != self._capture_pair[1]:
-            return
+        if (completed_round != self._planned_cut
+                and (self._capture_stop is None or not self._capture_stop(self._start_deadline))):
+            return False
         async with AsyncExitStack() as writers:
             for cut in (twitter, reddit):
                 env = cut.result.env
@@ -210,6 +215,7 @@ class NativePairedCheckpointSession(NativeSimulationSession):
                     raise RecordingError()
                 await writers.enter_async_context(env.channel.hold(env.platform_task))
             await self._materialize_cut(completed_round, twitter, reddit)
+        return True
 
     async def _materialize_cut(self, completed_round, twitter, reddit):
         deadline = self._start_deadline
@@ -222,13 +228,13 @@ class NativePairedCheckpointSession(NativeSimulationSession):
             if env.platform_task.done() or Path(owner.db_path) != Path(cut.db_path):
                 raise RecordingError()
             await _idle(owner)
-            _validate_store(owner.db, cut.cursor, deadline)
+            _validate_store(owner.db, cut.cursor, self._actor_ids, deadline)
             db = self.simulation_dir / (platform + "_simulation.db")
             if Path(owner.db_path).resolve(strict=True) != db:
                 raise RecordingError()
             _child_no_sidecars(db)
             owners = resolve_native_memory_cohort(env.agent_graph, cut.result.agent_graph, env.channel,
-                                                 _ACTORS, deadline)
+                                                 self._actor_ids, deadline)
             history = [
                 {"agent_id": agent.camel_id, "frame": capture_native_memory(
                     agent.memory, expected_agent_id=agent.camel_id, budget=budget).decode("utf-8")}
@@ -236,8 +242,8 @@ class NativePairedCheckpointSession(NativeSimulationSession):
             ]
             platform_state = dict(cursor=cut.cursor, actions=cut.total_actions,
                                   tick=owner.sandbox_clock.time_step,
-                                  edges=_topology(env.agent_graph), memory=history)
-            _valid_round_state(platform_state, completed_round, platform, self._seeded_twitter)
+                                  edges=_topology(env.agent_graph, self._actor_ids), memory=history)
+            _valid_round_state(platform_state, completed_round, platform, self._seeded_twitter, self._actor_ids)
             state["platforms"][platform] = platform_state
             members[platform + ".sqlite3"] = _read_lineage_input(db, _DB_LIMIT, deadline)[0]
             members[platform + ".jsonl"] = _read_lineage_input(
@@ -286,7 +292,8 @@ class NativePairedCheckpointSession(NativeSimulationSession):
                           else native.run_reddit_simulation)
                 logger = getattr(logs, "get_" + platform + "_logger")()
                 result = await observe_startup(
-                    self, runner, platform, self._config, str(self.simulation_dir),
+                    self, self.paired_rounds.run_platform, platform, runner, platform,
+                    self._config, str(self.simulation_dir),
                     logger, logs, limit, native_dependencies=self,
                 )
                 if result.env is None or result.agent_graph is None:
@@ -322,8 +329,8 @@ class NativePairedCheckpointSession(NativeSimulationSession):
             graph = self._reddit_graph
         channel = PairedWriterChannel()
         connect_platform_channel(channel, graph)
-        owners = resolve_native_memory_cohort(graph, graph, channel, _ACTORS, deadline)
-        if _topology(graph):
+        owners = resolve_native_memory_cohort(graph, graph, channel, self._actor_ids, deadline)
+        if _topology(graph, self._actor_ids):
             raise RecordingError()
         seen = set()
         for owner, saved in zip(owners, state["memory"], strict=True):
@@ -344,19 +351,19 @@ class NativePairedCheckpointSession(NativeSimulationSession):
             if attrs.get("_memory") is not owner.memory or attrs.get("agent_id") != owner.camel_id:
                 raise RecordingError()
             attrs.update(agent_id=agent_id, _memory=memory)
-        installed = resolve_native_memory_cohort(graph, graph, channel, _ACTORS, deadline)
+        installed = resolve_native_memory_cohort(graph, graph, channel, self._actor_ids, deadline)
         if tuple(agent.camel_id for agent in installed) != tuple(mem["agent_id"] for mem in state["memory"]):
             raise RecordingError()
         for source, target in state["edges"]:
             graph.add_edge(source, target)
-        if _topology(graph) != state["edges"]:
+        if _topology(graph, self._actor_ids) != state["edges"]:
             raise RecordingError()
         db = sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=0)
         try:
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA query_only=ON")
             db.set_progress_handler(lambda: monotonic() >= deadline, 1000)
-            _validate_store(db, state["cursor"], deadline)
+            _validate_store(db, state["cursor"], self._actor_ids, deadline)
             db.execute("PRAGMA query_only=OFF")
             owner = Platform.__new__(Platform)
             owner.db_path, owner.db, owner.db_cursor = str(path), db, db.cursor()
@@ -392,14 +399,21 @@ class NativePairedCheckpointSession(NativeSimulationSession):
         expected_keys = {"random", "platforms"}
         if "dynamic_bridge" in self._anchors:
             expected_keys.add("dynamic_bridge")
-        if (not 1 <= completed < self.max_rounds or type(snapshot) is not dict
+        if (not 1 <= completed <= self._planned_cut or type(snapshot) is not dict
                 or set(snapshot) != expected_keys
                 or type(snapshot["platforms"]) is not dict or set(snapshot["platforms"]) != set(PLATFORMS)):
             raise RecordingError()
         restored_random = _read_rng(snapshot["random"])
         states = snapshot["platforms"]
+        memory_bytes = 0
         for platform in PLATFORMS:
-            _valid_round_state(states[platform], completed, platform, self._seeded_twitter)
+            _valid_round_state(states[platform], completed, platform, self._seeded_twitter, self._actor_ids)
+            for saved in states[platform]["memory"]:
+                if type(saved) is not dict or type(saved.get("frame")) is not str:
+                    raise RecordingError()
+                memory_bytes += len(saved["frame"].encode("utf-8"))
+                if memory_bytes > _MEMORY_LIMIT:
+                    raise RecordingError()
             _check_log_cut(members[platform + ".jsonl"], completed)
         restored = {}
         for platform in PLATFORMS:

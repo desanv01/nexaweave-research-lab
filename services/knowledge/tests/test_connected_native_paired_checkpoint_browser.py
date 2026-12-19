@@ -27,27 +27,150 @@ from test_temporal_connected_launch import loopback_client, temporal_bridge
 
 
 pytestmark = [pytest.mark.postgres, pytest.mark.connected_report_temporal]
-_paired_browser = False
+_paired_browser = None
 _fixture_phase_sink = None
 _ARTIFACT_BYTES = 2097152
 _PLATFORMS = ('twitter', 'reddit')
 
 
+class _ThreeRoundChat(CheckpointConnectedChat):
+    """Extend only the scripted preparation clock and the actor schedules."""
+    def create(self, **kwargs):
+        reply = super().create(**kwargs)
+        message = reply.choices[0].message
+        payload = json.loads(message.content)
+        if 'agent_configs' in payload:
+            for actor in payload['agent_configs']:
+                actor['active_hours'] = [0, 1, 2]
+        elif 'total_simulation_hours' in payload:
+            payload.update(total_simulation_hours=3, peak_hours=[0, 1, 2])
+        message.content = json.dumps(payload, ensure_ascii=False)
+        return reply
+
+
+def _checkpoint_members(checkpoint, manifest):
+    expected = {f'{platform}.{extension}' for platform in _PLATFORMS for extension in ('sqlite3', 'jsonl')}
+    assert set(manifest['members']) == expected
+    assert {path.name for path in checkpoint.parent.iterdir()} == expected | {'manifest.json'}
+    logs = {}
+    for name in expected:
+        path = checkpoint.parent / name
+        assert path.is_file() and not path.is_symlink()
+        raw = _read_artifact(path, (8 if name.endswith('.jsonl') else 64) * 1024**2)
+        assert manifest['members'][name] == {'bytes': len(raw), 'sha256': sha256(raw).hexdigest()}
+        if name.endswith('.jsonl'):
+            logs[name] = raw
+    return logs
+
+
+def _restored_manifest(output, receipt):
+    files, logs = [], {}
+    for platform in _PLATFORMS:
+        for name in (f'{platform}_simulation.db', f'{platform}/actions.jsonl'):
+            path = output / name
+            assert path.is_file() and not path.is_symlink()
+            raw = _read_artifact(path, (8 if name.endswith('.jsonl') else 64) * 1024**2)
+            files.append({'name': name, 'size': len(raw), 'sha256': sha256(raw).hexdigest()})
+            if name.endswith('.jsonl'):
+                logs[platform] = raw
+    manifest = {'schema_version': 1, 'files': files}
+    encoded = json.dumps(manifest, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii')
+    assert sha256(encoded).hexdigest() == receipt.evidence_sha256
+    return manifest, logs
+
+
+def _check_rediscovery(browser, capture, ready, prefixes):
+    parent_id = capture['request']['run_id']
+    digest = capture['receipt']['evidence_sha256']
+    assert browser.last_proof == {'rediscovered': {
+        'launch_id': parent_id, 'launch_sha256': capture['launch_sha256'], 'evidence_sha256': digest,
+    }}
+    graph = browser.prep.display_graph_id
+    with browser.lock:
+        replies = [(path, data) for stage, path, data in browser.events
+                   if stage == 'paired-continue-review' and path.startswith('/api/native-launch/')]
+    assert [path for path, _ in replies] == [
+        f'/api/native-launch/{method}/{graph}' for method in ('history', 'reopen', 'plan')]
+    history, reopened = replies[0][1], replies[1][1]
+    assert history['offset'] == 0 and any(
+        item['launch_id'] == parent_id and item['launch_sha256'] == capture['launch_sha256']
+        and item['state'] == 'completed' and item['rounds'] == 3 for item in history['items'])
+    assert reopened['continuation'] is None
+    for field in ('request', 'preparation', 'checkpoint', 'workflow', 'receipt', 'launch_sha256'):
+        assert reopened['capture'][field] == capture[field]
+    for field in ('operation_id', 'plan_sha256', 'scope', 'receipt', 'options'):
+        assert reopened['preparation'][field] == ready[field]
+    assert reopened['checkpoint_info'] == {
+        'source_run_id': parent_id, 'checkpoint_sha256': digest, 'completed_round': 1,
+        'prefix_records': {platform: prefixes[platform + '.jsonl'].count(b'\n') for platform in _PLATFORMS},
+    }
+
+
+def _check_three_round_pages(browser, platform, prefix, journal, manifest, continuation):
+    # Check the bytes against the two independent receipts before comparing the
+    # complete series of browser responses to the physical lines.
+    assert journal.startswith(prefix) and prefix.endswith(b'\n') and journal.endswith(b'\n')
+    lines = journal.split(b'\n')[:-1]
+    cut = prefix.count(b'\n')
+    assert 0 < cut < len(lines) <= 64
+    records = [json.loads(line) for line in lines]
+    assert records[cut - 1]['event_type'] == 'round_end'
+    assert records[-1]['event_type'] == 'simulation_end' and records[-1]['total_rounds'] == 3
+    for segment, rounds in ((records[:cut], [0, 1]), (records[cut:], [2, 3])):
+        for marker in ('round_start', 'round_end'):
+            assert [item['round'] for item in segment if item.get('event_type') == marker] == rounds
+        assert all(type(item['round']) is int and item['round'] in rounds for item in segment if 'round' in item)
+    assert not any(item.get('event_type') == 'simulation_start' for item in records[cut:])
+    for number in (2, 3):
+        assert any(item.get('round') == number and item.get('action_type') == 'CREATE_POST'
+                   and item.get('success') is True for item in records[cut:])
+    route = '/api/native-observations/page/' + browser.prep.display_graph_id
+    with browser.lock:
+        pages = [data for stage, path, data in browser.events
+                 if stage == 'paired-inspect-' + platform and path == route]
+    offset = 0
+    for page in pages:
+        assert page['platform'] == platform and page['schema_version'] == 5
+        assert page['manifest'] == manifest and page['total_records'] == len(lines)
+        assert page['offset'] == offset and page['limit'] == 20
+        assert 0 < len(page['records']) == min(20, len(lines) - offset)
+        for field in ('request', 'preparation', 'checkpoint', 'workflow', 'receipt', 'launch_sha256'):
+            assert page['launch'][field] == continuation[field]
+        for record in page['records']:
+            raw = lines[offset].removesuffix(b'\r')
+            assert record['index'] == offset
+            assert record['record_sha256'] == sha256(raw).hexdigest()
+            assert record['raw_json'].encode('utf-8') == raw
+            offset += 1
+        assert page['next_offset'] == (offset if offset < len(lines) else None)
+    assert offset == len(lines)
+
+
 @pytest.mark.asyncio
 async def test_owned_paired_checkpoint_browser_journey(factory, tmp_path, monkeypatch):
-    assert _paired_browser, 'select through --paired-checkpoint-browser'
+    assert _paired_browser == 'paired-checkpoint', 'select through --paired-checkpoint-browser'
+    await _paired_checkpoint_browser_journey(factory, tmp_path, monkeypatch, rounds=2)
+
+
+@pytest.mark.asyncio
+async def test_owned_paired_three_round_checkpoint_browser_journey(factory, tmp_path, monkeypatch):
+    assert _paired_browser == 'paired-checkpoint-three-round', 'select through --paired-checkpoint-three-round-browser'
+    await _paired_checkpoint_browser_journey(factory, tmp_path, monkeypatch, rounds=3)
+
+
+async def _paired_checkpoint_browser_journey(factory, tmp_path, monkeypatch, *, rounds):
     monkeypatch.setattr(shared, '_actual_graph_journey', True)
     monkeypatch.setattr(shared, '_research_browser_journey', True)
     monkeypatch.setattr(shared, '_fixture_phase_sink', _fixture_phase_sink)
-    phases = shared.FixturePhases('workbench-paired-checkpoint-ordinary')
+    phases = shared.FixturePhases(f'workbench-{_paired_browser}-ordinary')
     phases.start('setup')
     monkeypatch.chdir(tmp_path)
     migrate_all(factory)
     temporal = await loopback_client()
     input_root = tmp_path / 'native-inputs'
     input_root.mkdir()
-    prep, source_scope, _, _, _, _ = real_host(factory, input_root, cap=12,
-                                             chat=CheckpointConnectedChat(), ceiling=2)
+    chat = _ThreeRoundChat() if rounds == 3 else CheckpointConnectedChat()
+    prep, source_scope, _, _, _, _ = real_host(factory, input_root, cap=12, chat=chat, ceiling=2)
     with shared._actual_graph_sources(factory, tmp_path, monkeypatch, prep, source_scope) as selected:
         loop = asyncio.get_running_loop()
         preparation = TemporalPreparationHost(client=temporal, task_queue='mf-paired-browser-prep-' + uuid4().hex,
@@ -78,11 +201,13 @@ async def test_owned_paired_checkpoint_browser_journey(factory, tmp_path, monkey
         host.attach_temporal(native, dispatch)
         report_log = tmp_path / 'actual-report-sdk-requests.jsonl'
         browser = ResearchBrowserSession(tmp_path, prep, host, None, selected, report_log, paired=True)
+        browser.paired_checkpoint_rounds = rounds
 
         async def finish(reviewed, stage):
             launch_id = UUID(reviewed['request']['run_id'])
             row = host.store.get('owner', launch_id)
             assert row.state == 'planned' and not row.dispatch_claimed
+            assert row.request.max_rounds == rounds and row.request.platforms == _PLATFORMS
             assert row.workflow is None and row.budget_attempt_id is None
             assert launch_id not in owners and launch_id not in dispatches
             with pytest.raises(NativeRunDenied):
@@ -125,7 +250,7 @@ async def test_owned_paired_checkpoint_browser_journey(factory, tmp_path, monkey
                         phases.start('preparation-plan-start')
                         payload = dict(request(selected.records[0]), schema_version=2, source_revisions=selected.revisions[:])
                         payload['options'].update(platforms=list(_PLATFORMS), types=['Person', 'Organization'],
-                            max_agents=2, seed=7, max_rounds=2,
+                            max_agents=2, seed=7, max_rounds=rounds,
                             simulation_requirement='Study the retained evidence. Use Twitter and Reddit.')
                         planned = await asyncio.to_thread(browser.perform, 'preparation-plan', payload)
                         assert planned['state'] == 'planned' and len(planned['actors']) == 2
@@ -165,13 +290,23 @@ async def test_owned_paired_checkpoint_browser_journey(factory, tmp_path, monkey
                         assert capture['request']['schema_version'] == 1 and capture['checkpoint'] == {'mode': 'capture'}
                         checkpoint = Path(capture_factory.checkpoint_dir) / 'manifest.json'
                         checkpoint_bytes = _read_artifact(checkpoint, _ARTIFACT_BYTES)
-                        assert json.loads(checkpoint_bytes)['completed_round'] == 1
+                        checkpoint_manifest = json.loads(checkpoint_bytes)
+                        assert checkpoint_manifest['completed_round'] == 1
                         assert sha256(checkpoint_bytes).hexdigest() == producer.receipt.evidence_sha256
+                        if rounds == 3:
+                            anchors = checkpoint_manifest['anchors']
+                            assert anchors['round_limit'] == rounds and anchors['prepared_sha256'] == prepared['artifact_sha256']
+                            assert anchors['scope']['producer_run_id'] == str(parent_id)
+                            prefixes = _checkpoint_members(checkpoint, checkpoint_manifest)
                         shared._assert_accounted(prep, 8)
                         phases.end('paired-capture')
 
                         phases.start('paired-continue')
                         reviewed = await asyncio.to_thread(browser.perform, 'paired-continue-review')
+                        if rounds == 3:
+                            _check_rediscovery(browser, capture, ready, prefixes)
+                            assert dispatches == [parent_id] and list(owners) == dispatches
+                            shared._assert_accounted(prep, 8)
                         continuation, restored, restore_factory = await finish(reviewed, 'paired-continue')
                         assert dispatches == [parent_id, restored.request.run_id] and list(owners) == dispatches
                         assert restored.request.schema_version == 5 and restored.request.source_run_id == parent_id
@@ -179,6 +314,10 @@ async def test_owned_paired_checkpoint_browser_journey(factory, tmp_path, monkey
                         assert restored.receipt.evidence_sha256 != producer.receipt.evidence_sha256
                         assert restored.child.instance_id != producer.child.instance_id
                         assert restore_factory.expected_producer_instance_id == producer.child.instance_id
+                        if rounds == 3:
+                            output = Path(restore_factory.output_dir)
+                            assert output != Path(capture_factory.output_dir)
+                            manifest, journals = _restored_manifest(output, restored.receipt)
                         shared._assert_accounted(prep, 10)
                         phases.end('paired-continue')
 
@@ -189,7 +328,14 @@ async def test_owned_paired_checkpoint_browser_journey(factory, tmp_path, monkey
                             for field in ('request', 'preparation', 'checkpoint', 'workflow', 'receipt', 'launch_sha256'):
                                 assert observed['launch'][field] == continuation[field]
                             assert observed['counts']['action_records'] >= 2
+                            if rounds == 3:
+                                _check_three_round_pages(browser, platform, prefixes[platform + '.jsonl'],
+                                                         journals[platform], manifest, continuation)
                         assert _read_artifact(checkpoint, _ARTIFACT_BYTES) == checkpoint_bytes
+                        if rounds == 3:
+                            assert _checkpoint_members(checkpoint, checkpoint_manifest) == prefixes
+                            assert _restored_manifest(output, restored.receipt)[0] == manifest
+                            shared._assert_accounted(prep, 10)
                         for entry in files:
                             raw = _read_artifact(root / entry['name'], _ARTIFACT_BYTES)
                             assert (len(raw), sha256(raw).hexdigest()) == (entry['size'], entry['sha256'])

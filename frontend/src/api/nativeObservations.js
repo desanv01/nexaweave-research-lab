@@ -37,11 +37,19 @@ export function nativeObservationsPayload(value) {
     return raw
   } catch { fail('invalid_request') }
 }
+import { validateBoundary } from './checkpointHistory.js'
+
 export async function nativeObservationSelection(value, graph) {
   try {
-    value = detach(value); fields(value, 'launch preparation')
+    value = detach(value); fields(value, Object.hasOwn(value, 'checkpoint_info') ? 'launch preparation checkpoint_info' : 'launch preparation')
     const launch = await validateNativeLaunchResult(value.launch, { graph, payload: nativeLaunchIdentity(value.launch), preparation: value.preparation, known: value.launch })
     if (!observableNativeLaunch(launch)) fail()
+    if (Object.hasOwn(value, 'checkpoint_info')) {
+      if (launch.checkpoint?.mode !== 'continue') fail()
+      const r = launch.request
+      validateBoundary(value.checkpoint_info, r.source_run_id, r.checkpoint_sha256, r.platforms, launch.schema_version, r.max_rounds)
+      return { launch, preparation: value.preparation, checkpoint_info: value.checkpoint_info }
+    }
     return { launch, preparation: value.preparation }
   } catch { fail() }
 }

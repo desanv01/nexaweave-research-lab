@@ -215,7 +215,7 @@ class DurableNativeLaunchHost:
             wire.update(schema_version=3, intervention=checkpoint['intervention'])
         return NativeRunRequest.from_wire(wire)
 
-    def _checkpoint_producer(self, request, preparation):
+    def _checkpoint_producer(self, request, preparation, *, historical=False):
         from nexaweave_execution.native_launch_contracts import LaunchAuthorityError
         from nexaweave_execution.native_run_contracts import NativeRunDenied, NativeRunReceipt, RunState
 
@@ -231,6 +231,8 @@ class DurableNativeLaunchHost:
         tight_checkpoint = request.schema_version in (4, 5)
         source_version = request.schema_version if tight_checkpoint else 2
         if (producer.state != 'completed' or not producer.dispatch_claimed or producer.receipt is None
+                or (producer.cancel_requested and not historical)
+                or (tight_checkpoint and producer.workflow is None)
                 or identity['schema_version'] != source_version
                 or identity.get('checkpoint') != {'mode': 'capture'}
                 or (tight_checkpoint and (producer.frozen['configuration'] != self._configuration()
@@ -247,6 +249,7 @@ class DurableNativeLaunchHost:
         except NativeRunDenied:
             raise NativeLaunchError('conflict') from None
         if (native.state != RunState.completed or native.request != original
+                or (native.cancel_requested and not historical)
                 or native.fingerprint != original.fingerprint or native.receipt != receipt
                 or native.child is None or native.child.instance_id != receipt.instance_id):
             raise NativeLaunchError('conflict')
@@ -443,6 +446,11 @@ class DurableNativeLaunchHost:
         }, payload)
 
     def _dto(self,row,method,payload):
+        if (row.frozen['identity']['schema_version'] in (4, 5) and row.dispatch_claimed
+                and row.workflow is None and row.state not in ('failed', 'cancelled')):
+            # Also cover historical completed launches with a lost reply.
+            # Do not mutate their receipt or expose a usable success yet.
+            row = replace(row, state='uncertain', receipt=None, error_code='native_launch_uncertain')
         cleanup = {'known':False,'pending':None,'owner_thread_alive':None}
         if self.temporal is not None and self.temporal_call is not None and row.state!='planned':
             try:
@@ -574,16 +582,24 @@ class DurableNativeLaunchHost:
                     self.budget.release_undispatched(self.principal,self.account_id,row.run_id,reservation.attempt_id)
                 return self._dto(self._recover(row),'start',payload)
             attempt_id = reservation.attempt_id
+        charged = False
         try:
             # Account conservatively before the scheduler may dispatch. Even
             # an unacknowledged scheduler call keeps the full ceiling held.
             self.budget.start(self.principal,self.account_id,row.run_id,attempt_id)
+            charged = True
             ref = self.temporal_call('start',row.request,None)
             from nexaweave_execution.temporal_native_host import NativeWorkflowRef
             if not isinstance(ref,NativeWorkflowRef):
                 raise NativeLaunchError('native_launch_uncertain')
             row = self.store.workflow(self.principal,row.run_id,row.launch_sha256,asdict(ref))
         except Exception:
+            if charged and version in (4, 5):
+                # A lost acknowledgement may race the original activity's
+                # registration. Keep the one claimed queue and started ceiling
+                # intact for its existing strict dispatch gate. All public
+                # reads without the execution reference remain uncertain.
+                raise NativeLaunchError('native_launch_uncertain') from None
             try:
                 self.budget.mark_uncertain(self.principal,self.account_id,row.run_id,attempt_id,'dispatch_uncertain')
             except Exception:
@@ -610,12 +626,49 @@ class DurableNativeLaunchHost:
             self.budget.settle_native(self.principal,UUID(row.frozen['configuration']['account_id']),
                 KnowledgeScope.model_validate_json(json.dumps(self.scope_dto)),row.request,
                 row.budget_attempt_id,row.launch_sha256,native.receipt)
+            if (row.frozen['identity']['schema_version'] == 5 and row.source_run_id is None
+                    and native.lease_until is None):
+                from .checkpoint_history import retire_stop
+                retire_stop(self, row)
         return row
+
+    def _recover_checkpoint_ref(self, row):
+        if (not row.dispatch_claimed or row.workflow is not None
+                or row.frozen['identity']['schema_version'] not in (2, 4, 5)
+                or self.temporal is None or self.temporal_call is None):
+            return row
+        from nexaweave_execution.temporal_native_host import NativeWorkflowRef
+        from nexaweave_execution.temporal_native_contracts import native_workflow_id
+        from nexaweave_execution.native_launch_contracts import LaunchAuthorityError
+        try:
+            # No SQL lock across the network. The store revalidates the claim,
+            # source and reservation under lock after the exact history read.
+            ref = self.temporal_call('recover', row.request, None)
+            if (type(ref) is not NativeWorkflowRef or ref.workflow_id != native_workflow_id(row.request)
+                    or ref.native_run_id != str(row.run_id) or type(ref.temporal_run_id) is not str
+                    or str(UUID(ref.temporal_run_id)) != ref.temporal_run_id):
+                return row
+            return self.store.recover_workflow(self.principal, row.run_id, row.launch_sha256,
+                                               row.budget_attempt_id, asdict(ref))
+        except LaunchAuthorityError as error:
+            if error.code in {'not_found', 'unauthorized', 'tombstoned'}:
+                raise
+            # A different binding may have won while we were reading history.
+            # Do not treat that competing execution as our confirmed lookup.
+            if error.code == 'conflict':
+                self._current(row)
+                raise NativeLaunchError('native_launch_uncertain') from None
+            return row
+        except Exception:
+            # Missing history, conflicting evidence or a lost repair reply is
+            # never authority for a second dispatch or reservation release.
+            return row
 
     def status(self,payload):
         payload = validate_payload('status',payload)
         row = self._row(payload)
         self._current(row)
+        row = self._recover_checkpoint_ref(row)
         return self._dto(self._recover(row),'status',payload)
 
     def cancel(self,payload):

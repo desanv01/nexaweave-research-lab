@@ -64,6 +64,7 @@ function fixture(restored = false) {
   if (restored) {
     files.pop()
     Object.assign(preparation.options, { platforms: ['twitter'], max_rounds: 1 })
+    preparation.actors.push({ source_entity_uuid: uid(8), name: 'Second actor', labels: ['Person'] })
     preparation.receipt.artifact_sha256 = digest({ schema_version: 1, files })
   }
   preparation.plan_sha256 = digest(pick(preparation, 'schema_version display_graph_id scope project_revision operation_id source options actors projection_sha256'))
@@ -216,7 +217,7 @@ function redditTraceFixture() {
   preparation.sources = [clone(preparation.source)]
   Object.assign(preparation.options, { platforms: ['reddit'], max_agents: 2, max_rounds: 1, seed: 7,
     reddit_checkpoint: { seed_post: { poster_agent_id: 0, content: opening }, comment: reply } })
-  preparation.actors.push({ source_entity_uuid: uid(8), name: 'Private participant profile', labels: ['Person'] })
+  preparation.actors[1].name = 'Private participant profile'
   preparation.receipt.files.at(-1).name = 'reddit_profiles.json'
   preparation.receipt.artifact_sha256 = digest({ schema_version: 1, files: preparation.receipt.files })
   preparation.plan_sha256 = digest(pick(preparation, 'schema_version display_graph_id scope project_revision operation_id source sources options actors projection_sha256'))

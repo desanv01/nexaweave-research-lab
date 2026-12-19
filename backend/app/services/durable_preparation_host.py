@@ -22,6 +22,8 @@ from types import SimpleNamespace
 from uuid import NAMESPACE_URL, UUID, uuid5
 from nexaweave_execution.dynamic_bridge_contract import (
     DYNAMIC_BRIDGE, TRANSFER_FIELDS, dynamic_bridge_option, validate_dynamic_bridge_binding)
+from nexaweave_execution.paired_checkpoint_options import (
+    PAIRED_CHECKPOINT_ROUND, paired_checkpoint_option, validate_paired_checkpoint_binding)
 from nexaweave_execution.preparation_contracts import (
     document_envelope, seed_ensemble_ids, selected_document_envelope, validate_preparation_sources,
     validate_selected_snapshots, validate_source_snapshots)
@@ -306,9 +308,10 @@ class DurablePreparationHost(PreparationReadAuthority):
             raise PreparationError('result_too_large') from None
 
     @staticmethod
-    def _check_dynamic_actors(options, selected):
+    def _check_selected_actors(options, selected):
         try:
             dynamic_bridge_option(options, len(selected))
+            paired_checkpoint_option(options, len(selected))
         except ValueError:
             raise PreparationError('invalid_request') from None
 
@@ -349,7 +352,7 @@ class DurablePreparationHost(PreparationReadAuthority):
                     break
         if not selected:
             raise PreparationError('empty_selection')
-        self._check_dynamic_actors(payload['options'], selected)
+        self._check_selected_actors(payload['options'], selected)
         from .native_reddit_preparation import reddit_checkpoint_option
 
         reddit = reddit_checkpoint_option(payload['options'])
@@ -399,7 +402,7 @@ class DurablePreparationHost(PreparationReadAuthority):
         selected = eligible[:payload['options']['max_agents']]
         if not selected:
             raise PreparationError('empty_selection')
-        self._check_dynamic_actors(payload['options'], selected)
+        self._check_selected_actors(payload['options'], selected)
         public = {'schema_version': 1, 'display_graph_id': self.display_graph_id, 'scope': self.scope_dto,
                   'project_revision': project.revision, 'operation_id': payload['operation_id'],
                   'source': {'source_revision': payload['source_revision'], 'source_name': retained.name, 'source_sha256': retained.text_sha256},
@@ -620,13 +623,15 @@ class DurablePreparationHost(PreparationReadAuthority):
 
         from .native_reddit_preparation import REDDIT_CHECKPOINT, freeze_reddit_checkpoint
 
-        if not {*TRANSFER_FIELDS, REDDIT_CHECKPOINT}.intersection(opts):
+        if not {*TRANSFER_FIELDS, REDDIT_CHECKPOINT, PAIRED_CHECKPOINT_ROUND}.intersection(opts):
             return
         name = 'simulation_config.json'
         config = json.loads(_regular_bound_file(root, name, 2097152))
-        if set(TRANSFER_FIELDS).intersection(config):
+        if {*TRANSFER_FIELDS, PAIRED_CHECKPOINT_ROUND}.intersection(config):
             raise PreparationError('preparation_failed')
         try:
+            if PAIRED_CHECKPOINT_ROUND in opts:
+                config[PAIRED_CHECKPOINT_ROUND] = paired_checkpoint_option(opts, len(config['agent_configs']))
             if DYNAMIC_BRIDGE in opts:
                 config[DYNAMIC_BRIDGE] = dynamic_bridge_option(opts, len(config['agent_configs']))
             elif INFORMATION_BRIDGE in opts:
@@ -643,6 +648,7 @@ class DurablePreparationHost(PreparationReadAuthority):
             freeze_reddit_checkpoint(config, opts)
             validate_bridge_binding(opts, config)
             validate_dynamic_bridge_binding(opts, config)
+            validate_paired_checkpoint_binding(opts, config)
         except (ValueError, KeyError, TypeError):
             raise PreparationError('preparation_failed') from None
         raw = encoded(config)
@@ -682,6 +688,7 @@ class DurablePreparationHost(PreparationReadAuthority):
             validate_reddit_checkpoint_config(config, opts)
             validate_bridge_binding(opts, config)
             validate_dynamic_bridge_binding(opts, config)
+            validate_paired_checkpoint_binding(opts, config)
         except (ValueError, TypeError, KeyError):
             raise PreparationError('preparation_failed') from None
         ids = [a['source_entity_uuid'] for a in public['actors']]

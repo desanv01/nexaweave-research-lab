@@ -10,6 +10,9 @@ import re
 from urllib.parse import urlsplit
 
 from nexaweave_execution.dynamic_bridge_contract import TRANSFER_FIELDS, dynamic_bridge
+from nexaweave_execution.paired_checkpoint_options import (
+    PAIRED_CHECKPOINT_ROUND, configured_paired_checkpoint_round,
+)
 from nexaweave_execution.native_seed_contracts import (
     seed_bridge_config_delay, seed_bridge_index, validate_native_seed_plan,
 )
@@ -135,7 +138,7 @@ def _state(value, identity, platforms):
 
 def _config(value, identity, platforms, count, max_rounds):
     fields = _CONFIG_FIELDS
-    for key in TRANSFER_FIELDS:
+    for key in (*TRANSFER_FIELDS, PAIRED_CHECKPOINT_ROUND):
         if key in value:
             fields += " " + key
     _fields(value, fields)
@@ -188,6 +191,7 @@ def _config(value, identity, platforms, count, max_rounds):
         _text(post["content"], MAX_TEXT_BYTES)
     seed_bridge_index(value, platforms, len(seeds))
     seed_bridge_config_delay(value, platforms, max_rounds, seed_count=len(seeds))
+    configured_paired_checkpoint_round(value, platforms, max_rounds)
     if "dynamic_bridge" in value:
         dynamic_bridge(value["dynamic_bridge"], platforms, max_rounds=max_rounds,
                        actor_count=count, config=value)
