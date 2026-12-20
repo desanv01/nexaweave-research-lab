@@ -237,6 +237,8 @@ def validate_answer_references(answer, identity):
     pattern = r'(?<!\[)\[\[([^\[\]]+)\]\](?!\])'
     markers = re.findall(pattern, answer)
     allowed = set(identity['binding']['native_binding']['reference_keys'])
+    if 'activity' in identity['binding']['native_binding'] and not any(k.startswith('native:') for k in markers):
+        raise FollowupError('followup_failed')
     if not markers or any(marker not in allowed for marker in markers):
         raise FollowupError('followup_failed')
     remainder = re.sub(pattern, '', answer)

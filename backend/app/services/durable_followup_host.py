@@ -299,7 +299,7 @@ class DurableFollowupHost:
         checkpoint(); self._reauthorize(self._row(wire),deadline=deadline,tick=tick)
         with followup_files(self._output_root(row),outcome.manifest) as content:
             answer=content['answer.md'].decode('utf-8')
-            validate_references(answer,context,require_native=False)
+            validate_references(answer,context,require_native='activity' in context['binding'])
             conversation=json.loads(content['conversation.json'])
             validate_conversation(conversation,row.frozen['identity'],answer)
             if conversation!=conversation_document(row.frozen['identity'],prior,answer,
@@ -338,6 +338,9 @@ class DurableFollowupHost:
                 from .evidence_challenge import verify_challenge
                 verify_challenge(row.frozen['identity'], context,
                                  bundle['full_report.md'].decode('utf-8'), answer, trace['executed'])
+            else:
+                from .activity_report import require_activity_lookup
+                require_activity_lookup(context, trace['executed'])
             receipt=dict(schema_version=1,turn_id=str(row.turn_id),plan_sha256=row.plan_sha256,
                 parent_report_id=report['report_id'],parent_report_plan_sha256=report['plan_sha256'],
                 parent_report_receipt_sha256=report['receipt_sha256'],
@@ -354,7 +357,7 @@ class DurableFollowupHost:
             with followup_files(self._output_root(row),outcome.manifest) as final:
                 if final['answer.md']!=answer.encode('utf-8'):
                     raise FollowupError('conflict')
-                validate_references(answer,context,require_native=False)
+                validate_references(answer,context,require_native='activity' in context['binding'])
             if time.monotonic()>=deadline: raise FollowupError('timeout')
         completed=self.store.finish(self.principal,wire,state='completed',cleanup=outcome.cleanup,
             receipt=receipt,manifest=outcome.manifest,answer=answer,verify_output=verify_output)

@@ -1,6 +1,9 @@
 <script setup>
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { createRecentOperationsChannel } from '../api/recentOperations.js'
+import { createRunActivityChannel } from '../api/runActivity.js'
+import { observableNativeLaunch } from '../api/nativeLaunch.js'
+import { activityCopyFor } from '../i18n/runActivity.js'
 import { createActorChannel } from '../api/actorInteractions.js'
 import { actorCopyFor } from '../i18n/actorInteractions.js'
 import AllowanceReview, { provideAllowance } from '../components/workbench/AllowanceReview.js'
@@ -49,6 +52,26 @@ function denied(code) {
   status.value = 'denied'
 }
 const recent = createRecentOperationsChannel({ denied })
+const activityChannel = createRunActivityChannel({ denied })
+const RunActivity = defineAsyncComponent(() => import('../components/workbench/RunActivity.vue'))
+const activityCopy = computed(() => activityCopyFor(locale.value))
+const launchPane = ref(null), recovered = ref(null), viewingRecovered = ref(false)
+function clearRecovered() { recovered.value = null; viewingRecovered.value = false }
+function toggleRecovered() {
+  launchPane.value?.closeActivity()
+  viewingRecovered.value = !viewingRecovered.value
+}
+async function selectReport(selection) {
+  if (!selection.activity) { reportSelection.value = selection; return }
+  if (busy.value || !connected.value || !observableNativeLaunch(selection.launch)) return
+  // The report pane invalidates its own previous selection. A simultaneous
+  // reset would discard the newly admitted launch while its hashes resolve.
+  clearFollowups()
+  reportSelection.value = selection
+  await nextTick()
+  const title = document.getElementById('connected-reports-title')
+  if (title) { title.tabIndex = -1; title.focus() }
+}
 const ActorInteractions = defineAsyncComponent(() => import('../components/workbench/ActorInteractions.vue'))
 const actors = createActorChannel({ denied })
 const actorCopy = computed(() => actorCopyFor(locale.value))
@@ -60,7 +83,14 @@ function closeActors() {
 }
 const spending = provideAllowance(locale, denied)
 const recentMethods = Object.freeze({
-  recent: recent.recent, verify: recent.verify, cleanup: recent.cleanup, status: recent.status,
+  recent: recent.recent, verify: recent.verify, cleanup: recent.cleanup,
+  async status(row, action, signal) {
+    clearRecovered()
+    const result = await recent.status(row, action, signal)
+    // A recovered run is read-only and cannot re-enter the Start path.
+    if (!signal.aborted && connected.value && result.launch) recovered.value = result
+    return result
+  },
   cancelNative: recent.cancelNative,
   async visit(row, action, current, selection, signal) {
     if (!connected.value || busy.value || !current()) return false
@@ -83,6 +113,7 @@ const recentMethods = Object.freeze({
   }
 })
 function closeRecent() {
+  clearRecovered()
   recentOpen.value = false
   recent.cancel()
   recentToggle.value?.focus()
@@ -133,6 +164,7 @@ const observationMethods = Object.freeze({
 })
 watch([inspectedSource, nativeReady, nativeReset], clearNativeViews, { deep: true, flush: 'sync' })
 const nativeMethods = Object.freeze({
+  activity: activityChannel.page,
   checkpointHistory: payload => operation(() => client.nativeLaunchHistory(payload), false, true),
   reopen: payload => operation(() => client.nativeLaunchReopen(payload), false, true),
   checkpointCut: payload => operation(() => client.nativeLaunchCut(payload), false, true),
@@ -209,7 +241,7 @@ const populationMethods = Object.freeze({
 let generation = 0
 const reviewReset = ref(0)
 const graphEntries = computed(() => graphData.value?.[graphKind.value] || [])
-function clearProtected() { actorSelection.value = null; actors.clear(); recentOpen.value = false; recent.clear(); spending.clear(); clearNativeViews(); sourceCatalog.value = null; sourceReset.value++; populationReset.value++; preparationReset.value++; nativeReset.value++; nativeReady.value = null; inspectedSource.value = null; graphData.value = null; result.value = null; graphPage.value = 0 }
+function clearProtected() { clearRecovered(); activityChannel.clear(); actorSelection.value = null; actors.clear(); recentOpen.value = false; recent.clear(); spending.clear(); clearNativeViews(); sourceCatalog.value = null; sourceReset.value++; populationReset.value++; preparationReset.value++; nativeReset.value++; nativeReady.value = null; inspectedSource.value = null; graphData.value = null; result.value = null; graphPage.value = 0 }
 function disconnect() { generation++; client.disconnect(); token.value = ''; reveal.value = false; connected.value = false; busy.value = false; clearProtected(); errorCode.value = ''; ingestionRequest.value = ''; status.value = 'disconnected' }
 function cancel() { generation++; twoHopReset.value++; reviewReset.value++; experimentCancel.value++; populationReset.value++; client.ensemble.cancel(); client.cancel(); busy.value = false; status.value = 'cancelled'; errorCode.value = ''; if (!connected.value) { client.disconnect(); token.value = ''; clearProtected() } }
 async function operation(action, connecting = false, source = false, ingestion = '', population = false, preserveProtected = false, graphRefresh = false) {
@@ -240,6 +272,7 @@ async function connect() {
   const data = await operation(() => client.connect(credentials), true)
   if (epoch === generation && connected.value && data) {
     recent.bind(credentials, data.graph_id)
+    activityChannel.bind(credentials, data.graph_id)
     actors.bind(credentials, data.graph_id)
     spending.bind(credentials, data.graph_id)
   }
@@ -305,6 +338,16 @@ onBeforeUnmount(disconnect)
             :locale="locale" :busy="busy" :context="graphData" :reset-version="sourceReset" @close="closeRecent" />
         </div>
       </div>
+      <section v-if="recovered && connected && recentOpen" class="connection">
+        <h2>{{ activityCopy.recovered }}</h2>
+        <p class="mono">{{ recovered.launch.request.run_id }}</p>
+        <button class="recovered-activity-toggle" type="button" :aria-expanded="viewingRecovered" @click="toggleRecovered">
+          {{ viewingRecovered ? activityCopy.close : activityCopy.open }}
+        </button>
+        <RunActivity v-if="viewingRecovered" :launch="recovered.launch" :read="activityChannel.page" :locale="locale"
+          :reportable="observableNativeLaunch(recovered.launch)" :busy="busy"
+          @report="selectReport({ ...recovered, activity: $event })" @invalidated="clearReports" />
+      </section>
       <section v-if="graphData" class="graph-overview"><h2>{{ copy.graphOverview }} <span class="mono">{{ graphData.graph_id }}</span></h2><p>{{ copy.nodes }}: {{ graphData.node_count }} · {{ copy.edges }}: {{ graphData.edge_count }}</p>
         <button class="graph-refresh" type="button" :disabled="!connected || busy" aria-describedby="graph-refresh-help" @click="refreshGraph">{{ copy.refreshGraph }}</button><p id="graph-refresh-help" class="help">{{ copy.refreshGraphHint }}</p>
         <TwoHopResearch :graph-data="graphData" :read-path="readTwoHop" :disabled="!connected || busy" :reset-version="twoHopReset" :locale="locale">
@@ -344,7 +387,7 @@ onBeforeUnmount(disconnect)
       <ExperimentComparison :methods="experimentMethods" :connected="connected" :busy="busy" :reset-version="sourceReset" :cancel-version="experimentCancel" :locale="locale" />
       <PopulationWorkbench :methods="populationMethods" :connected="connected" :busy="busy" :reset-version="populationReset" :locale="locale" :type-labels="populationTypes" />
       <SimulationPreparation :methods="preparationMethods" :connected="connected" :busy="busy" :reset-version="preparationReset" :locale="locale" :source="inspectedSource?.source || null" :inspected="inspectedSource" :source-catalog="sourceCatalog" :display-graph-id="graphData?.graph_id || ''" :type-labels="populationTypes" @ready="nativeReady = $event" @cleared="nativeReset++" />
-      <NativeLaunch :methods="nativeMethods" :ready="nativeReady" :connected="connected" :busy="busy" :reset-version="nativeReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" @inspect="observationSelection = $event" @report="reportSelection = $event" @actors="actorSelection = $event" @cleared="clearNativeViews" />
+      <NativeLaunch ref="launchPane" :methods="nativeMethods" :ready="nativeReady" :connected="connected" :busy="busy" :reset-version="nativeReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" @inspect="observationSelection = $event" @report="selectReport" @actors="actorSelection = $event" @cleared="clearNativeViews" @activity-open="viewingRecovered = false" @activity-invalidated="clearReports" />
       <div v-if="connected && graphData" class="actor-entry">
         <button type="button" ref="actorToggle" class="actor-toggle" :aria-expanded="!!actorSelection" @click="actorSelection ? closeActors() : (actorSelection = {})">
           {{ actorSelection ? actorCopy.close : actorCopy.open }}

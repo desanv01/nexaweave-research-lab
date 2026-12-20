@@ -143,7 +143,8 @@ def _serve_interview(control, private_pipe, request, attempt, instance, factory,
 
 
 def child_main(connection, request_bytes: bytes, attempt_text: str,
-               instance_text: str, factory, go_timeout: float, private_pipe=None, actor_pipe=None) -> None:
+               instance_text: str, factory, go_timeout: float, private_pipe=None, actor_pipe=None,
+               activity_pipe=None) -> None:
     """Validate, announce ready, await one go, then own session through close."""
     try:
         scrub_child_environment()
@@ -175,7 +176,12 @@ def child_main(connection, request_bytes: bytes, attempt_text: str,
             stage = 'validate'
             factory.validate(request)
             stage = 'start'
-            session.start()
+            if activity_pipe is None:
+                session.start()
+            else:
+                from app.services.activity_channel import attached
+                with attached(activity_pipe):
+                    session.start()
             if actor_pipe is not None:
                 stage = 'actor_boundary'
                 from app.services.actor_owner import serve_live
@@ -207,6 +213,8 @@ def child_main(connection, request_bytes: bytes, attempt_text: str,
         # exception text, model output, or a path through the control channel.
         pass
     finally:
+        if activity_pipe is not None:
+            activity_pipe.close()
         try:
             if private_pipe is not None:
                 private_pipe.close()

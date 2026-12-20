@@ -1,0 +1,354 @@
+<script setup>
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { createActivityLedger } from '../../api/runActivity.js'
+import { activityCopyFor } from '../../i18n/runActivity.js'
+import { nativeLaunchCopyFor } from '../../i18n/nativeLaunch.js'
+
+const props = defineProps({
+  launch: { type: Object, required: true }, read: { type: Function, required: true },
+  locale: { type: String, default: 'en' }, reportable: Boolean, busy: Boolean,
+})
+const emit = defineEmits(['report', 'invalidated'])
+const copy = computed(() => activityCopyFor(props.locale))
+const run = computed(() => nativeLaunchCopyFor(props.locale))
+const platforms = computed(() => props.launch.request.platforms)
+const page = shallowRef(null), summary = shallowRef(null), checked = ref(null), phase = ref('loading')
+const follow = ref(true), filter = ref('all'), tab = ref(platforms.value[0]), selected = ref(null)
+const drawer = ref(null), panel = ref(null), cursors = [0]
+const detail = computed(() => page.value?.events.find(event => event.event_id === selected.value))
+const canReport = computed(() => props.reportable && props.launch.state === 'completed' &&
+  props.launch.receipt?.outcome === 'completed' && page.value?.state === 'completed' &&
+  detail.value?.graph_state === 'verified' && detail.value.platform_index < 10000 && phase.value === 'current')
+const attention = ['rejected', 'failed', 'uncertain']
+const metrics = ['accounts', 'scheduled', 'selected', 'unselected', 'ineligible', 'decisions', 'mutations', 'reads', 'abstained', 'empty', ...attention]
+const evidenceFields = [
+  'origin', 'reason', 'query', 'content', 'post_id', 'comment_id', 'original_post_id', 'followee_id', 'mutee_id',
+  'requested_post_id', 'requested_comment_id', 'new_post_id', 'quoted_id', 'reposted_id', 'like_id', 'dislike_id',
+  'comment_like_id', 'comment_dislike_id', 'follow_id', 'mute_id', 'post_ids', 'user_ids', 'comment_ids',
+  'recommendation_ids', 'followed_ids', 'muted_ids', 'local_hour', 'active_hours', 'timezone_offset_minutes',
+  'activity_probability', 'probability_draw', 'target_count', 'candidate_count', 'period', 'multiplier', 'native_clock',
+  'counter_before', 'counter_after', 'source_platform', 'source_trace_id', 'source_post_id', 'call_index',
+  'followers_before', 'followers_after', 'following_limit', 'following_post_ids', 'post_author_id', 'user_id',
+  'author_ids', 'scores', 'shares', 'feed_sha256', 'search_policy',
+  'source_object_id', 'source_action', 'source_round', 'source_ordinal', 'transform', 'hop', 'transfer_id',
+  'global_hour', 'action_count', 'inherited', 'origin_run_id', 'selected_count', 'base_draw',
+]
+const fields = computed(() => evidenceFields.filter(key => detail.value?.data[key] != null))
+function text(value, key) {
+  if (typeof value === 'boolean') return copy.value[value ? 'yes' : 'no']
+  if (key === 'reason' && typeof value === 'string' && Object.hasOwn(copy.value, value)) return copy.value[value]
+  if (typeof value === 'string' || Number.isSafeInteger(value)) return value
+  return Array.isArray(value) && value.every(item => item === null || Number.isSafeInteger(item)) ? JSON.stringify(value) : copy.value.unknown
+}
+const timestamp = value => new Date(value).toLocaleString(props.locale)
+const name = p => p === 'twitter' ? 'Twitter' : 'Reddit'
+const graph = computed(() => page.value?.coverage)
+const graphLatency = computed(() => {
+  const row = detail.value
+  if (!row || row.graph_state !== 'verified') return copy.value[row?.graph_state] ?? copy.value.unknown
+  if (!row.graph_completed_at) return copy.value.lagMissing
+  const ms = Date.parse(row.graph_completed_at) - Date.parse(row.recorded_at)
+  if (!Number.isFinite(ms)) return copy.value.lagMissing
+  return ms < 0 ? copy.value.clockMismatch : (ms / 1000).toFixed(3) + ' ' + copy.value.seconds
+})
+const pendingAge = computed(() => {
+  const age = checked.value - Date.parse(graph.value.oldest_pending_at)
+  return age >= 0 ? Math.floor(age / 1000) + ' ' + copy.value.seconds : copy.value.lagMissing
+})
+function actor(row) {
+  if (row.actor_id === null) return ''
+  const label = typeof row.data.actor_name === 'string' && row.data.actor_name.trim()
+  return (label || copy.value.actor) + ' #' + row.actor_id
+}
+function targets(row) {
+  return ['post_id', 'comment_id', 'original_post_id', 'followee_id', 'mutee_id']
+    .filter(key => Number.isSafeInteger(row.data[key])).map(key => copy.value[key] + ' #' + row.data[key]).join(' · ')
+}
+const related = computed(() => page.value.events.filter(row =>
+  row.platform === detail.value.platform && row.actor_id === detail.value.actor_id))
+function matches(row) {
+  if (filter.value === 'feeds') return row.kind === 'exposure'
+  if (filter.value === 'logs') return row.kind === 'diagnostic' || attention.includes(row.outcome) ||
+    ['round_start', 'round_end', 'selection'].includes(row.kind)
+  if (filter.value === 'public') return row.outcome === 'committed' && (['seed', 'transfer'].includes(row.kind) ||
+    (row.kind === 'action' && ['CREATE_POST', 'REPOST', 'QUOTE_POST', 'CREATE_COMMENT'].includes(row.action)))
+  return true
+}
+const feeds = computed(() => Object.fromEntries(platforms.value.map(p =>
+  [p, page.value.events.filter(row => row.platform === p && matches(row))])))
+
+let timer, ticket, trigger, append = createActivityLedger()
+function retire() {
+  clearTimeout(timer)
+  ticket?.abort()
+  ticket = null
+}
+function discard() {
+  retire()
+  if (drawer.value?.open) drawer.value.close()
+  trigger = null
+  page.value = summary.value = checked.value = selected.value = null
+  cursors.length = 1
+  append = createActivityLedger()
+}
+function visibility() {
+  retire()
+  if (document.hidden) phase.value = 'hidden'
+  else refresh()
+}
+async function read(after) {
+  retire()
+  if (document.hidden) { phase.value = 'hidden'; return }
+  const controller = new AbortController()
+  ticket = controller
+  const current = () => ticket === controller && !controller.signal.aborted
+  if (!page.value) phase.value = 'loading'
+  try {
+    const next = await props.read(props.launch, after, { signal: controller.signal })
+    if (!current()) return
+    if (selected.value && page.value?.after !== after) { refresh(); return }
+    summary.value = append(next)
+    if (after > cursors.at(-1)) cursors.push(after)
+    else while (cursors.at(-1) > after) cursors.pop()
+    page.value = next
+    checked.value = Date.now()
+    phase.value = 'current'
+    const more = next.next < next.latest && follow.value && !selected.value && !panel.value?.querySelector('tbody :focus')
+    timer = setTimeout(() => {
+      const advance = more && follow.value && !selected.value && !panel.value?.querySelector('tbody :focus')
+      read(advance ? next.next : next.after)
+    }, more ? 150 : 2000)
+  } catch (error) {
+    if (!current()) return
+    if (['deadline', 'transport_failure', 'busy', 'timeout'].includes(error?.code)) {
+      phase.value = 'stale'
+      timer = setTimeout(() => read(after), 2000)
+    } else {
+      discard()
+      phase.value = ['conflict', 'invalid_reply'].includes(error?.code) ? 'conflict' : 'unavailable'
+      emit('invalidated')
+    }
+  }
+}
+function refresh() { read(page.value?.after ?? 0) }
+function changePage(after) { follow.value = false; read(after) }
+async function inspect(row, event) {
+  selected.value = row.event_id
+  trigger = event.currentTarget
+  await nextTick()
+  if (detail.value) drawer.value?.showModal()
+}
+function back() {
+  selected.value = null
+  if (trigger?.isConnected) trigger.focus({ preventScroll: true })
+  trigger = null
+}
+function selectReport() {
+  if (!canReport.value || props.busy) return
+  const { seq, event_id, sha256, platform, platform_index, round } = detail.value
+  trigger = null
+  drawer.value.close()
+  emit('report', { seq, event_id, sha256, platform, platform_index, round })
+}
+watch(() => [props.launch.request.run_id, props.launch.launch_sha256, props.launch.display_graph_id].join('/'), () => {
+  discard()
+  follow.value = true
+  tab.value = platforms.value[0]
+  filter.value = 'all'
+  refresh()
+}, { flush: 'sync' })
+onMounted(() => {
+  document.addEventListener('visibilitychange', visibility)
+  refresh()
+})
+onBeforeUnmount(() => { document.removeEventListener('visibilitychange', visibility); discard() })
+</script>
+
+<template>
+  <section ref="panel" class="run-activity" :lang="locale" :aria-label="copy.title">
+    <header>
+      <div>
+        <h3>{{ copy.title }}</h3>
+        <p>{{ run.run }} · <code>{{ launch.request.run_id }}</code></p>
+        <p>{{ run.revision }} {{ launch.request.project_revision }} · V{{ launch.schema_version }} · {{ run.simulation }} {{ launch.request.simulation_id }}</p>
+        <p v-if="launch.checkpoint?.source_run_id">{{ run.captureRun }} · <code>{{ launch.checkpoint.source_run_id }}</code></p>
+      </div>
+      <div class="tools">
+        <button type="button" class="activity-refresh" @click="refresh">{{ phase === 'current' ? copy.refresh : copy.retry }}</button>
+        <button type="button" :aria-pressed="follow" @click="follow = !follow">{{ follow ? copy.hold : copy.follow }}</button>
+      </div>
+    </header>
+    <p role="status" class="connection" :class="{ warn: !['loading', 'current'].includes(phase) }">
+      {{ copy[phase] }} <template v-if="page"> · {{ run.states[page.state] }}</template>
+      <template v-if="launch.cancel_requested && !launch.receipt"> · {{ copy.draining }}</template>
+      <template v-if="launch.receipt?.outcome === 'cancelled'"> · {{ copy.settled }}</template>
+    </p>
+    <p v-if="checked">{{ copy.confirmed }} <time :datetime="new Date(checked).toISOString()">{{ timestamp(checked) }}</time></p>
+    <template v-if="page">
+      <p v-if="!page.latest">{{ copy.noData }}</p>
+      <p v-if="summary.through < page.latest" class="warn">{{ copy.partial }} #{{ summary.through }} / {{ page.latest }}</p>
+      <div class="progress">
+        <section v-for="p in platforms" :key="p" :data-status-platform="p">
+          <h4>{{ name(p) }} · {{ summary[p].round === null ? copy.waiting : copy.round + ' ' + summary[p].round }}</h4>
+          <p>{{ copy.finished }} {{ summary[p].finished ?? '—' }} / {{ launch.request.max_rounds }}</p>
+          <progress :value="summary[p].finished ?? 0" :max="launch.request.max_rounds" :aria-label="name(p) + ' · ' + copy.finished" />
+          <p>{{ copy.verifiedRound }} · {{ summary[p].verifiedRound ?? '—' }}</p>
+          <p v-for="key in attention.filter(key => page.counts[p][key])" :key="key" class="warn">{{ copy[key] }} · {{ page.counts[p][key] }}</p>
+        </section>
+      </div>
+      <section class="coverage">
+        <h4>{{ copy.graph }}</h4>
+        <dl class="metrics">
+          <div v-for="key in ['eligible', 'verified', 'pending', 'blocked', 'excluded', 'through']" :key="key" :class="{ warn: key === 'blocked' && graph[key] }">
+            <dt>{{ copy[key] }}</dt><dd>{{ graph[key] }}</dd>
+          </div>
+        </dl>
+        <p v-if="graph.pending">{{ copy.oldest }} · {{ pendingAge }} <time v-if="graph.oldest_pending_at" :datetime="graph.oldest_pending_at">{{ timestamp(graph.oldest_pending_at) }}</time></p>
+      </section>
+      <details>
+        <summary>{{ copy.summary }}</summary>
+        <div class="progress">
+          <section v-for="p in platforms" :key="p">
+            <h4>{{ name(p) }}</h4>
+            <dl class="metrics">
+              <div v-for="key in metrics" :key="key">
+                <dt>{{ copy[key] }}</dt><dd>{{ summary[p][key] ?? page.counts[p][key] }}</dd>
+              </div>
+            </dl>
+          </section>
+        </div>
+      </details>
+      <div class="tools filter">
+        <button v-for="key in ['all', 'public', 'feeds', 'logs']" :key="key" type="button"
+          :aria-pressed="filter === key" @click="filter = key">{{ copy[key] }}</button>
+      </div>
+      <div v-if="platforms.length > 1" class="tools tabs">
+        <button v-for="p in platforms" :key="p" type="button" :aria-pressed="tab === p" @click="tab = p">{{ name(p) }}</button>
+      </div>
+      <div class="tools paging">
+        <button type="button" :disabled="!page.after" @click="changePage(cursors.at(-2) ?? 0)">{{ copy.previous }}</button>
+        <span>{{ copy.records }} {{ page.latest ? page.after + 1 : 0 }}–{{ page.next }} / {{ page.latest }}</span>
+        <button type="button" :disabled="page.next >= page.latest" @click="changePage(page.next)">{{ copy.next }}</button>
+      </div>
+      <div class="feeds">
+        <section v-for="p in platforms" :key="p" :data-activity-platform="p" :class="{ inactive: tab !== p }">
+          <table>
+            <caption>{{ name(p) }} · {{ copy[filter] }}</caption>
+            <tbody>
+              <tr v-if="!feeds[p].length"><td>{{ copy.emptyPage }}</td></tr>
+              <tr v-for="row in feeds[p]" :key="row.event_id">
+                <td>
+                  <button type="button" :data-activity-seq="row.seq" @click="inspect(row, $event)">
+                    <span class="meta">#{{ row.seq }} · {{ copy.round }} {{ row.round }} · {{ copy[row.kind] }}</span>
+                    <strong><bdi>{{ actor(row) }}</bdi> {{ copy[row.action] ?? '' }}</strong>
+                    <span v-if="targets(row)">{{ targets(row) }}</span>
+                    <bdi v-if="typeof row.data.content === 'string'" class="excerpt">{{ row.data.content }}</bdi>
+                    <span class="outcome" :class="{ warn: attention.includes(row.outcome) }">{{ copy[row.outcome] }} · {{ copy.graph }} {{ copy[row.graph_state] }}</span>
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+      </div>
+    </template>
+    <dialog ref="drawer" :aria-label="copy.event" @close="back">
+      <template v-if="detail">
+        <header>
+          <h3>{{ copy.event }} #{{ detail.seq }}</h3>
+          <button type="button" autofocus @click="drawer.close()">{{ copy.back }}</button>
+        </header>
+        <h4>{{ name(detail.platform) }} · {{ copy.round }} {{ detail.round }} · {{ copy[detail.kind] }} {{ copy[detail.action] }}</h4>
+        <p><bdi>{{ actor(detail) }}</bdi> · {{ copy[detail.outcome] }} · {{ copy.graph }} {{ copy[detail.graph_state] }}</p>
+        <p v-if="phase !== 'current'" class="warn">{{ copy[phase] }}</p>
+        <dl class="evidence">
+          <dt>{{ copy.recorded }}</dt><dd>{{ timestamp(detail.recorded_at) }}</dd>
+          <dt>{{ copy.latency }}</dt><dd>{{ graphLatency }}</dd>
+          <dt>{{ copy.clock }}</dt><dd>{{ detail.simulated_minutes ?? copy.unknown }}</dd>
+          <dt>{{ copy.native }}</dt><dd>{{ detail.native_id ?? copy.unknown }}</dd>
+          <template v-for="key in fields" :key="key">
+            <dt>{{ copy[key] ?? key }}</dt><dd><bdi>{{ text(detail.data[key], key) }}</bdi></dd>
+          </template>
+        </dl>
+        <details>
+          <summary>{{ copy.reference }} · SHA-256</summary>
+          <code>{{ detail.event_id }}</code><br><code>{{ detail.sha256 }}</code>
+        </details>
+        <template v-if="reportable">
+          <button type="button" class="activity-report" :disabled="!canReport || busy" @click="selectReport">{{ copy.report }}</button>
+          <p v-if="!canReport">{{ detail.platform_index >= 10000 ? copy.limit : detail.graph_state !== 'verified' ? copy.needsGraph : copy.needsReceipt }}</p>
+        </template>
+        <template v-if="detail.actor_id !== null">
+          <h4>{{ copy.profile }}</h4>
+          <p>{{ copy.later }}</p>
+          <div class="tools">
+            <button v-for="row in related" :key="row.event_id" type="button" :aria-pressed="row === detail"
+              @click="selected = row.event_id; drawer.scrollTop = 0">
+              #{{ row.seq }} · {{ copy[row.action || row.kind] }} · {{ copy[row.outcome] }}
+            </button>
+          </div>
+        </template>
+      </template>
+    </dialog>
+  </section>
+</template>
+
+<style scoped>
+.run-activity {
+  --line: var(--border,#b9c4d2);
+  --blue: var(--primary,#174d96);
+  --paper: var(--surface,#fff);
+  --quiet: var(--muted,#526174);
+  --wash: var(--canvas,#f4f6f9);
+  --text: var(--ink,#172638);
+  container-type:inline-size;
+  margin-block:1rem;
+  border-top:3px solid var(--blue);
+  color:var(--text);
+  background:var(--paper);
+  font:1rem/1.5 system-ui,sans-serif;
+  overflow-wrap:anywhere;
+  font-variant-numeric:tabular-nums;
+}
+.run-activity * { box-sizing:border-box; min-width:0 }
+header,.tools { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem }
+header,.paging { justify-content:space-between; padding-block:.75rem }
+h3,h4,p,dl,dd { margin:0 }
+h3 { font-size:1.15rem }
+h4 { font-size:1rem }
+p,.meta,dt { color:var(--quiet); font-size:.9rem }
+p { margin-block:.35rem }
+button,summary { cursor:pointer; touch-action:manipulation; min-height:44px; padding:.6rem .8rem; font:inherit }
+button { max-width:100%; white-space:normal; overflow-wrap:anywhere; border-radius:5px; border:1px solid var(--line); color:var(--blue); background:var(--paper) }
+button:disabled { cursor:default; opacity:.6 }
+:is(button,summary):focus-visible { outline:3px solid var(--blue); outline-offset:2px }
+button:enabled:hover,summary:hover { background:var(--wash) }
+.filter button[aria-pressed=true],.tabs button[aria-pressed=true],dialog button[aria-pressed=true],.activity-report:enabled { background:var(--blue); color:#fff; border-color:var(--blue) }
+details,.connection { margin-block:.75rem; border-block:1px solid var(--line) }
+.connection { padding:.5rem 0; color:#14614f; font-weight:650 }
+.warn { color:#933416; font-weight:600 }
+.progress,.feeds,.metrics { display:grid; gap:.8rem; grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr)) }
+.progress section,.coverage { background:var(--wash); padding:.8rem; border-radius:.35rem }
+progress { width:100%; height:.6rem; accent-color:var(--blue) }
+.coverage { margin-top:.7rem }
+.metrics { grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr)); gap:.5rem; margin-top:.4rem }
+dd { font-weight:600; white-space:pre-wrap }
+.feeds { grid-template-columns:repeat(auto-fit,minmax(min(100%,21rem),1fr)); align-items:start }
+.feeds section { max-height:32rem; overflow:auto; scrollbar-gutter:stable; padding:0 .32rem .32rem }
+table { width:100%; table-layout:fixed; border-spacing:0 }
+caption { position:sticky; top:0; z-index:1; text-align:start; font-weight:650; background:var(--wash); padding:.6rem }
+td { border-bottom:1px solid var(--line); padding:0 }
+td button { display:grid; gap:.12rem; padding:.7rem; width:100%; text-align:start; border:0; color:var(--text) }
+.excerpt { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
+.outcome { font-size:.9rem; color:var(--blue) }
+.outcome.warn { color:#933416 }
+.tabs { display:none }
+dialog { position:fixed; inset:0 0 0 auto; width:min(100%,36rem); max-width:100%; height:100dvh; max-height:100%; padding:0 clamp(1rem,4vw,2rem) 2rem; margin:0; border:0; background:var(--paper); color:var(--text); overflow-wrap:anywhere; overscroll-behavior:contain }
+dialog::backdrop { background:rgb(18 32 53 / .48) }
+dialog header { position:sticky; top:0; background:var(--paper); border-bottom:1px solid var(--line); z-index:1 }
+dialog h4 { margin-top:1rem }
+.evidence { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,3fr); gap:.6rem; margin-block:1rem }
+@container (max-width:43rem) { .tabs { display:flex; margin-top:.5rem } .feeds .inactive { display:none } }
+@media (max-width:32rem) { .evidence { grid-template-columns:1fr; gap:.15rem } .evidence dd { margin-bottom:.6rem } }
+@media (prefers-reduced-motion:reduce) { * { scroll-behavior:auto!important; transition:none!important } }
+</style>

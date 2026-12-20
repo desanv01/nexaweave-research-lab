@@ -236,7 +236,7 @@ def _record(row):
         options = public.get('options', {}) if type(public) is dict else {}
         requested = request.get('options', {}) if type(request) is dict else {}
         if any(key in options or key in requested
-               for key in (INFORMATION_BRIDGE, DYNAMIC_BRIDGE, PAIRED_CHECKPOINT_ROUND)):
+               for key in (INFORMATION_BRIDGE, DYNAMIC_BRIDGE, PAIRED_CHECKPOINT_ROUND, 'execution_controls')):
             information_bridge_option(options, options['platforms'], max_rounds=options['max_rounds'])
             if DYNAMIC_BRIDGE in options:
                 dynamic_bridge_option(options, len(public['actors']))

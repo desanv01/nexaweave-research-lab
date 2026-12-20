@@ -701,6 +701,10 @@ class NativeSimulationSession:
 
     def adopt(self, platform, result):
         self._results[platform] = result
+        if self._config.get('feed_policy_version') == 1:
+            from .feed_policy import ranker
+            native = result.env.platform
+            native.rank_activity = ranker(native, self._config, platform, self._agents)
         if self._round_capture is not None:
             if platform != "twitter":
                 raise NeutralCapabilityError("invalid_request")

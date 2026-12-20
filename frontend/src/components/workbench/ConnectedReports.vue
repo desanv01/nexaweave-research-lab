@@ -1,7 +1,7 @@
 <script setup>
 import AllowanceReview from './AllowanceReview.js'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { nativeObservationSelection } from '../../api/nativeObservations.js'
+import { reportSelection } from '../../api/connectedReports.js'
 import { connectedReportPayload, newReportId, reportIdentity, reportSnapshot, validateConnectedReportResult, validateConnectedReportRead, validateConnectedReportDownload } from '../../api/connectedReports.js'
 import { connectedReportsCopyFor, connectedReportsError } from '../../i18n/connectedReports.js'
 import { connectedFollowupsCopyFor } from '../../i18n/connectedFollowups.js'
@@ -48,7 +48,7 @@ async function select(value) {
   changeOptions(); selectedExtras.value = []; selected.value = null; declared.value = []
   if (!value || !props.connected) return
   try {
-    const admitted = await nativeObservationSelection(value, props.displayGraphId)
+    const admitted = await reportSelection(value, props.displayGraphId)
     if (life !== selectionEpoch || !props.connected) return
     selected.value = admitted; declared.value = admitted.launch.request.platforms.map(platform => ({ platform, enabled: true, offset: '0', count: '1' }))
   } catch (e) { if (life === selectionEpoch) { error.value = e?.code || 'invalid_reply'; await announce() } }
@@ -69,6 +69,11 @@ async function review() {
   try {
     declaration ||= newReportId()
     payload = { schema_version: 1, report_id: declaration, launch_id: selected.value.launch.request.run_id, launch_sha256: selected.value.launch.launch_sha256, requirement: requirement.value, output_language: outputLanguage.value, native_windows: coverageMode.value === 'complete' ? null : declared.value.filter(w => w.enabled).map(w => ({ platform: w.platform, offset: windowNumber(w.offset), count: windowNumber(w.count) })) }
+    if (selected.value.activity) {
+      const a = selected.value.activity
+      payload.activity = { ...a }
+      payload.native_windows = [{ platform: a.platform, offset: a.platform_index, count: 1 }]
+    }
     if (preparedSources.value) {
       payload.schema_version = 2; payload.source_revisions = preparedSources.value.map(source => source.source_revision)
     } else if (selectedExtras.value.length) {
@@ -207,8 +212,9 @@ async function selectFollowup(target) {
       <div v-if="preparedSources" class="report-prepared-sources"><strong>{{ copy.preparedSources }}</strong><p class="limitations">{{ copy.preparedSourcesHint }}</p><ol><li v-for="source in preparedSources" :key="source.source_revision">{{ source.source_name }}<br><span class="mono">{{ source.source_revision }}</span></li></ol></div>
       <fieldset v-else class="report-sources" aria-describedby="report-sources-help"><legend>{{ copy.additionalSources }}</legend><p id="report-sources-help" class="limitations">{{ copy.sourcesHint }}</p><p v-if="!additionalSources.length" class="limitations">{{ copy.noAdditionalSources }}</p><label v-for="source in additionalSources" :key="source.source_revision" class="check"><input v-model="selectedExtras" class="report-source-checkbox" type="checkbox" :value="source.source_revision" :disabled="selectedExtras.length >= 99 && !selectedExtras.includes(source.source_revision)"><span>{{ source.source_name }}<br><span class="mono">{{ source.source_revision }}</span></span></label></fieldset>
       <label for="report-requirement">{{ copy.requirement }}<textarea id="report-requirement" v-model="requirement" rows="3" required aria-describedby="report-context-help report-feedback"></textarea></label>
-      <div class="options"><label for="report-output-language">{{ copy.outputLanguage }}<select id="report-output-language" v-model="outputLanguage"><option value="en">English</option><option value="zh">中文</option><option value="ms">Bahasa Melayu</option></select></label><label for="report-coverage">{{ copy.coverageMode }}<select id="report-coverage" v-model="coverageMode"><option value="complete">{{ copy.complete }}</option><option value="selected">{{ copy.selected }}</option></select></label></div>
-      <div v-if="coverageMode === 'selected'" class="windows"><div v-for="w in declared" :key="w.platform" class="window"><label class="check"><input v-model="w.enabled" type="checkbox">{{ w.platform }}</label><label :for="`report-offset-${w.platform}`">{{ copy.offset }}<input :id="`report-offset-${w.platform}`" v-model="w.offset" :disabled="!w.enabled" inputmode="numeric" autocomplete="off" spellcheck="false"></label><label :for="`report-count-${w.platform}`">{{ copy.count }}<input :id="`report-count-${w.platform}`" v-model="w.count" :disabled="!w.enabled" inputmode="numeric" autocomplete="off" spellcheck="false"></label></div><p>{{ copy.windowHint }}</p></div>
+      <p v-if="selected?.activity" class="limitations" role="status">{{ copy.partialCoverage }} · {{ selected.activity.platform }} · #{{ selected.activity.seq }} · {{ selected.activity.event_id }}</p>
+      <div class="options"><label for="report-output-language">{{ copy.outputLanguage }}<select id="report-output-language" v-model="outputLanguage"><option value="en">English</option><option value="zh">中文</option><option value="ms">Bahasa Melayu</option></select></label><label v-if="!selected?.activity" for="report-coverage">{{ copy.coverageMode }}<select id="report-coverage" v-model="coverageMode"><option value="complete">{{ copy.complete }}</option><option value="selected">{{ copy.selected }}</option></select></label></div>
+      <div v-if="!selected?.activity && coverageMode === 'selected'" class="windows"><div v-for="w in declared" :key="w.platform" class="window"><label class="check"><input v-model="w.enabled" type="checkbox">{{ w.platform }}</label><label :for="`report-offset-${w.platform}`">{{ copy.offset }}<input :id="`report-offset-${w.platform}`" v-model="w.offset" :disabled="!w.enabled" inputmode="numeric" autocomplete="off" spellcheck="false"></label><label :for="`report-count-${w.platform}`">{{ copy.count }}<input :id="`report-count-${w.platform}`" v-model="w.count" :disabled="!w.enabled" inputmode="numeric" autocomplete="off" spellcheck="false"></label></div><p>{{ copy.windowHint }}</p></div>
       <div class="actions"><button class="report-review primary" type="submit">{{ copy.review }}</button></div>
     </fieldset></form>
     <p id="report-context-help" class="limitations">{{ copy.snapshot }}</p><p class="limitations">{{ copy.reservation }}</p><p class="limitations">{{ copy.closing }}</p>

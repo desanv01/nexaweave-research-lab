@@ -865,6 +865,7 @@ _CATALOGS = (
      ("native_launch_0001.sql", "native_launch_0002.sql", "native_launch_0003.sql",
       "native_launch_0004.sql", "native_launch_0005.sql")),
     ("mf_actor", "nexaweave_execution", "checksum", "schema_checksum", ("actor_0001.sql",)),
+    ("mf_activity", "nexaweave_execution", "checksum", "schema_checksum", ("activity_0001.sql",)),
     ("mf_report", "nexaweave_execution", "checksum", "schema_checksum", ("report_0001.sql",)),
     ("mf_followup", "nexaweave_execution", "checksum", "schema_checksum", ("followup_0001.sql",)),
 )

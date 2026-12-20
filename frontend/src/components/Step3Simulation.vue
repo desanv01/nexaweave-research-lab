@@ -105,6 +105,10 @@
 
     <div class="run-controls" :aria-label="monitorCopy.monitor" role="group">
       <span role="status">{{ startError || runCopy.state[runStatus.runner_status] || runCopy.check }}</span>
+      <button class="action-btn activity-guided" type="button" aria-haspopup="dialog" @click="activityOpen = true">
+        {{ activityCopyFor(locale).guided }}
+      </button>
+      <RunActivityGuided v-if="activityOpen" :key="simulationId" :locale="locale" @close="activityOpen = false" />
       <button class="action-btn" :disabled="isStarting || isStopping" @click="openRun(false)">
         {{ runCopy.check }}
       </button>
@@ -310,7 +314,8 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, defineAsyncComponent, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { activityCopyFor } from '../i18n/runActivity.js'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
@@ -325,6 +330,8 @@ import { currentRunReport, generateReport } from '../api/report'
 import { formatSimulationActionTime, simulationActionLabel, simulationMonitorCopyFor } from '../i18n/simulationMonitor'
 
 const { t, locale } = useI18n()
+const RunActivityGuided = defineAsyncComponent(() => import('./workbench/RunActivityGuided.vue'))
+const activityOpen = ref(false)
 const monitorCopy = computed(() => simulationMonitorCopyFor(locale.value))
 const controls = {
   en: {

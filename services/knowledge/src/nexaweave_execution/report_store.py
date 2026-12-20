@@ -167,6 +167,7 @@ def _record(raw):
             raise ValueError
         declaration = frozen['declaration']
         if (declaration['report_id'] != str(row.report_id)
+                or declaration.get('activity') != identity['binding'].get('activity', {}).get('selection')
                 or declaration['launch_id'] != identity['binding']['native']['run_id']
                 or declaration['launch_sha256'] != identity['binding']['native']['launch_sha256']
                 or {k: declaration[k] for k in ('requirement', 'output_language', 'native_windows')} != identity['options']):

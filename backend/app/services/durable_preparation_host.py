@@ -383,7 +383,9 @@ class DurablePreparationHost(PreparationReadAuthority):
 
     @staticmethod
     def _check_selected_actors(options, selected):
+        from .feed_policy import prepared_policy
         try:
+            prepared_policy(options, len(selected))
             dynamic_bridge_option(options, len(selected))
             paired_checkpoint_option(options, len(selected))
         except ValueError:
@@ -765,13 +767,15 @@ class DurablePreparationHost(PreparationReadAuthority):
 
         from .native_reddit_preparation import REDDIT_CHECKPOINT, freeze_reddit_checkpoint
 
-        if not {*TRANSFER_FIELDS, REDDIT_CHECKPOINT, PAIRED_CHECKPOINT_ROUND}.intersection(opts):
+        if not {*TRANSFER_FIELDS, REDDIT_CHECKPOINT, PAIRED_CHECKPOINT_ROUND, 'execution_controls'}.intersection(opts):
             return
         name = 'simulation_config.json'
         config = json.loads(_regular_bound_file(root, name, 2097152))
-        if {*TRANSFER_FIELDS, PAIRED_CHECKPOINT_ROUND}.intersection(config):
+        if {*TRANSFER_FIELDS, PAIRED_CHECKPOINT_ROUND, 'execution_controls', 'feed_policy_version'}.intersection(config):
             raise PreparationError('preparation_failed')
         try:
+            from .feed_policy import freeze
+            freeze(opts, config)
             if PAIRED_CHECKPOINT_ROUND in opts:
                 config[PAIRED_CHECKPOINT_ROUND] = paired_checkpoint_option(opts, len(config['agent_configs']))
             if DYNAMIC_BRIDGE in opts:
@@ -827,6 +831,8 @@ class DurablePreparationHost(PreparationReadAuthority):
         opts = public['options']
         from .native_reddit_preparation import validate_reddit_checkpoint_config
         try:
+            from .feed_policy import validate as validate_policy
+            validate_policy(opts, config)
             validate_reddit_checkpoint_config(config, opts)
             validate_bridge_binding(opts, config)
             validate_dynamic_bridge_binding(opts, config)

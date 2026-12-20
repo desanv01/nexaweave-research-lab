@@ -148,6 +148,18 @@ def _event_window(selection):
     return [dict(platform='twitter', offset=selection['record_index'], count=1)]
 
 
+def _activity_window(selection):
+    exact(selection, ('launch_version', 'seq', 'platform_index', 'platform', 'round', 'event_id', 'sha256'))
+    if integer(selection['launch_version'], 1, 5) == 3 or selection['platform'] not in ('twitter', 'reddit'):
+        raise ValueError
+    uuid_string(selection['event_id'])
+    sha(selection['sha256'])
+    integer(selection['round'], 0, 2**31 - 1)
+    seq = integer(selection['seq'], 1, 2**31 - 1)
+    offset = integer(selection['platform_index'], 0, min(9999, seq - 1))
+    return [dict(platform=selection['platform'], offset=offset, count=1)]
+
+
 def validate_payload(method, value):
     try:
         if method not in ('plan', 'start', 'status', 'cancel', 'read', 'download'):
@@ -159,6 +171,8 @@ def validate_payload(method, value):
                 keys.add('source_revisions')
             if 'native_event' in value:
                 keys.add('native_event')
+            elif 'activity' in value:
+                keys.add('activity')
         if method == 'download':
             keys |= {'kind', 'section_index'}
         exact(value, keys); scalar_tree(value)
@@ -167,6 +181,8 @@ def validate_payload(method, value):
             uuid_string(value['launch_id']); sha(value['launch_sha256'])
             options({k: value[k] for k in ('requirement', 'output_language', 'native_windows')})
             if 'native_event' in value and value['native_windows'] != _event_window(_event_selection(value['native_event'])):
+                raise ValueError
+            if 'activity' in value and value['native_windows'] != _activity_window(value['activity']):
                 raise ValueError
             if value['schema_version'] == 2:
                 revisions = value['source_revisions']
@@ -232,7 +248,7 @@ def validate_binding(value):
     keys = ('display_graph_id', 'principal', 'scope', 'project_revision', 'source',
             'preparation', 'native', 'coverage', 'reference_keys')
     if type(value) is dict:
-        keys += tuple(key for key in ('source_set', 'native_event') if key in value)
+        keys += tuple(key for key in ('source_set', 'native_event', 'activity') if key in value)
     exact(value, keys)
     text(value['display_graph_id'], 200)
     if type(value['principal']) is not str or not re.fullmatch(r'[\x20-\x7e]{1,128}', value['principal']) or not value['principal'].strip():
@@ -291,6 +307,21 @@ def validate_binding(value):
         raise ValueError
     for key in refs:
         reference_key(key)
+    if 'activity' in value:
+        proof = exact(value['activity'], ('selection', 'episode_id', 'fingerprint', 'graph_sha256',
+                                          'record_sha256', 'dependency_sha256'))
+        window, = _activity_window(proof['selection'])
+        uuid_string(proof['episode_id'])
+        for name in ('fingerprint', 'graph_sha256', 'record_sha256', 'dependency_sha256'):
+            sha(proof[name])
+        expected = 'native:%s:%d:%s' % (window['platform'], window['offset'], proof['record_sha256'])
+        if ('native_event' in value or window['platform'] not in native['platforms']
+                or [r for r in refs if r.startswith('native:')] != [expected]):
+            raise ValueError
+        for c in value['coverage']:
+            if c['windows'] != ([dict(offset=window['offset'], count=1)]
+                                if c['platform'] == window['platform'] else []):
+                raise ValueError
     if 'native_event' in value:
         event = value['native_event']
         _event_binding(event, scope, native, refs)
@@ -308,6 +339,8 @@ def validate_identity(value):
     declared = value['options']['native_windows']
     native = value['binding']['native']
     event = value['binding'].get('native_event')
+    if 'activity' in value['binding'] and declared != _activity_window(value['binding']['activity']['selection']):
+        raise ValueError
     if event is not None and declared != _event_window(event['selection']):
         raise ValueError
     if declared is not None and any(w['platform'] not in native['platforms'] for w in declared):
@@ -367,6 +400,8 @@ def validate_result(value, graph_id, scope, payload, method, principal=None, kno
             elif 'source_set' in binding:
                 raise ValueError
             event = binding.get('native_event')
+            if binding.get('activity', {}).get('selection') != payload.get('activity'):
+                raise ValueError
             if (event['selection'] if event is not None else None) != payload.get('native_event'):
                 raise ValueError
         elif value['plan_sha256'] != payload['plan_sha256']:

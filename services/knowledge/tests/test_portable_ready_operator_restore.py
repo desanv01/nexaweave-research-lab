@@ -298,7 +298,7 @@ _READ_STORE_ENV = (
 )
 _INSTALLED_CATALOGS = [
     "mf_app", "mf_knowledge", "mf_execution", "mf_preparation",
-    "mf_native_execution", "mf_native_launch", "mf_actor", "mf_report", "mf_followup",
+    "mf_native_execution", "mf_native_launch", "mf_actor", "mf_activity", "mf_report", "mf_followup",
 ]
 
 

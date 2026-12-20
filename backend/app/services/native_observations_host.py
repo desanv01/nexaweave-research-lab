@@ -26,6 +26,10 @@ class NativeObservationsHost:
         self.event_verifier = event_verifier
         self.completed_event_reader = completed_event_reader
 
+    def activity(self, payload):
+        from .run_activity import snapshot
+        return snapshot(self, payload)
+
     def _authority(self, payload):
         row = self.launch._row(launch_reference(payload))
         prep, _ = self.launch._current(row)

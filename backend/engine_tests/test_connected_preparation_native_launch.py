@@ -322,6 +322,13 @@ async def test_new_inherited_ready_artifacts_run_actual_both_platforms_through_p
         http, _ = _checkpoint_http(monkeypatch, host, None)
     else:
         host=launch_host(prep,factory)
+    record_activity = not actors and not interview
+    if record_activity:
+        from app.services.run_activity import ActivityService
+        from nexaweave_execution.activity_journal import migrate as migrate_activity
+        with factory() as conn:
+            migrate_activity(conn)
+        host.activity = ActivityService(host, None)
     if actors:
         if single:
             host.model_factory = replace(host.model_factory, platforms=(single,),
@@ -343,6 +350,13 @@ async def test_new_inherited_ready_artifacts_run_actual_both_platforms_through_p
         async with prep_temporal.worker(),native.worker():
             payload=request(retained)
             payload['options'].update(types=['Person','Organization'],max_agents=2,max_rounds=1)
+            if record_activity:
+                payload['options']['execution_controls'] = dict(
+                    schema_version=1, ranked=True, recommendation_presets={
+                        'twitter': 'balanced_random', 'reddit': 'compact_popularity'},
+                    initial_follows={'twitter': [dict(follower_agent_id=0, followee_agent_id=1)]},
+                    agent_activity=[dict(agent_id=0, probability_percent=100,
+                                         timezone_offset_minutes=30, active_hours=[0])])
             if interview:
                 payload['options']['platforms'] = ['twitter']
             if single:
@@ -427,6 +441,27 @@ async def test_new_inherited_ready_artifacts_run_actual_both_platforms_through_p
             assert actual.receipt==receipt and actual.request==row.request
             final=await asyncio.to_thread(host.status,reference(dto))
             assert final['state']=='completed' and final['receipt']==receipt.to_wire()
+            if record_activity:
+                from app.services.native_observations_host import NativeObservationsHost
+                observations = NativeObservationsHost(launch_host=host)
+                records = []
+                while True:
+                    page = observations.activity(dict(reference(dto), after=len(records), limit=5))
+                    records.extend(page['events'])
+                    assert len(records) == page['next']
+                    if page['next'] == page['latest']:
+                        break
+                assert records and [v['seq'] for v in records] == list(range(1, len(records) + 1))
+                assert page['coverage']['pending'] == len(records)
+                for platform in row.request.platforms:
+                    lane = [e for e in records if e['platform'] == platform]
+                    assert [e['platform_index'] for e in lane] == list(range(len(lane)))
+                    assert any(e['kind'] == 'selection' and e['actor_id'] == 0 for e in lane)
+                    with sqlite3.connect(root / (platform + '_simulation.db')) as db:
+                        actual_posts = db.execute('SELECT post_id,user_id,content FROM post ORDER BY post_id').fetchall()
+                    assert actual_posts == sorted((e['data']['post_id'], e['actor_id'], e['data']['content'])
+                                                  for e in lane if e['action'] == 'CREATE_POST'
+                                                  and e['outcome'] == 'committed')
             assert NativeLaunchStore(factory).get('owner',row.run_id).receipt==receipt.to_wire()
             with factory() as conn:reservation=host.budget._row(conn,host.account_id,row.run_id)
             assert type(reservation.receipt) is NativeBudgetReceipt and reservation.receipt.native_receipt==receipt

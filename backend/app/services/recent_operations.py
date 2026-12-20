@@ -317,6 +317,9 @@ def _row(record, charges, hosts):
     if current and host is not None:
         if work == "completed":
             actions.append("open")
+        elif kind == "native" and work in {"failed", "cancelled"}:
+            # Re-read partial observations only. No Start or report capability.
+            actions.append("reconcile")
         elif work in _ACTIVE or work == "unknown":
             actions.append("reconcile")
             if kind in {"native", "report", "followup"} and work in _ACTIVE and not cancel_requested:
