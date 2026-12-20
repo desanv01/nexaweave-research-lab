@@ -3,6 +3,7 @@ import asyncio
 from functools import wraps
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AsyncExitStack, asynccontextmanager
+import importlib.util
 import json
 import pickle
 import signal
@@ -65,10 +66,11 @@ def _run_async(test):
     return case
 
 
+@pytest.mark.parametrize("adapter", ["http"] + (["camel"] if importlib.util.find_spec("camel") else []))
 @_run_async
-async def test_managed_local_native_transport_keeps_one_exact_loopback_request(monkeypatch):
+async def test_managed_local_native_transport_keeps_one_exact_loopback_request(monkeypatch, adapter):
     import httpx
-    from app.services.native_launch_models import ManagedLocalNativeBackend
+    from app.services.native_launch_models import ManagedLocalNativeBackend, _completion, _local_json
 
     requests = []
     active, closed = asyncio.Event(), asyncio.Event()
@@ -102,16 +104,25 @@ async def test_managed_local_native_transport_keeps_one_exact_loopback_request(m
         return httpx.MockTransport(respond)
 
     monkeypatch.setattr(httpx, 'AsyncHTTPTransport', mock_transport)
-    factory = BoundedNativeModelFactory(('twitter',), dict(LIMITS), ManagedLocalNativeBackend(18080, 'native-test'),
-                                       mode='local', transport_timeout_seconds=2, cooperative_transport=True)
-    model = factory()['twitter']
     messages = [dict(role='user', content='bounded')]
-    result = await model.arun(messages)
+    # The lean unit profile exercises the real transport without loading a
+    # simulation engine. Installed profiles also run through the CAMEL adapter.
+    if adapter == 'camel':
+        factory = BoundedNativeModelFactory(('twitter',), dict(LIMITS), ManagedLocalNativeBackend(18080, 'native-test'),
+                                           mode='local', transport_timeout_seconds=2, cooperative_transport=True)
+        request = factory()['twitter'].arun
+    else:
+        async def request(messages):
+            body = _local_json(dict(model='native-test', messages=messages, stream=False,
+                                    max_tokens=LIMITS['max_output_tokens']))
+            return await _completion('http://127.0.0.1:18080/v1', 'native-test', body, 2)
+
+    result = await request(messages)
     assert result.choices[0].message.content == 'ready'
     with pytest.raises(NativeModelBoundExceeded):
-        await model.arun(messages)
+        await request(messages)
     assert len(requests) == 2
-    task = asyncio.create_task(model.arun(messages))
+    task = asyncio.create_task(request(messages))
     try:
         await asyncio.wait_for(active.wait(), 2)
     finally:

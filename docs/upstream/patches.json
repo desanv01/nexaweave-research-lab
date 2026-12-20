@@ -26,23 +26,26 @@
     {
       "imported_path": "backend/app/api/graph.py",
       "original_sha256": "096f8b54a1a81430678a4082067be000d05e9b0ebbbe047ba05ce4abde5ba56b",
-      "current_sha256": "67c3bf83fc6ad10871c14bb61e42243344b6b862f02d99f8501517a10943d470",
-      "reason": "U02a validates supplied project IDs/storage paths. U02g bounds ontology admission/save/extraction, uses isolated parsing, rejects mixed multipart field confusion and prevents model work after parsing/phase failure with safe retained FAILED state. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W7.2 enables one optional owned Windows OCR recovery for eligible scanned PDF uploads with bounded recognition and verified original bytes.",
-      "phase": "NexaWeave canonical rebrand"
+      "current_sha256": "04190702268c7d34ba86c1837026448db0149df490e6452c6115e2721c4be51a",
+      "reason": "U02a validates supplied project IDs/storage paths. U02g bounds ontology admission/save/extraction, uses isolated parsing, rejects mixed multipart field confusion and prevents model work after parsing/phase failure with safe retained FAILED state. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W7.2 enables one optional owned Windows OCR recovery for eligible scanned PDF uploads with bounded recognition and verified original bytes. W5.4/W5.5 Retain published graph history and verify the reviewed generation, batch and readers before recovery or replacement.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/app/api/report.py",
       "original_sha256": "afebaad104c822dc1804940537e5925913166e8fde8fb06e08a74e00da1b8afe",
-      "current_sha256": "4aafc7db3f6c4dc2ce2a5d458df6a60096fe9705fd600b15ce9517b438b1baee",
-      "reason": "Validate report/simulation IDs and section bounds; preserve safe path errors through HTTP handlers. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities.",
-      "phase": "NexaWeave canonical rebrand"
+      "current_sha256": "d1384fd3de6c7958e5d7ce0697b8384710fcef768e3fa25b280fd70cd991c10d",
+      "reason": "Validate report/simulation IDs and section bounds; preserve safe path errors through HTTP handlers. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W5.4/W5.5 Reopen the matching report or conversation and preserve the saved result across missing replies and competing requests.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/app/api/simulation.py",
       "original_sha256": "48c34e15dc957a0e7205283ebaffdbb1b3c09e3a59f6a87fa35bffeafdf782d4",
-      "current_sha256": "970a24a58fe9faf22bf63a80d9012fe5ed332d84ef03d1b34984074de73ba084",
-      "reason": "Bound direct simulation database/config/profile/report-history paths and HTTP ID/platform validation. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities.",
-      "phase": "NexaWeave canonical rebrand"
+      "current_sha256": "256d41ffa39bf4452f4869b450370b9a21889804c3fcefae9be467fcf2c312e0",
+      "reason": "Bound direct simulation database/config/profile/report-history paths and HTTP ID/platform validation. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W5.4/W5.5 Bind legacy simulation actions and interactions to the reviewed run and preserve operation state through restart and cleanup.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/app/config.py",
@@ -54,9 +57,10 @@
     {
       "imported_path": "backend/app/models/project.py",
       "original_sha256": "cc6ee30be35f5bfe2db51ce694b1dc5c51c77ab2da134df0fc24bfeb054bd212",
-      "current_sha256": "c0be6de706d6c66a4805fbfd598e09a5574d898ffa7042c8153baecbcd997e18",
-      "reason": "U02a bounds trusted project storage paths. U02g uses bounded chunked upload copying, exclusive creation, actual byte accounting and cleanup of only the owned new partial file.",
-      "phase": "U02a/U02g"
+      "current_sha256": "b2cf742ad7af6de19a5c43b88d68ed35f5ad2b51592c742be7fc7433016ff17f",
+      "reason": "U02a bounds trusted project storage paths. U02g uses bounded chunked upload copying, exclusive creation, actual byte accounting and cleanup of only the owned new partial file. W5.4/W5.5 Retain published graph history and verify the reviewed generation, batch and readers before recovery or replacement.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/app/services/__init__.py",
@@ -68,9 +72,10 @@
     {
       "imported_path": "backend/app/services/graph_builder.py",
       "original_sha256": "ac8739bca09437136dca343d992c66b2092021e084e9a81ce37cb8c988205486",
-      "current_sha256": "7dadb1bedb483c942a074c3b7ee50e48402c346cc334a6e245d06eb55afcdbc6",
-      "reason": "NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities.",
-      "phase": "NexaWeave canonical rebrand"
+      "current_sha256": "1394afdbe7f03a9109e0308a481b0fa9f5560e8f2ff4209d5b387956b7897191",
+      "reason": "NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W5.4/W5.5 Retain published graph history and verify the reviewed generation, batch and readers before recovery or replacement.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/app/services/oasis_profile_generator.py",
@@ -89,9 +94,10 @@
     {
       "imported_path": "backend/app/services/report_agent.py",
       "original_sha256": "b1211efa900e2fe73875b6acbf690550ee21a40b76c5170eee4e6ec404a4be47",
-      "current_sha256": "a1f77a6d5932354ae32d093e2d87a8baa5998278d3512dc38b5783d0bab9887b",
-      "reason": "U02a safe paths and U01c forced-final sanitization retained. U03l adds trusted neutral report/chat mode, strict failures, bounded evidence sidecar and scope-bound pinned follow-up context while preserving legacy behavior. U07g explicit connected inherited report operation/native evidence and protected app integration; legacy defaults/loops/notices retained. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. Connected report follow-up preserves original evidence and adds isolated one-shot shared-budget history; owned PDF retains original bytes with protected revision-bound reads.",
-      "phase": "U07h/U07i connected qualification on accepted NexaWeave base"
+      "current_sha256": "2c7f011e894584fcebc45c6ccf7742a46eb9baa1684edfaf1d1aa1979b040037",
+      "reason": "U02a safe paths and U01c forced-final sanitization retained. U03l adds trusted neutral report/chat mode, strict failures, bounded evidence sidecar and scope-bound pinned follow-up context while preserving legacy behavior. U07g explicit connected inherited report operation/native evidence and protected app integration; legacy defaults/loops/notices retained. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. Connected report follow-up preserves original evidence and adds isolated one-shot shared-budget history; owned PDF retains original bytes with protected revision-bound reads. W5.4/W5.5 Reopen the matching report or conversation and preserve the saved result across missing replies and competing requests.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/app/services/simulation_config_generator.py",
@@ -103,23 +109,26 @@
     {
       "imported_path": "backend/app/services/simulation_ipc.py",
       "original_sha256": "2cd596faed552c29f8e486b6641677787c2c38eeab822a82512be07e9b4088d9",
-      "current_sha256": "9f1a68b73851d985b0602b206df6027881753a373969065f32896b1ed71f4419",
-      "reason": "U01b fixes independent completed-file cleanup. U02b bounds IPC transport and atomic publication. U02c exposes bounded lifecycle status publication shared by native script handlers. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities.",
-      "phase": "NexaWeave canonical rebrand"
+      "current_sha256": "af67035915023edda47f32676988674379223d25e75b60da8d778397d7d65f43",
+      "reason": "U01b fixes independent completed-file cleanup. U02b bounds IPC transport and atomic publication. U02c exposes bounded lifecycle status publication shared by native script handlers. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W5.4/W5.5 Bind legacy simulation actions and interactions to the reviewed run and preserve operation state through restart and cleanup.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/app/services/simulation_manager.py",
       "original_sha256": "6287937a965a97cea12a0d54ac55e7d1ae98944a96accfd7504a21350cc4e902",
-      "current_sha256": "8ae8c5881f24e3f4cdd04d4699d7a5942c6eac9bca0a6073321f031c2593b422",
-      "reason": "U02a bounded paths; U03k trusted graph-bound preparation dependencies, complete artifact/ID checks before READY and fixed neutral errors, preserving legacy defaults. U07c neutral trusted preparation may use an explicitly supplied full operation-UUID simulation ID; strict validation and exclusive new directory prevent overwrite, with the legacy random-ID default preserved. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities.",
-      "phase": "NexaWeave canonical rebrand"
+      "current_sha256": "4ae9fa2e0652dce41b2549ae4b627aa2f58123f52a99c41aebc089ae0b80d917",
+      "reason": "U02a bounded paths; U03k trusted graph-bound preparation dependencies, complete artifact/ID checks before READY and fixed neutral errors, preserving legacy defaults. U07c neutral trusted preparation may use an explicitly supplied full operation-UUID simulation ID; strict validation and exclusive new directory prevent overwrite, with the legacy random-ID default preserved. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W5.4/W5.5 Bind legacy simulation actions and interactions to the reviewed run and preserve operation state through restart and cleanup.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/app/services/simulation_runner.py",
       "original_sha256": "5ddb78ece900fe836fdb90e9d831d2036365909c953ae839497edb6ec4f20666",
-      "current_sha256": "e21591832f48be9068664498ce2ee40a583aeab35c123f1741520be852b75eb6",
-      "reason": "Validate native state/config/log/database paths while retaining lifecycle failure and cleanup handlers. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities.",
-      "phase": "NexaWeave canonical rebrand"
+      "current_sha256": "7ee5ca43f937dacc0c844e76337d1c44e001653d10f3f2f6dfcbd43ace850e1e",
+      "reason": "Validate native state/config/log/database paths while retaining lifecycle failure and cleanup handlers. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W5.4/W5.5 Bind legacy simulation actions and interactions to the reviewed run and preserve operation state through restart and cleanup.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/app/services/zep_entity_reader.py",
@@ -303,16 +312,18 @@
     {
       "imported_path": "frontend/src/components/Step4Report.vue",
       "original_sha256": "dcac96bdcb6b8df566155b543387cb51034e341f235a83b455608e34abd6bb4c",
-      "current_sha256": "eebe3359d5da9a9cf54deb67d50e7bacf65a6b67e503bb8d45307f45edb20f62",
-      "reason": "Use bounded shared sanitized Markdown at report/interview HTML sinks and Vue text for placeholders; preserve report heading suppression and expansion controls. W6.1 localizes report progress and controls in English, Chinese and Malay while preserving generated report content and identifiers.",
-      "phase": "U02h"
+      "current_sha256": "0097be6212e4e4f07886c2b4032126ed491f986d8776ed80dbc6d55ee6d59678",
+      "reason": "Use bounded shared sanitized Markdown at report/interview HTML sinks and Vue text for placeholders; preserve report heading suppression and expansion controls. W6.1 localizes report progress and controls in English, Chinese and Malay while preserving generated report content and identifiers. W5.4/W5.5 Reopen the matching report or conversation and preserve the saved result across missing replies and competing requests.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
     },
     {
       "imported_path": "frontend/src/components/Step5Interaction.vue",
       "original_sha256": "067f165535e5b6583515ed30d9eb97727c273a410b81e0b7e95886bdb37d9541",
-      "current_sha256": "c0905bb7b67ac5acab6535476f6aefaf4fb5f19bc8b7741de85de45283c98c15",
-      "reason": "Use bounded shared sanitized Markdown at report/chat/interview HTML sinks; preserve chat headings and native ordered-list start/nesting semantics. W3.4 preserves the returned actor and platform in guided survey results and exports the displayed responses.",
-      "phase": "U02h"
+      "current_sha256": "3a9e53c2b5f18ad714124fe3fad67a1165b1d63f069effbf65fff1d55c49d70d",
+      "reason": "Use bounded shared sanitized Markdown at report/chat/interview HTML sinks; preserve chat headings and native ordered-list start/nesting semantics. W3.4 preserves the returned actor and platform in guided survey results and exports the displayed responses. W5.4/W5.5 Reopen the matching report or conversation and preserve the saved result across missing replies and competing requests.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
     },
     {
       "imported_path": "frontend/src/i18n/index.js",
@@ -348,42 +359,42 @@
     {
       "imported_path": "frontend/src/views/MainView.vue",
       "original_sha256": "a8ec014c42edf3b1b294f1f81e2d335efb7a635bb8d5df7733636d0c8da431c6",
-      "reason": "Main applies human-authorized visible NexaWeave branding/public repository links; preserves legal provenance, behavior and persisted compatibility. W6.1 localizes workflow step and status labels through the shared catalog.",
-      "phase": "U00-NexaWeave",
-      "current_sha256": "051420a58c3812c5f06f8c3abd9f7c6f5c398d9849253ab21b54eef8316763d5",
-      "review_status": "Main reviewed exact branding source; relevant build/export/browser and exact hosted acceptance pending."
+      "reason": "Main applies human-authorized visible NexaWeave branding/public repository links; preserves legal provenance, behavior and persisted compatibility. W6.1 localizes workflow step and status labels through the shared catalog. W5.4/W5.5 Retain published graph history and verify the reviewed generation, batch and readers before recovery or replacement.",
+      "phase": "W5.4/W5.5",
+      "current_sha256": "26c5d005d5fa3a43bdd29f630d303c1fa32fa26b0d63b9a953a151a6d5f25eea",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
     },
     {
       "imported_path": "frontend/src/views/Process.vue",
       "original_sha256": "23296f9e52a7c35f08756df3ffe411aa3030e0dfca5b6db6a487697d7d826c27",
-      "reason": "Main applies human-authorized visible NexaWeave branding/public repository links; preserves legal provenance, behavior and persisted compatibility.",
-      "phase": "U00-NexaWeave",
-      "current_sha256": "e35ed0a2bd27fdf0e7988a5ae2029ff80f9743cace0c904a6f39a08ac5cbcb43",
-      "review_status": "Main reviewed exact branding source; relevant build/export/browser and exact hosted acceptance pending."
+      "reason": "Main applies human-authorized visible NexaWeave branding/public repository links; preserves legal provenance, behavior and persisted compatibility. W5.4/W5.5 Retain published graph history and verify the reviewed generation, batch and readers before recovery or replacement.",
+      "phase": "W5.4/W5.5",
+      "current_sha256": "d0b17aaabd299b8cc609e6de7ec26ac4b56ced0eb523b8350ebe26c613712322",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
     },
     {
       "imported_path": "frontend/src/views/ReportView.vue",
       "original_sha256": "ad15621e83d7c0a1499def1e8e2c08eab3d7a479ed75843e3d3d3bccf0ca6022",
-      "reason": "Main applies human-authorized visible NexaWeave branding/public repository links; preserves legal provenance, behavior and persisted compatibility. W6.1 localizes workflow step and status labels through the shared catalog.",
-      "phase": "U00-NexaWeave",
-      "current_sha256": "e581a0730707c144c0ecd2e9e16180fc38867db1b6ffaba8d7ae2b26cf2392f5",
-      "review_status": "Main reviewed exact branding source; relevant build/export/browser and exact hosted acceptance pending."
+      "reason": "Main applies human-authorized visible NexaWeave branding/public repository links; preserves legal provenance, behavior and persisted compatibility. W6.1 localizes workflow step and status labels through the shared catalog. W5.4/W5.5 Reopen the matching report or conversation and preserve the saved result across missing replies and competing requests.",
+      "phase": "W5.4/W5.5",
+      "current_sha256": "c09171f19eb441aef93f61ec6c54aefccd5b9b8da2163bc9fd1a18034b026c6e",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
     },
     {
       "imported_path": "frontend/src/views/SimulationRunView.vue",
       "original_sha256": "1b3da793fe8bf7c67f3455e35a81273c4dc61333732a1ab5924ea9be482ec944",
-      "reason": "Main applies human-authorized visible NexaWeave branding/public repository links; preserves legal provenance, behavior and persisted compatibility. W6.1 localizes workflow step and status labels through the shared catalog.",
-      "phase": "U00-NexaWeave",
-      "current_sha256": "032b6b68d60a15fa2670bfeb4f8a70f76c38f360b4dc9984e5116aae5bb71098",
-      "review_status": "Main reviewed exact branding source; relevant build/export/browser and exact hosted acceptance pending."
+      "reason": "Main applies human-authorized visible NexaWeave branding/public repository links; preserves legal provenance, behavior and persisted compatibility. W6.1 localizes workflow step and status labels through the shared catalog. W5.4/W5.5 Bind legacy simulation actions and interactions to the reviewed run and preserve operation state through restart and cleanup.",
+      "phase": "W5.4/W5.5",
+      "current_sha256": "68c1cd57a53300a76e4d463e57427c025e1c5f01d23ccba52266b5777a6a7101",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
     },
     {
       "imported_path": "frontend/src/views/SimulationView.vue",
       "original_sha256": "6657200000a169337dd30d30c218362220e46b8d7b42b08225992a60e5f6a1bf",
-      "reason": "Main applies human-authorized visible NexaWeave branding/public repository links; preserves legal provenance, behavior and persisted compatibility. W6.1 localizes workflow step and status labels through the shared catalog.",
-      "phase": "U00-NexaWeave",
-      "current_sha256": "78cb31977647dacd39d23cbf139b6d3750d15e932863975b8b64f54d65822a86",
-      "review_status": "Main reviewed exact branding source; relevant build/export/browser and exact hosted acceptance pending."
+      "reason": "Main applies human-authorized visible NexaWeave branding/public repository links; preserves legal provenance, behavior and persisted compatibility. W6.1 localizes workflow step and status labels through the shared catalog. W5.4/W5.5 Bind legacy simulation actions and interactions to the reviewed run and preserve operation state through restart and cleanup.",
+      "phase": "W5.4/W5.5",
+      "current_sha256": "021830d60445f2b2de42c81f8efa9eeeacc4e4179cc252325d10e8ebc5ea894d",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
     },
     {
       "imported_path": "frontend/vite.config.js",
@@ -514,10 +525,66 @@
     {
       "imported_path": "frontend/src/components/Step3Simulation.vue",
       "original_sha256": "66258c64ec91e4ebfc87e29013e3270bece2d526b43f384bcd4e9f1c90209d32",
-      "current_sha256": "ad6fa1eb095aec827fb1f7dd4a76d98a73b238ba7f7df95c62b6163563f28ccd",
-      "reason": "W6.1 localizes simulation monitor captions and action timestamps while preserving incoming actions and simulation behavior.",
-      "phase": "W6.1",
-      "review_status": "Scoped review complete. Exact hosted checks pending."
+      "current_sha256": "14f1f8d7e06e39ab14c370ede2dba8dd1db1b6f24045ca77e48d40326226e03a",
+      "reason": "W6.1 localizes simulation monitor captions and action timestamps while preserving incoming actions and simulation behavior. W5.4/W5.5 Bind legacy simulation actions and interactions to the reviewed run and preserve operation state through restart and cleanup.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
+    },
+    {
+      "imported_path": ".dockerignore",
+      "original_sha256": "39736c39991fe06532be721143afdd06d002fd43a3adb23f94775619abbd4d36",
+      "current_sha256": "bc34a0898cc7f489dcb10f9020589132ecc80a0dde044aafb8b0ea00e40477af",
+      "reason": "W5.4/W5.5 Exclude local credential files from container build contexts.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
+    },
+    {
+      "imported_path": "backend/app/utils/zep_lifecycle.py",
+      "original_sha256": "3df1ffe202992fd40acc05634aaa58c3214550df585a13ac3d6243f0140c4c0c",
+      "current_sha256": "8091eeb21289453189714b5cb391c84413c43ac40b25848476461e4d21a9424e",
+      "reason": "W5.4/W5.5 Retain published graph history and verify the reviewed generation, batch and readers before recovery or replacement.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
+    },
+    {
+      "imported_path": "backend/tests/test_zep_graph_lifecycle.py",
+      "original_sha256": "a698574e2bc8dd3fb7f4f8e19df4c8e09f1bab49f527ba3341c43f3e516b4031",
+      "current_sha256": "ae28b6fd8f6908db6fa553d1bec5f2f8435bb35fe71abc8273da59f5edd4d9d0",
+      "reason": "W5.4/W5.5 Retain published graph history and verify the reviewed generation, batch and readers before recovery or replacement.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
+    },
+    {
+      "imported_path": "backend/tests/test_zep_report_barrier.py",
+      "original_sha256": "04ebfee7524cf56af246efea54bbc13be43098ef90c85de149df6ab9e1a5c119",
+      "current_sha256": "7a9a970da66d294b5fc44645ac8ad9f0f84c0963057073f1af9532957f900b7c",
+      "reason": "W5.4/W5.5 Retain published graph history and verify the reviewed generation, batch and readers before recovery or replacement.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
+    },
+    {
+      "imported_path": "frontend/src/api/graph.js",
+      "original_sha256": "9bf050fc4a9db7865b1877264d58ecd1803009fff5ce2540fdba3e36698c5423",
+      "current_sha256": "42d6717cca85476924a0c06ad6e7834a17243b91aa0a0876a543041fe354605a",
+      "reason": "W5.4/W5.5 Retain published graph history and verify the reviewed generation, batch and readers before recovery or replacement.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
+    },
+    {
+      "imported_path": "frontend/src/api/report.js",
+      "original_sha256": "451c0a29397457085a43a8560d6d0a2113a5a6dc87f764e6aa3bd10a1a8421f1",
+      "current_sha256": "cb881b30cd5714c33d3be5b1f3be4efcb66c1985aeece4d1d044eef304e59c98",
+      "reason": "W5.4/W5.5 Reopen the matching report or conversation and preserve the saved result across missing replies and competing requests.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
+    },
+    {
+      "imported_path": "frontend/src/api/simulation.js",
+      "original_sha256": "ddc3acb9059dc3c28d9a852f64e3a15d8e6cbb89934137463d9d66068493e9e6",
+      "current_sha256": "2906dbce17c80a4d295430200cca3354c98b29a2e736326eb980d8722d982cf7",
+      "reason": "W5.4/W5.5 Bind legacy simulation actions and interactions to the reviewed run and preserve operation state through restart and cleanup.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
     }
   ]
 }
