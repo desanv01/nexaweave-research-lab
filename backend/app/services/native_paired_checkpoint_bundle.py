@@ -44,13 +44,27 @@ def paired_round_horizon(config, max_rounds):
             or type(minutes) is not int or not 1 <= minutes <= 1440):
         raise ValueError("invalid paired checkpoint clock")
     logical_rounds = hours * 60 // minutes
-    if max_rounds > logical_rounds:
+    if type(max_rounds) is not int or not 2 <= max_rounds <= min(24, logical_rounds):
         raise ValueError("paired checkpoint round limit exceeds the prepared clock")
     return minutes, logical_rounds
 
 
+def paired_checkpoint_plan(config, max_rounds):
+    """The prepared digest already binds the roster and any explicit cut."""
+    from nexaweave_execution.paired_checkpoint_options import paired_checkpoint_round
+
+    cut = paired_checkpoint_round(config, max_rounds)
+    paired_round_horizon(config, max_rounds)
+    rows = config.get("agent_configs")
+    if (type(rows) is not list or not 2 <= len(rows) <= 8
+            or any(type(row) is not dict or type(row.get("agent_id")) is not int
+                   or row["agent_id"] != index for index, row in enumerate(rows))):
+        raise ValueError("unsupported paired checkpoint plan")
+    return cut, tuple(range(len(rows)))
+
+
 def paired_bridge_policy(config, max_rounds):
-    """Only live propagation has a resumable policy on the two-actor profile."""
+    """Only live propagation has a resumable policy on the paired profile."""
     from nexaweave_execution.native_seed_contracts import BRIDGE_FIELDS
 
     if any(key in config for key in BRIDGE_FIELDS):
@@ -161,10 +175,17 @@ def _validate_state(anchors, completed_round, runtime_state):
     if (type(anchors) is not dict or type(runtime_state) is not dict
             or type(completed_round) is not int or completed_round < 1):
         raise ValueError("invalid paired checkpoint state")
+    if "round_limit" in anchors and (type(anchors["round_limit"]) is not int
+                                     or not completed_round < anchors["round_limit"] <= 24):
+        raise ValueError("invalid paired checkpoint position")
     if "dynamic_bridge" in anchors:
         if (type(anchors["dynamic_bridge"]) is not dict
                 or set(runtime_state) != {"random", "platforms", "dynamic_bridge"}
                 or type(runtime_state["dynamic_bridge"]) is not dict
+                or type(runtime_state["dynamic_bridge"].get("completed_round")) is not int
+                or runtime_state["dynamic_bridge"]["completed_round"] != completed_round
+                or type(runtime_state["dynamic_bridge"].get("horizon")) is not int
+                or runtime_state["dynamic_bridge"]["horizon"] != anchors.get("round_limit")
                 or type(runtime_state["platforms"]) is not dict
                 or set(runtime_state["platforms"]) != {"twitter", "reddit"}):
             raise ValueError("invalid paired propagation state")

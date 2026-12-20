@@ -18,6 +18,9 @@ UNIT_TARGETS = tuple(ROOT / 'backend/tests' / name for name in (
     'test_native_dynamic_bridge.py', 'test_native_propagation_evidence.py'))
 ENGINE_TARGET = ROOT / 'backend/engine_tests/test_native_seed_fidelity.py'
 CHECKPOINT_TARGET = ROOT / 'backend/engine_tests/test_native_paired_checkpoint.py'
+EXTENDED = ROOT / 'backend/engine_tests/paired_checkpoint_qualification.py'
+PROFILES = {'checkpoint-late': 'test_later_cut', 'checkpoint-stop': 'test_stop_request',
+            'checkpoint-long': 'test_long_horizon'}
 PG_TARGET = ROOT / 'services/knowledge/tests/test_connected_native_seed_fidelity.py'
 MARKERS = ('postgres: approved disposable PostgreSQL authority\n'
            'native_seed_engine: actual locked native seed fidelity\n'
@@ -45,7 +48,7 @@ def child(mode: str) -> int:
             passed = 0
             skipped = 0
             paths = {}
-            targets = {path.name: 0 for path in (*UNIT_TARGETS, PG_TARGET, ENGINE_TARGET, CHECKPOINT_TARGET)}
+            targets = {path.name: 0 for path in (*UNIT_TARGETS, PG_TARGET, ENGINE_TARGET, CHECKPOINT_TARGET, EXTENDED)}
             def pytest_collection_finish(self, session):
                 self.collected = len(session.items)
                 self.paths = {item.nodeid: Path(item.path).name for item in session.items}
@@ -58,7 +61,11 @@ def child(mode: str) -> int:
                     if name in self.targets:
                         self.targets[name] += 1
         accounting = Accounting()
-        if mode == 'live-checkpoint':
+        if mode in PROFILES:
+            targets = (EXTENDED,)
+            selection = 'not postgres'
+            required = (EXTENDED.name,)
+        elif mode == 'live-checkpoint':
             targets = (CHECKPOINT_TARGET,)
             selection = 'not postgres'
             required = (CHECKPOINT_TARGET.name,)
@@ -82,12 +89,15 @@ def child(mode: str) -> int:
         result = int(pytest.main([
             '-q', '--rootdir', str(ROOT), '-p', 'pytest_asyncio.plugin',
             '-o', 'asyncio_default_fixture_loop_scope=function', '-o', 'markers=' + MARKERS,
-            '-m', selection, *(['-k', 'test_live_checkpoint_preserves_both_pending_deliveries']
+            '-m', selection, *(['-k', PROFILES[mode]] if mode in PROFILES else []),
+            *(['-k', 'test_live_checkpoint_preserves_both_pending_deliveries']
                                if mode == 'live-checkpoint' else []), *map(str, targets),
         ], plugins=[accounting]))
         complete = (result == 0 and accounting.collected > 0 and
                     accounting.collected == accounting.passed and accounting.skipped == 0 and
                     all(accounting.targets[name] > 0 for name in required))
+        if mode in PROFILES:
+            complete = complete and accounting.collected == 1
         if mode == 'live-checkpoint':
             complete = complete and accounting.collected == 1
         if mode in ('integration', 'integration-delay', 'integration-live'):
@@ -119,7 +129,7 @@ def child(mode: str) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
-    for mode in ('unit', 'integration', 'integration-delay', 'integration-live', 'engine', 'live-checkpoint'):
+    for mode in ('unit', 'integration', 'integration-delay', 'integration-live', 'engine', 'live-checkpoint', *PROFILES):
         group.add_argument('--' + mode, dest='mode', action='store_const', const=mode)
     parser.add_argument('--child', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()

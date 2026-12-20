@@ -244,7 +244,7 @@ def test_dynamic_bridge_pins_selected_actors_and_excludes_seed_controls():
     assert detached == _LIVE
     assert detached['actors'] is not _LIVE['actors'] and detached['events'] is not _LIVE['events']
     with pytest.raises(PreparationError) as error:
-        DurablePreparationHost._check_dynamic_actors(valid, [object()])
+        DurablePreparationHost._check_selected_actors(valid, [object()])
     assert error.value.code == 'invalid_request'
     for change in ({'platforms': ['twitter']}, {'max_rounds': 1}, {'information_bridge': _POLICY},
                    {'twitter_to_reddit_seed_index': 0}, {'twitter_to_reddit_seed_delay_rounds': 1},
@@ -264,6 +264,104 @@ def test_dynamic_bridge_rechecks_generated_inputs_before_models(tmp_path, change
     fields = {'dynamic_bridge': dict(_LIVE, enabled=False), 'time_config': _CLOCK, **change}
     root, factory, request, calls, original = prepared_binding(
         tmp_path, [], config_fields=fields, max_rounds=2)
+    with pytest.raises(ValueError):
+        factory.create_session(request)
+    assert calls == [] and not (root / '.native_prepared_start_claim').exists()
+    assert all((root / name).read_bytes() == data for name, data in original.items())
+
+
+def test_paired_checkpoint_round_keeps_omission_distinct_from_explicit_one(tmp_path):
+    from app.services.durable_preparation_host import DurablePreparationHost
+    from app.services.preparation_client import digest, validate_payload
+    from nexaweave_execution.paired_checkpoint_options import (
+        paired_checkpoint_round, validate_paired_checkpoint_binding,
+    )
+
+    options = dict(types=None, max_agents=2, seed=7, platforms=['twitter', 'reddit'],
+                   max_rounds=2, simulation_requirement='Resume together')
+    request = dict(schema_version=1, source_revision=str(uuid4()), operation_id=str(uuid4()), options=options)
+    assert validate_payload('plan', request) == request
+    root, _, _, _, original = prepared_binding(tmp_path, [], config_fields={'time_config': _CLOCK}, max_rounds=2)
+    DurablePreparationHost._freeze_seed_bridge(root, options)
+    path = root / 'simulation_config.json'
+    assert path.read_bytes() == original[path.name]
+    config = json.loads(path.read_bytes())
+    assert paired_checkpoint_round(config, 2) == 1 and 'paired_checkpoint_round' not in config
+    explicit = dict(options, paired_checkpoint_round=1)
+    assert digest(validate_payload('plan', dict(request, options=explicit))) != digest(request)
+    with pytest.raises(ValueError):
+        validate_paired_checkpoint_binding(explicit, config)
+    DurablePreparationHost._freeze_seed_bridge(root, explicit)
+    config = json.loads(path.read_bytes())
+    assert config['paired_checkpoint_round'] == 1
+    with pytest.raises(ValueError):
+        validate_paired_checkpoint_binding(options, config)
+
+
+@pytest.mark.parametrize('count,horizon,cut', [(2, 3, 2), (8, 24, 23)])
+def test_paired_checkpoint_frozen_live_controls(tmp_path, count, horizon, cut):
+    from dataclasses import replace
+
+    from app.services.durable_preparation_host import DurablePreparationHost
+    from app.services.preparation_client import validate_payload
+    from nexaweave_execution.native_owned_binding import _manifest
+    from nexaweave_execution.paired_checkpoint_options import validate_paired_checkpoint_binding
+
+    source = str(uuid4())
+    options = dict(types=None, max_agents=count, seed=7, platforms=['twitter', 'reddit'],
+                   max_rounds=horizon, simulation_requirement='Resume live activity',
+                   paired_checkpoint_round=cut, dynamic_bridge=_LIVE)
+    plan = validate_payload('plan', dict(schema_version=2, operation_id=str(uuid4()),
+                            source_revision=source, source_revisions=[source], options=options))
+    actors = [dict(agent_id=i) for i in range(count)]
+    clock = dict(total_simulation_hours=horizon, minutes_per_round=60)
+    root, factory, native, calls, original = prepared_binding(
+        tmp_path, _POSTS, actors, config_fields={'time_config': clock}, max_rounds=horizon)
+    DurablePreparationHost._freeze_seed_bridge(root, plan['options'])
+    config = json.loads((root / 'simulation_config.json').read_bytes())
+    assert config['paired_checkpoint_round'] == cut and config['dynamic_bridge'] == _LIVE
+    assert config['event_config']['initial_posts'] == _POSTS
+    assert native.schema_version == 1 and 'paired_checkpoint_round' not in native.to_wire()
+    factory.validate(replace(native, artifact_sha256=_manifest(root, tuple(original), 2 * 1024 * 1024)))
+    assert calls == []
+    for changed in (1, True, None):
+        with pytest.raises(ValueError):
+            validate_paired_checkpoint_binding(options, dict(config, paired_checkpoint_round=changed))
+
+
+def test_paired_checkpoint_plan_refuses_invalid_cut_or_profile():
+    from app.services.durable_preparation_host import DurablePreparationHost
+    from app.services.preparation_client import PreparationError, options
+
+    valid = dict(types=None, max_agents=2, seed=7, platforms=['twitter', 'reddit'],
+                 max_rounds=3, simulation_requirement='Resume together', paired_checkpoint_round=2)
+    for cut in (None, False, True, 0, -1, 2.0, '2', 3, 24):
+        with pytest.raises(ValueError):
+            options(dict(valid, paired_checkpoint_round=cut), 2)
+    for changed in ({'platforms': ['twitter']}, {'platforms': ['reddit', 'twitter']},
+                    {'max_agents': 1}, {'max_agents': 9}, {'max_rounds': 1},
+                    {'twitter_to_reddit_seed_index': 0}, {'twitter_to_reddit_seed_delay_rounds': 1},
+                    {'information_bridge': dict(_POLICY, enabled=False, delay_rounds=0)},
+                    {'reddit_checkpoint': {}}, {'execution_controls': {}}):
+        with pytest.raises(ValueError):
+            options(dict(valid, **changed), 2)
+    with pytest.raises(PreparationError) as error:
+        DurablePreparationHost._check_selected_actors(valid, [object()])
+    assert error.value.code == 'invalid_request'
+
+
+@pytest.mark.parametrize('changed', [
+    {'time_config': _CLOCK}, {'time_config': dict(_CLOCK, minutes_per_round=True)},
+    {'time_config': dict(_CLOCK, total_simulation_hours=169)}, {'time_config': None},
+    {'agent_configs': [dict(agent_id=0)]}, {'agent_configs': [dict(agent_id=i) for i in range(9)]},
+    {'agent_configs': [dict(agent_id=False), dict(agent_id=1)]},
+    {'agent_configs': [dict(agent_id=1), dict(agent_id=0)]},
+    {'agent_configs': [dict(agent_id=0), dict(agent_id=2)]},
+    {'execution_controls': {}}, {'paired_checkpoint_round': True},
+])
+def test_paired_checkpoint_refuses_invalid_generated_inputs_before_models(tmp_path, changed):
+    fields = {'paired_checkpoint_round': 1, 'time_config': dict(_CLOCK, minutes_per_round=20), **changed}
+    root, factory, request, calls, original = prepared_binding(tmp_path, [], config_fields=fields, max_rounds=3)
     with pytest.raises(ValueError):
         factory.create_session(request)
     assert calls == [] and not (root / '.native_prepared_start_claim').exists()

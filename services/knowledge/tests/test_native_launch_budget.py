@@ -66,6 +66,116 @@ def test_lost_ack_recovery_cannot_reschedule_or_release(tmp_path):
     assert len(calls)==1
 
 
+def test_paired_lost_start_keeps_original_claim_and_only_status_repairs(tmp_path, monkeypatch):
+    from dataclasses import asdict
+    from nexaweave_execution.temporal_native_host import NativeWorkflowRef
+
+    host, payload, calls, _ = host_fixture(tmp_path)
+    # Isolate the scheduler seam. The installed store test uses real claims.
+    monkeypatch.setattr(host, '_checkpoint_factory', lambda *args, **kwargs: None)
+    planned = host.plan(dict(payload, schema_version=5, checkpoint={'mode': 'capture'}))
+    run = UUID(payload['launch_id'])
+    selector = reference(planned)
+    queue, lookups, repairs = [], [], []
+
+    def claim(principal, run_id, sha):
+        row = host.store.get(principal, run_id, sha)
+        reserved = host.budget.reserve_native(principal, host.account_id, None, row.request, sha, 4)
+        queue.append(reserved.attempt_id)
+        return host.store.queue(principal, run_id, sha, reserved.attempt_id)
+
+    def repair(principal, run_id, sha, attempt, value):
+        assert attempt == queue[0] and value == asdict(calls[0])
+        repairs.append(value)
+        return host.store.workflow(principal, run_id, sha, value)
+
+    def dispatch(method, request, ref):
+        if method == 'start':
+            calls.append(NativeWorkflowRef('mf-native-v1-' + run.hex + '-' + request.fingerprint,
+                                           str(uuid4()), str(run)))
+            raise TimeoutError
+        if method == 'recover':
+            lookups.append(request)
+            return replace(calls[0], native_run_id=str(uuid4())) if len(lookups) == 1 else calls[0]
+        assert method == 'local_status'
+        return None
+
+    host.store.queue_paired = claim
+    host.store.queue_fork = host.store.queue_reddit = lambda *_: pytest.fail('wrong queue')
+    host.store.recover_workflow = repair
+    host.temporal_call = dispatch
+    with pytest.raises(NativeLaunchError, match='native_launch_uncertain'):
+        host.start(selector)
+    assert host.start(selector)['state'] == 'uncertain' and not lookups
+    pending = host.status(selector)
+    assert pending['workflow'] is None and pending['state'] == 'uncertain' and not repairs
+    assert host.status(selector)['workflow'] == asdict(calls[0])
+    assert host.status(selector)['workflow'] == host.start(selector)['workflow'] == asdict(calls[0])
+    assert len(calls) == len(queue) == len(repairs) == 1 and len(lookups) == 2
+    assert host.budget.rows[run].attempt_id == queue[0]
+    # V5 holds the original started reservation so the in-flight activity
+    # can pass the existing dispatch check. Only a receipt can settle it.
+    assert host.budget.rows[run].state == ReservationState.started
+
+
+@pytest.mark.asyncio
+async def test_recover_binds_the_first_execution_and_exact_workflow_input(tmp_path):
+    from unittest.mock import Mock
+    from temporalio.api.history.v1 import HistoryEvent
+    from temporalio.client import Client
+    from temporalio.converter import DataConverter
+    from nexaweave_execution.temporal_native_contracts import native_workflow_id
+    from nexaweave_execution.temporal_native_host import (
+        NativeTemporalHostError, NativeWorkflowRef, TemporalNativeHost)
+
+    host, payload, _, _ = host_fixture(tmp_path)
+    host.plan(payload)
+    request = host.store.get('owner', payload['launch_id']).request
+    workflow, execution = native_workflow_id(request), str(uuid4())
+    description = SimpleNamespace(id=workflow, run_id=execution, task_queue='trusted-native',
+                                  workflow_type='mirofish_native_execution_v1',
+                                  status=SimpleNamespace(name='COMPLETED'))
+    event = HistoryEvent(event_id=1)
+    start = event.workflow_execution_started_event_attributes
+    start.workflow_type.name = description.workflow_type
+    start.task_queue.name = description.task_queue
+    start.first_execution_run_id = start.original_execution_run_id = execution
+    start.attempt = 1
+    client = Mock(spec=Client)
+    client.data_converter = DataConverter()
+    start.input.payloads.extend(await client.data_converter.encode([request.to_wire()]))
+    reads = []
+
+    async def describe():
+        return description
+
+    async def history(*, page_size):
+        assert page_size == 1
+        yield event
+        pytest.fail('recovery should read only the start event')
+
+    def handle(identifier, *, run_id=None):
+        reads.append((identifier, run_id))
+        return SimpleNamespace(describe=describe, fetch_history_events=history)
+
+    client.get_workflow_handle.side_effect = handle
+    temporal = TemporalNativeHost(client=client, task_queue=description.task_queue, trusted_principal='owner',
+                                  supervisor_factory=lambda _: pytest.fail('unexpected dispatch'))
+    assert await temporal.recover(request, None) == NativeWorkflowRef(workflow, execution, str(request.run_id))
+    assert reads == [(workflow, None), (workflow, execution)]
+    for key in ('first_execution_run_id', 'original_execution_run_id', 'continued_execution_run_id'):
+        previous = getattr(start, key)
+        setattr(start, key, str(uuid4()))
+        with pytest.raises(NativeTemporalHostError, match='workflow_identity_unavailable'):
+            await temporal.recover(request)
+        setattr(start, key, previous)
+    del start.input.payloads[:]
+    start.input.payloads.extend(await client.data_converter.encode([dict(request.to_wire(), seed=99)]))
+    with pytest.raises(NativeTemporalHostError, match='workflow_identity_unavailable'):
+        await temporal.recover(request)
+    client.start_workflow.assert_not_called()
+
+
 def test_disabled_review_does_not_spend_artifact_and_new_review_can_start(tmp_path):
     host,payload,calls,_=host_fixture(tmp_path)
     host.ceiling=None;host.authorize=lambda:False

@@ -772,8 +772,38 @@ def test_native_binder_reauthorizes_before_any_artifact_read(factory, tmp_path, 
 
 
 def test_corrupt_frozen_store_is_quarantined(factory, tmp_path):
-    host, scope, retained, _, _, _ = real_host(factory, tmp_path)
+    from app.services.preparation_client import PreparationError
+    from test_durable_preparation import ScriptedBoth
+
+    host, scope, retained, chat, wires, _ = real_host(factory, tmp_path, chat=ScriptedBoth())
     planned = host.plan(request(retained))
+    paired = request(retained)
+    paired['options'].update(types=None, max_agents=2, max_rounds=3, paired_checkpoint_round=2)
+    plan = host.plan(paired)
+    assert len(plan['actors']) == 2 and not chat.calls
+    host.start(reference(plan))
+    host.generate(wires[0])
+    ready = host.status(reference(plan))
+    assert ready['state'] == 'ready' and len(chat.calls) == 5
+    cold = PreparationStore(factory).get('owner', plan['operation_id'], plan['plan_sha256'])
+    assert cold.frozen['request']['options'] == cold.frozen['public']['options'] == paired['options']
+    assert cold.receipt == ready['receipt']
+    path = tmp_path / cold.receipt['simulation_id'] / 'simulation_config.json'
+    assert json.loads(path.read_bytes())['paired_checkpoint_round'] == 2
+    native, binding = host.bind_native(reference(plan), run_id=uuid4(), runtime_sha256='a' * 64, model_factory=dict)
+    binding.validate(native)
+    changed = deepcopy(paired)
+    changed['options']['paired_checkpoint_round'] = 1
+    with pytest.raises(PreparationError) as conflict:
+        host.plan(changed)
+    assert conflict.value.code == 'conflict' and len(wires) == 1 and len(chat.calls) == 5
+    with factory() as conn:
+        conn.execute("UPDATE mf_preparation.plans SET frozen=jsonb_set(frozen,"
+                     "'{public,options,paired_checkpoint_round}', '1') WHERE operation_id=%s",
+                     (cold.operation_id,))
+    with pytest.raises(PreparationAuthorityError) as drift:
+        PreparationStore(factory).get('owner', cold.operation_id)
+    assert drift.value.code == 'preparation_uncertain'
     with factory() as conn:
         conn.execute("UPDATE mf_preparation.plans SET frozen=jsonb_set(frozen,'{source_text}', '\"tampered\"') WHERE operation_id=%s", (UUID(planned['operation_id']),))
     with pytest.raises(PreparationAuthorityError) as corrupt:

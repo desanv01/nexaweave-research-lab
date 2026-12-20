@@ -78,16 +78,16 @@ DRIVERS = {
     ),
     "nexaweave_execution": (
         ("budget.py", 27827, "6d613d17b5cfce7323e3d015b2b82550273addc008884ceb9b3d611178d0ed7e"),
-        ("preparation_store.py", 60423, "00dee734637d315dcfc8bb5bd6e3a1b2f5d958796a42d9a634a6923d86f7f8dc"),
+        ("preparation_store.py", 60837, "d7a6a614cb207fb0119af047dab72da9c1cbdddb73bf6372ffb1c98882b5d8b9"),
         ("native_run_store.py", 31736, "9be5d179d1e859250e9e1d4e8ce99675172b8e218d7a3bfbb8450bee2ed59898"),
-        ("native_launch_store.py", 45495, "f42257812d30a6e17e18d5b522609f68da4314f6bbe83a0e468a08a5dbc58e33"),
+        ("native_launch_store.py", 51579, "d261284ac4a6c51fff0db13c26e6dc67fd65d7caf6ae583d6a0bd343d3453881"),
         ("report_store.py", 22419, "46ab0e298dd8d47a9e223d5135e86197c8db72d3e2404f6545ffbd4bc36fab46"),
         ("followup_store.py", 32718, "fa6447eea82da36e4870bd79ab1268bfdbb994880da619777c43bf0d654a1ea8"),
     ),
 }
 STARTUP = (
     ("backend/run.py", 2562, "07e6dd51ac86f117ab9f84e8468c1c7b2ac694ea1cd9041a405f829753f6833c"),
-    ("backend/app/services/managed_research_startup.py", 21556, "f22d73e85f2ccaf6fb52a7a9300ec1ade4d2eb6d0a7afef37dbd505572c0a708"),
+    ("backend/app/services/managed_research_startup.py", 21733, "3c79d5830e3073c0d5b915510caa91aa09f2f02389097ce5ed2d31bd02e79726"),
     ("backend/app/config.py", 4021, "af4cc31f93e9ba5a3c2a195d7e443d36df9fcb821228067260c8737420d723e6"),
     ("backend/app/services/knowledge_read_facade.py", 8858,
      "259a6169b16a13182931776971766bde546eda3c04ab1f11d05bef9a22739039"),

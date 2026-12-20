@@ -11,6 +11,14 @@ on:
         type: boolean
         required: false
         default: false
+      paired_checkpoint_rounds:
+        description: Paired checkpoint browser horizon (select the paired witness for 3)
+        type: choice
+        required: false
+        default: '2'
+        options:
+          - '2'
+          - '3'
       reddit_checkpoint_browser:
         description: Run only the standalone Reddit checkpoint browser witness
         type: boolean
@@ -181,6 +189,7 @@ jobs:
       - name: Refuse conflicting browser witness selectors
         id: browser_selector
         env:
+          PAIRED_CHECKPOINT_ROUNDS: ${{ github.event_name == 'workflow_dispatch' && inputs.paired_checkpoint_rounds || '2' }}
           PAIRED_CHECKPOINT_BROWSER: ${{ github.event_name == 'workflow_dispatch' && inputs.paired_checkpoint_browser == true }}
           REDDIT_CHECKPOINT_BROWSER: ${{ github.event_name == 'workflow_dispatch' && inputs.reddit_checkpoint_browser == true }}
           TWITTER_CHECKPOINT_BROWSER: ${{ github.event_name == 'workflow_dispatch' && inputs.twitter_checkpoint_browser == true }}
@@ -191,6 +200,11 @@ jobs:
           case "$PAIRED_CHECKPOINT_BROWSER:$REDDIT_CHECKPOINT_BROWSER:$TWITTER_CHECKPOINT_BROWSER:$LAYOUT_PDF_BROWSER:$PAIRED_SEED_BRIDGE_BROWSER" in
             false:false:false:false:false|true:false:false:false:false|false:true:false:false:false|false:false:true:false:false|false:false:false:true:false|false:false:false:false:true) ;;
             *) printf '%s\n' 'checkpoint_browser_selectors_conflict' >&2; exit 1 ;;
+          esac
+          case "$PAIRED_CHECKPOINT_BROWSER:$PAIRED_CHECKPOINT_ROUNDS" in
+            false:2|true:2) echo 'paired_flag=--paired-checkpoint-browser' >> "$GITHUB_OUTPUT" ;;
+            true:3) echo 'paired_flag=--paired-checkpoint-three-round-browser' >> "$GITHUB_OUTPUT" ;;
+            *) printf '%s\n' 'paired_checkpoint_rounds_refused' >&2; exit 1 ;;
           esac
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
@@ -266,6 +280,7 @@ jobs:
           node --input-type=commonjs -e "const p=require('./node_modules/playwright-core/package.json'); if(p.version !== '1.64.1') throw new Error('browser_package_version_refused'); const b=require('./node_modules/playwright-core/browsers.json').browsers.find(x=>x.name==='chromium-headless-shell'); if(!b || b.revision!=='1248' || b.browserVersion!=='156.0.8078.4') throw new Error('browser_revision_refused'); console.log('playwright-core ' + p.version)"
       - name: Connect four retained formats through actual graph and native report
         env:
+          PAIRED_CHECKPOINT_FLAG: ${{ steps.browser_selector.outputs.paired_flag }}
           PAIRED_CHECKPOINT_BROWSER: ${{ github.event_name == 'workflow_dispatch' && inputs.paired_checkpoint_browser == true }}
           REDDIT_CHECKPOINT_BROWSER: ${{ github.event_name == 'workflow_dispatch' && inputs.reddit_checkpoint_browser == true }}
           TWITTER_CHECKPOINT_BROWSER: ${{ github.event_name == 'workflow_dispatch' && inputs.twitter_checkpoint_browser == true }}
@@ -308,7 +323,13 @@ jobs:
             exit 1
           fi
           if [ "$PAIRED_CHECKPOINT_BROWSER" = 'true' ]; then
-            backend/.venv/bin/python tools/run_connected_report_tests.py --integration --journey --actual-graph --browser --paired-checkpoint-browser
+            backend/.venv/bin/python tools/run_connected_report_tests.py --integration --journey --actual-graph --browser "$PAIRED_CHECKPOINT_FLAG"
+            kill "$temporal_pid"
+            timeout --kill-after=2s 20s tail --pid="$temporal_pid" -f /dev/null
+            wait "$temporal_pid" || true
+            if kill -0 "$temporal_pid" 2>/dev/null; then exit 1; fi
+            trap - EXIT
+            printf '%s\n' 'paired_checkpoint_temporal_ordinary_stop=1'
             exit 0
           fi
           if [ "$REDDIT_CHECKPOINT_BROWSER" = 'true' ]; then

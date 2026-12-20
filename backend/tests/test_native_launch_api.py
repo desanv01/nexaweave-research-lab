@@ -67,6 +67,29 @@ def api(monkeypatch):
     return app.test_client(),facade,{'Authorization':'Bearer '+settings.token},settings
 
 
+def test_checkpoint_history_rejects_scope_and_file_arguments(api):
+    http, facade, headers, settings = api
+    route = '/api/native-launch/history/display-1'
+    query = dict(schema_version=1, offset=0)
+    assert http.post(route, json=query).status_code == 401
+    for extra in ({'path': 'other'}, {'offset': True}, {'offset': -1}, {'principal': 'other'},
+                  {'project_id': str(uuid4())}, {'schema_version': 1.0}):
+        assert http.post(route, json={**query, **extra}, headers=headers).status_code == 400
+    for method in ('reopen', 'request-cut'):
+        ref = dict(schema_version=5, launch_id=str(uuid4()), launch_sha256='a' * 64)
+        for extra in ({'path': 'bad'}, {'launch_sha256': 'bad'}, {'schema_version': 1}):
+            reply = http.post('/api/native-launch/' + method + '/display-1',
+                              json={**ref, **extra}, headers=headers)
+            assert reply.status_code == 400
+    assert not facade.calls
+    facade.last = dict(**query, items=[], next_offset=None)
+    assert http.post(route, json=query, headers=headers).status_code == 200
+    facade.last.update(private_path='not for clients')
+    bad = http.post(route, json=query, headers=headers)
+    assert bad.status_code == 502 and bad.json['error']['code'] == 'invalid_reply'
+    assert b'private_path' not in bad.data
+
+
 def test_protected_auth_origin_scope_and_cold_host(api):
     http,facade,headers,settings=api
     route='/api/native-launch/plan/display-1'

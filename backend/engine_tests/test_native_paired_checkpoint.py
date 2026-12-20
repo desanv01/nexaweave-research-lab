@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+import csv
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 import json
@@ -137,7 +138,25 @@ def test_live_checkpoint_preserves_both_pending_deliveries(tmp_path, monkeypatch
     _compare_checkpoint(tmp_path, monkeypatch, 2, live=True)
 
 
-def _compare_checkpoint(tmp_path, monkeypatch, rounds, *, live=False):
+def _extend_cohort(root, config, actors):
+    """Extend all three frozen identity sources with matching dense fixture actors."""
+    grounding = json.loads((root / "source_grounding.json").read_bytes())
+    reddit = json.loads((root / "reddit_profiles.json").read_bytes())
+    with (root / "twitter_profiles.csv").open("a", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream)
+        for index in range(2, actors):
+            source, name, username = f"source-extra-{index}", f"Extra actor {index}", f"actor{index}"
+            config["agent_configs"].append(dict(config["agent_configs"][0], agent_id=index,
+                                                entity_uuid=source, entity_name=name))
+            grounding[source] = {"source_entity_uuid": source}
+            reddit.append(dict(reddit[0], user_id=index, name=name, username=username))
+            writer.writerow([index, name, username, "Synthetic profile", "Synthetic description"])
+    (root / "source_grounding.json").write_bytes(json.dumps(grounding).encode())
+    (root / "reddit_profiles.json").write_bytes(json.dumps(reddit).encode())
+
+
+def _compare_checkpoint(tmp_path, monkeypatch, rounds, *, live=False, cut=None, actors=2, early_stop=False):
+    """Private variants can exercise late cuts, larger cohorts and a running stop."""
     from native_twitter_fresh_fixture import _run_child
     from nexaweave_execution.native_owned_binding import NativeOwnedSessionFactory, _manifest, _regular_bound_file
     from nexaweave_execution.native_paired_checkpoint_binding import NativePairedCheckpointFactory
@@ -151,14 +170,24 @@ def _compare_checkpoint(tmp_path, monkeypatch, rounds, *, live=False):
     control = _prepared(tmp_path)
     config_path = control / "simulation_config.json"
     config = json.loads(config_path.read_bytes())
+    assert type(actors) is int and 2 <= actors <= 8
+    if actors > 2:
+        _extend_cohort(control, config, actors)
+    if cut is not None:
+        config["paired_checkpoint_round"] = cut
+    planned = config.get("paired_checkpoint_round", 1)
+    assert type(planned) is int and 1 <= planned < rounds <= 24
+    assert not early_stop or planned > 1
     if live:
         config['dynamic_bridge'] = dict(enabled=True, direction='both', events=['CREATE_POST'],
             actors=None, delay_rounds=1, max_per_round=1, max_hops=2, transform='quote')
     config["time_config"].update(total_simulation_hours=rounds, minutes_per_round=60,
                                  agents_per_hour_min=1, agents_per_hour_max=1)
-    # The same actor acts before the cut and on every resumed round.
+    # Use the highest added ID to prove that more than two actors can act.
+    active_id = actors - 1 if actors > 2 else 0
+    inactive_hours = [rounds] if rounds < 24 else []
     for actor in config["agent_configs"]:
-        actor["active_hours"] = list(range(rounds)) if actor["agent_id"] == 0 else [rounds]
+        actor["active_hours"] = list(range(rounds)) if actor["agent_id"] == active_id else inactive_hours
     config_path.write_bytes(json.dumps(config).encode("utf-8"))
     originals = {name: (control / name).read_bytes() for name in _PREPARED}
     producer, restored, checkpoint = (tmp_path / name for name in ("producer", "restored", "checkpoint"))
@@ -175,7 +204,9 @@ def _compare_checkpoint(tmp_path, monkeypatch, rounds, *, live=False):
         runtime_sha256=prepared.runtime_sha256, platforms=_PLATFORMS, seed=7, max_rounds=rounds,
     ))
     instances = set()
-    deadline = monotonic() + 150
+    # Dedicated profiles include extra actors and several cold, serial child
+    # processes. Keep the ordinary CI partition and per-session bounds intact.
+    deadline = monotonic() + (150 if cut is None else 255)
     _, control_evidence = _run_child(
         _PairedFixtureFactory(prepared), request, terminal, deadline, instances, require_closed=True,
     )
@@ -184,9 +215,30 @@ def _compare_checkpoint(tmp_path, monkeypatch, rounds, *, live=False):
     capture_request = replace(request, run_id=uuid4())
     scope = {'project_id': str(project), 'layer': 'source'}
     captured = None
+    if early_stop:
+        from nexaweave_execution.native_paired_checkpoint_binding import _capture_stop_reader
+
+        # A different producer's request cannot authorize this capture.
+        probe = replace(request, run_id=uuid4())
+        reader = _capture_stop_reader(prepared, probe)
+        assert not reader(deadline)
+        with (control.parent / ("native_paired_stop_" + probe.run_id.hex)).open("xb") as stream:
+            stream.write(capture_request.fingerprint.encode("ascii"))
+        with pytest.raises(ValueError):
+            reader(deadline)
+        assert not _capture_stop_reader(prepared, capture_request)(deadline)
 
     def observe_capture(driver, req, attempt, child, stop):
         nonlocal captured
+        if early_stop:
+            # The first observation issues GO. Only this capture's host can
+            # publish a matching request beside the original preparation.
+            assert driver.observe(req, attempt, child).status == "running"
+            signal = control.parent / ("native_paired_stop_" + req.run_id.hex)
+            pending = signal.with_suffix(".pending")
+            with pending.open("xb") as stream:
+                stream.write(req.fingerprint.encode("ascii"))
+            pending.rename(signal)
         result = terminal(driver, req, attempt, child, stop)
         captured = result.receipt
         return result
@@ -202,7 +254,15 @@ def _compare_checkpoint(tmp_path, monkeypatch, rounds, *, live=False):
     bundle = _read_bundle(checkpoint)
     assert sha256(bundle["manifest.json"]).hexdigest() == digest
     manifest = json.loads(bundle["manifest.json"])
-    assert manifest["completed_round"] == 1 and manifest["anchors"]["round_limit"] == rounds
+    completed = manifest["completed_round"]
+    assert type(completed) is int and completed == (1 if early_stop else planned)
+    assert manifest["anchors"]["round_limit"] == rounds
+    if live:
+        bridge = manifest["runtime_state"]["dynamic_bridge"]
+        assert bridge["completed_round"] == completed and bridge["horizon"] == rounds
+        assert len(bridge["queue"]) == 2
+        assert {entry["destination"] for entry in bridge["queue"]} == set(_PLATFORMS)
+        assert all(entry["due_round"] == completed + 1 for entry in bridge["queue"])
     assert set(manifest["runtime_state"]["platforms"]) == set(_PLATFORMS)
     assert manifest["members"] == {
         name: {"bytes": len(raw), "sha256": sha256(raw).hexdigest()}
@@ -242,15 +302,18 @@ def _compare_checkpoint(tmp_path, monkeypatch, rounds, *, live=False):
         assert cut_trace and cut_state["cursor"] == cut_trace[-1][0]
         assert reference_trace[:len(cut_trace)] == cut_trace
         resumed_posts = [row for row in restored_trace[len(cut_trace):] if row[2] == "create_post"]
-        assert len(resumed_posts) == (rounds - 1) * (2 if live else 1)
+        assert len(resumed_posts) == (rounds - completed) * (2 if live else 1)
         memory = cut_state["memory"]
-        assert len(memory) == 2 and len({item["agent_id"] for item in memory}) == 2
+        assert len(memory) == actors and len({item["agent_id"] for item in memory}) == actors
         assert all(type(item["frame"]) is str and item["frame"] for item in memory)
 
         prefix = bundle[f"{platform}.jsonl"]
         cut_events = _events(prefix)
-        assert cut_events[-1]["event_type"] == "round_end" and cut_events[-1]["round"] == 1
+        assert cut_events[-1]["event_type"] == "round_end" and cut_events[-1]["round"] == completed
         assert producer_outputs[log_name].startswith(prefix)
+        final, = _events(producer_outputs[log_name][len(prefix):])
+        assert final["event_type"] == "simulation_end" and final["total_rounds"] == completed
+        assert final["total_actions"] == cut_state["actions"]
         restored_log = _regular_bound_file(restored, log_name, 8 * _MIB)
         assert restored_log.startswith(prefix)
         reference_events = _events(_regular_bound_file(control, log_name, 8 * _MIB))
@@ -259,8 +322,8 @@ def _compare_checkpoint(tmp_path, monkeypatch, rounds, *, live=False):
         assert restored_events == reference_events[len(cut_events):]
         cut_round_ends = [event["round"] for event in cut_events if event.get("event_type") == "round_end"]
         restored_round_ends = [event["round"] for event in restored_events if event.get("event_type") == "round_end"]
-        assert cut_round_ends == [0, 1]
-        assert restored_round_ends == list(range(2, rounds + 1))
+        assert cut_round_ends == list(range(completed + 1))
+        assert restored_round_ends == list(range(completed + 1, rounds + 1))
         resumed_events = [event for event in restored_events
                           if event.get("action_type") == "CREATE_POST"]
         if live:
@@ -268,16 +331,27 @@ def _compare_checkpoint(tmp_path, monkeypatch, rounds, *, live=False):
             # The resumed engine must deliver both before the next decisions.
             assert any(e.get('event_type') == 'propagation' and
                        e['transfer']['status'] == 'queued' for e in cut_events)
-            copy, decision = resumed_events
-            link = copy['action_args']['propagation']
-            assert link['destination'] == platform and link['source'] != platform
-            assert link['status'] == 'delivered' and link['delivery_round'] == 2
-            assert link['post_id'] == json.loads(resumed_posts[0][3])['post_id']
-            assert link['trace_id'] == resumed_posts[0][0]
-            assert 'propagation' not in decision['action_args']
-            resumed_events, resumed_posts = [decision], resumed_posts[1:]
-        assert [event["round"] for event in resumed_events] == list(range(2, rounds + 1))
-        assert len({event["agent_id"] for event in resumed_events}) == 1
+            delivered = [e["action_args"]["propagation"] for e in cut_events
+                         if "propagation" in e.get("action_args", {})]
+            assert [link["delivery_round"] for link in delivered] == list(range(2, completed + 1))
+            seen = {link["id"] for link in delivered}
+            assert len(seen) == completed - 1
+            for index, event in enumerate(resumed_events[::2]):
+                link = event["action_args"]["propagation"]
+                if index == 0:
+                    assert link["id"] in {entry["id"] for entry in bridge["queue"]}
+                assert link["id"] not in seen
+                seen.add(link["id"])
+                assert link["destination"] == platform and link["source"] != platform
+                assert link["status"] == "delivered" and link["delivery_round"] == completed + index + 1
+                assert event["round"] == link["delivery_round"]
+                trace = resumed_posts[index * 2]
+                assert link["post_id"] == json.loads(trace[3])["post_id"] and link["trace_id"] == trace[0]
+            assert len(seen) == rounds - 1
+            resumed_events, resumed_posts = resumed_events[1::2], resumed_posts[1::2]
+            assert all("propagation" not in event["action_args"] for event in resumed_events)
+        assert [event["round"] for event in resumed_events] == list(range(completed + 1, rounds + 1))
+        assert {event["agent_id"] for event in resumed_events} == {active_id}
         for event, row in zip(resumed_events, resumed_posts, strict=True):
             assert event["agent_id"] == row[1]
             post = json.loads(row[3])["content"]

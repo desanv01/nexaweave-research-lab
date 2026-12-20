@@ -253,6 +253,9 @@ def _operator_store(settings):
 
 def _native_bridge(loop, temporal):
     methods = {"start": temporal.start, "local_status": temporal.local_status, "cancel": temporal.cancel}
+    # This is a pinned lookup of the existing execution, never another Start.
+    if callable(getattr(temporal, "recover", None)):
+        methods["recover"] = temporal.recover
 
     def call(method, request, reference):
         operation = methods[method]

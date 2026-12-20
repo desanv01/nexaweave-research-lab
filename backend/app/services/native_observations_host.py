@@ -62,7 +62,7 @@ class NativeObservationsHost:
             if (dto['checkpoint']['mode'] != 'continue' or row.cancel_requested or native.cancel_requested
                     or (dto['schema_version'] == PAIRED_OBSERVATION_VERSION and native.lease_until is not None)):
                 raise NativeObservationsError('conflict')
-            self.launch._checkpoint_producer(row.request, row.frozen['identity']['preparation'])
+            self.launch._checkpoint_producer(row.request, row.frozen['identity']['preparation'], historical=True)
         if dto['schema_version'] == REDDIT_OBSERVATION_VERSION:
             if (dto['checkpoint']['mode'] != 'continue' or row.cancel_requested or native.cancel_requested
                     or row.request.runtime_sha256 != self.launch.runtime_sha256 or native.lease_until is not None):

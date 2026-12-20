@@ -35,6 +35,7 @@ function ready(checkpointed = false) {
   if (checkpointed) {
     files.pop()
     Object.assign(v.options, { platforms: ['twitter'], max_rounds: 1 })
+    v.actors.push({ source_entity_uuid: uid(8), name: 'Second actor', labels: ['Person'] })
     v.receipt.artifact_sha256 = digest({ schema_version: 1, files })
   }
   v.plan_sha256 = digest(pick(v, 'schema_version display_graph_id scope project_revision operation_id source options actors projection_sha256')); return v

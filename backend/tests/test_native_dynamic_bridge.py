@@ -120,8 +120,12 @@ def pair(tmp_path):
 
 
 def test_common_cuts_restore_identity_hops_feed_and_exclusions(pair):
+    from app.services.native_paired_checkpoint_bundle import _validate_state, paired_checkpoint_plan
+
     twitter, reddit, make = pair
     config = _config(max_per_round=1)
+    config["paired_checkpoint_round"] = 2
+    assert paired_checkpoint_plan(config, 3) == (2, (0, 1))
     original = "雨 and rain.\nSecond sentence."
 
     async def run():
@@ -174,7 +178,17 @@ def test_common_cuts_restore_identity_hops_feed_and_exclusions(pair):
         assert [r for r in rows if r.get("event_type") == "propagation_feed"] == [
             dict(event_type="propagation_feed", round=2, agent_id=0, trace_id=3, post_ids=[2])]
         assert "PRIVATE FEED" not in json.dumps(rows)
-        resumed = make(config, snapshot=restored.snapshot(), completed_round=2)
+        late = restored.snapshot()
+        anchors = dict(dynamic_bridge=config["dynamic_bridge"], round_limit=3)
+        state = dict(random=[], platforms={"twitter": {}, "reddit": {}}, dynamic_bridge=late)
+        _validate_state(anchors, 2, state)
+        with pytest.raises(ValueError):
+            _validate_state(anchors, 1, state)
+        with pytest.raises(ValueError):
+            _validate_state(dict(anchors, round_limit=4), 2, state)
+        resumed = make(config, snapshot=late, completed_round=2)
+        resumed.validate_restored({"twitter": twitter.result, "reddit": reddit.result})
+        assert resumed.snapshot() == late and len(late["queue"]) == 2
         await twitter.turn(resumed, 3, lambda: twitter.derivative(1, 7, 7, "third hop"))
         await reddit.turn(resumed, 3, lambda: reddit.post(0, "too late"))
         assert twitter.calls == [(0, "independent"), (0, "New reply")]
@@ -267,10 +281,27 @@ def test_restore_refuses_changed_native_source_before_next_turn(pair, source):
 
 
 def test_incompatible_seed_controls_and_unverified_trigger_refused(pair):
+    from app.services.native_paired_checkpoint_bundle import paired_checkpoint_plan
+
     twitter, reddit, make = pair
+    legacy = _config()
+    assert paired_checkpoint_plan(legacy, 3) == (1, (0, 1))
+    assert "paired_checkpoint_round" not in legacy
+    largest = dict(legacy, agent_configs=[{"agent_id": index} for index in range(8)],
+                   paired_checkpoint_round=23,
+                   time_config={"total_simulation_hours": 24, "minutes_per_round": 60})
+    assert paired_checkpoint_plan(largest, 24) == (23, tuple(range(8)))
+    for changes in (dict(paired_checkpoint_round=True), dict(paired_checkpoint_round=24),
+                    dict(execution_controls={}), dict(agent_configs=[{"agent_id": 0}, {"agent_id": 2}]),
+                    dict(agent_configs=largest["agent_configs"] + [{"agent_id": 8}]),
+                    dict(time_config={"total_simulation_hours": 23, "minutes_per_round": 60})):
+        with pytest.raises(ValueError):
+            paired_checkpoint_plan(dict(largest, **changes), 24)
     for key in ("information_bridge", "twitter_to_reddit_seed_index"):
         with pytest.raises(ValueError):
             make(dict(_config(), **{key: 0}))
+        with pytest.raises(ValueError):
+            paired_checkpoint_plan(dict(legacy, **{key: 0}), 3)
 
     def bad_share():
         twitter.post(0, "One")

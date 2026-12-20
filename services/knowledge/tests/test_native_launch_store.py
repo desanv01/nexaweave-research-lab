@@ -769,7 +769,44 @@ def test_reddit_checkpoint_store_binds_producer_before_budget_and_round_trips(fa
     receipt = NativeRunReceipt(producer.run_id, started.attempt_id, child.instance_id,
                                producer.request.fingerprint, 'completed', 'e' * 64)
     completed = native.settle('owner', producer.run_id, started.attempt_id, owner_id, receipt)
-    producer = host.store.observe('owner', producer.run_id, producer.launch_sha256, completed)
+    # Lose the launch acknowledgement while the original native owner reaches
+    # a real PG settlement. The receipt alone must not create a usable capture.
+    from nexaweave_execution.temporal_native_contracts import native_workflow_id
+    from nexaweave_execution.temporal_native_host import NativeWorkflowRef
+    from dataclasses import asdict
+
+    pending = host.store.observe('owner', producer.run_id, producer.launch_sha256, completed)
+    assert pending.state == 'uncertain' and pending.workflow is pending.receipt is None
+    lookup = dict(schema_version=4, launch_id=str(producer.run_id), launch_sha256=producer.launch_sha256)
+    missing = host.status(lookup)
+    assert missing['state'] == 'uncertain' and missing['workflow'] is missing['receipt'] is None
+    assert native.get('owner', producer.run_id).receipt == receipt
+    charged = host.budget.status('owner', prep.account_id)
+    exact = NativeWorkflowRef(native_workflow_id(producer.request), str(uuid4()), str(producer.run_id))
+    lookups = []
+
+    def lookup_only(method, request, ref):
+        if method == 'local_status':
+            return None
+        if method != 'recover' or request != producer.request or ref is not None:
+            pytest.fail('unexpected scheduler dispatch')
+        lookups.append(request)
+        return exact
+
+    host.temporal, host.temporal_call = object(), lookup_only
+    with pytest.raises(LaunchAuthorityError):
+        host.store.recover_workflow('owner', producer.run_id, producer.launch_sha256, uuid4(), asdict(exact))
+    assert host.status(lookup)['workflow'] == asdict(exact)
+    producer = host.store.get('owner', producer.run_id)
+    assert producer.state == 'completed' and producer.receipt == receipt.to_wire()
+    assert host.status(lookup)['receipt'] == host.start(lookup)['receipt'] == producer.receipt
+    assert lookups == [producer.request] and host.budget.status('owner', prep.account_id) == charged
+    assert host.store.recover_workflow('owner', producer.run_id, producer.launch_sha256,
+                                       queued.budget_attempt_id, asdict(exact)) == producer
+    with pytest.raises(LaunchAuthorityError):
+        host.store.recover_workflow('owner', producer.run_id, producer.launch_sha256,
+                                    queued.budget_attempt_id, dict(asdict(exact), temporal_run_id=str(uuid4())))
+    assert host.store.get('owner', producer.run_id) == producer
 
     selector = _continuation(producer)
     continuation = dict(declaration(plan), schema_version=4, checkpoint=selector)
@@ -787,6 +824,13 @@ def test_reddit_checkpoint_store_binds_producer_before_budget_and_round_trips(fa
     row = host.store.put('owner', continuation, identity, configuration=configuration)
     assert row.request.to_wire() == request_wire
     assert row.request.fingerprint == sha256(_wire_bytes(request_wire)).hexdigest()
+    catalogue = host.store.list_checkpoint_plans
+    assert catalogue('owner', scope.project_id, offset=0, limit=1) == [row]
+    assert catalogue('owner', scope.project_id, offset=1, limit=1) == [producer]
+    assert catalogue('other', scope.project_id, offset=0, limit=2) == []
+    assert catalogue('owner', uuid4(), offset=0, limit=2) == []
+    with pytest.raises(LaunchAuthorityError, match='invalid_request'):
+        catalogue('owner', scope.project_id, offset=False, limit=1)
     for wrong_mode in (None, capture_mode, continuation_mode):
         with pytest.raises(NativeRunDenied):
             native.register(row.request, reddit_mode=wrong_mode)

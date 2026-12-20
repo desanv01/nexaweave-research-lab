@@ -292,7 +292,7 @@ def _verify_current_preparation(conn, request, identity):
     return member
 
 
-def _verify_checkpoint_source(conn, request, identity, configuration=None):
+def _verify_checkpoint_source(conn, request, identity, configuration=None, *, claiming=False):
     source_row = conn.execute(
         f"SELECT {_COLUMNS} FROM mf_native_launch.plans "
         "WHERE principal=%s AND run_id=%s AND state='completed' FOR UPDATE",
@@ -307,6 +307,8 @@ def _verify_checkpoint_source(conn, request, identity, configuration=None):
     tight_checkpoint = identity['schema_version'] in (4, 5)
     source_version = identity['schema_version'] if tight_checkpoint else 2
     if (source_identity['schema_version'] != source_version
+            or (claiming and source.cancel_requested)
+            or (tight_checkpoint and source.workflow is None)
             or source_identity.get('checkpoint') != {'mode': 'capture'}
             or source_identity['scope'] != identity['scope']
             or source_identity['preparation'] != identity['preparation']
@@ -326,7 +328,7 @@ def _verify_checkpoint_source(conn, request, identity, configuration=None):
         native = _native_record(native_row)
     except NativeRunUncertain:
         raise LaunchAuthorityError('native_launch_uncertain') from None
-    if native.request != original or native.receipt != receipt:
+    if native.request != original or native.receipt != receipt or (claiming and native.cancel_requested):
         raise LaunchAuthorityError('conflict')
     if (request.intervention is not None or tight_checkpoint) and (
             native.child is None or native.child.instance_id != receipt.instance_id
@@ -350,7 +352,7 @@ def verify_checkpoint_dispatch(conn, request):
         raise LaunchAuthorityError('conflict')
     _verify_current_preparation(conn, request, identity)
     if request.source_run_id is not None:
-        _verify_checkpoint_source(conn, request, identity, configuration)
+        _verify_checkpoint_source(conn, request, identity, configuration, claiming=True)
     scope = KnowledgeScope.model_validate_json(json.dumps(identity['scope']))
     budget = conn.execute(
         'SELECT r.attempt_id,r.fingerprint,r.scope_group_id,r.episode_id,r.ceiling_microusd,r.evidence_ids '
@@ -388,6 +390,24 @@ class NativeLaunchStore:
             if launch_sha256 is not None and row.launch_sha256 != sha(launch_sha256):
                 raise LaunchAuthorityError('conflict')
             return row
+
+    def list_checkpoint_plans(self, principal, project_id, *, offset, limit):
+        """Private records for the scoped catalogue, most recently updated first."""
+        if (type(principal) is not str or not principal or type(offset) is not int
+                or not 0 <= offset <= 2**31 - 1 or type(limit) is not int or not 1 <= limit <= 100):
+            raise LaunchAuthorityError('invalid_request')
+        try:
+            project = identifier(project_id)
+        except ValueError:
+            raise LaunchAuthorityError('invalid_request') from None
+        with transaction(self._connect) as conn:
+            rows = conn.execute(
+                f'SELECT {_COLUMNS} FROM mf_native_launch.plans '
+                "WHERE principal=%s AND project_id=%s AND frozen #>> '{identity,schema_version}' IN ('2','4','5') "
+                'ORDER BY updated_at DESC,run_id DESC LIMIT %s OFFSET %s',
+                (principal, project, limit, offset),
+            ).fetchall()
+            return [_record(row) for row in rows]
 
     def seed_member(self, preparation_id):
         with transaction(self._connect) as conn:
@@ -434,7 +454,7 @@ class NativeLaunchStore:
                 raise LaunchAuthorityError('conflict')
             if version >= 2:
                 if req.source_run_id is not None and (prior is None or prior[2] == 'planned' or fork_archive is not None):
-                    producer = _verify_checkpoint_source(conn, req, identity, configuration)
+                    producer = _verify_checkpoint_source(conn, req, identity, configuration, claiming=True)
                     if req.intervention is not None and (prior is None or fork_archive is not None):
                         verify_fork_archive(fork_archive, req, identity['display_graph_id'], producer.child.process_id)
                 if prior is not None:
@@ -493,7 +513,7 @@ class NativeLaunchStore:
                 return row, False
             _verify_current_preparation(conn, req, identity)
             if req.source_run_id is not None:
-                _verify_checkpoint_source(conn, req, identity, configuration)
+                _verify_checkpoint_source(conn, req, identity, configuration, claiming=True)
             _reject_occupied_checkpoint_run_id(conn, req.run_id)
             if expected_version in (4, 5):
                 if req.source_run_id is None:
@@ -545,7 +565,7 @@ class NativeLaunchStore:
                     (principal, row.preparation_id),
                 ).fetchone()
             else:
-                _verify_checkpoint_source(conn, req, identity)
+                _verify_checkpoint_source(conn, req, identity, claiming=True)
                 other = conn.execute(
                     'SELECT run_id FROM mf_native_launch.plans WHERE source_run_id=%s AND intervention IS NULL AND dispatch_claimed',
                     (row.source_run_id,),
@@ -682,10 +702,73 @@ class NativeLaunchStore:
     def workflow(self, principal, run_id, launch_sha256, value):
         with transaction(self._connect) as conn:
             row = self._get(conn, principal, run_id, True)
-            if row.launch_sha256 != sha(launch_sha256) or row.state == 'planned' or row.workflow is not None and row.workflow != value:
+            if (row.launch_sha256 != sha(launch_sha256) or not row.dispatch_claimed
+                    or row.workflow is not None and row.workflow != value):
                 raise LaunchAuthorityError('conflict')
+            if row.workflow is not None:
+                return row
             conn.execute('UPDATE mf_native_launch.plans SET workflow=%s,updated_at=now() WHERE run_id=%s', (Jsonb(value),row.run_id))
             return self._get(conn, principal, run_id)
+
+    def recover_workflow(self, principal, run_id, launch_sha256, attempt_id, value):
+        """Bind a verified Temporal lookup to the still-owned, already charged claim."""
+        from nexaweave_knowledge.contracts import KnowledgeScope
+        from .native_launch_contracts import NativeBudgetReceipt
+        from .temporal_native_contracts import native_workflow_id
+
+        with transaction(self._connect) as conn:
+            row = self._get(conn, principal, run_id, True)
+            identity = row.frozen['identity']
+            request = row.request
+            if (row.launch_sha256 != launch_sha256 or not row.dispatch_claimed
+                    or row.budget_attempt_id != attempt_id or identity['schema_version'] not in (2, 4, 5)
+                    or type(value) is not dict or set(value) != {'workflow_id', 'native_run_id', 'temporal_run_id'}
+                    or value['workflow_id'] != native_workflow_id(request)
+                    or value['native_run_id'] != str(row.run_id)
+                    or type(value['temporal_run_id']) is not str
+                    or row.workflow is not None and row.workflow != value):
+                raise LaunchAuthorityError('conflict')
+            try:
+                identifier(value['temporal_run_id'])
+            except ValueError:
+                raise LaunchAuthorityError('conflict') from None
+            _verify_current_preparation(conn, request, identity)
+            if request.source_run_id is not None:
+                _verify_checkpoint_source(conn, request, identity, row.frozen['configuration'])
+            # The native registration may legitimately lag scheduling. If it
+            # exists it must describe this exact launch, including any receipt.
+            saved = conn.execute(
+                f'SELECT {_NATIVE_COLUMNS} FROM mf_native_execution.runs WHERE run_id=%s FOR SHARE',
+                (row.run_id,),
+            ).fetchone()
+            native = _native_record(saved) if saved is not None else None
+            if ((native is not None and native.request != request)
+                    or row.receipt is not None and (native is None or native.receipt is None
+                                                   or native.receipt.to_wire() != row.receipt)):
+                raise LaunchAuthorityError('conflict')
+            scope = KnowledgeScope.model_validate_json(json.dumps(identity['scope']))
+            budget = conn.execute(
+                'SELECT r.attempt_id,r.fingerprint,r.scope_group_id,r.episode_id,r.ceiling_microusd,'
+                'r.evidence_ids,r.state,r.receipt FROM mf_execution.reservations r '
+                'JOIN mf_execution.accounts a USING (account_id) '
+                'WHERE r.account_id=%s AND r.operation_id=%s AND a.principal=%s AND a.project_id=%s '
+                'FOR SHARE OF r,a',
+                (identifier(row.frozen['configuration']['account_id']), row.run_id, principal, row.project_id),
+            ).fetchone()
+            expected = (attempt_id, native_budget_fingerprint(launch_sha256), scope.group_id,
+                        native_budget_episode(scope.group_id, row.run_id), int(identity['ceiling_microusd']), [])
+            if (budget is None or budget[:6] != expected or budget[6] not in ('started', 'uncertain', 'settled')
+                    or (budget[6] == 'settled') != (budget[7] is not None)):
+                raise LaunchAuthorityError('conflict')
+            if budget[6] == 'settled' and (
+                    native is None or native.receipt is None or NativeBudgetReceipt.from_wire(budget[7])
+                    != NativeBudgetReceipt(row.run_id, attempt_id, expected[1], launch_sha256, native.receipt)):
+                raise LaunchAuthorityError('conflict')
+            if row.workflow is None:
+                conn.execute('UPDATE mf_native_launch.plans SET workflow=%s,updated_at=now() '
+                             'WHERE run_id=%s AND workflow IS NULL', (Jsonb(value), row.run_id))
+                row = self._get(conn, principal, run_id)
+            return row
 
     def scheduling_uncertain(self, principal, run_id, launch_sha256):
         with transaction(self._connect) as conn:
@@ -768,6 +851,15 @@ class NativeLaunchStore:
                         native_record.owner_id, native_record.child, native_record.receipt):
                     return row
                 native_record = current
+                if (row.frozen['identity']['schema_version'] in (4, 5) and row.workflow is None
+                        and state == 'completed' and row.receipt is None):
+                    # Keep the authoritative native receipt available for a
+                    # later verified lookup. It cannot identify a Temporal run.
+                    if row.state != 'uncertain':
+                        conn.execute("UPDATE mf_native_launch.plans SET state='uncertain',"
+                                     "error_code='native_launch_uncertain',updated_at=now() WHERE run_id=%s",
+                                     (row.run_id,))
+                    return self._get(conn, principal, run_id)
                 if row.state == state and (row.cancel_requested or not current.cancel_requested):
                     return row
             conn.execute('UPDATE mf_native_launch.plans SET state=%s,receipt=%s,cancel_requested=cancel_requested OR %s,error_code=%s,updated_at=now() WHERE run_id=%s',

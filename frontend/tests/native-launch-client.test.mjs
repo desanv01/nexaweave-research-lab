@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, webcrypto } from 'node:crypto'
 import { createWorkbenchClient } from '../src/api/workbench.js'
-import { nativeLaunchIdentity, nativeLaunchPayload, nativeReadyPreparation, observableNativeLaunch, validateNativeLaunchResult } from '../src/api/nativeLaunch.js'
+import { checkpointVersion, nativeLaunchIdentity, nativeLaunchPayload, nativeReadyPreparation, observableNativeLaunch, validateNativeLaunchResult } from '../src/api/nativeLaunch.js'
 import { preparationIdentity } from '../src/api/simulationPreparation.js'
 globalThis.crypto ||= webcrypto
 const uid = n => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`
@@ -26,8 +26,10 @@ function ready(options = prepPayload.options) {
   if (options.reddit_checkpoint) {
     v.schema_version = 2; v.sources = [v.source]
   }
-  if (options.reddit_checkpoint || (options.max_agents === 2 && options.max_rounds === 2 && options.platforms.length === 2)) {
-    v.actors.push({ source_entity_uuid: uid(8), name: 'Second actor', labels: ['Person'] })
+  const count = options.platforms.length === 2 ? (options.max_agents <= 8 ? options.max_agents : 1)
+    : options.reddit_checkpoint || options.max_rounds === 1 ? 2 : 1
+  for (let i = 1; i < count; i++) {
+    v.actors.push({ source_entity_uuid: uid(7 + i), name: 'Actor ' + i, labels: ['Person'] })
   }
   v.plan_sha256 = digest(pick(v, 'schema_version display_graph_id scope project_revision operation_id source options actors projection_sha256' + (v.sources ? ' sources' : ''))); return v
 }
@@ -70,6 +72,9 @@ test('strict payloads admit only identifiers, never paths, budgets or model choi
 test('protected capture, continuation and fork keep separate exact launch and receipt identities', async () => {
   const preparationRequest = { ...prepPayload, options: { ...prepPayload.options, platforms: ['twitter'], max_rounds: 1 } }
   const p = ready(preparationRequest.options), plans = new Map()
+  assert.equal(checkpointVersion(p), 2)
+  assert.equal(checkpointVersion({ ...p, actors: p.actors.slice(0, 1) }), null)
+  assert.equal(checkpointVersion({ ...p, actors: [...p.actors, { ...p.actors[1], source_entity_uuid: uid(9) }] }), null)
   const lineage = 'c'.repeat(64), restored = 'd'.repeat(64), forkOutput = 'e'.repeat(64)
   const intervention = { kind: 'swap_active_actor_v1', manifest_sha256: hash, runner_state_sha256: restored }
   const fork = { schema_version: 3, launch_id: uid(30),
@@ -222,7 +227,15 @@ test('protected Reddit V4 requires completed owned capture and recovers the same
 })
 
 test('protected paired V5 binds continuation to the settled capture and preserves ordinary paired V1', async () => {
-  const preparationRequest = { ...prepPayload, options: { ...prepPayload.options, max_agents: 2, max_rounds: 2, seed: 7 } }
+  await pairedJourney(2, 2)
+  await pairedJourney(2, 3)
+  await pairedJourney(4, 4, 2)
+  await pairedJourney(8, 24, 23)
+})
+
+async function pairedJourney(actors, rounds, cut) {
+  const preparationRequest = { ...prepPayload, options: { ...prepPayload.options, max_agents: actors, max_rounds: rounds,
+    seed: 7, ...(cut === undefined ? {} : { paired_checkpoint_round: cut }) } }
   const lineage = 'c'.repeat(64), restored = 'd'.repeat(64), plans = new Map()
   let reuseLineage = true
   const { client, calls, ready: p } = await admitted((url, options) => {
@@ -231,7 +244,7 @@ test('protected paired V5 binds continuation to the settled capture and preserve
       const value = launch()
       value.schema_version = input.schema_version
       value.preparation = { ...input.preparation, simulation_id: p.receipt.simulation_id, artifact_sha256: p.receipt.artifact_sha256 }
-      Object.assign(value.request, { run_id: input.launch_id, artifact_sha256: p.receipt.artifact_sha256, max_rounds: 2, seed: 7 })
+      Object.assign(value.request, { run_id: input.launch_id, artifact_sha256: p.receipt.artifact_sha256, max_rounds: rounds, seed: 7 })
       if (input.checkpoint) value.checkpoint = input.checkpoint
       if (input.checkpoint?.mode === 'continue') {
         Object.assign(value.request, { schema_version: 5, source_run_id: input.checkpoint.source_run_id,
@@ -258,13 +271,20 @@ test('protected paired V5 binds continuation to the settled capture and preserve
   try {
     const preparation = pick(p, 'operation_id plan_sha256')
     const ordinary = { schema_version: 1, launch_id: uid(30), preparation }
+    assert.equal(p.actors.length, actors)
+    assert.equal(p.options.paired_checkpoint_round, cut)
+    assert.equal(checkpointVersion(p), 5)
     assert.equal((await client.nativeLaunchPlan(ordinary, p)).request.schema_version, 1)
+    assert.deepEqual(JSON.parse(calls.at(-1).request.body), ordinary)
     const declaration = { schema_version: 5, launch_id: uid(10), preparation, checkpoint: { mode: 'capture' } }
     const continuation = { ...declaration, launch_id: uid(20),
       checkpoint: { mode: 'continue', source_run_id: declaration.launch_id, checkpoint_sha256: lineage } }
     const baseline = calls.length
     for (const payload of [
       continuation,
+      { ...declaration, schema_version: 2 },
+      { ...declaration, paired_checkpoint_round: 1 },
+      { ...declaration, checkpoint: { mode: 'capture', paired_checkpoint_round: 1 } },
       { ...continuation, launch_id: declaration.launch_id },
       { ...continuation, checkpoint: { ...continuation.checkpoint, source_run_id: ordinary.launch_id } },
       { ...continuation, checkpoint: { ...continuation.checkpoint, mode: 'fork' } },
@@ -273,6 +293,8 @@ test('protected paired V5 binds continuation to the settled capture and preserve
     const capture = await client.nativeLaunchPlan(declaration, p)
     assert.equal(capture.schema_version, 5)
     assert.equal(capture.request.schema_version, 1)
+    assert.equal(capture.request.max_rounds, rounds)
+    assert.deepEqual(JSON.parse(calls.at(-1).request.body), declaration)
     const parent = nativeLaunchIdentity(capture)
     await client.nativeLaunchStart(parent)
     await assert.rejects(client.nativeLaunchPlan(continuation, p), code('invalid_request'))
@@ -283,10 +305,13 @@ test('protected paired V5 binds continuation to the settled capture and preserve
     assert.equal(calls.length, baseline + 3)
     const child = await client.nativeLaunchPlan(continuation, p)
     assert.equal(child.request.schema_version, 5)
+    assert.equal(child.request.max_rounds, rounds)
+    assert.deepEqual(JSON.parse(calls.at(-1).request.body), continuation)
     assert.deepEqual(child.request.platforms, ['twitter', 'reddit'])
     const context = { graph: 'graph_1', payload: continuation, preparation: p, capture: producer, planning: true }
     for (const mutate of [
       value => value.request.platforms.reverse(), value => value.request.runtime_sha256 = restored,
+      value => value.request.max_rounds = rounds === 2 ? 3 : 2,
       value => value.request.principal = 'another-owner', value => value.limits.max_calls--,
       value => value.model_label = 'other model', value => value.ceiling_microusd = '1',
     ]) {
@@ -310,8 +335,30 @@ test('protected paired V5 binds continuation to the settled capture and preserve
     assert.equal(observableNativeLaunch(completed), true)
     assert.deepEqual(calls.slice(baseline).map(call => new URL(call.url).pathname.split('/')[3]),
       ['plan', 'start', 'status', 'plan', 'start', 'status', 'status'])
+    let posts = 0
+    const saved = { schema_version: 1, preparation: p, capture: producer, continuation: completed,
+      checkpoint_info: { source_run_id: producer.request.run_id, checkpoint_sha256: lineage,
+        completed_round: cut ?? 1, prefix_records: { twitter: 4, reddit: 5 } } }
+    const cold = createWorkbenchClient({ fetchImpl: async (url, request) => {
+      if (url.includes('/data/')) return envelope(graph)
+      posts++
+      if (url.includes('/reopen/')) return envelope(saved)
+      assert.ok(url.includes('/status/'))
+      assert.deepEqual(JSON.parse(request.body), selector)
+      return envelope(completed)
+    } })
+    try {
+      await cold.connect(credentials)
+      const found = await cold.nativeLaunchReopen(parent)
+      assert.deepEqual(found.continuation, completed)
+      assert.deepEqual(await cold.nativeLaunchStatus(selector), completed)
+      await assert.rejects(cold.nativeLaunchStart(selector), code('conflict'))
+      assert.equal(posts, 2)
+      saved.checkpoint_info.completed_round = rounds
+      await assert.rejects(cold.nativeLaunchReopen(parent), code('invalid_reply'))
+    } finally { cold.disconnect() }
   } finally { client.disconnect() }
-})
+}
 
 test('independent ASCII hashes bind Unicode plan and exact native request fingerprints', async () => {
   assert.equal(producer('中😀\u007f'), '"\\u4e2d\\ud83d\\ude00\\u007f"')

@@ -431,6 +431,75 @@ test('live sharing reviews ordered choices, keeps disabled rules and fences stal
   } finally { m.cleanup() }
 })
 
+test('paired checkpoint selection tracks the horizon and keeps frozen READY separate from later edits', async () => {
+  const requests = [], handoffs = []
+  let saved
+  const m = mount({ onReady: value => handoffs.push(value), methods: {
+    plan: async payload => {
+      requests.push(payload)
+      saved = planned(payload)
+      saved.actors.push({ source_entity_uuid: uid(8), name: 'Second actor', labels: ['Person'] })
+      saved.plan_sha256 = producerPlanSha(saved)
+      return saved
+    },
+    start: async () => ready(saved), status: async () => ready(saved),
+  } })
+  const find = selector => m.root.querySelector(selector)
+  const cut = () => find('#preparation-paired-checkpoint-round')
+  const choose = async value => {
+    cut().value = value
+    cut().dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+    await nextTick()
+  }
+  try {
+    const reddit = m.root.querySelectorAll('.platforms input')[1]
+    input(m.root, '#preparation-maximum', '8')
+    input(m.root, '#preparation-rounds', '4')
+    await nextTick()
+    assert.equal(cut(), null)
+    reddit.click(); await nextTick()
+    assert.deepEqual([...cut().options].map(node => node.value), ['', '1', '2', '3'])
+    assert.equal(cut().value, '')
+    begin(m.root); await settle()
+    assert.ok(!Object.hasOwn(requests[0].options, 'paired_checkpoint_round'))
+    assert.equal(find('.frozen-paired-checkpoint').textContent.trim(), preparationCopy.en.pairedCheckpoint.preview(1, 4, 2))
+    await choose('3')
+    assert.equal(find('.start'), null)
+    assert.equal(find('#preparation-bridge').disabled, true)
+    assert.equal(find('#preparation-seed-transfer').disabled, true)
+    input(m.root, '#preparation-rounds', '3')
+    submit(m.root); await nextTick()
+    assert.equal(document.activeElement, cut())
+    assert.equal(cut().getAttribute('aria-invalid'), 'true')
+    assert.equal(requests.length, 1)
+    for (const locale of ['zh', 'ms', 'en']) {
+      m.props.locale = locale; await nextTick()
+      const labels = preparationCopy[locale].pairedCheckpoint
+      assert.ok(cut().labels[0].textContent.includes(labels.range(2)))
+      assert.equal(find('#paired-cut-error').textContent, labels.error)
+    }
+    await choose('2')
+    find('#preparation-live').click(); await nextTick()
+    assert.equal(find('#paired-cut-error'), null)
+    submit(m.root); await settle()
+    assert.equal(requests[1].options.paired_checkpoint_round, 2)
+    assert.equal(requests[1].options.dynamic_bridge.enabled, true)
+    find('.start').click(); await settle()
+    assert.equal(handoffs.at(-1).options.paired_checkpoint_round, 2)
+    await choose('1')
+    assert.equal(handoffs.at(-1), null)
+    find('.refresh').click(); await settle()
+    assert.equal(handoffs.filter(Boolean).length, 1)
+    assert.equal(find('.frozen-paired-checkpoint').textContent.trim(), preparationCopy.en.pairedCheckpoint.preview(2, 3, 2))
+    reddit.click(); await nextTick()
+    reddit.click(); await nextTick()
+    assert.equal(cut().value, '')
+    assert.equal(find('#preparation-bridge').disabled, false)
+    find('#preparation-bridge').click(); await nextTick()
+    assert.equal(cut(), null)
+  } finally { m.cleanup() }
+})
+
 test('mounted preparation opts into Reddit V2 with labelled bounds and no implicit Start', async () => {
   const reviewed = [], starts = [], readyHandoffs = []
   let known

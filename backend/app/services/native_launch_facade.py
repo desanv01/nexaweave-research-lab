@@ -1,6 +1,7 @@
 """Lazy trusted composition only; cold HTTP has no native capability."""
 import threading
 from .native_launch_client import NativeLaunchError, CODES, validate_payload
+from . import checkpoint_history
 
 TRANSLATIONS = {
     'preparation_unavailable': 'native_launch_unavailable', 'preparation_uncertain': 'native_launch_uncertain',
@@ -17,7 +18,8 @@ class NativeLaunchFacade:
         self._calls = threading.BoundedSemaphore(4)
 
     def execute(self, method, graph_id, payload):
-        payload = validate_payload(method, payload)
+        history = method in checkpoint_history.METHODS
+        payload = (checkpoint_history.request_for if history else validate_payload)(method, payload)
         if graph_id != self.settings.display_graph_id:
             raise NativeLaunchError('not_found')
         if self.host is None or (self.host.principal != self.settings.principal
@@ -26,6 +28,8 @@ class NativeLaunchFacade:
         if not self._calls.acquire(blocking=False):
             raise NativeLaunchError('busy')
         try:
+            if history:
+                return checkpoint_history.execute(self.host, method, payload)
             return getattr(self.host, method)(payload)
         except NativeLaunchError:
             raise

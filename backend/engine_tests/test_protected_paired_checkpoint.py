@@ -88,9 +88,31 @@ async def test_protected_paired_capture_and_continuation(factory, tmp_path, monk
         assert reply.status_code == 200 and reply.json['success'], reply.json
         return reply.json['data']
 
-    async def run(planned):
+    async def run(planned, *, lose_ack=False):
         ref = reference(planned)
-        start = await post(f'/api/native-launch/start/{graph}', ref)
+        if lose_ack:
+            # The server accepted this exact request but the caller lost the
+            # reply. No second Start may be required to recover the run.
+            original = host.temporal_call
+            refs = []
+            def drop(method, request, prior):
+                reply = original(method, request, prior)
+                if method == 'start':
+                    refs.append(reply)
+                    raise RuntimeError('simulated lost scheduler reply')
+                return reply
+            host.temporal_call = drop
+            try:
+                lost = await asyncio.wait_for(asyncio.to_thread(http.post,
+                    f'/api/native-launch/start/{graph}', json=ref, headers=headers), 30)
+                assert lost.status_code == 503 and lost.json['error']['code'] == 'native_launch_uncertain'
+                assert len(refs) == 1 and host.store.get('owner', ref['launch_id']).workflow is None
+            finally:
+                host.temporal_call = original
+            start = await post(f'/api/native-launch/status/{graph}', ref)
+            assert start['workflow'] and start['workflow']['temporal_run_id'] == refs[0].temporal_run_id
+        else:
+            start = await post(f'/api/native-launch/start/{graph}', ref)
         row = host.store.get('owner', ref['launch_id'])
         assert row.dispatch_claimed and start['workflow']['workflow_id'] == row.workflow['workflow_id']
         await asyncio.wait_for(temporal.get_workflow_handle(row.workflow['workflow_id']).result(), 100)
@@ -149,6 +171,28 @@ async def test_protected_paired_capture_and_continuation(factory, tmp_path, monk
         assert stored['anchors']['scope']['producer_pid'] == producer.child.process_id
         inventory = {path.name: sha256(path.read_bytes()).hexdigest() for path in checkpoint.iterdir()}
 
+        # A newly constructed launch host and Flask session have no browser
+        # state. They obtain the producer only from the same durable stores.
+        host = DurableNativeLaunchHost(
+            preparation_host=prep, connection_factory=factory, runtime_sha256='c' * 64,
+            model_label='scripted paired checkpoint', limits=LIMITS, model_factory=model,
+            account_id=prep.account_id, ceiling_microusd=4, authorize=lambda: True,
+        )
+        host.attach_temporal(native, temporal_bridge(native, loop))
+        http = create_app(
+            preparation_facade=KnowledgePreparationFacade(prep.settings, host=prep),
+            native_launch_facade=NativeLaunchFacade(prep.settings, host=host),
+            native_observations_facade=NativeObservationsFacade(prep.settings,
+                host=NativeObservationsHost(launch_host=host)),
+        ).test_client()
+        catalogue = await post(f'/api/native-launch/history/{graph}', dict(schema_version=1, offset=0))
+        assert len(catalogue['items']) == 1 and catalogue['items'][0]['launch_id'] == str(producer.request.run_id)
+        reopened = await post(f'/api/native-launch/reopen/{graph}', reference(capture))
+        assert reopened['preparation']['receipt'] == ready['receipt'] and reopened['continuation'] is None
+        assert reopened['checkpoint_info']['completed_round'] == 1
+        assert reopened['capture']['receipt'] == producer.receipt.to_wire()
+        assert len(supervisors) == 1
+
         selector = {'mode': 'continue', 'source_run_id': str(producer.request.run_id),
                     'checkpoint_sha256': producer.receipt.evidence_sha256}
         spec = dict(declaration(planned), schema_version=5, checkpoint=selector)
@@ -159,7 +203,12 @@ async def test_protected_paired_capture_and_continuation(factory, tmp_path, monk
         assert (await post(f'/api/native-launch/cancel/{graph}', cancel_ref))['state'] == 'cancelled'
         assert (await post(f'/api/native-launch/start/{graph}', cancel_ref))['state'] == 'cancelled'
         continuation = await post(f'/api/native-launch/plan/{graph}', spec)
-        restored, restore_factory = await run(continuation)
+        restored, restore_factory = await run(continuation, lose_ack=True)
+        resumed = await post(f'/api/native-launch/reopen/{graph}', reference(capture))
+        assert resumed['continuation']['receipt'] == restored.receipt.to_wire()
+        assert resumed['checkpoint_info'] == reopened['checkpoint_info']
+        stale = dict(reference(capture), launch_sha256='0' * 64)
+        await post(f'/api/native-launch/reopen/{graph}', stale, code='conflict')
         assert restored.request.schema_version == 5 and restored.request.source_run_id == producer.request.run_id
         assert restored.child.instance_id != producer.child.instance_id
         assert restored.child.process_id != producer.child.process_id

@@ -86,6 +86,10 @@ def child(mode: str) -> int:
             targets = (NEW_TARGETS[-1],)
             selection = 'native_launch_temporal'
             required = ('test_temporal_connected_launch.py',)
+        elif mode == 'paired-recovery':
+            targets = (PAIRED_CHECKPOINT_TARGET,)
+            selection = 'native_launch_engine'
+            required = (PAIRED_CHECKPOINT_TARGET.name,)
         elif mode == 'engine':
             targets = (ENGINE_TARGET, ENSEMBLE_TARGET, REDDIT_CHECKPOINT_TARGET, PAIRED_CHECKPOINT_TARGET)
             selection = 'native_launch_engine'
@@ -109,6 +113,8 @@ def child(mode: str) -> int:
             '-k' if mode == 'fixture' else '-m', selection, *map(str, targets),
         ], plugins=[proof]))
         complete = proof.collected > 0 and proof.skipped == 0 and all(proof.targets[n] > 0 for n in required)
+        if mode == 'paired-recovery':
+            complete = complete and result == 0 and proof.passed == proof.collected == 1
         if mode == 'hosted-integration':
             complete = (complete and result == 0
                         and proof.collected == proof.passed == sum(HOSTED_COUNTS.values())
@@ -131,7 +137,7 @@ def child(mode: str) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
-    for mode in ('unit', 'fixture', 'integration', 'temporal', 'engine'):
+    for mode in ('unit', 'fixture', 'integration', 'temporal', 'engine', 'paired-recovery'):
         group.add_argument('--' + mode, dest='mode', action='store_const', const=mode)
     group.add_argument('--hosted-integration', dest='mode', action='store_const',
                        const='hosted-integration', help=argparse.SUPPRESS)

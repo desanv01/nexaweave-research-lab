@@ -79,6 +79,10 @@ const observationMethods = Object.freeze({
 })
 watch([inspectedSource, nativeReady, nativeReset], clearNativeViews, { deep: true, flush: 'sync' })
 const nativeMethods = Object.freeze({
+  checkpointHistory: payload => operation(() => client.nativeLaunchHistory(payload), false, true),
+  reopen: payload => operation(() => client.nativeLaunchReopen(payload), false, true),
+  checkpointCut: payload => operation(() => client.nativeLaunchCut(payload), false, true),
+  checkpointProfile: payload => operation(() => client.nativeLaunchProfile(payload), false, true),
   forkPreview: payload => operation(() => client.nativeLaunchForkPreview(payload), false, true),
   plan: (payload, ready) => operation(() => client.nativeLaunchPlan(payload, ready), false, true),
   start: payload => operation(() => client.nativeLaunchStart(payload), false, true),

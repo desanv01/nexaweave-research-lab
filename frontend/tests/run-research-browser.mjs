@@ -767,6 +767,7 @@ const ontology = ontologyStages({
 const checkpointDriver = paired || redditCheckpoint
   ? await import(`./research-browser-${paired ? 'paired' : 'reddit'}-checkpoint.mjs`) : null
 const native = (checkpointDriver?.pairedCheckpointStages ?? checkpointDriver?.redditStages ?? nativeStages)({
+  reconnect: () => connectForm(page),
   fork, singlePlatform, wire: WIRE, commandRequest, keys, uuid, digest, same, requireTrue, enabled,
   exchange, nativeRoute, prepReference, launchReference, sourceProof, boundLaunch,
   state: () => ({ page, preparation, launch, origin: connection.api_origin, graph: connection.graph_id }),
