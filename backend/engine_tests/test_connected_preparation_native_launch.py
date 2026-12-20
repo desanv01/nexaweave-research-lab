@@ -92,8 +92,22 @@ def _checkpoint_http(monkeypatch, host, observations):
                                 'owner', host.display_graph_id, host.scope_dto, {})
     monkeypatch.setattr(ReadHostSettings, 'from_config', classmethod(lambda _cls, _config: settings))
 
+    class ObservedLaunchFacade(NativeLaunchFacade):
+        def execute(self, method, graph_id, payload):
+            try:
+                return super().execute(method, graph_id, payload)
+            except Exception as exc:
+                if method.startswith('actors:'):
+                    # Do not print paths, payloads, local variables or exception text.
+                    import traceback
+                    cause = exc.__context__ or exc
+                    frames = traceback.extract_tb(cause.__traceback__)[-8:]
+                    print('actor_failure', method, type(cause).__name__, getattr(cause, 'winerror', None),
+                          [(Path(f.filename).name, f.name, f.lineno) for f in frames], flush=True)
+                raise
+
     client = create_app(
-        native_launch_facade=NativeLaunchFacade(settings, host=host),
+        native_launch_facade=ObservedLaunchFacade(settings, host=host),
         native_observations_facade=NativeObservationsFacade(settings, host=observations),
     ).test_client()
     headers = {'Authorization': 'Bearer ' + settings.token}
@@ -101,13 +115,16 @@ def _checkpoint_http(monkeypatch, host, observations):
     async def post(method, payload, *, status=200, code=None, request_headers=None):
         response = await asyncio.to_thread(client.post, f'/api/native-launch/{method}/{host.display_graph_id}',
                                            json=payload, headers=headers if request_headers is None else request_headers)
-        assert response.status_code == status
+        assert response.status_code == status, (method, response.status_code, response.json.get('error'))
         if code is not None:
             assert response.json == {'success': False, 'error': {'code': code}}
             return None
         assert response.headers['Cache-Control'] == 'no-store'
         if method == 'interview':
             assert len(response.get_data()) <= 4096
+        if method == 'actors/download':
+            assert response.headers['Content-Disposition'].startswith('attachment;')
+            return response.data
         return response.json['data']
 
     async def page(payload, *, refused=()):
@@ -131,17 +148,159 @@ def _checkpoint_http(monkeypatch, host, observations):
     return post, page
 
 
+def _live_reddit(**kwargs):
+    from test_durable_native_launch import scripted_native_backends
+    return {'reddit': scripted_native_backends(**kwargs)['reddit']}
+
+
 def _interview_twitter_backends(**kwargs):
     from test_durable_native_launch import scripted_native_backends
 
     return {'twitter': scripted_native_backends(**kwargs)['twitter']}
 
 
+async def _partial_cases(http, host, source, roster, slots):
+    from threading import Event
+
+    calls = []
+    original = host.actor_responder
+    started, release = Event(), Event()
+
+    def paused(body):
+        calls.append(body)
+        started.set()
+        assert release.wait(15)
+        return 'This reply arrived after cancellation.'
+
+    def payload():
+        return dict(operation_id=str(uuid4()), source=source, mode='live', kind='survey', language='en',
+                    recipients=slots, questions=['Did you see the notice?'], predecessor_sha256=None,
+                    context_sha256=roster['context_sha256'])
+
+    async def planned():
+        message = payload()
+        result = await http('actors/plan', message)
+        await http('actors/plan', {**message, 'recipients': list(reversed(slots))}, status=409, code='conflict')
+        return {key: result[key] for key in ('operation_id', 'plan_sha256')}
+
+    balance = host.budget.status(host.principal, host.account_id).remaining_microusd
+    try:
+        key = await planned()
+        host.actor_responder = paused
+        work = asyncio.create_task(http('actors/start', key))
+        try:
+            assert await asyncio.to_thread(started.wait, 12)
+            assert (await http('actors/start', key))['state'] == 'running'
+            assert (await http('actors/cancel', key))['cancel_requested']
+        finally:
+            release.set()
+            terminal = await work
+        assert terminal['state'] == 'cancelled' and len(calls) == 1
+        result = await http('actors/read', key)
+        assert [item['state'] for item in result['slots']] == ['uncertain', 'cancelled', 'cancelled']
+        assert all(item['answer'] is None for item in result['slots'])
+        assert result['slots'][0]['request_reference'] and terminal['held_microusd'] == 0
+
+        # Simulate an interrupted sender after claim, before the first request.
+        key = await planned()
+        from nexaweave_execution.actor_store import ActorStore
+        from app.services.actor_allowance import Allowance
+        journal = ActorStore(host.connect)
+        owner = host.principal, host.scope_dto
+        saved = journal.get(*owner, **key)
+        allowance = Allowance(host, saved)
+        row = allowance.reserve(host.budget)
+        active, won = journal.claim(*owner, **key, attempt_id=str(row.attempt_id))
+        assert won
+        host.budget.start(*allowance.key, row.attempt_id)
+        recovered = await http('actors/status', key)
+        assert recovered['held_microusd'] == 0 and recovered['state'] == 'partial'
+        assert (await http('actors/start', key)) == recovered and len(calls) == 1
+        assert host.budget.status(host.principal, host.account_id).remaining_microusd == balance
+
+        # Content substitution and access loss cannot trigger a new request.
+        path = host.preparation.root / 'actor_results' / (key['operation_id'] + '.json')
+        raw = path.read_bytes()
+        try:
+            path.write_bytes(raw[:-1])
+            await http('actors/download', key, status=409, code='conflict')
+        finally:
+            path.write_bytes(raw)
+        assert await http('actors/download', key) == raw
+        assert len(calls) == 1
+    finally:
+        host.actor_responder = original
+
+
+async def _question_actors(http, host, source, mode, calls):
+    from app.services.preparation_client import digest
+    roster = await http('actors/roster', dict(source=source, mode=mode))
+    people = {(r['platform'], r['agent_id']): {k: r[k] for k in ('platform', 'agent_id', 'entity_id')}
+              for r in roster['roster']}
+    slots = ([people['reddit', 1], people['twitter', 0], people['reddit', 0]]
+             if len(people) == 4 else list(people.values()))
+    async def ask(kind, recipients, questions, previous=None):
+        payload = dict(operation_id=str(uuid4()), source=source, mode=mode, kind=kind, language='en',
+                       recipients=recipients, questions=questions, predecessor_sha256=previous,
+                       context_sha256=roster['context_sha256'])
+        plan = await http('actors/plan', payload)
+        key = {k: plan[k] for k in ('operation_id', 'plan_sha256')}
+        count = len(calls)
+        status = await http('actors/start', key)
+        assert status['state'] == 'completed' and status['answered'] == len(recipients), status['state']
+        assert (await http('actors/start', key)) == status
+        assert len(calls) == count + len(recipients)
+        result = await http('actors/read', key)
+        assert digest(result) == status['artifact_sha256']
+        assert [slot['entity_id'] for slot in result['slots']] == [r['entity_id'] for r in recipients]
+        for slot, recipient in zip(result['slots'], recipients, strict=True):
+            assert all(slot[k] == v for k, v in recipient.items())
+            assert slot['trace']['position'] == slot['trace']['before'] + 1
+            assert slot['trace']['command_id'] == slot['command_id']
+        return key, status['artifact_sha256']
+    survey, checksum = await ask('survey', slots, ['What did you see?', 'What changed?'])
+    assert len({c['messages'][-1]['content'] for c in calls[-len(slots):]}) == 1
+    _, prior = await ask('interview', slots[:1], ['What did you notice?'])
+    await ask('interview', slots[:1], ['What about that?', ], prior)
+    assert calls[-1]['messages'][-2]['role'] == 'assistant'
+    await ask('batch', slots[:2], ['First question', 'Second question'])
+    assert calls[-2]['messages'][-1]['content'] != calls[-1]['messages'][-1]['content']
+    if mode == 'live':
+        if len(slots) == 3:
+            await _partial_cases(http, host, source, roster, slots)
+        await http('actors/finish', dict(source=source))
+    return survey, checksum
+
+
+async def question_checkpoint(host, dto, monkeypatch):
+    from nexaweave_execution.actor_store import migrate
+    with host.connect() as conn:
+        migrate(conn)
+    calls = []
+    def respond(body):
+        calls.append(body)
+        return '1. Observed a message.\n2. No later information.'
+    host.actor_responder = respond
+    with monkeypatch.context() as patch:
+        http, _ = _checkpoint_http(patch, host, None)
+        key, checksum = await _question_actors(http, host, reference(dto), 'restored', calls)
+        assert sha256(await http('actors/download', key)).hexdigest() == checksum
+    assert host.store.get(host.principal, dto['request']['run_id']).state == 'planned'
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize('interview', [False, True], ids=['paired', 'twitter-interview'])
+@pytest.mark.parametrize('interview', [False, True, 'actors', 'live-twitter', 'live-reddit'],
+                         ids=['paired', 'twitter-interview', 'actors', 'live-twitter', 'live-reddit'])
 async def test_new_inherited_ready_artifacts_run_actual_both_platforms_through_pg_temporal(factory,tmp_path,monkeypatch,interview):
     monkeypatch.chdir(tmp_path)
     migrate_all(factory)
+    single = interview.split('-')[1] if isinstance(interview, str) and interview.startswith('live-') else None
+    actors = isinstance(interview, str)
+    if actors:
+        from nexaweave_execution.actor_store import migrate
+        with factory() as conn:
+            migrate(conn)
+        interview = False
     temporal=await loopback_client()
     chat=RichConnectedChat()
     prep,scope,retained,_,_,transport=real_host(factory,tmp_path,cap=20,chat=chat)
@@ -163,6 +322,16 @@ async def test_new_inherited_ready_artifacts_run_actual_both_platforms_through_p
         http, _ = _checkpoint_http(monkeypatch, host, None)
     else:
         host=launch_host(prep,factory)
+    if actors:
+        if single:
+            host.model_factory = replace(host.model_factory, platforms=(single,),
+                                         backend_factory=_interview_twitter_backends if single == 'twitter' else _live_reddit)
+        calls = []
+        def respond(body):
+            calls.append(body)
+            return '1. The library was open.\n2. I saw a timetable.'
+        host.actor_responder = respond
+        http, _ = _checkpoint_http(monkeypatch, host, None)
     created=[]
     def construct(native_request):
         supervisor=host.supervisor_factory(native_request);created.append(supervisor);return supervisor
@@ -176,6 +345,8 @@ async def test_new_inherited_ready_artifacts_run_actual_both_platforms_through_p
             payload['options'].update(types=['Person','Organization'],max_agents=2,max_rounds=1)
             if interview:
                 payload['options']['platforms'] = ['twitter']
+            if single:
+                payload['options']['platforms'] = [single]
             planned=await asyncio.to_thread(prep.plan,payload)
             await asyncio.to_thread(prep.start,preparation_reference(planned))
             prep_row=prep.store.get('owner',planned['operation_id'])
@@ -184,15 +355,27 @@ async def test_new_inherited_ready_artifacts_run_actual_both_platforms_through_p
             assert ready['state']=='ready' and len(ready['actors'])==2 and ready['simulation_executed'] is False
             root=prep.root/ready['receipt']['simulation_id']
             original={file['name']:(root/file['name']).read_bytes() for file in ready['receipt']['files']}
-            if not interview:
+            if not interview and single != 'twitter':
                 profiles=json.loads(original['reddit_profiles.json'])
                 assert len(profiles)==2 and all(profile['age']==32 and profile['country']=='MY' for profile in profiles)
-            dto=await asyncio.to_thread(host.plan,declaration(planned))
+            proposal = declaration(planned)
+            if actors:
+                proposal['retain_actors'] = True
+            dto=await asyncio.to_thread(host.plan,proposal)
             assert dto['preparation']['artifact_sha256']==ready['receipt']['artifact_sha256']
             assert not created and not (root/'.native_prepared_start_claim').exists()
             await asyncio.to_thread(host.start,reference(dto))
             row=host.store.get('owner',dto['request']['run_id'])
             native_end = monotonic() + 180
+            if actors:
+                while True:
+                    endpoint = host.actor_owners.get(row.run_id)
+                    if endpoint and endpoint.ready():
+                        break
+                    assert monotonic() < native_end and not (endpoint and endpoint.closed), (
+                        endpoint.failure if endpoint else 'owner not created')
+                    await asyncio.sleep(.1)
+                key, checksum = await _question_actors(http, host, reference(dto), 'live', calls)
             if interview:
                 # Use the actual supervisor's one-shot readiness before the protected post.
                 while not created or not created[0].interview_ready:
@@ -248,6 +431,13 @@ async def test_new_inherited_ready_artifacts_run_actual_both_platforms_through_p
             with factory() as conn:reservation=host.budget._row(conn,host.account_id,row.run_id)
             assert type(reservation.receipt) is NativeBudgetReceipt and reservation.receipt.native_receipt==receipt
             assert host.budget.status('owner',host.account_id).accounted_ceiling_microusd==8
+            if actors:
+                cold = launch_host(prep, factory, enabled=False)
+                read, _ = _checkpoint_http(monkeypatch, cold, None)
+                raw = await read('actors/download', key)
+                assert sha256(raw).hexdigest() == checksum
+                assert json.loads(raw)['audience']['unique_actors'] == 2
+                assert len(created) == 1
             for platform in row.request.platforms:
                 with sqlite3.connect(root/(platform+'_simulation.db')) as db:
                     assert db.execute('SELECT COUNT(*) FROM user').fetchone()[0]==2
@@ -577,6 +767,8 @@ async def test_generated_twitter_checkpoint_and_continuation_through_protected_h
             assert continue_dto['request']['schema_version'] == 2
             assert continue_dto['request']['source_run_id'] == checkpoint_intent['source_run_id']
             assert continue_dto['request']['checkpoint_sha256'] == evidence
+            if not cancel_in_flight:
+                await question_checkpoint(host, continue_dto, monkeypatch)
             # A missing receipt must leave the same continuation admissible.
             parked_lineage = lineage_path.with_suffix('.fixture')
             lineage_path.rename(parked_lineage)

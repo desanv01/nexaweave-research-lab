@@ -108,6 +108,8 @@ class DurableNativeLaunchHost:
                 raise NativeLaunchError('native_launch_unavailable')
             _validate_scripted_reply(audited_scripted_interview, self.limits)
         self._interview_reply = audited_scripted_interview
+        from .actor_owner import OwnerRegistry
+        self.actor_owners = OwnerRegistry()
         self.account_id,self.ceiling,self.authorize = account_id,ceiling_microusd,authorize
         self.connect = connection_factory
         self.store,self.native,self.budget = NativeLaunchStore(connection_factory),NativeRunStore(connection_factory),BudgetLedger(connection_factory)
@@ -345,7 +347,7 @@ class DurableNativeLaunchHost:
         from nexaweave_execution.native_twitter_checkpoint_binding import _directory
 
         model = self.model_factory
-        if (model is None or model.platforms != ('reddit',) or model.mode != 'scripted'
+        if (model is None or model.platforms != ('reddit',) or model.mode not in ('scripted', 'hosted')
                 or model.limits != self.limits or not model.configured()):
             raise NativeLaunchError('model_calls_disabled')
         producer_record = (self._checkpoint_producer(request, self._preparation_descriptor(prep))
@@ -533,6 +535,10 @@ class DurableNativeLaunchHost:
             'model_label':self.model_label}
         if checkpoint is not None:
             identity['checkpoint'] = checkpoint
+        if payload.get('retain_actors'):
+            if self._interview_reply is not None or not prep.model_calls_started:
+                raise NativeLaunchError('conflict')
+            identity['retain_actors'] = True
         row = self.store.put(self.principal, payload, identity, configuration=self._configuration(),
                              **({'fork_archive': archive} if archive is not None else {}))
         return self._dto(row, 'plan', payload)
@@ -895,6 +901,9 @@ class DurableNativeLaunchHost:
         host = NativePreparedHost(principal=self.principal,request=request,session_factory=factory,
             connection_factory=self.connect,dispatch_allowed=lambda req:self._dispatch_allowed(row,req,execution))
         coordinator = host.supervisor.coordinator
+        if row.frozen['identity'].get('retain_actors'):
+            coordinator.driver.actor_endpoint = self.actor_owners.allocate(request)
+            coordinator.driver.actor_endpoint.owner_id = coordinator.owner_id
         if model.mode in ('local', 'hosted'):
             coordinator.driver = MeteredNativeDriver(
                 coordinator, channel, request, model, connect=self.connect,

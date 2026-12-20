@@ -163,6 +163,7 @@ def _coherent_request(declaration, identity):
     request = NativeRunRequest.from_wire(identity['request'])
     if (declaration['schema_version'] != identity['schema_version']
             or declaration.get('checkpoint') != identity.get('checkpoint')
+            or declaration.get('retain_actors') != identity.get('retain_actors')
             or declaration['launch_id'] != str(request.run_id)
             or declaration['preparation'] != {
                 key: identity['preparation'][key] for key in ('operation_id', 'plan_sha256')

@@ -260,26 +260,26 @@
     {
       "imported_path": "backend/scripts/run_parallel_simulation.py",
       "original_sha256": "e1ee10de9a4599a8b18d01f0678f9f9caf4e0846c2355f302aaf0d56ed95e942",
-      "current_sha256": "472bb283a679a07a0dcfd4440f2f3089f783a8269abb72935534cfab3bff3b34",
-      "reason": "Delegate file IPC to shared bounded transport, preserving parallel platform selection, interview dispatch and availability status flags. U03m defers native/CLI setup to execution, closes owned environments, and supplies a trusted injected native session without changing inherited action algorithms. U03n uses an explicit trusted neutral Reddit graph seam for honestly partial native profiles; legacy loader remains unchanged. U07a trusted opt-in initial native follows, full-minute local eligibility/probability and initial-event trace cursor; missing controls/direct CLI defaults preserved. U07f shared whole-batch seed admission, sequential native response/post/trace-proven execution, exact repeated/interleaved seed preservation and initial trace cursor; autonomous loops/catalogs unchanged; installed execution preferred with trusted legacy fallback. W4.2 adds trusted opt-in first-round capture hooks and deadline-bound trace projection; ordinary action algorithms and CLI defaults are retained. Capture-only runner position is forwarded through the existing owned W4.2 boundary when explicitly enabled. W4.3 extracts existing platform action trace reads. Issue #106 shares the native round step among both legacy loops and the opt-in paired checkpoint scheduler. W4.6 optionally delivers the selected native Twitter seed before Reddit decisions after the reviewed completed-round delay, retaining the existing round-zero transfer and bridge-off behavior. W5.1/W5.2/W3.1 Prevent an inherited standalone simulation from silently launching an unbound hosted client.",
-      "phase": "W5.1/W5.2/W3.1",
-      "review_status": "Reviewed project allowance and follow-up changes. Exact hosted checks pending."
+      "current_sha256": "d18874efb361ebc32db228833b99f9d28353ab7a86d218dcdda5604800955b66",
+      "reason": "Delegate file IPC to shared bounded transport, preserving parallel platform selection, interview dispatch and availability status flags. U03m defers native/CLI setup to execution, closes owned environments, and supplies a trusted injected native session without changing inherited action algorithms. U03n uses an explicit trusted neutral Reddit graph seam for honestly partial native profiles; legacy loader remains unchanged. U07a trusted opt-in initial native follows, full-minute local eligibility/probability and initial-event trace cursor; missing controls/direct CLI defaults preserved. U07f shared whole-batch seed admission, sequential native response/post/trace-proven execution, exact repeated/interleaved seed preservation and initial trace cursor; autonomous loops/catalogs unchanged; installed execution preferred with trusted legacy fallback. W4.2 adds trusted opt-in first-round capture hooks and deadline-bound trace projection; ordinary action algorithms and CLI defaults are retained. Capture-only runner position is forwarded through the existing owned W4.2 boundary when explicitly enabled. W4.3 extracts existing platform action trace reads. Issue #106 shares the native round step among both legacy loops and the opt-in paired checkpoint scheduler. W4.6 optionally delivers the selected native Twitter seed before Reddit decisions after the reviewed completed-round delay, retaining the existing round-zero transfer and bridge-off behavior. W5.1/W5.2/W3.1 Prevent an inherited standalone simulation from silently launching an unbound hosted client. W3.4/W3.3 Correlate each guided reply with its own actor, platform, prompt and new event.",
+      "phase": "W3.4/W3.3",
+      "review_status": "Group 06 actor and cohort review."
     },
     {
       "imported_path": "backend/scripts/run_reddit_simulation.py",
       "original_sha256": "edd537c023f8169d78054ecc261d7dca28b5a83af27bdd5bf5edcf2df68d361a",
-      "current_sha256": "e0807ffe81ac7c53de0c77d44b81b7a7d96f65cdb6f031ab76b61cc261c8170d",
-      "reason": "Delegate file IPC to shared bounded transport without changing native interview or action dispatch. U03m defers native/CLI setup to execution, closes owned environments, and supplies a trusted injected native session without changing inherited action algorithms. U07f shared whole-batch seed admission, sequential native response/post/trace-proven execution, exact repeated/interleaved seed preservation and initial trace cursor; autonomous loops/catalogs unchanged; installed execution preferred with trusted legacy fallback. W5.1/W5.2/W3.1 Prevent an inherited standalone simulation from silently launching an unbound hosted client.",
-      "phase": "W5.1/W5.2/W3.1",
-      "review_status": "Reviewed project allowance and follow-up changes. Exact hosted checks pending."
+      "current_sha256": "aeba31a51e9d1a116463acc6c35564a3eda4f9a316bf598662e72091a9b1a7d7",
+      "reason": "Delegate file IPC to shared bounded transport without changing native interview or action dispatch. U03m defers native/CLI setup to execution, closes owned environments, and supplies a trusted injected native session without changing inherited action algorithms. U07f shared whole-batch seed admission, sequential native response/post/trace-proven execution, exact repeated/interleaved seed preservation and initial trace cursor; autonomous loops/catalogs unchanged; installed execution preferred with trusted legacy fallback. W5.1/W5.2/W3.1 Prevent an inherited standalone simulation from silently launching an unbound hosted client. W3.4/W3.3 Correlate each guided reply with its own actor, platform, prompt and new event.",
+      "phase": "W3.4/W3.3",
+      "review_status": "Group 06 actor and cohort review."
     },
     {
       "imported_path": "backend/scripts/run_twitter_simulation.py",
       "original_sha256": "cd766f1a55b5cec48a776ce5bb7b072dcfe7a07bd8b0f63f7c1b2b5464b772bf",
-      "current_sha256": "b067802c4fbe3c1e8a28be6802a392ff231e1dd925f5dcd531cd766a7ce11a79",
-      "reason": "Delegate file IPC to shared bounded transport without changing native interview or action dispatch. U03m defers native/CLI setup to execution, closes owned environments, and supplies a trusted injected native session without changing inherited action algorithms. U07f shared whole-batch seed admission, sequential native response/post/trace-proven execution, exact repeated/interleaved seed preservation and initial trace cursor; autonomous loops/catalogs unchanged; installed execution preferred with trusted legacy fallback. W5.1/W5.2/W3.1 Prevent an inherited standalone simulation from silently launching an unbound hosted client.",
-      "phase": "W5.1/W5.2/W3.1",
-      "review_status": "Reviewed project allowance and follow-up changes. Exact hosted checks pending."
+      "current_sha256": "9e67d484eef71b3c7ef123f098f7cc7fcdd71c91cda67ad0f2a4a8f45fab9851",
+      "reason": "Delegate file IPC to shared bounded transport without changing native interview or action dispatch. U03m defers native/CLI setup to execution, closes owned environments, and supplies a trusted injected native session without changing inherited action algorithms. U07f shared whole-batch seed admission, sequential native response/post/trace-proven execution, exact repeated/interleaved seed preservation and initial trace cursor; autonomous loops/catalogs unchanged; installed execution preferred with trusted legacy fallback. W5.1/W5.2/W3.1 Prevent an inherited standalone simulation from silently launching an unbound hosted client. W3.4/W3.3 Correlate each guided reply with its own actor, platform, prompt and new event.",
+      "phase": "W3.4/W3.3",
+      "review_status": "Group 06 actor and cohort review."
     },
     {
       "imported_path": "backend/scripts/validate_zep_cloud_integration.py",
@@ -427,18 +427,18 @@
     {
       "imported_path": "frontend/src/components/Step4Report.vue",
       "original_sha256": "dcac96bdcb6b8df566155b543387cb51034e341f235a83b455608e34abd6bb4c",
-      "current_sha256": "0097be6212e4e4f07886c2b4032126ed491f986d8776ed80dbc6d55ee6d59678",
-      "reason": "Use bounded shared sanitized Markdown at report/interview HTML sinks and Vue text for placeholders; preserve report heading suppression and expansion controls. W6.1 localizes report progress and controls in English, Chinese and Malay while preserving generated report content and identifiers. W5.4/W5.5 Reopen the matching report or conversation and preserve the saved result across missing replies and competing requests.",
-      "phase": "W5.4/W5.5",
-      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
+      "current_sha256": "beb535782a70a0b1a8d788cdf5e207bcbc99e78d02cdeefa49cdd96c1039503f",
+      "reason": "Use bounded shared sanitized Markdown at report/interview HTML sinks and Vue text for placeholders; preserve report heading suppression and expansion controls. W6.1 localizes report progress and controls in English, Chinese and Malay while preserving generated report content and identifiers. W5.4/W5.5 Reopen the matching report or conversation and preserve the saved result across missing replies and competing requests. W3.4/W3.3 Keep guided speaker attribution, survey coverage and protected actor access separate.",
+      "phase": "W3.4/W3.3",
+      "review_status": "Group 06 actor and cohort review."
     },
     {
       "imported_path": "frontend/src/components/Step5Interaction.vue",
       "original_sha256": "067f165535e5b6583515ed30d9eb97727c273a410b81e0b7e95886bdb37d9541",
-      "current_sha256": "3a9e53c2b5f18ad714124fe3fad67a1165b1d63f069effbf65fff1d55c49d70d",
-      "reason": "Use bounded shared sanitized Markdown at report/chat/interview HTML sinks; preserve chat headings and native ordered-list start/nesting semantics. W3.4 preserves the returned actor and platform in guided survey results and exports the displayed responses. W5.4/W5.5 Reopen the matching report or conversation and preserve the saved result across missing replies and competing requests.",
-      "phase": "W5.4/W5.5",
-      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
+      "current_sha256": "ddcce551c40a627f62ecb52a40838e5bd40a09718d1c72f716cecf2c44e6238b",
+      "reason": "Use bounded shared sanitized Markdown at report/chat/interview HTML sinks; preserve chat headings and native ordered-list start/nesting semantics. W3.4 preserves the returned actor and platform in guided survey results and exports the displayed responses. W5.4/W5.5 Reopen the matching report or conversation and preserve the saved result across missing replies and competing requests. W3.4/W3.3 Keep guided speaker attribution, survey coverage and protected actor access separate.",
+      "phase": "W3.4/W3.3",
+      "review_status": "Group 06 actor and cohort review."
     },
     {
       "imported_path": "frontend/src/i18n/index.js",
@@ -466,10 +466,10 @@
     {
       "imported_path": "frontend/src/views/InteractionView.vue",
       "original_sha256": "11c23dfcba96c9f7b32eb14128fbcd661795e70328125ba216008fb13ea194a2",
-      "reason": "Main applies human-authorized visible NexaWeave branding/public repository links; preserves legal provenance, behavior and persisted compatibility. W6.1 localizes workflow step and status labels through the shared catalog.",
-      "phase": "U00-NexaWeave",
-      "current_sha256": "bd2b3d84ed495f375e62818d954210b96ad799fc4897a1359ce99395502a4a39",
-      "review_status": "Main reviewed exact branding source; relevant build/export/browser and exact hosted acceptance pending."
+      "reason": "Main applies human-authorized visible NexaWeave branding/public repository links; preserves legal provenance, behavior and persisted compatibility. W6.1 localizes workflow step and status labels through the shared catalog. W3.4/W3.3 Keep guided speaker attribution, survey coverage and protected actor access separate.",
+      "phase": "W3.4/W3.3",
+      "current_sha256": "8f4abbe962101b009beafa5c4c8c3f5de030bf38d8f6e7f6301f990afd7b3a61",
+      "review_status": "Group 06 actor and cohort review."
     },
     {
       "imported_path": "frontend/src/views/MainView.vue",

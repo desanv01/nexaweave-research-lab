@@ -270,6 +270,7 @@ class ParallelIPCHandler:
                 action_args={"prompt": prompt}
             )
             actions = {agent: interview_action}
+            self._begin_interviews(actual_platform, [{'agent_id': agent_id, 'prompt': prompt}])
             await env.step(actions)
             
             result = self._get_interview_result(agent_id, actual_platform)
@@ -403,6 +404,7 @@ class ParallelIPCHandler:
                         print(f"  警告: 无法获取Twitter Agent {agent_id}: {e}")
                 
                 if twitter_actions:
+                    self._begin_interviews("twitter", twitter_interviews)
                     await self.twitter_env.step(twitter_actions)
                     
                     for interview in twitter_interviews:
@@ -430,6 +432,7 @@ class ParallelIPCHandler:
                         print(f"  警告: 无法获取Reddit Agent {agent_id}: {e}")
                 
                 if reddit_actions:
+                    self._begin_interviews("reddit", reddit_interviews)
                     await self.reddit_env.step(reddit_actions)
                     
                     for interview in reddit_interviews:
@@ -451,48 +454,13 @@ class ParallelIPCHandler:
             self.send_response(command_id, "failed", error="没有成功的采访")
             return False
     
+    def _begin_interviews(self, platform, interviews):
+        from native_interview_cursor import InterviewCursor
+        InterviewCursor.begin(self, platform, interviews)
+
     def _get_interview_result(self, agent_id: int, platform: str) -> Dict[str, Any]:
-        """从数据库获取最新的Interview结果"""
-        db_path = os.path.join(self.simulation_dir, f"{platform}_simulation.db")
-        
-        result = {
-            "agent_id": agent_id,
-            "response": None,
-            "timestamp": None
-        }
-        
-        if not os.path.exists(db_path):
-            return result
-        
-        try:
-            conn = sqlite3.connect(db_path)
-            cursor = conn.cursor()
-            
-            # 查询最新的Interview记录
-            cursor.execute("""
-                SELECT user_id, info, created_at
-                FROM trace
-                WHERE action = ? AND user_id = ?
-                ORDER BY created_at DESC
-                LIMIT 1
-            """, (ActionType.INTERVIEW.value, agent_id))
-            
-            row = cursor.fetchone()
-            if row:
-                user_id, info_json, created_at = row
-                try:
-                    info = json.loads(info_json) if info_json else {}
-                    result["response"] = info.get("response", info)
-                    result["timestamp"] = created_at
-                except json.JSONDecodeError:
-                    result["response"] = info_json
-            
-            conn.close()
-            
-        except Exception as e:
-            print(f"  读取Interview结果失败: {e}")
-        
-        return result
+        from native_interview_cursor import InterviewCursor
+        return InterviewCursor.result(self, agent_id, platform)
     
     async def process_commands(self) -> bool:
         """
@@ -711,6 +679,8 @@ async def step_native_round(platform, result, config, db_path, action_logger,
     if "LLMAction" not in globals():
         _load_native_engine()
     actions = {agent: LLMAction() for _, agent in active_agents}
+    if hasattr(native_dependencies, "startup_stage") and round_num == 1:
+        native_dependencies.startup_stage = "first_action"
     await result.env.step(actions)
     if INFORMATION_BRIDGE in config:
         from native_seed_posts import record_bridge_feeds
@@ -791,6 +761,8 @@ async def run_twitter_simulation(
     log_info("初始化...")
     
     # Twitter 使用通用 LLM 配置
+    if hasattr(native_dependencies, "startup_stage"):
+        native_dependencies.startup_stage = "twitter_model"
     model = (native_dependencies.model_for("twitter") if native_dependencies is not None
              else create_model(config, use_boost=False))
     
@@ -817,6 +789,8 @@ async def run_twitter_simulation(
     if os.path.exists(db_path):
         os.remove(db_path)
     
+    if hasattr(native_dependencies, "startup_stage"):
+        native_dependencies.startup_stage = "twitter_database"
     platform = (native_dependencies.platform_for("twitter", db_path, oasis)
                 if native_dependencies is not None else oasis.DefaultPlatformType.TWITTER)
     result.env = oasis.make(
@@ -830,6 +804,8 @@ async def run_twitter_simulation(
     else:
         _cli_environments.append(result.env)
     
+    if hasattr(native_dependencies, "startup_stage"):
+        native_dependencies.startup_stage = "twitter_reset"
     await result.env.reset()
     log_info("环境已启动")
     
@@ -852,6 +828,8 @@ async def run_twitter_simulation(
         initial_action_count = await native_dependencies.apply_initial_network(
             "twitter", result.env, action_logger, agent_names)
         total_actions += initial_action_count
+    if hasattr(native_dependencies, "startup_stage"):
+        native_dependencies.startup_stage = "twitter_seed"
     seed_result = await apply_native_seed_posts(
         result.env, config, "twitter", action_logger, agent_names)
     total_actions += seed_result.successful_count
@@ -912,6 +890,8 @@ async def run_twitter_simulation(
     # 注意：不关闭环境，保留给Interview使用
     
     if action_logger:
+        if hasattr(native_dependencies, "startup_stage"):
+            native_dependencies.startup_stage = "twitter_complete"
         action_logger.log_simulation_end(total_rounds, total_actions)
     
     result.total_actions = total_actions
@@ -954,6 +934,8 @@ async def run_reddit_simulation(
     log_info("初始化...")
     
     # Reddit 使用加速 LLM 配置（如果有的话，否则回退到通用配置）
+    if hasattr(native_dependencies, "startup_stage"):
+        native_dependencies.startup_stage = "reddit_model"
     model = (native_dependencies.model_for("reddit") if native_dependencies is not None
              else create_model(config, use_boost=True))
     
@@ -984,6 +966,8 @@ async def run_reddit_simulation(
     if os.path.exists(db_path):
         os.remove(db_path)
     
+    if hasattr(native_dependencies, "startup_stage"):
+        native_dependencies.startup_stage = "reddit_database"
     platform = (native_dependencies.platform_for("reddit", db_path, oasis)
                 if native_dependencies is not None else oasis.DefaultPlatformType.REDDIT)
     result.env = oasis.make(
@@ -997,6 +981,8 @@ async def run_reddit_simulation(
     else:
         _cli_environments.append(result.env)
     
+    if hasattr(native_dependencies, "startup_stage"):
+        native_dependencies.startup_stage = "reddit_reset"
     await result.env.reset()
     log_info("环境已启动")
     
@@ -1019,6 +1005,8 @@ async def run_reddit_simulation(
         initial_action_count = await native_dependencies.apply_initial_network(
             "reddit", result.env, action_logger, agent_names)
         total_actions += initial_action_count
+    if hasattr(native_dependencies, "startup_stage"):
+        native_dependencies.startup_stage = "reddit_seed"
     seed_result = await apply_native_seed_posts(
         result.env, config, "reddit", action_logger, agent_names)
     total_actions += seed_result.successful_count
@@ -1079,6 +1067,8 @@ async def run_reddit_simulation(
     # 注意：不关闭环境，保留给Interview使用
     
     if action_logger:
+        if hasattr(native_dependencies, "startup_stage"):
+            native_dependencies.startup_stage = "reddit_complete"
         action_logger.log_simulation_end(total_rounds, total_actions)
     
     result.total_actions = total_actions

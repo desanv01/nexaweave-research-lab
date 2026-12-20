@@ -22,11 +22,16 @@ export function availableSurveyPlatforms(response, simulationId) {
   return platforms
 }
 
+export function profileId(profile, position) {
+  if (!record(profile)) return null
+  return actorId(profile.agent_id ?? profile.user_id ?? position)
+}
+
 export function captureSurvey(simulationId, question, selection, profiles) {
-  const actors = Array.from(selection, id => {
-    const profile = profiles[id]
+  const actors = Array.from(selection, position => {
+    const profile = profiles[position]
     return {
-      agent_id: id,
+      agent_id: profileId(profile, position),
       agent_name: text(profile?.username),
       profession: text(profile?.profession)
     }
@@ -48,13 +53,14 @@ export function surveyResultSnapshot(survey, data, availablePlatforms) {
     if (Object.hasOwn(row, 'agent_id') && actorId(row.agent_id) !== id) return
     const explicitPlatform = surveyPlatform(row.platform)
     if (row.platform != null && (!explicitPlatform || (keyedPlatform && keyedPlatform !== explicitPlatform))) return
-    if (keyedPlatform) expectedPlatforms.add(keyedPlatform)
     const platform = keyedPlatform ?? explicitPlatform ?? legacyPlatform
+    if (!expectedPlatforms.has(platform)) return
     const candidate = text(row.response) ?? text(row.answer)
     const answer = !row.error && candidate?.length <= MAX_MARKDOWN_CHARS ? candidate : null
     const rows = byActor.get(id) ?? new Map()
-    // An explicit platform key takes precedence over a legacy row in the same slot.
-    if (!rows.get(platform)?.answer || (keyedPlatform && answer)) {
+    if (rows.has(platform)) {
+      rows.set(platform, { answer: null, timestamp: null })
+    } else {
       const timestamp = Number.isFinite(row.timestamp) ? row.timestamp : text(row.timestamp)
       rows.set(platform, { answer, timestamp })
     }
@@ -75,9 +81,7 @@ export function surveyResultSnapshot(survey, data, availablePlatforms) {
 
   const replies = survey.actors.flatMap(actor => {
     const answers = byActor.get(actor.agent_id)
-    const platforms = new Set([...expectedPlatforms, ...(answers?.keys() ?? [])])
-    if (!platforms.size) platforms.add(legacyPlatform)
-    return [...platforms].map(platform => {
+    return [...expectedPlatforms].map(platform => {
       const answer = answers?.get(platform)?.answer ?? null
       return {
         ...actor,

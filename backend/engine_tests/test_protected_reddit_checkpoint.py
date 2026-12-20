@@ -282,6 +282,8 @@ async def test_protected_reddit_capture_and_fresh_continuation(factory, tmp_path
                 **producer.request.to_wire(), 'schema_version': 4, 'run_id': continuation['request']['run_id'],
                 'source_run_id': selector['source_run_id'], 'checkpoint_sha256': digest,
             }
+            from test_connected_preparation_native_launch import question_checkpoint
+            await question_checkpoint(host, continuation, monkeypatch)
             restored, restore_factory, restore_budget = await launch(continuation)
             child = Path(restore_factory.output_dir)
             assert child.parent == root.parent and child not in {root, checkpoint, output}

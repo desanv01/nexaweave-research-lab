@@ -183,8 +183,13 @@ class NativeProcessDriver:
             if self._interview_enabled:
                 private_parent, private_child = context.Pipe(duplex=True)
                 args += (private_child,)
+            actor = getattr(self, 'actor_endpoint', None)
+            if actor is not None:
+                args += (None, actor.open(context, attempt, instance))
             process = context.Process(target=child_main, args=args, daemon=False)
             process.start()
+            if actor is not None:
+                actor.spawned()
             failure_stage = "ready_setup"
             child_pipe.close()
             if private_child is not None:
@@ -488,6 +493,9 @@ class NativeProcessDriver:
     def close(self):
         if self._closed:
             return True
+        actor = getattr(self, 'actor_endpoint', None)
+        if actor is not None:
+            actor.close()
         target = self._owned
         if target is not None:
             if not self._release(target.process, target.pipe, target.reader,

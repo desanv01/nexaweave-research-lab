@@ -4,9 +4,12 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { checkpointVersion, completedCapture, nativeLaunchIdentity, nativeReadyPreparation, newNativeLaunchId, observableNativeLaunch, validateNativeForkPreviewResult, validateNativeLaunchResult } from '../../api/nativeLaunch.js'
 import { nativeLaunchCopyFor, nativeLaunchError } from '../../i18n/nativeLaunch.js'
 import { checkpointHistoryCopy } from '../../i18n/checkpointHistory.js'
+import { actorCopyFor } from '../../i18n/actorInteractions.js'
 import { startNativeLaunchMonitor } from './nativeLaunchMonitor.js'
 const props = defineProps({ methods: { type: Object, required: true }, ready: { type: Object, default: null }, displayGraphId: { type: String, default: '' }, connected: Boolean, busy: Boolean, resetVersion: { type: Number, default: 0 }, locale: { type: String, default: 'en' } })
-const emit = defineEmits(['inspect', 'report', 'cleared'])
+const emit = defineEmits(['inspect', 'report', 'actors', 'cleared'])
+const retainActors = ref(false)
+const actorCopy = computed(() => actorCopyFor(props.locale))
 const copy = computed(() => nativeLaunchCopyFor(props.locale))
 const saved = ref(null), loadedReady = ref(null), captureProfile = ref(null), checkpointNotice = ref('')
 const cuts = ref(new Map()), requestedCuts = ref(new Set())
@@ -103,6 +106,9 @@ function retain(value, preparation) {
 }
 function clear() { forgetCheckpoints(); stopMonitoring(); lifetime++; reviewEpoch++; declaration = null; forkDeclaration = null; started.clear(); unconfirmedCancels.value.clear(); plan.value = null; binding.value = null; history.value = []; attempted.value = false; pending.value = false; error.value = ''; notice.value = ''; props.methods.clear?.(); emit('cleared') }
 watch(() => props.resetVersion, clear, { flush: 'sync' })
+watch([() => props.resetVersion, () => props.connected, () => props.displayGraphId, () => props.ready], () => {
+  retainActors.value = false
+}, { flush: 'sync' })
 watch(() => props.connected, value => { if (!value) clear() }, { flush: 'sync' })
 watch(() => props.displayGraphId, clear, { flush: 'sync' })
 watch(() => props.ready, () => { loadedReady.value = null; captureProfile.value = null; checkpointNotice.value = ''; stopMonitoring(); reviewEpoch++; emit('cleared'); declaration = null; forkDeclaration = null; if (history.value.length) notice.value = 'changed'; plan.value = null; binding.value = null; attempted.value = false; error.value = '' }, { deep: true, flush: 'sync' })
@@ -256,9 +262,11 @@ async function review(captureMode = false, producer = null) {
       if (!completedCapture(capture, version)) { error.value = 'conflict'; return }
       checkpoint = { mode: 'continue', source_run_id: capture.request.run_id, checkpoint_sha256: capture.receipt.evidence_sha256 }
     }
-    if (!declaration || JSON.stringify(declaration.checkpoint ?? null) !== JSON.stringify(checkpoint)) {
+    const retain = !checkpoint && retainActors.value
+    if (!declaration || !!declaration.retain_actors !== retain || JSON.stringify(declaration.checkpoint ?? null) !== JSON.stringify(checkpoint)) {
       declaration = { schema_version: checkpoint ? version : 1, launch_id: newNativeLaunchId(), preparation: { operation_id: ready.operation_id, plan_sha256: ready.plan_sha256 } }
       if (checkpoint) declaration.checkpoint = checkpoint
+      if (retain) declaration.retain_actors = true
     }
     const payload = JSON.parse(JSON.stringify(declaration))
     const value = await props.methods.plan(JSON.parse(JSON.stringify(payload)), JSON.parse(JSON.stringify(ready)))
@@ -375,6 +383,10 @@ async function request(method, record) {
       </p>
     </div>
     <p v-if="!ready && !plan && !history.length">{{ copy.missing }}</p>
+    <label v-if="ready && !loadedReady && readyCheckpointVersion !== 4">
+      <input v-model="retainActors" type="checkbox" class="retain-actors" :disabled="locked">
+      {{ actorCopy.retain }}
+    </label>
     <div class="actions">
       <button v-if="!loadedReady && readyCheckpointVersion !== 4" class="review" type="button" :disabled="locked || !ready" @click="review()">{{ copy.review }}</button>
       <button v-if="!loadedReady && readyCheckpointVersion && captureProfile?.eligible !== false" class="review-capture" type="button" :disabled="locked" @click="review(true)">{{ captureReviewLabel(readyCheckpointVersion) }}</button>
@@ -384,6 +396,7 @@ async function request(method, record) {
     <article v-for="record in records" :key="record.value.request.run_id" class="plan" :data-record="record.key">
       <h3>{{ copy.states[record.value.state] }}</h3>
       <p v-if="record.value.checkpoint">{{ checkpointLabel(record.value) }}</p>
+      <p v-if="record.value.retain_actors">{{ actorCopy.retain }}</p>
       <div v-if="record.value.checkpoint && record.value.schema_version !== 3" class="checkpoint-boundary">
         <p v-if="cutFor(record.value)">{{ record.value.schema_version === 4 ? historyCopy.reddit : historyCopy.after + ' ' + cutFor(record.value).completed_round }}
           · {{ historyCopy.inherited }} <span v-for="(n, p) in cutFor(record.value).prefix_records" :key="p">{{ p }} {{ n }} </span>
@@ -419,6 +432,8 @@ async function request(method, record) {
         <button v-if="canContinue(record)" class="review-continuation" type="button" :disabled="locked" @click="review(false, record)">{{ continuationReviewLabel(record.value.schema_version) }}</button>
         <button v-if="readyCheckpointVersion === 2 && canContinue(record, true) && typeof methods.forkPreview === 'function'" class="review-fork" type="button" :disabled="locked" @click="reviewFork(record)">{{ copy.reviewFork }}</button>
         <button v-if="observableNativeLaunch(record.value)" class="inspect" type="button" :disabled="locked" @click="inspect(record)">{{ copy.inspect }}</button>
+        <button v-if="record.value.retain_actors || record.value.checkpoint?.mode === 'continue' || (record.value.checkpoint?.mode === 'capture' && record.value.state === 'completed')" class="ask-actors" type="button" :disabled="locked"
+          @click="emit('actors', { source: nativeLaunchIdentity(record.value), mode: record.value.retain_actors ? 'live' : 'restored' })">{{ actorCopy.open }}</button>
         <button v-if="record.value.schema_version === 1 && observableNativeLaunch(record.value)" class="use-report" type="button" :disabled="locked" @click="inspect(record, 'report')">{{ copy.useReport }}</button>
       </div>
     </article>

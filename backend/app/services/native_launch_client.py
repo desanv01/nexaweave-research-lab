@@ -79,6 +79,8 @@ def validate_payload(method, value):
         expected = {'schema_version', 'launch_id', 'preparation' if method == 'plan' else 'launch_sha256'}
         if version >= 2 and method == 'plan':
             expected.add('checkpoint')
+        if method == 'plan' and version == 1 and value.get('retain_actors') is True:
+            expected = expected | {'retain_actors'}
         if set(value) != expected:
             raise ValueError
         launch_id = uuid_string(value['launch_id'])
@@ -145,6 +147,8 @@ def validate_result(value, graph_id, scope, payload, method):
             raise ValueError
         version = integer(value['schema_version'], 1, 5)
         expected = KEYS if version == 1 else _KEYS_V2
+        if version == 1 and value.get('retain_actors') is True:
+            expected = expected | {'retain_actors'}
         if (version != integer(payload['schema_version'], 1, 5) or set(value) != expected
                 or len(encoded(value)) > RESULT_BYTES):
             raise ValueError
@@ -199,6 +203,10 @@ def validate_result(value, graph_id, scope, payload, method):
                                     or int(ceiling) > 9223372036854775807):
             raise ValueError
         identity = IDENTITY if version == 1 else IDENTITY_V2
+        if 'retain_actors' in value:
+            identity = (*identity, 'retain_actors')
+        if method == 'plan' and payload.get('retain_actors') != value.get('retain_actors'):
+            raise ValueError
         if sha(value['launch_sha256']) != digest({k: value[k] for k in identity}):
             raise ValueError
         if method == 'plan':

@@ -134,7 +134,8 @@ test('guided survey renders and exports the submitted actors and platform replie
     assert.deepEqual(statusRequests, [{ simulation_id: 'sim_paired' }])
     assert.deepEqual(requests, [{
       simulation_id: 'sim_paired',
-      interviews: [0, 1, 2].map(agent_id => ({ agent_id, prompt: 'What changes?' }))
+      interviews: [0, 1, 2].flatMap(agent_id =>
+        ['twitter', 'reddit'].map(platform => ({ agent_id, platform, prompt: 'What changes?' })))
     }])
     const time = '2026-11-18 07:32:10.125'
     const markdown = '**Twitter reply** <img src=x onerror=alert(1)>'
@@ -247,21 +248,13 @@ test('guided survey renders and exports the submitted actors and platform replie
       async () => { throw new Error('Status unavailable') }
     ]) {
       statusFor = inconclusiveStatus
+      const before = requests.length
       await submit()
-      await finish({ result: { results: { 0: { agent_id: '0', response: 'Numeric reply of unknown platform', timestamp: 17 } } } })
-      assert.equal(cards().length, 1)
-      assert.equal(cards()[0].querySelector('.result-role:last-child').textContent.trim(),
-        `${guidedSurveyCopyFor('ms').unknownPlatform} · 17`)
+      assert.equal(requests.length, before)
+      assert.equal(cards().length, 0)
+      assert.equal(root.querySelector('.survey-error[role="alert"]').textContent, guidedSurveyCopyFor('ms').unavailable)
     }
-    const priorStatusCalls = statusRequests.length
-    const priorInterviews = requests.length
-    click('.results-header button')
-    assert.deepEqual(JSON.parse(await blobs.at(-1).text()).replies, [
-      row(0, 'Eli', 'Writer', null, 17, 'Numeric reply of unknown platform')
-    ])
-    assert.equal(statusRequests.length, priorStatusCalls)
-    assert.equal(requests.length, priorInterviews)
-
+    statusFor = liveStatus
     await submit()
     await finish({ results: [
       { agent_id: '00', response: 'Unattested actor' },
@@ -269,7 +262,7 @@ test('guided survey renders and exports the submitted actors and platform replie
     ] })
     assert.equal(cards().length, 1)
     assert.match(cards()[0].textContent, /twitter.*Legacy array reply/s)
-    assert.equal(statusRequests.length, requests.length + 1)
+    assert.equal(statusRequests.length, requests.length + 4)
   } finally {
     app.unmount()
   }

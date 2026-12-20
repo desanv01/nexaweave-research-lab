@@ -1,8 +1,8 @@
 """Hosted Windows CI overlap; no product imports or qualification relaxation.
 
 The fixed hosted job id selects exactly one of two plans: the two-lane core
-plan (offline plus core native fixture) or the one-lane connected plan (report
-and follow-up integration). The CLI accepts no arguments. _run_lanes is a
+plan (offline plus core native fixture) or the one-lane connected plan (report,
+follow-up, launch controls and single-platform restores). The CLI accepts no arguments. _run_lanes is a
 trusted local-test seam, not a command-line command/endpoint override. YAML
 retains always-stop fallbacks.
 """
@@ -48,7 +48,7 @@ FIXTURE_TESTS = (
     ('native-temporal', 'run_native_temporal_tests.py', '--integration'),
     ('preparation', 'run_preparation_tests.py', '--hosted-integration'),
     ('native-launch-integration', 'run_native_launch_tests.py', '--integration'),
-    ('native-launch-engine', 'run_native_launch_tests.py', '--engine'),
+    ('native-launch-engine', 'run_native_launch_tests.py', '--engine-core'),
     ('observations-integration', 'run_native_observations_tests.py', '--integration'),
     ('observations-engine', 'run_native_observations_tests.py', '--engine'),
     ('seed-integration', 'run_native_seed_tests.py', '--integration'),
@@ -56,6 +56,10 @@ FIXTURE_TESTS = (
 CONNECTED_FIXTURE_TESTS = (
     ('report-integration', 'run_connected_report_tests.py', '--integration --journey'),
     ('followup-integration', 'run_connected_followup_tests.py', '--integration --journey'),
+    # Keep the two single-platform restores separate from shorter cases.
+    # The paired restore runs with the live launches on the core fixture.
+    ('native-launch-controls', 'run_native_launch_tests.py', '--engine-controls'),
+    ('native-launch-restored', 'run_native_launch_tests.py', '--engine-restored'),
 )
 HOSTED_JOB_PLANS = {
     'native-engine-windows-core': 'core',
@@ -394,7 +398,7 @@ def _write_scripts(directory, python, token, *, plan='core'):
         lines.append(f"  Invoke-Gate {_quote_ps(gate)} {{ & {_quote_ps(python)} {_quote_ps(ROOT / 'tools' / script)} {mode} }}")
         if gate == 'native-temporal':
             lines.append('  if (-not $script:gateSucceeded) { throw \'Native Temporal gate failed\' }')
-        if gate == 'native-launch-engine':
+        if gate in ('native-launch-engine', 'native-launch-controls'):
             lines.append('  if (-not $script:gateSucceeded) { throw \'Native launch engine gate failed\' }')
         if gate == 'preparation':
             # The runner exits zero only after exact selection and owned cleanup.

@@ -143,7 +143,7 @@ def _serve_interview(control, private_pipe, request, attempt, instance, factory,
 
 
 def child_main(connection, request_bytes: bytes, attempt_text: str,
-               instance_text: str, factory, go_timeout: float, private_pipe=None) -> None:
+               instance_text: str, factory, go_timeout: float, private_pipe=None, actor_pipe=None) -> None:
     """Validate, announce ready, await one go, then own session through close."""
     try:
         scrub_child_environment()
@@ -170,13 +170,23 @@ def child_main(connection, request_bytes: bytes, attempt_text: str,
         outcome = "failed"
         evidence = hashlib.sha256(b"native-session-failed").hexdigest()
         try:
+            stage = 'create'
             session = factory.create_session(request)
+            stage = 'validate'
             factory.validate(request)
+            stage = 'start'
             session.start()
+            if actor_pipe is not None:
+                stage = 'actor_boundary'
+                from app.services.actor_owner import serve_live
+                serve_live(actor_pipe, connection, session, base)
             if private_pipe is not None:
                 _serve_interview(connection, private_pipe, request, attempt, instance, factory, session)
             outcome = "completed"
-        except Exception:
+        except Exception as error:
+            if actor_pipe is not None:
+                from app.services.actor_owner import report_failure
+                report_failure(actor_pipe, session, stage, error)
             outcome = "failed"
         finally:
             if session is not None:
@@ -201,4 +211,6 @@ def child_main(connection, request_bytes: bytes, attempt_text: str,
             if private_pipe is not None:
                 private_pipe.close()
         finally:
+            if actor_pipe is not None:
+                actor_pipe.close()
             connection.close()

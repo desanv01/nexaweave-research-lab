@@ -57,14 +57,18 @@
           :systemLogs="systemLogs"
           @add-log="addLog"
           @update-status="updateStatus"
-        />
+        >
+          <template #actors>
+            <GuidedActors :key="currentReportId" :graph="projectData?.graph_id || ''" :locale="locale" />
+          </template>
+        </Step5Interaction>
       </div>
     </main>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, defineAsyncComponent, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import GraphPanel from '../components/GraphPanel.vue'
@@ -76,7 +80,8 @@ import LanguageSwitcher from '../components/LanguageSwitcher.vue'
 
 const route = useRoute()
 const router = useRouter()
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const GuidedActors = defineAsyncComponent(() => import('../components/workbench/GuidedActors.vue'))
 
 // Props
 const props = defineProps({
@@ -144,11 +149,13 @@ const toggleMaximize = (target) => {
 
 // --- Data Logic ---
 const loadReportData = async () => {
+  const reportId = currentReportId.value
   try {
     addLog(t('log.loadReportData', { id: currentReportId.value }))
 
     // 获取 report 信息以获取 simulation_id
-    const reportRes = await getReport(currentReportId.value)
+    const reportRes = await getReport(reportId)
+    if (reportId !== currentReportId.value) return
     if (reportRes.success && reportRes.data) {
       const reportData = reportRes.data
       simulationId.value = reportData.simulation_id
@@ -156,12 +163,14 @@ const loadReportData = async () => {
       if (simulationId.value) {
         // 获取 simulation 信息
         const simRes = await getSimulation(simulationId.value)
+        if (reportId !== currentReportId.value) return
         if (simRes.success && simRes.data) {
           const simData = simRes.data
 
           // 获取 project 信息
           if (simData.project_id) {
             const projRes = await getProject(simData.project_id)
+            if (reportId !== currentReportId.value) return
             if (projRes.success && projRes.data) {
               projectData.value = projRes.data
               addLog(t('log.projectLoadSuccess', { id: projRes.data.project_id }))
@@ -208,6 +217,7 @@ const refreshGraph = () => {
 watch(() => route.params.reportId, (newId) => {
   if (newId && newId !== currentReportId.value) {
     currentReportId.value = newId
+    projectData.value = simulationId.value = graphData.value = null
     loadReportData()
   }
 }, { immediate: true })
@@ -351,5 +361,11 @@ onMounted(() => {
 
 .panel-wrapper.left {
   border-right: 1px solid #EAEAEA;
+}
+@media(max-width:640px){
+  .app-header{height:auto;flex-wrap:wrap;gap:8px;padding:8px}
+  .header-center{order:3;width:100%}
+  .header-right{flex-wrap:wrap}
+  .workflow-step,.step-divider{display:none}
 }
 </style>

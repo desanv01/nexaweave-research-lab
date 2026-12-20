@@ -97,7 +97,7 @@ export function newNativeLaunchId() { if (!globalThis.crypto?.randomUUID) bad('i
 export function nativeLaunchPayload(v, planning = false) {
   try {
     if (![1, 2, 3, 4, 5].includes(v?.schema_version)) bad()
-    fields(v, planning ? 'schema_version launch_id preparation' + (v.schema_version >= 2 ? ' checkpoint' : '') : 'schema_version launch_id launch_sha256')
+    fields(v, planning ? 'schema_version launch_id preparation' + (v.schema_version >= 2 ? ' checkpoint' : v.retain_actors === true ? ' retain_actors' : '') : 'schema_version launch_id launch_sha256')
     uuid(v.launch_id)
     if (planning) {
       fields(v.preparation, 'operation_id plan_sha256'); uuid(v.preparation.operation_id); hash(v.preparation.plan_sha256)
@@ -160,7 +160,9 @@ export async function validateNativeLaunchResult(value, { graph, payload, prepar
         })
       }
     }
-    const identity = checkpointed ? [...identityKeys, 'checkpoint'] : identityKeys
+    if (planning && payload.retain_actors !== value.retain_actors) bad()
+    const identity = checkpointed ? [...identityKeys, 'checkpoint'] :
+      value.retain_actors === true ? [...identityKeys, 'retain_actors'] : identityKeys
     fields(value, [...identity, 'launch_sha256', 'state', 'error_code', 'authorization', 'workflow', 'receipt', 'cancel_requested', 'cleanup'].join(' '))
     if (typeof graph !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(graph) || value.schema_version !== payload.schema_version || value.display_graph_id !== graph || !same(value.scope, ready.scope)) bad()
     if (checkpointed) {
