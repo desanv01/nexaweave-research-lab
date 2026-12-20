@@ -48,7 +48,7 @@
           <div v-if="graphData" class="graph-view">
             <svg ref="graphSvg" class="graph-svg"></svg>
             <!-- 构建中提示 -->
-            <div v-if="currentPhase === 1" class="graph-building-hint">
+            <div v-if="currentPhase === 1 && buildProgress" class="graph-building-hint">
               <span class="building-dot"></span>
               实时更新中...
             </div>
@@ -175,6 +175,9 @@
           </div>
           
           <!-- 等待构建 -->
+          <div v-else-if="operationMessage && !buildProgress" class="graph-waiting">
+            <p class="waiting-text">{{ recoveryText[operationMessage] }}</p>
+          </div>
           <div v-else-if="currentPhase < 1" class="graph-waiting">
             <div class="waiting-icon">
               <svg viewBox="0 0 100 100" class="network-icon">
@@ -190,7 +193,7 @@
               </svg>
             </div>
             <p class="waiting-text">等待本体生成</p>
-            <p class="waiting-hint">生成完成后将自动开始构建图谱</p>
+            <p class="waiting-hint">{{ recoveryText.waiting }}</p>
           </div>
           
           <!-- 构建中但还没有数据 -->
@@ -222,13 +225,15 @@
       </div>
 
       <!-- 右侧: 构建流程详情 -->
-      <div class="right-panel" :class="{ 'hidden': isFullScreen }">
+      <div class="right-panel" :class="{ 'hidden': isFullScreen }" :inert="isFullScreen">
         <div class="panel-header dark-header">
           <span class="header-icon">▣</span>
           <span class="header-title">构建流程</span>
         </div>
 
         <div class="process-content">
+          <GraphRecoveryPanel v-if="currentProjectId && currentProjectId !== 'new'"
+            :key="currentProjectId" ref="recoveryPane" :project-id="currentProjectId" :locale="locale" @change="showGraphState" />
           <!-- 阶段1: 本体生成 -->
           <div class="process-phase" :class="{ 'active': currentPhase === 0, 'completed': currentPhase > 0 }">
             <div class="phase-header">
@@ -414,12 +419,15 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { generateOntology, getProject, buildGraph, getTaskStatus, getGraphData } from '../api/graph'
+import { generateOntology } from '../api/graph'
+import { useI18n } from 'vue-i18n'
+import { GraphRecoveryPanel, graphLabels } from './MainView.vue'
 import { getPendingUpload, clearPendingUpload } from '../store/pendingUpload'
 import * as d3 from 'd3'
 
 const route = useRoute()
 const router = useRouter()
+const { locale } = useI18n()
 
 // 当前项目ID（可能从'new'变为实际ID）
 const currentProjectId = ref(route.params.projectId)
@@ -440,8 +448,6 @@ const isFullScreen = ref(false)
 const graphContainer = ref(null)
 const graphSvg = ref(null)
 
-// 轮询定时器
-let pollTimer = null
 
 // 计算属性
 const statusClass = computed(() => {
@@ -451,6 +457,7 @@ const statusClass = computed(() => {
 })
 
 const statusText = computed(() => {
+  if (operationMessage.value && currentPhase.value < 2) return recoveryText.value.title
   if (error.value) return '构建失败'
   if (currentPhase.value >= 2) return '构建完成'
   if (currentPhase.value === 1) return '图谱构建中'
@@ -550,22 +557,8 @@ const getPhaseStatusText = (phase) => {
   return '等待中'
 }
 
-// 初始化 - 处理新建项目或加载已有项目
-const initProject = async () => {
-  const paramProjectId = route.params.projectId
-  
-  if (paramProjectId === 'new') {
-    // 新建项目：从 store 获取待上传的数据
-    await handleNewProject()
-  } else {
-    // 加载已有项目
-    currentProjectId.value = paramProjectId
-    await loadProject()
-  }
-}
-
-// 处理新建项目 - 调用 ontology/generate API
 const handleNewProject = async () => {
+  const life = ++uploadEpoch
   const pending = getPendingUpload()
   
   if (!pending.isPending || pending.files.length === 0) {
@@ -589,6 +582,7 @@ const handleNewProject = async () => {
     // 调用本体生成 API
     const response = await generateOntology(formDataObj)
     
+    if (life !== uploadEpoch) return
     if (response.success) {
       // 清除待上传数据
       clearPendingUpload()
@@ -605,269 +599,57 @@ const handleNewProject = async () => {
       
       ontologyProgress.value = null
       
-      // 自动开始图谱构建
-      await startBuildGraph()
+      // Graph creation requires a separate reviewed action.
     } else {
       error.value = response.error || '本体生成失败'
     }
   } catch (err) {
+    if (life !== uploadEpoch) return
     console.error('Handle new project error:', err)
     error.value = '项目初始化失败: ' + (err.message || '未知错误')
   } finally {
-    loading.value = false
+    if (life === uploadEpoch) loading.value = false
   }
 }
 
-// 加载已有项目数据
-const loadProject = async () => {
-  try {
-    loading.value = true
-    const response = await getProject(currentProjectId.value)
-    
-    if (response.success) {
-      projectData.value = response.data
-      updatePhaseByStatus(response.data.status)
-      
-      // 自动开始图谱构建
-      if (response.data.status === 'ontology_generated' && !response.data.graph_id) {
-        await startBuildGraph()
-      }
-      
-      // 继续轮询构建中的任务
-      if (response.data.status === 'graph_building' && response.data.graph_build_task_id) {
-        currentPhase.value = 1
-        startPollingTask(response.data.graph_build_task_id)
-      }
-      
-      // 加载已完成的图谱
-      if (response.data.status === 'graph_completed' && response.data.graph_id) {
-        currentPhase.value = 2
-        await loadGraph(response.data.graph_id)
-      }
-    } else {
-      error.value = response.error || '加载项目失败'
-    }
-  } catch (err) {
-    console.error('Load project error:', err)
-    error.value = '加载项目失败: ' + (err.message || '未知错误')
-  } finally {
-    loading.value = false
-  }
+const recoveryPane = ref(null)
+const operationMessage = ref('')
+const recoveryText = computed(() => graphLabels(locale.value))
+let uploadEpoch = 0
+
+function showGraphState(state) {
+  const project = state.snapshot?.project
+  if (project && project.project_id !== currentProjectId.value) return
+  loading.value = false
+  graphLoading.value = state.pending
+  projectData.value = project || null
+  if (state.graph?.graph_id !== graphData.value?.graph_id) selectedItem.value = null
+  graphData.value = state.graph || null
+  operationMessage.value = state.notice
+  error.value = state.stale || state.notice === 'interrupted' || state.notice === 'blocked'
+    ? recoveryText.value[state.notice] : ''
+  currentPhase.value = project?.status === 'graph_completed' && !state.active && !state.uncertain &&
+    !state.stale && !state.review && !state.pending ? 2
+    : state.active || state.snapshot?.state.draft_id || project?.ontology ? 1 : 0
+  buildProgress.value = state.active ? { progress: state.progress || 0, message: recoveryText.value.running } : null
 }
+function refreshGraph() { return recoveryPane.value?.refresh() }
 
-const updatePhaseByStatus = (status) => {
-  switch (status) {
-    case 'created':
-    case 'ontology_generated':
-      currentPhase.value = 0
-      break
-    case 'graph_building':
-      currentPhase.value = 1
-      break
-    case 'graph_completed':
-      currentPhase.value = 2
-      break
-    case 'failed':
-      error.value = projectData.value?.error || '处理失败'
-      break
-  }
-}
+watch(() => route.params.projectId, id => {
+  if (id === currentProjectId.value) return
+  uploadEpoch++
+  currentProjectId.value = id
+  graphData.value = projectData.value = buildProgress.value = ontologyProgress.value = null
+  currentPhase.value = -1
+  loading.value = graphLoading.value = false
+  operationMessage.value = error.value = ''
+  selectedItem.value = null
+}, { flush: 'sync' })
 
-// 开始构建图谱
-const startBuildGraph = async () => {
-  try {
-    currentPhase.value = 1
-    // 设置初始进度
-    buildProgress.value = {
-      progress: 0,
-      message: '正在启动图谱构建...'
-    }
-    
-    const response = await buildGraph({ project_id: currentProjectId.value })
-    
-    if (response.success) {
-      if (response.data.reused && response.data.graph_id) {
-        currentPhase.value = 2
-        buildProgress.value = null
-        const projectResponse = await getProject(currentProjectId.value)
-        if (projectResponse.success) {
-          projectData.value = projectResponse.data
-        }
-        await loadGraph(response.data.graph_id)
-        return
-      }
-
-      buildProgress.value.message = '图谱构建任务已启动...'
-      
-      // 保存 task_id 用于轮询
-      const taskId = response.data.task_id
-      
-      // 启动任务状态轮询
-      startPollingTask(taskId)
-    } else {
-      error.value = response.error || '启动图谱构建失败'
-      buildProgress.value = null
-    }
-  } catch (err) {
-    console.error('Build graph error:', err)
-    error.value = '启动图谱构建失败: ' + (err.message || '未知错误')
-    buildProgress.value = null
-  }
-}
-
-// 图谱数据轮询定时器
-let graphPollTimer = null
-
-// 启动图谱数据轮询
-const startGraphPolling = () => {
-  // 立即获取一次
-  fetchGraphData()
-  
-  // 每 10 秒自动获取一次图谱数据
-  graphPollTimer = setInterval(async () => {
-    await fetchGraphData()
-  }, 10000)
-}
-
-// 手动刷新图谱
-const refreshGraph = async () => {
-  graphLoading.value = true
-  await fetchGraphData()
-  graphLoading.value = false
-}
-
-// 停止图谱数据轮询
-const stopGraphPolling = () => {
-  if (graphPollTimer) {
-    clearInterval(graphPollTimer)
-    graphPollTimer = null
-  }
-}
-
-// 获取图谱数据
-const fetchGraphData = async () => {
-  try {
-    // 先获取项目信息以获取 graph_id
-    const projectResponse = await getProject(currentProjectId.value)
-    
-    if (projectResponse.success && projectResponse.data.graph_id) {
-      const graphId = projectResponse.data.graph_id
-      projectData.value = projectResponse.data
-      
-      // 获取图谱数据
-      const graphResponse = await getGraphData(graphId)
-      
-      if (graphResponse.success && graphResponse.data) {
-        const newData = graphResponse.data
-        const newNodeCount = newData.node_count || newData.nodes?.length || 0
-        const oldNodeCount = graphData.value?.node_count || graphData.value?.nodes?.length || 0
-        
-        console.log('Fetching graph data, nodes:', newNodeCount, 'edges:', newData.edge_count || newData.edges?.length || 0)
-        
-        // 数据有变化时更新渲染
-        if (newNodeCount !== oldNodeCount || !graphData.value) {
-          graphData.value = newData
-          await nextTick()
-          renderGraph()
-        }
-      }
-    }
-  } catch (err) {
-    console.log('Graph data fetch:', err.message || 'not ready')
-  }
-}
-
-// 轮询任务状态
-const startPollingTask = (taskId) => {
-  // 立即执行一次查询
-  pollTaskStatus(taskId)
-  
-  // 然后定时轮询
-  pollTimer = setInterval(() => {
-    pollTaskStatus(taskId)
-  }, 2000)
-}
-
-// 查询任务状态
-const pollTaskStatus = async (taskId) => {
-  try {
-    const response = await getTaskStatus(taskId)
-    
-    if (response.success) {
-      const task = response.data
-      
-      // 更新进度显示
-      buildProgress.value = {
-        progress: task.progress || 0,
-        message: task.message || '处理中...'
-      }
-      
-      console.log('Task status:', task.status, 'Progress:', task.progress)
-      
-      if (task.status === 'completed') {
-        console.log('✅ 图谱构建完成，正在加载完整数据...')
-        
-        stopPolling()
-        stopGraphPolling()
-        currentPhase.value = 2
-        
-        // 更新进度显示为完成状态
-        buildProgress.value = {
-          progress: 100,
-          message: '构建完成，正在加载图谱...'
-        }
-        
-        // 重新加载项目数据获取 graph_id
-        const projectResponse = await getProject(currentProjectId.value)
-        if (projectResponse.success) {
-          projectData.value = projectResponse.data
-          
-          // 最终加载完整图谱数据
-          if (projectResponse.data.graph_id) {
-            console.log('📊 加载完整图谱:', projectResponse.data.graph_id)
-            await loadGraph(projectResponse.data.graph_id)
-            console.log('✅ 图谱加载完成')
-          }
-        }
-        
-        // 清除进度显示
-        buildProgress.value = null
-      } else if (task.status === 'failed') {
-        stopPolling()
-        stopGraphPolling()
-        error.value = '图谱构建失败: ' + (task.error || '未知错误')
-        buildProgress.value = null
-      }
-    }
-  } catch (err) {
-    console.error('Poll task error:', err)
-  }
-}
-
-const stopPolling = () => {
-  if (pollTimer) {
-    clearInterval(pollTimer)
-    pollTimer = null
-  }
-}
-
-// 加载图谱数据
-const loadGraph = async (graphId) => {
-  try {
-    graphLoading.value = true
-    const response = await getGraphData(graphId)
-    
-    if (response.success) {
-      graphData.value = response.data
-      await nextTick()
-      renderGraph()
-    }
-  } catch (err) {
-    console.error('Load graph error:', err)
-  } finally {
-    graphLoading.value = false
-  }
-}
+onMounted(() => {
+  if (currentProjectId.value === 'new') void handleNewProject()
+})
+onUnmounted(() => { uploadEpoch++ })
 
 // 渲染图谱 (D3.js)
 const renderGraph = () => {
@@ -1087,15 +869,6 @@ watch(graphData, () => {
   }
 })
 
-// 生命周期
-onMounted(() => {
-  initProject()
-})
-
-onUnmounted(() => {
-  stopPolling()
-  stopGraphPolling()
-})
 </script>
 
 <style scoped>

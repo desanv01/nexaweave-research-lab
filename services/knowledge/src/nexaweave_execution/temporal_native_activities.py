@@ -31,7 +31,7 @@ class NativeActivityError(RuntimeError):
         super().__init__(code)
 
 
-@dataclass
+@dataclass(slots=True)
 class _Entry:
     run_id: UUID
     fingerprint: str
@@ -48,6 +48,17 @@ class _Entry:
     activity_finalized: bool = False
     offload_unproven: bool = False
     error_code: str | None = None
+    retired: bool = False
+    run_state: RunState | None = None
+    receipt_present: bool = False
+    interviews_active: int = 0
+
+    def closed(self) -> bool:
+        """Same owner proof as TemporalNativeHost.local_cleanup_state, under lock."""
+        return (self.factory_processed and self.activity_finalized and not self.inflight
+                and not self.offload_unproven
+                and (self.cleanup_task is None or self.cleanup_task.done())
+                and (self.cleanup_proven or self.factory_failed_without_owner))
 
 
 @dataclass(frozen=True)
@@ -112,7 +123,10 @@ class NativeExecutionActivities:
         self._allow = allow_dispatch
         self._max = max_retained
         self._lock = threading.Lock()
+        # All spent IDs remain fenced for this host's lifetime. Only retained
+        # entries may hold supervisors, activity tasks or cleanup capabilities.
         self._entries: dict[UUID, _Entry] = {}
+        self._retained: dict[UUID, _Entry] = {}
         self._admission_closed = False
         self._drain_changed: asyncio.Event | None = None
 
@@ -132,7 +146,7 @@ class NativeExecutionActivities:
         with self._lock:
             first_drain = not self._admission_closed
             self._admission_closed = True
-            retained = tuple(self._entries.values())
+            retained = tuple(self._retained.values())
             for entry in retained:
                 self._stop_entry(entry)
                 if first_drain and entry.supervisor is not None and not entry.binding_invalid:
@@ -144,12 +158,7 @@ class NativeExecutionActivities:
 
         while True:
             with self._lock:
-                pending = tuple(entry.run_id for entry in retained if not (
-                    entry.factory_processed and entry.activity_finalized
-                    and not entry.inflight and not entry.offload_unproven
-                    and (entry.cleanup_task is None or entry.cleanup_task.done())
-                    and (entry.cleanup_proven or entry.factory_failed_without_owner)
-                ))
+                pending = tuple(entry.run_id for entry in retained if not entry.closed())
                 remaining = deadline - time.monotonic()
                 if not pending or remaining <= 0:
                     return NativeDrainResult(True, len(retained), len(retained) - len(pending),
@@ -170,10 +179,20 @@ class NativeExecutionActivities:
             if prior is not None:
                 raise NativeActivityError("native_run_conflict" if prior.fingerprint != request.fingerprint
                                           else "native_run_busy")
-            if len(self._entries) >= self._max:
+            if len(self._retained) >= self._max:
+                # Recycle only on pressure. Never discard a pending, delayed
+                # or mismatched owner to make room for another launch.
+                for prior in tuple(self._retained.values()):
+                    if not prior.binding_invalid and not prior.interviews_active and prior.closed():
+                        prior.retired = True
+                        prior.supervisor = None
+                        prior.factory_task = prior.cleanup_task = None
+                        del self._retained[prior.run_id]
+                        break
+            if len(self._retained) >= self._max:
                 raise NativeActivityError("native_registry_full")
             entry = _Entry(request.run_id, request.fingerprint)
-            self._entries[request.run_id] = entry
+            self._entries[request.run_id] = self._retained[request.run_id] = entry
             return entry
 
     def _entry(self, request: NativeRunRequest) -> _Entry:
@@ -302,7 +321,22 @@ class NativeExecutionActivities:
             cleaned = await self._call(entry, supervisor.close, self.close_wait_seconds)
         except Exception:
             cleaned = False
+        # close(True) has joined this owner. Preserve only its local summary,
+        # without a store read or a second budget reconciliation.
+        final = None
+        if cleaned is True and not entry.binding_invalid:
+            try:
+                final = supervisor._snapshot(refresh=False)
+            except AttributeError:
+                # Activity-only supervisors may implement only the public API.
+                pass
         with self._lock:
+            if final is not None:
+                if final.thread_alive or final.cleanup_pending:
+                    cleaned = False
+                else:
+                    entry.run_state = final.run_state
+                    entry.receipt_present = final.receipt is not None
             entry.cleanup_proven = cleaned is True
             if cleaned:
                 if entry.error_code == "native_cleanup_pending":
@@ -396,6 +430,9 @@ class NativeExecutionActivities:
                 if status is not None:
                     result = self._terminal(status, request)
                     if result is not None:
+                        with self._lock:
+                            entry.run_state = status.run_state
+                            entry.receipt_present = True
                         completed = True
                         return result
                 if time.monotonic() >= deadline:
@@ -449,7 +486,12 @@ class NativeExecutionActivities:
                 raise InterviewUnavailable()
             supervisor = entry.supervisor
             entry.interview_entered = True
-        return supervisor.interview(command, admit)
+            entry.interviews_active += 1
+        try:
+            return supervisor.interview(command, admit)
+        finally:
+            with self._lock:
+                entry.interviews_active -= 1
 
     async def local_status(self, request: NativeRunRequest) -> LocalNativeStatus:
         request = NativeRunRequest.from_wire(request)
@@ -457,6 +499,9 @@ class NativeExecutionActivities:
             raise NativeActivityError("native_run_denied")
         entry = self._entry(request)
         with self._lock:
+            if entry.retired:
+                return LocalNativeStatus(request.run_id, True, False, False, False,
+                                         entry.run_state, entry.receipt_present, 0, entry.error_code)
             supervisor = entry.supervisor
             inflight = len(entry.inflight)
             code = entry.error_code

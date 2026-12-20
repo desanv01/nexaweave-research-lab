@@ -288,7 +288,7 @@ def child(mode: str, journey: bool = False, actual_graph: bool = False, store_on
                         and len(accounting.paths) == 1
                         and next(iter(accounting.paths)).endswith('/' + PG_TARGET.name + '::' + cancel_node))
         if store_only:
-            expected = {PG_STORE_TARGET.name: 21}
+            expected = {PG_STORE_TARGET.name: 23}
             collected_targets = {name: sum(path == name for path in accounting.paths.values())
                                  for name in set(accounting.paths.values())}
             passed_targets = {name: count for name, count in accounting.targets.items() if count}

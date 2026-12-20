@@ -1,5 +1,6 @@
 """Checksum/catalog-qualified PG report journal and atomic shared-account admission."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
 from importlib.resources import files
 import hashlib
@@ -10,7 +11,44 @@ from psycopg.types.json import Jsonb
 from nexaweave_storage.transaction_settings import apply_runtime_settings
 from .report_contracts import (ReportError, IDENTITY, digest, encoded, validate_identity,
     validate_payload, validate_result, validate_manifest, dispatch, budget_fingerprint,
-    report_budget_episode, ReportBudgetReceipt)
+    report_budget_episode, ReportBudgetReceipt, workflow_id)
+
+
+_CLOSED = dict(known=True, pending=False, owner_thread_alive=False)
+_ACTIVITY_EXECUTION = ContextVar('connected_activity_execution', default=None)
+
+
+@contextmanager
+def _activity_execution(wire, ref):
+    """Keep the verified Temporal reference off the public wire and scoped to this call."""
+    token = _ACTIVITY_EXECUTION.set((dict(wire), dict(ref)))
+    try:
+        yield
+    finally:
+        _ACTIVITY_EXECUTION.reset(token)
+
+
+def _claim_execution(wire, expected, prior, error):
+    proof = _ACTIVITY_EXECUTION.get()
+    if proof is None:
+        # Direct, unscheduled store callers have no Temporal execution to bind.
+        if prior is not None:
+            raise error
+        return None
+    verified, ref = proof
+    if (verified != wire or not _check_workflow(ref, expected)
+            or prior is not None and ref != prior):
+        raise error
+    return Jsonb(ref)
+
+
+def _check_workflow(value, expected):
+    try:
+        return (type(value) is dict and set(value) == {'workflow_id', 'run_id'}
+                and value['workflow_id'] == expected and type(value['run_id']) is str
+                and str(UUID(value['run_id'])) == value['run_id'])
+    except ValueError:
+        return False
 
 
 @contextmanager
@@ -94,7 +132,8 @@ class ReportRecord:
             authorization=authorization or dict(model_calls_enabled=False, budget_configured=False),
             progress=self.progress, workflow=self.workflow, receipt=self.receipt,
             receipt_sha256=digest(self.receipt) if self.receipt is not None else None,
-            manifest=self.manifest, cleanup=self.cleanup, cancel_requested=self.cancel_requested, error_code=self.error_code)
+            manifest=self.manifest if self.state == 'completed' else None,
+            cleanup=self.cleanup, cancel_requested=self.cancel_requested, error_code=self.error_code)
         return validate_result(data, self.frozen['identity']['binding']['display_graph_id'],
             self.frozen['identity']['binding']['scope'], dict(schema_version=1, report_id=str(self.report_id), plan_sha256=self.plan_sha256),
             'status', self.principal)
@@ -138,6 +177,15 @@ def _record(raw):
             raise ValueError
         if row.state in ('queued', 'generating', 'completed', 'failed', 'uncertain') and not row.dispatch_claimed:
             raise ValueError
+        if row.workflow is not None and not _check_workflow(row.workflow, workflow_id(dict(
+                schema_version=1, report_id=str(row.report_id), plan_sha256=row.plan_sha256,
+                attempt_id=str(row.attempt_id)))):
+            raise ValueError
+        if row.state != 'completed' and row.manifest is not None:
+            if (row.state not in ('generating', 'uncertain') or not row.first_possible_request
+                    or row.cleanup != _CLOSED or row.receipt is not None):
+                raise ValueError
+            validate_manifest(row.manifest)
         row.public()
         return row
     except (ValueError, TypeError, KeyError, UnicodeError, ReportError):
@@ -236,34 +284,59 @@ class ReportStore:
         dispatch(wire)
         with transaction(self.connect) as conn:
             row = self._get(conn, principal, wire['report_id'], True)
+            execution = _claim_execution(wire, workflow_id(wire), row.workflow, ReportError('report_uncertain'))
             if (row.plan_sha256 != wire['plan_sha256'] or str(row.attempt_id) != wire['attempt_id']
-                    or row.state != 'queued' or row.owner_claimed):
+                    or row.state != 'queued' or row.owner_claimed or row.cancel_requested
+                    or not conn.execute('SELECT owner_deadline > clock_timestamp() FROM mf_report.plans WHERE report_id=%s',
+                                        (row.report_id,)).fetchone()[0]):
                 raise ReportError('conflict')
             self._authority(conn, row.frozen['identity']['binding'])
-            conn.execute("UPDATE mf_report.plans SET owner_claimed=true,state='generating',updated_at=now() WHERE report_id=%s", (row.report_id,))
+            conn.execute("UPDATE mf_report.plans SET workflow=%s,owner_claimed=true,state='generating',updated_at=now() WHERE report_id=%s",
+                         (execution, row.report_id))
             return self._get(conn, principal, row.report_id)
 
-    def workflow(self, principal, report_id, value):
+    def workflow(self, principal, report_id, value, *, wire):
+        dispatch(wire)
         with transaction(self.connect) as conn:
             row = self._get(conn, principal, report_id, True)
-            if not row.dispatch_claimed or row.workflow is not None and row.workflow != value:
+            if (not row.dispatch_claimed or wire['report_id'] != str(row.report_id)
+                    or wire['plan_sha256'] != row.plan_sha256 or wire['attempt_id'] != str(row.attempt_id)
+                    or not _check_workflow(value, workflow_id(wire))
+                    or row.workflow is not None and row.workflow != value):
                 raise ReportError('conflict')
+            if row.workflow is not None:
+                return row
+            self._authority(conn, row.frozen['identity']['binding'])
             conn.execute('UPDATE mf_report.plans SET workflow=%s,updated_at=now() WHERE report_id=%s', (Jsonb(value), row.report_id))
             return self._get(conn, principal, report_id)
 
     def first_request(self, principal, wire):
+        dispatch(wire)
         with transaction(self.connect) as conn:
             row = self._get(conn, principal, wire['report_id'], True)
-            if row.plan_sha256 != wire['plan_sha256'] or str(row.attempt_id) != wire['attempt_id'] or row.state != 'generating' or row.cancel_requested:
+            if row.plan_sha256 != wire['plan_sha256'] or str(row.attempt_id) != wire['attempt_id']:
+                raise ReportError('conflict')
+            if row.cancel_requested:
                 raise ReportError('report_cancelled')
-            conn.execute('UPDATE mf_report.plans SET first_possible_request=true,updated_at=now() WHERE report_id=%s', (row.report_id,))
+            if row.state != 'generating' or not row.owner_claimed or row.first_possible_request:
+                raise ReportError('conflict')
+            self._authority(conn, row.frozen['identity']['binding'])
+            if not conn.execute('UPDATE mf_report.plans SET first_possible_request=true,updated_at=now() WHERE report_id=%s AND owner_deadline>clock_timestamp() RETURNING report_id', (row.report_id,)).fetchone():
+                raise ReportError('report_uncertain')
 
     def cancel(self, principal, report_id, plan_sha256):
         with transaction(self.connect) as conn:
             row = self._get(conn, principal, report_id, True)
             if row.plan_sha256 != plan_sha256:
                 raise ReportError('conflict')
+            if row.state in ('completed', 'failed', 'cancelled') or row.cancel_requested:
+                return row
             conn.execute("UPDATE mf_report.plans SET cancel_requested=true,state=CASE WHEN state='planned' THEN 'cancelled' ELSE state END,error_code=CASE WHEN state='planned' THEN 'report_cancelled' ELSE error_code END,updated_at=now() WHERE report_id=%s", (row.report_id,))
+            if row.dispatch_claimed and (not row.owner_claimed or row.manifest is not None):
+                wire = dict(schema_version=1, report_id=str(row.report_id), plan_sha256=plan_sha256,
+                            attempt_id=str(row.attempt_id))
+                return self.finish(principal, wire, state='cancelled', cleanup=_CLOSED,
+                                   error_code='report_cancelled', _conn=conn)
             return self._get(conn, principal, report_id)
 
     def recover_expired(self, principal, report_id, plan_sha256):
@@ -280,26 +353,57 @@ class ReportStore:
         return row
 
     def progress(self, principal, wire, value):
+        dispatch(wire)
         with transaction(self.connect) as conn:
             row = self._get(conn, principal, wire['report_id'], True)
-            if row.state != 'generating' or str(row.attempt_id) != wire['attempt_id']:
+            if (row.state != 'generating' or str(row.attempt_id) != wire['attempt_id']
+                    or row.plan_sha256 != wire['plan_sha256'] or row.manifest is not None):
                 raise ReportError('conflict')
             conn.execute('UPDATE mf_report.plans SET progress=%s,updated_at=now() WHERE report_id=%s', (Jsonb(value), row.report_id))
             return self._get(conn, principal, row.report_id)
 
-    def finish(self, principal, wire, *, state, cleanup, error_code=None, receipt=None, manifest=None, verify_output=None):
+    def stage_publication(self, principal, wire, manifest, cleanup):
+        """Pin the original closed child's manifest privately before the publication transaction."""
+        dispatch(wire)
+        validate_manifest(manifest)
+        with transaction(self.connect) as conn:
+            row = self._get(conn, principal, wire['report_id'], True)
+            if (row.plan_sha256 != wire['plan_sha256'] or str(row.attempt_id) != wire['attempt_id']
+                    or row.state not in ('generating', 'uncertain') or not row.first_possible_request
+                    or cleanup != _CLOSED or row.manifest is not None and row.manifest != manifest):
+                raise ReportError('conflict')
+            if row.cancel_requested:
+                raise ReportError('report_cancelled')
+            self._authority(conn, row.frozen['identity']['binding'])
+            conn.execute('UPDATE mf_report.plans SET manifest=%s,cleanup=%s,updated_at=now() WHERE report_id=%s',
+                         (Jsonb(manifest), Jsonb(cleanup), row.report_id))
+
+    def finish(self, principal, wire, *, state, cleanup, error_code=None, receipt=None, manifest=None,
+               verify_output=None, dispatch_lost=False, _conn=None):
         """Publish only after owned cleanup; model-spent failures retain full capacity."""
         from .budget import BudgetLedger, ReservationState
         from nexaweave_knowledge.contracts import KnowledgeScope
-        with transaction(self.connect) as conn:
+        dispatch(wire)
+        with (transaction(self.connect) if _conn is None else nullcontext(_conn)) as conn:
             row = self._get(conn, principal, wire['report_id'], True)
             if row.plan_sha256 != wire['plan_sha256'] or str(row.attempt_id) != wire['attempt_id']:
                 raise ReportError('conflict')
             if row.state in ('completed', 'failed', 'cancelled'):
                 return row
+            if dispatch_lost and (row.owner_claimed or row.workflow is not None):
+                return row
+            if state != 'completed' and (receipt is not None or manifest is not None):
+                raise ReportError('conflict')
+            if state in ('failed', 'cancelled') and cleanup != _CLOSED:
+                state, error_code = 'uncertain', 'report_uncertain'
+            if row.cancel_requested and cleanup == _CLOSED:
+                state, error_code, receipt, manifest = 'cancelled', 'report_cancelled', None, None
+            elif row.manifest is not None and state != 'completed':
+                state, error_code, cleanup, manifest = 'uncertain', 'report_uncertain', _CLOSED, row.manifest
             if state == 'completed':
                 self._authority(conn, row.frozen['identity']['binding'])
-                if row.cancel_requested or cleanup != dict(known=True, pending=False, owner_thread_alive=False):
+                if (row.cancel_requested or cleanup != _CLOSED or not row.first_possible_request
+                        or row.manifest is not None and manifest != row.manifest):
                     raise ReportError('conflict')
                 validate_manifest(manifest)
             if state not in ('completed', 'failed', 'cancelled', 'uncertain'):
@@ -315,6 +419,8 @@ class ReportStore:
             reservation = BudgetLedger._row(conn, account_id, row.report_id)
             scope = KnowledgeScope.model_validate_json(json.dumps(row.frozen['identity']['binding']['scope']))
             if (reservation is None or reservation.attempt_id != row.attempt_id
+                    or reservation.state not in (ReservationState.started, ReservationState.uncertain)
+                    or reservation.receipt is not None
                     or reservation.fingerprint != budget_fingerprint(row.plan_sha256)
                     or reservation.scope_group_id != scope.group_id
                     or reservation.episode_id != report_budget_episode(scope.group_id, row.report_id)

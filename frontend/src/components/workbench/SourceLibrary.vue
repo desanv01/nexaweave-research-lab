@@ -98,6 +98,30 @@ function load() {
     emit('catalog', sources.map(source => ({ ...source })))
   })
 }
+async function visitRecent(row, current) {
+  if (disabled.value || !current() || row.kind !== 'source' || row.schema_version !== 1 || !row.fingerprint ||
+      row.work !== 'completed' || !row.actions.includes('open')) return false
+  const revision = sourceRevision(row.operation_id)
+  const project = windowData.value?.sources[0]?.project_id || inspected.value?.source.project_id || receipt.value?.source.project_id
+  const payload = { source_revision: revision, ...(project ? { project_id: project } : {}) }
+  const epoch = ++generation
+  pending.value = true
+  try {
+    const value = await props.methods.get(payload)
+    await validateSourceResult('sourceGet', value, payload)
+    if (epoch !== generation || !current() || !props.connected || value.source.text_sha256 !== row.fingerprint) return false
+    inspectorReturnFocus = recoveryButton.value
+    activePassage.value = null
+    inspected.value = value
+    message.value = 'inspected'
+    error.value = ''
+    await nextTick()
+    if (generation !== epoch || !current()) return false
+    inspector.value?.focus()
+    return true
+  } finally { if (epoch === generation) pending.value = false }
+}
+defineExpose({ visitRecent })
 function inspectRevision() {
   if (disabled.value) return
   let revision

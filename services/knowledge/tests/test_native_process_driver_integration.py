@@ -8,12 +8,13 @@ from uuid import uuid4
 
 import pytest
 
+from nexaweave_execution import native_process_driver as driver_module
 from nexaweave_execution.native_process_driver import NativeProcessDriver
 from nexaweave_execution.native_run_contracts import NativeRunBusy, NativeRunRequest, RunState
 from nexaweave_execution.native_run_coordinator import NativeRunCoordinator
 from nexaweave_execution.native_run_store import NativeRunStore, migrate_native_runs
 from nexaweave_storage import ProjectStore
-from test_native_process_driver import FileFactory
+from test_native_process_driver import FileFactory, adversarial_child
 from test_project_store import snapshot
 from test_project_store_postgres import factory  # guarded port 15432
 
@@ -80,6 +81,38 @@ def test_durable_cancel_before_go(factory, tmp_path):
         assert not marker.exists()
     finally:
         driver.close()
+
+
+def test_durable_late_terminal_survives_cancel_and_reopen(factory, tmp_path, monkeypatch):
+    request = owned(factory)
+    marker = tmp_path / "finish-after-cancel"
+    monkeypatch.setattr(driver_module, "child_main", adversarial_child)
+    driver = NativeProcessDriver(FileFactory(str(marker), "late-completed"), observe_seconds=0.01)
+    host = NativeRunCoordinator("owner", NativeRunStore(factory), driver,
+                                dispatch_allowed=lambda _: True)
+    stop = driver._stop
+
+    def finish_before_stop(process):
+        marker.touch()
+        process.join(5)
+        return stop(process)
+
+    try:
+        running = host.start(request)
+        assert host.observe(request.run_id).state == RunState.running
+        monkeypatch.setattr(driver, "_stop", finish_before_stop)
+        final = host.request_cancel(request.run_id)
+        assert final.cancel_requested and final.state == RunState.completed
+        assert final.attempt_id == running.attempt_id and final.child == running.child
+        assert final.receipt.evidence_sha256 == "d" * 64
+    finally:
+        monkeypatch.setattr(driver, "_stop", stop)
+        assert driver.close()
+    # This closed driver cannot launch again. A new coordinator must recover
+    # the committed result solely from the original durable identity.
+    reopened = NativeRunCoordinator("owner", NativeRunStore(factory), driver)
+    assert reopened.start(request).receipt == final.receipt
+    assert reopened.request_cancel(request.run_id).receipt == final.receipt
 
 
 def test_competing_coordinators_launch_one_owned_child(factory, tmp_path):

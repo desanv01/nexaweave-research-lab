@@ -95,6 +95,81 @@ def test_start_lost_scheduler_reply_keeps_same_id_fenced(tmp_path):
     assert calls == ['admission', 'scheduler', ('retained', dict(known=False, pending=None, owner_thread_alive=None))]
 
 
+def test_lost_schedule_reopens_exact_execution_without_starting_again(tmp_path):
+    from nexaweave_execution.report_contracts import workflow_id, ReportError
+    host, row, dto, _ = file_host(tmp_path)
+    row.state, row.attempt_id, row.workflow = 'planned', UUID(int=42), None
+    host.account_id = UUID(int=20)
+    host.authorization = lambda _: {'model_calls_enabled': True}
+    host._dto = lambda current, *_: current.workflow
+    scheduled, looked_up = [], []
+    def queue(*args):
+        row.state = 'queued'
+        return row, True
+    def schedule(wire):
+        scheduled.append(wire)
+        raise TimeoutError()
+    def lookup(wire):
+        looked_up.append(wire)
+        if len(looked_up) == 1:
+            raise TimeoutError()
+        return dict(workflow_id=workflow_id(wire), run_id=str(UUID(int=31)))
+    def attach(principal, report_id, value, *, wire):
+        assert principal == 'owner' and report_id == row.report_id and scheduled == [wire]
+        row.workflow = value
+        return row
+    schedule.recover = lookup
+    host.store.queue, host.store.workflow, host.scheduler = queue, attach, schedule
+    host.store.recover_expired = lambda *_: row
+    with pytest.raises(ReportError, match='report_uncertain'):
+        host.start(reference(dto))
+    assert row.state == 'queued' and row.workflow is None
+    result = host.status(reference(dto))
+    assert result['run_id'] == str(UUID(int=31)) and host.start(reference(dto)) == result
+    assert scheduled == [host._dispatch(row)] and looked_up == scheduled * 2
+
+
+def test_closed_report_recovery_rechecks_bytes_and_never_infers_a_manifest(tmp_path):
+    from app.services.report_process import _pin_terminal, _terminal_manifest, validate_manifest
+    host, row, dto, root = file_host(tmp_path)
+    row.attempt_id, row.state, row.cleanup = UUID(int=41), 'uncertain', dto['cleanup']
+    row.cancel_requested = False
+    host._reauthorize = lambda current, **_: current
+    host.store.recover_expired = lambda *_: row
+    host._dto = lambda current, *_: current.state
+    slot = SimpleNamespace(value=b'')
+    _pin_terminal(dict(row.frozen, _terminal_slot=slot), row.manifest)
+    assert _terminal_manifest(slot, row.frozen['identity'], validate_manifest) == row.manifest
+    assert _terminal_manifest(slot, {}, validate_manifest) is None
+    slot.value = slot.value[:-1]
+    assert _terminal_manifest(slot, row.frozen['identity'], validate_manifest) is None
+    def finish(principal, wire, **kwargs):
+        assert wire == host._dispatch(row) and kwargs['receipt'] == dto['receipt']
+        kwargs['verify_output']()
+        row.state = 'completed'
+        return row
+    host.store.finish = finish
+    file = root / 'full_report.md'
+    original = file.read_bytes()
+    file.write_bytes(original + b'!')
+    assert host.status(reference(dto)) == 'uncertain'
+    file.write_bytes(original)
+    assert host.status(reference(dto)) == 'completed'
+
+
+def test_late_activity_replies_only_for_identical_closed_attempt(tmp_path):
+    from app.services.connected_report_client import ReportError
+    host, row, dto, _ = file_host(tmp_path)
+    row.attempt_id, row.cleanup = UUID(int=87), dto['cleanup']
+    def conflict(*_):
+        raise ReportError('conflict')
+    host.store.claim = conflict
+    wire = host._dispatch(row)
+    assert host.generate(wire)['receipt'] == dto['receipt']
+    with pytest.raises(ReportError):
+        host.generate(dict(wire, attempt_id=str(UUID(int=88))))
+
+
 def test_fresh_report_reauthorization_ticks_and_still_refuses_changed_context(monkeypatch):
     from contextlib import contextmanager
     from app.services import durable_report_host as module
@@ -164,7 +239,8 @@ def test_generation_ticks_initial_go_first_and_both_publication_authorizations(t
     from app.services.durable_report_host import DurableReportHost
     dto, prose = public_result('completed')
     row = SimpleNamespace(report_id=UUID(dto['report_id']), plan_sha256=dto['plan_sha256'],
-        cancel_requested=False, frozen=dict(identity={key: dto[key] for key in (
+        cancel_requested=False, state='generating', owner_claimed=True, attempt_id=UUID(int=99),
+        frozen=dict(identity={key: dto[key] for key in (
             'schema_version', 'report_id', 'binding', 'options', 'context_sha256',
             'source_projection_sha256', 'model_label', 'limits', 'ceiling_microusd')},
             context=fixture_context()), public=lambda authorization=None: deepcopy(dto))
@@ -183,7 +259,9 @@ def test_generation_ticks_initial_go_first_and_both_publication_authorizations(t
         assert kwargs['state'] == 'completed'
         kwargs['verify_output']()
         return row
-    host.store = SimpleNamespace(claim=lambda *args: row, first_request=lambda *args: first.append(True), finish=finish)
+    staged = []
+    host.store = SimpleNamespace(claim=lambda *args: row, first_request=lambda *args: first.append(True),
+                                 stage_publication=lambda *args: staged.append(args), finish=finish)
     class Process:
         def __init__(self, **kwargs):
             assert kwargs['frozen'] is row.frozen
@@ -204,6 +282,7 @@ def test_generation_ticks_initial_go_first_and_both_publication_authorizations(t
     result = host.generate(wire, heartbeat=lambda: heartbeats.append(True), cancelled=lambda: False)
     assert result['state'] == 'completed' and authorizations == list(range(5))
     assert len(heartbeats) >= 5 and first == [True]
+    assert staged == [('owner', wire, dto['manifest'], dto['cleanup'])]
 
 
 def test_context_reader_preserves_repeats_lexemes_crlf_and_rechecks_full_manifest(tmp_path):

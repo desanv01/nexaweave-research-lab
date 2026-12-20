@@ -10,6 +10,7 @@ import os
 import stat
 import time
 import uuid
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -26,6 +27,10 @@ MAX_IPC_JSON_DEPTH = 64
 # The shared path helper bounds complete components to 128 characters. Leave
 # five characters for the fixed .json suffix when validating command IDs.
 MAX_IPC_COMMAND_ID_LENGTH = 123
+
+# Only inherited HTTP commands opt in. Existing in-process users keep the
+# bounded transient transport and its exact-file cleanup contract.
+durable_command = ContextVar("durable_command", default=None)
 
 
 class CommandType(str, Enum):
@@ -219,6 +224,8 @@ def _atomic_write(simulation_dir: str, parts: tuple[str, ...], data: bytes) -> N
         with open(temp_path, "xb") as file:
             owned = True
             file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
         _path(simulation_dir, *temp_parts)
         target = _path(simulation_dir, *parts)
         os.replace(temp_path, target)
@@ -253,6 +260,18 @@ def _poll_timing(timeout: float, poll_interval: float) -> tuple[float, float]:
     return timeout, poll_interval
 
 
+def retained_response(directory, command_id):
+    name = _command_id(command_id) + ".json"
+    try:
+        response = IPCResponse.from_dict(_read_message(_path(directory, "ipc_receipts", name)))
+    except FileNotFoundError:
+        return None
+    if response.command_id != command_id or response.status not in {
+            CommandStatus.COMPLETED, CommandStatus.FAILED}:
+        raise ValueError("Invalid command receipt")
+    return response
+
+
 class SimulationIPCClient:
     """Flask-side command sender and response waiter."""
 
@@ -275,7 +294,9 @@ class SimulationIPCClient:
         timeout, poll_interval = _poll_timing(timeout, poll_interval)
         command_type = CommandType(command_type)
         _object(args)
-        command_id = str(uuid.uuid4())
+        binding = durable_command.get()
+        command_id = (binding(self.simulation_dir, command_type, args)
+                      if binding else str(uuid.uuid4()))
         command = IPCCommand(command_id, command_type, args)
         payload = _message_bytes(command.to_dict())
         name = f"{command_id}.json"
@@ -285,8 +306,12 @@ class SimulationIPCClient:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
+                if binding:
+                    response = retained_response(self.simulation_dir, command_id)
+                    if response:
+                        return response
                 response_file = _path(self.simulation_dir, "ipc_responses", name)
-                if os.path.exists(response_file):
+                if not binding and os.path.exists(response_file):
                     data = _read_message(_path(self.simulation_dir, "ipc_responses", name))
                     response = IPCResponse.from_dict(data)
                     if response.command_id != command_id:
@@ -305,7 +330,8 @@ class SimulationIPCClient:
                 time.sleep(min(poll_interval, remaining))
 
         logger.warning("IPC response timed out: id=%s", command_id)
-        _remove_exact(self.simulation_dir, "ipc_commands", name)
+        if not binding:
+            _remove_exact(self.simulation_dir, "ipc_commands", name)
         raise TimeoutError(f"Waiting for IPC response timed out ({timeout} seconds)")
 
     def send_interview(
@@ -354,6 +380,8 @@ class SimulationIPCServer:
         _path(simulation_dir, "ipc_commands")
         _path(simulation_dir, "ipc_responses")
         self._running = False
+        self._instance = os.environ.get("NEXAWEAVE_RUN_INSTANCE")
+        self._claimed = set()
 
     def start(self):
         self._running = True
@@ -375,6 +403,8 @@ class SimulationIPCServer:
                 or reddit_available is not None and type(reddit_available) is not bool):
             raise ValueError("Invalid IPC environment status")
         payload = {"status": status, "timestamp": datetime.now().isoformat()}
+        if self._instance:
+            payload["run_instance"] = self._instance
         if twitter_available is not None:
             payload["twitter_available"] = twitter_available
         if reddit_available is not None:
@@ -412,6 +442,20 @@ class SimulationIPCServer:
                 command = IPCCommand.from_dict(_read_message(filepath))
                 if command.command_id != filename[:-5]:
                     raise ValueError("IPC command ID mismatch")
+                if command.command_id.startswith("op_"):
+                    if not command.command_id.startswith(f"op_{self._instance or 'legacy'}_"):
+                        continue
+                    # Claim once before handing a command to a model. A crash
+                    # after this point leaves an unknown outcome, never a retry.
+                    os.makedirs(_path(self.simulation_dir, "ipc_claims"), exist_ok=True)
+                    claimed = _path(self.simulation_dir, "ipc_claims", filename)
+                    if os.path.exists(claimed) or retained_response(self.simulation_dir, command.command_id):
+                        continue
+                    try:
+                        os.rename(filepath, claimed)
+                    except FileNotFoundError:
+                        continue
+                    self._claimed.add(command.command_id)
                 return command
             except (InvalidResourcePath, ValueError, KeyError, TypeError,
                     UnicodeError, json.JSONDecodeError, OSError):
@@ -430,6 +474,14 @@ class SimulationIPCServer:
         })
         payload = _message_bytes(normalized.to_dict())
         name = f"{normalized.command_id}.json"
+        if normalized.command_id.startswith("op_"):
+            if normalized.command_id not in self._claimed:
+                raise ValueError("Unowned IPC response")
+            if retained_response(self.simulation_dir, normalized.command_id) is not None:
+                raise ValueError("IPC response already published")
+            _atomic_write(self.simulation_dir, ("ipc_receipts", name), payload)
+            self._claimed.remove(normalized.command_id)
+            return
         # A linked command target is invalid even when the response target is
         # safe. Do not publish a response before checking both exact paths.
         _path(self.simulation_dir, "ipc_responses", name)

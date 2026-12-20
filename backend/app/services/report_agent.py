@@ -33,6 +33,7 @@ from .zep_tools import (
     InterviewResult
 )
 from .knowledge_report_tools import NeutralCapabilityError
+from .legacy_report_recovery import LegacyReports, atomic_write
 
 logger = get_logger('nexaweave.report_agent')
 
@@ -951,6 +952,8 @@ class ReportAgent:
         self.report_logger: Optional[ReportLogger] = None
         # 控制台日志记录器（在 generate_report 中初始化）
         self.console_logger: Optional[ReportConsoleLogger] = None
+        self.legacy_publish: Optional[Callable[[Report], None]] = None
+        self.legacy_parent: Optional[Report] = None
         
         logger.info(t('report.agentInitDone', graphId=graph_id, simulationId=simulation_id))
     
@@ -1857,7 +1860,9 @@ class ReportAgent:
             )
             
             # 使用ReportManager组装完整报告
-            report.markdown_content = ReportManager.assemble_full_report(report_id, outline)
+            publish = getattr(self, "legacy_publish", None)
+            report.markdown_content = ReportManager.assemble_full_report(
+                report_id, outline, write_file=publish is None)
             if self.connected_context is not None:
                 from .connected_report_context import validate_references
                 validate_references(report.markdown_content, self.connected_context)
@@ -1869,6 +1874,8 @@ class ReportAgent:
                 ReportManager.save_evidence(report_id, self.zep_tools.evidence_metadata())
             report.status = ReportStatus.COMPLETED
             report.completed_at = datetime.now().isoformat()
+            if publish is not None:
+                publish(report)
             
             # 计算总耗时
             total_time_seconds = (datetime.now() - start_time).total_seconds()
@@ -1881,11 +1888,12 @@ class ReportAgent:
                 )
             
             # 保存最终报告
-            ReportManager.save_report(report)
-            ReportManager.update_progress(
-                report_id, "completed", 100, t('progress.reportComplete'),
-                completed_sections=completed_section_titles
-            )
+            if publish is None:
+                ReportManager.save_report(report)
+                ReportManager.update_progress(
+                    report_id, "completed", 100, t('progress.reportComplete'),
+                    completed_sections=completed_section_titles
+                )
             
             if progress_callback:
                 progress_callback("completed", 100, t('progress.reportComplete'))
@@ -1900,6 +1908,12 @@ class ReportAgent:
             return report
             
         except Exception as e:
+            if report.status == ReportStatus.COMPLETED and getattr(self, "legacy_publish", None):
+                # A receipt may already be durable. Do not overwrite its files
+                # with a failed result after a projection or logging failure.
+                if self.console_logger:
+                    self.console_logger.close()
+                raise
             if self.neutral_mode:
                 logger.error("Provider-neutral report failed: %s", report_id)
             else:
@@ -2014,7 +2028,9 @@ class ReportAgent:
         try:
             if self.neutral_mode and _pinned_report is None:
                 raise NeutralCapabilityError("report_context_unavailable")
-            report = _pinned_report if self.neutral_mode else ReportManager.get_report_by_simulation(self.simulation_id)
+            report = _pinned_report or getattr(self, "legacy_parent", None)
+            if report is None:
+                report = ReportManager.get_report_by_simulation(self.simulation_id)
             if self.neutral_mode and report and report.graph_id != self.graph_id:
                 raise NeutralCapabilityError("graph_mismatch")
             if self.neutral_mode and (report is None or report.status is not ReportStatus.COMPLETED):
@@ -2416,8 +2432,7 @@ class ReportManager:
 
         # 保存文件
         file_suffix = f"section_{section_index:02d}.md"
-        with open(file_path, 'w', encoding='utf-8') as f:
-            f.write(md_content)
+        atomic_write(file_path, md_content)
 
         logger.info(t('report.sectionFileSaved', reportId=report_id, fileSuffix=file_suffix))
         return file_path
@@ -2516,12 +2531,12 @@ class ReportManager:
             "updated_at": datetime.now().isoformat()
         }
         
-        with open(cls._get_progress_path(report_id), 'w', encoding='utf-8') as f:
-            json.dump(progress_data, f, ensure_ascii=False, indent=2)
+        atomic_write(cls._get_progress_path(report_id), json.dumps(progress_data, ensure_ascii=False, indent=2))
     
     @classmethod
     def get_progress(cls, report_id: str) -> Optional[Dict[str, Any]]:
         """获取报告生成进度"""
+        LegacyReports(cls).recover(report_id)
         path = cls._get_progress_path(report_id)
         
         if not os.path.exists(path):
@@ -2565,37 +2580,27 @@ class ReportManager:
                     "content": content
                 })
 
-        return sections
+        return sorted(sections, key=lambda section: section["section_index"])
     
     @classmethod
-    def assemble_full_report(cls, report_id: str, outline: ReportOutline) -> str:
+    def assemble_full_report(cls, report_id: str, outline: ReportOutline, *, write_file=True) -> str:
         """
         组装完整报告
         
         从已保存的章节文件组装完整报告，并进行标题清理
         """
-        folder = cls._get_report_folder(report_id)
-        
-        # 构建报告头部
-        md_content = f"# {outline.title}\n\n"
-        md_content += f"> {outline.summary}\n\n"
-        md_content += f"---\n\n"
-        
-        # 按顺序读取所有章节文件
         sections = cls.get_generated_sections(report_id)
-        for section_info in sections:
-            md_content += section_info["content"]
-        
-        # 后处理：清理整个报告的标题问题
-        md_content = cls._post_process_report(md_content, outline)
-        
-        # 保存完整报告
-        full_path = cls._get_report_markdown_path(report_id)
-        with open(full_path, 'w', encoding='utf-8') as f:
-            f.write(md_content)
+        md_content = cls.render_markdown(outline, [section["content"] for section in sections])
+        if write_file:
+            atomic_write(cls._get_report_markdown_path(report_id), md_content)
         
         logger.info(t('report.fullReportAssembled', reportId=report_id))
         return md_content
+
+    @classmethod
+    def render_markdown(cls, outline: ReportOutline, sections: List[str]) -> str:
+        header = f"# {outline.title}\n\n> {outline.summary}\n\n---\n\n"
+        return cls._post_process_report(header + "".join(sections), outline)
     
     @classmethod
     def _post_process_report(cls, content: str, outline: ReportOutline) -> str:
@@ -2729,8 +2734,8 @@ class ReportManager:
         cls._ensure_report_folder(report.report_id)
         
         # 保存元信息JSON
-        with open(cls._get_report_path(report.report_id), 'w', encoding='utf-8') as f:
-            json.dump(report.to_dict(), f, ensure_ascii=False, indent=2)
+        atomic_write(cls._get_report_path(report.report_id),
+                     json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
         
         # 保存大纲
         if report.outline:
@@ -2746,6 +2751,7 @@ class ReportManager:
     @classmethod
     def get_report(cls, report_id: str) -> Optional[Report]:
         """获取报告"""
+        LegacyReports(cls).recover(report_id)
         path = cls._get_report_path(report_id)
         
         if not os.path.exists(path):
@@ -2758,6 +2764,8 @@ class ReportManager:
         
         with open(path, 'r', encoding='utf-8') as f:
             data = json.load(f)
+        if data["report_id"] != report_id:
+            raise InvalidResourcePath("Invalid resource path")
         
         # 重建Report对象
         outline = None
@@ -2800,33 +2808,8 @@ class ReportManager:
     def get_report_by_simulation(cls, simulation_id: str) -> Optional[Report]:
         """根据模拟ID获取报告"""
         validate_resource_id(simulation_id)
-        cls._ensure_reports_dir()
-        
-        for item in os.listdir(cls.REPORTS_DIR):
-            try:
-                item_path = (safe_flat_report_path(cls.REPORTS_DIR, item[:-5], ".json")
-                             if item.endswith('.json') else safe_path(cls.REPORTS_DIR, item))
-            except InvalidResourcePath:
-                continue
-            # 新格式：文件夹
-            if os.path.isdir(item_path):
-                try:
-                    report = cls.get_report(item)
-                except InvalidResourcePath:
-                    continue
-                if report and report.simulation_id == simulation_id:
-                    return report
-            # 兼容旧格式：JSON文件
-            elif item.endswith('.json'):
-                report_id = item[:-5]
-                try:
-                    report = cls.get_report(report_id)
-                except InvalidResourcePath:
-                    continue
-                if report and report.simulation_id == simulation_id:
-                    return report
-        
-        return None
+        reports = cls.list_reports(simulation_id=simulation_id, limit=1)
+        return reports[0] if reports else None
     
     @classmethod
     def list_reports(cls, simulation_id: Optional[str] = None, limit: int = 50) -> List[Report]:

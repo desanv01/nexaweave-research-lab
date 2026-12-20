@@ -27,7 +27,12 @@ def child():
         groups={name:0 for name in WINDOWS_GROUPS}
         unexpected_skips=[]
         def pytest_runtest_logreport(self,report):
-            if report.skipped and not report.nodeid.replace('\\','/').endswith('test_owned_process.py::test_real_posix_smoke_has_no_job_or_windows_flags'):
+            linux_only = (
+                'test_owned_process.py::test_real_posix_smoke_has_no_job_or_windows_flags',
+                'test_parser_process.py::test_private_session_releases_descendant_after_parser_exits[True]',
+                'test_parser_process.py::test_private_session_releases_descendant_after_parser_exits[False]',
+            )
+            if report.skipped and not report.nodeid.replace('\\','/').endswith(linux_only):
                 self.unexpected_skips.append(report.nodeid)
             if report.when=='call' and report.passed:
                 for name in TARGETS:

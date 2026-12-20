@@ -93,14 +93,38 @@
       <div class="action-controls">
         <button 
           class="action-btn primary"
-          :disabled="phase !== 2 || isGeneratingReport"
-          @click="handleNextStep"
+          :disabled="!reportRun || isGeneratingReport || isStarting"
+          @click="handleNextStep()"
         >
           <span v-if="isGeneratingReport" class="loading-spinner-small"></span>
-          {{ isGeneratingReport ? $t('step3.generatingReportBtn') : $t('step3.startGenerateReportBtn') }}
+          {{ isGeneratingReport ? $t('step3.generatingReportBtn') : currentReport ? runCopy.openReport : $t('step3.startGenerateReportBtn') }}
           <span v-if="!isGeneratingReport" class="arrow-icon">→</span>
         </button>
       </div>
+    </div>
+
+    <div class="run-controls" :aria-label="monitorCopy.monitor" role="group">
+      <span role="status">{{ startError || runCopy.state[runStatus.runner_status] || runCopy.check }}</span>
+      <button class="action-btn" :disabled="isStarting || isStopping" @click="openRun(false)">
+        {{ runCopy.check }}
+      </button>
+      <button v-if="runStatus.runner_status === 'idle'" class="action-btn primary"
+              :disabled="isStarting" @click="doStartSimulation(false)">{{ runCopy.start }}</button>
+      <button v-if="runStatus.resume_replacement && retainedIntent" class="action-btn"
+              :disabled="isStarting" @click="doStartSimulation(true, retainedIntent)">{{ runCopy.resume }}</button>
+      <template v-if="runStatus.runner_status === 'running'">
+        <button class="action-btn" :disabled="isStopping" @click="closeEnvironment">{{ runCopy.close }}</button>
+        <button class="action-btn" :disabled="isStopping" @click="handleStopSimulation">{{ runCopy.stop }}</button>
+      </template>
+      <button v-if="currentReport && ['completed', 'failed'].includes(currentReport.status)"
+              class="action-btn" :disabled="isStarting || isGeneratingReport"
+              @click="handleNextStep(currentReport.report_id)">
+        {{ runCopy.replaceReport }}
+      </button>
+      <button v-if="phase === 2 && (runStatus.owner_released || !runStatus.run_instance)"
+              class="action-btn" :disabled="isStarting || isGeneratingReport" @click="doStartSimulation(true)">
+        {{ runCopy.replace }}
+      </button>
     </div>
 
     <!-- Main Content: Dual Timeline -->
@@ -290,16 +314,48 @@ import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
+  consumeInitialRun,
+  closeSimulationEnv,
   startSimulation,
   stopSimulation,
   getRunStatus,
   getRunStatusDetail
 } from '../api/simulation'
-import { generateReport } from '../api/report'
+import { currentRunReport, generateReport } from '../api/report'
 import { formatSimulationActionTime, simulationActionLabel, simulationMonitorCopyFor } from '../i18n/simulationMonitor'
 
 const { t, locale } = useI18n()
 const monitorCopy = computed(() => simulationMonitorCopyFor(locale.value))
+const controls = {
+  en: {
+    check: 'Check status', start: 'Start', replace: 'Start another run', stop: 'Stop', close: 'Close environment',
+    review: 'Start another run and retain the previous results? This may incur additional charges.',
+    openReport: 'Open report', replaceReport: 'Generate another report',
+    reviewReport: id => `Generate another report for this run? Report ${id} will be retained. This may incur additional charges.`,
+    resume: 'Resume replacement',
+    uncertain: 'Outcome unconfirmed. Check status before continuing.',
+    state: { idle: 'Ready', starting: 'Starting', running: 'Running', stopping: 'Stopping', completed: 'Completed', failed: 'Failed', stopped: 'Stopped' }
+  },
+  zh: {
+    check: '检查状态', start: '启动', replace: '启动新一轮模拟', stop: '停止', close: '关闭环境',
+    review: '保留原结果并启动新一轮模拟？这可能产生额外费用。',
+    openReport: '打开报告', replaceReport: '重新生成报告',
+    reviewReport: id => `为本轮模拟重新生成报告并保留原报告 ${id}？这可能产生额外费用。`,
+    resume: '继续替换',
+    uncertain: '结果尚未确认。请先检查状态。',
+    state: { idle: '就绪', starting: '正在启动', running: '运行中', stopping: '正在停止', completed: '已完成', failed: '失败', stopped: '已停止' }
+  },
+  ms: {
+    check: 'Semak status', start: 'Mula', replace: 'Mulakan simulasi baharu', stop: 'Henti', close: 'Tutup persekitaran',
+    review: 'Mulakan simulasi baharu dan simpan hasil sebelumnya? Caj tambahan mungkin dikenakan.',
+    openReport: 'Buka laporan', replaceReport: 'Jana laporan lain',
+    reviewReport: id => `Jana laporan lain untuk simulasi ini? Laporan ${id} akan disimpan. Caj tambahan mungkin dikenakan.`,
+    resume: 'Sambung penggantian',
+    uncertain: 'Hasil belum disahkan. Semak status sebelum meneruskan.',
+    state: { idle: 'Sedia', starting: 'Bermula', running: 'Berjalan', stopping: 'Berhenti', completed: 'Selesai', failed: 'Gagal', stopped: 'Dihentikan' }
+  }
+}
+const runCopy = computed(() => controls[locale.value] || controls.en)
 
 const props = defineProps({
   simulationId: String,
@@ -382,7 +438,12 @@ const resetAllState = () => {
 }
 
 // 启动模拟
-const doStartSimulation = async () => {
+const retainedIntent = ref(null)
+const intentKey = () => `simulation-replacement:${props.simulationId}`
+const doStartSimulation = async (replace = false, resume = null) => {
+  if (isStarting.value || (replace && !window.confirm(runCopy.value.review))) return
+  const generation = runStatus.value.generation
+  if (!Number.isSafeInteger(generation)) return
   if (!props.simulationId) {
     addLog(t('log.errorMissingSimId'))
     return
@@ -397,26 +458,28 @@ const doStartSimulation = async () => {
   emit('update-status', 'processing')
   
   try {
-    const params = {
+    const params = resume || {
       simulation_id: props.simulationId,
       platform: 'parallel',
-      force: true,  // 强制重新开始
+      expected_generation: generation,
+      force: replace,
+      operation_id: replace ? crypto.randomUUID() : `initial_${generation}`,
       enable_graph_memory_update: true  // 开启动态图谱更新
     }
     
-    if (props.maxRounds) {
+    if (!resume && props.maxRounds) {
       params.max_rounds = props.maxRounds
       addLog(t('log.setMaxRounds', { rounds: props.maxRounds }))
     }
     
     addLog(t('log.graphMemoryUpdateEnabled'))
     
+    if (replace) sessionStorage.setItem(intentKey(), JSON.stringify(params))
     const res = await startSimulation(params)
+    if (!active) return
     
     if (res.success && res.data) {
-      if (res.data.force_restarted) {
-        addLog(t('log.oldSimCleared'))
-      }
+      if (replace) sessionStorage.removeItem(intentKey())
       addLog(t('log.engineStarted'))
       addLog(`  ├─ PID: ${res.data.process_pid || '-'}`)
       
@@ -431,11 +494,23 @@ const doStartSimulation = async () => {
       emit('update-status', 'error')
     }
   } catch (err) {
-    startError.value = err.message
+    startError.value = runCopy.value.uncertain
     addLog(t('log.startException', { error: err.message }))
     emit('update-status', 'error')
   } finally {
     isStarting.value = false
+  }
+}
+
+const closeEnvironment = async () => {
+  isStopping.value = true
+  try {
+    await closeSimulationEnv({ simulation_id: props.simulationId, expected_generation: runStatus.value.generation })
+    await fetchRunStatus()
+  } catch {
+    startError.value = runCopy.value.uncertain
+  } finally {
+    isStopping.value = false
   }
 }
 
@@ -447,10 +522,11 @@ const handleStopSimulation = async () => {
   addLog(t('log.stoppingSim'))
   
   try {
-    const res = await stopSimulation({ simulation_id: props.simulationId })
+    const res = await stopSimulation({ simulation_id: props.simulationId, expected_generation: runStatus.value.generation })
     
     if (res.success) {
       addLog(t('log.simStoppedSuccess'))
+      runStatus.value = res.data
       phase.value = 2
       stopPolling()
       emit('update-status', 'completed')
@@ -458,6 +534,7 @@ const handleStopSimulation = async () => {
       addLog(t('log.stopFailed', { error: res.error || t('common.unknownError') }))
     }
   } catch (err) {
+    startError.value = runCopy.value.uncertain
     addLog(t('log.stopException', { error: err.message }))
   } finally {
     isStopping.value = false
@@ -499,6 +576,13 @@ const fetchRunStatus = async () => {
     
     if (res.success && res.data) {
       const data = res.data
+      if (data.generation !== runStatus.value.generation ||
+          (data.run_instance ?? null) !== (runStatus.value.run_instance ?? null)) {
+        stopPolling()
+        phase.value = 0
+        startError.value = runCopy.value.uncertain
+        return
+      }
       
       runStatus.value = data
       
@@ -574,6 +658,7 @@ const fetchRunStatusDetail = async () => {
     
     if (res.success && res.data) {
       // 使用 all_actions 获取完整的动作列表
+      if (res.data.generation !== runStatus.value.generation) return
       const serverActions = res.data.all_actions || []
       
       // 增量添加新动作（去重）
@@ -628,7 +713,37 @@ const truncateContent = (content, maxLength = 100) => {
 
 const formatActionTime = timestamp => formatSimulationActionTime(timestamp, monitorCopy.value.clockLocale)
 
-const handleNextStep = async () => {
+const currentReport = ref(null)
+const reportRun = computed(() => {
+  const run = runStatus.value
+  if (phase.value !== 2 || !['completed', 'stopped'].includes(run.runner_status) ||
+      !Number.isSafeInteger(run.generation) || run.generation < 0 ||
+      (run.generation && !run.run_instance) || !props.simulationId ||
+      (run.simulation_id && run.simulation_id !== props.simulationId)) return null
+  return {
+    simulation_id: props.simulationId,
+    expected_generation: run.generation,
+    expected_run_instance: run.run_instance ?? null
+  }
+})
+
+const findReport = async identity => {
+  try {
+    const { data } = await currentRunReport(identity)
+    if (active && identity === reportRun.value && data?.simulation_id === identity.simulation_id) {
+      currentReport.value = data
+    }
+  } catch {
+    // An ordinary open still resolves the same receipt on the server.
+  }
+}
+
+watch(reportRun, identity => {
+  currentReport.value = null
+  if (identity) findReport(identity)
+}, { flush: 'sync' })
+
+const handleNextStep = async (predecessor = null) => {
   if (!props.simulationId) {
     addLog(t('log.errorMissingSimId'))
     return
@@ -639,27 +754,35 @@ const handleNextStep = async () => {
     return
   }
   
+  const identity = reportRun.value
+  if (!identity || isStarting.value) return
+  if (predecessor && (predecessor !== currentReport.value?.report_id ||
+      !window.confirm(runCopy.value.reviewReport(predecessor)))) return
   isGeneratingReport.value = true
   addLog(t('log.startingReportGen'))
   
   try {
-    const res = await generateReport({
-      simulation_id: props.simulationId,
-      force_regenerate: true
-    })
+    const res = await generateReport(predecessor ? {
+      ...identity, force_regenerate: true, predecessor_report_id: predecessor,
+      operation_id: crypto.randomUUID()
+    } : identity)
+    if (!active || identity !== reportRun.value) return
     
     if (res.success && res.data) {
       const reportId = res.data.report_id
       addLog(t('log.reportGenTaskStarted', { reportId }))
       
       // 跳转到报告页面
-      router.push({ name: 'Report', params: { reportId } })
+      await router.push({ name: 'Report', params: { reportId } })
     } else {
       addLog(t('log.reportGenFailed', { error: res.error || t('common.unknownError') }))
-      isGeneratingReport.value = false
     }
   } catch (err) {
+    if (!active || identity !== reportRun.value) return
     addLog(t('log.reportGenException', { error: err.message }))
+    currentReport.value = null
+    await findReport(identity)
+  } finally {
     isGeneratingReport.value = false
   }
 }
@@ -674,14 +797,46 @@ watch(() => props.systemLogs?.length, () => {
   })
 })
 
+let active = true
+let lookup = 0
+const openRun = async (launch) => {
+  const ticket = ++lookup
+  resetAllState()
+  retainedIntent.value = null
+  try {
+    const { data } = await getRunStatus(props.simulationId)
+    if (!active || lookup !== ticket) return
+    runStatus.value = data
+    if (data.runner_status === 'unknown') {
+      startError.value = runCopy.value.uncertain
+      const saved = JSON.parse(sessionStorage.getItem(intentKey()) || 'null')
+      if (saved && saved.simulation_id === props.simulationId && saved.operation_id === data.operation_id &&
+          saved.force === true && saved.expected_generation + 1 === data.generation) retainedIntent.value = saved
+      return
+    }
+    if (data.runner_status === 'idle') {
+      if (launch) await doStartSimulation(false)
+      return
+    }
+    phase.value = 1
+    emit('update-status', 'processing')
+    startStatusPolling()
+    startDetailPolling()
+    await Promise.all([fetchRunStatus(), fetchRunStatusDetail()])
+  } catch {
+    startError.value = runCopy.value.uncertain
+  }
+}
+
 onMounted(() => {
   addLog(t('log.step3Init'))
   if (props.simulationId) {
-    doStartSimulation()
+    openRun(consumeInitialRun(props.simulationId))
   }
 })
 
 onUnmounted(() => {
+  active = false
   stopPolling()
 })
 </script>
@@ -859,6 +1014,17 @@ onUnmounted(() => {
 }
 
 /* Action Button */
+.run-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 20px;
+  border-bottom: 1px solid #eaeaea;
+  font-size: 13px;
+}
+.run-controls span { margin-right: auto; }
+.run-controls .action-btn { padding: 8px 12px; }
 .action-btn {
   display: inline-flex;
   align-items: center;

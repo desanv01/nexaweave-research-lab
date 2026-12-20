@@ -5,10 +5,12 @@ import asyncio
 import re
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Callable
+from typing import Any, Callable
 from uuid import UUID
 
+from temporalio import activity
 from temporalio.client import Client
+from temporalio.exceptions import ApplicationError
 from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.worker import Worker
 
@@ -18,7 +20,7 @@ from .native_run_supervisor import NativeRunSupervisor
 from .temporal_native_activities import (LocalNativeStatus, NativeActivityError,
                                          NativeDrainResult, NativeExecutionActivities)
 from .temporal_native_contracts import native_workflow_id, qualified_receipt
-from .temporal_native_workflow import NativeExecutionWorkflow
+from .temporal_native_workflow import ACTIVITY_NAME, NativeExecutionWorkflow
 
 _QUEUE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,127}\Z")
 _STAGES = frozenset({"created", "activity_scheduled", "cancel_requested", "completed", "failed"})
@@ -52,6 +54,33 @@ class NativeWorkflowStatus:
     temporal_status: str
     workflow_stage: str | None
     native_authoritative: bool = False
+
+
+async def first_workflow_execution(client, queue, workflow_id, workflow_type):
+    """Read one pinned history event. Callers must also validate the exact input."""
+    description = await client.get_workflow_handle(workflow_id).describe()
+    run_id = description.run_id
+    if (description.id != workflow_id or type(run_id) is not str or str(UUID(run_id)) != run_id
+            or description.workflow_type != workflow_type or description.task_queue != queue
+            or description.status.name not in {"RUNNING", "COMPLETED", "FAILED", "CANCELED",
+                                               "TERMINATED", "TIMED_OUT"}):
+        raise ValueError
+    # An ID alone cannot distinguish a reset, retry or continue-as-new.
+    handle = client.get_workflow_handle(workflow_id, run_id=run_id)
+    first = await anext(handle.fetch_history_events(page_size=1))
+    start = first.workflow_execution_started_event_attributes
+    if (first.event_id != 1 or not first.HasField("workflow_execution_started_event_attributes")
+            or start.first_execution_run_id != run_id or start.original_execution_run_id != run_id
+            or start.continued_execution_run_id or start.attempt != 1
+            or start.HasField("parent_workflow_execution")
+            or getattr(start, "workflow_id", "") not in ("", workflow_id)
+            or start.workflow_type.name != workflow_type
+            or start.task_queue.name != queue or len(start.input.payloads) != 1):
+        raise ValueError
+    wire, = await client.data_converter.decode(start.input.payloads)
+    if type(wire) is not dict:
+        raise ValueError
+    return run_id, description.status.name, wire
 
 
 class TemporalNativeHost:
@@ -88,9 +117,28 @@ class TemporalNativeHost:
         """Caller must drain/retry retained cleanup before safe process exit."""
         return Worker(self._client, task_queue=self._queue,
                       workflows=[NativeExecutionWorkflow],
-                      activities=[self._activities.run_native],
+                      activities=[self._run_original],
                       max_concurrent_activities=self._concurrency,
                       graceful_shutdown_timeout=timedelta(seconds=self._grace))
+
+    @activity.defn(name=ACTIVITY_NAME)
+    async def _run_original(self, wire: Any) -> dict[str, Any]:
+        # A delayed task must still belong to the first, live execution.
+        # Do this before admitting a supervisor or allocating a child.
+        try:
+            request = self._request(wire)
+            info = activity.info()
+            if (info.attempt != 1 or info.workflow_id != native_workflow_id(request)
+                    or info.workflow_type != "mirofish_native_execution_v1"
+                    or info.task_queue != self._queue or activity.is_cancelled()):
+                raise ValueError
+            activity.heartbeat()
+            ref = await asyncio.wait_for(self._original_execution(request, running=True), timeout=8)
+            if info.workflow_run_id != ref.temporal_run_id or activity.is_cancelled():
+                raise ValueError
+        except Exception:
+            raise ApplicationError("native_run_denied", type="native_run_denied", non_retryable=True) from None
+        return await self._activities.run_native(wire)
 
     def _request(self, value: object) -> NativeRunRequest:
         try:
@@ -157,31 +205,13 @@ class TemporalNativeHost:
         except Exception:
             raise NativeTemporalHostError("workflow_identity_unavailable") from None
 
-    async def _original_execution(self, request: NativeRunRequest) -> NativeWorkflowRef:
+    async def _original_execution(self, request: NativeRunRequest, *, running=False) -> NativeWorkflowRef:
         workflow_id = native_workflow_id(request)
-        description = await self._client.get_workflow_handle(workflow_id).describe()
-        run_id = description.run_id
-        if (description.id != workflow_id or type(run_id) is not str or str(UUID(run_id)) != run_id
-                or description.workflow_type != "mirofish_native_execution_v1"
-                or description.task_queue != self._queue
-                or description.status.name not in {"RUNNING", "COMPLETED", "FAILED", "CANCELED",
-                                                   "TERMINATED", "TIMED_OUT"}):
+        run_id, status, wire = await first_workflow_execution(
+            self._client, self._queue, workflow_id, "mirofish_native_execution_v1")
+        if running and status != "RUNNING":
             raise ValueError
-        # Pin the history request to the described execution. An ID alone
-        # cannot distinguish a reset, retry, or continue-as-new execution.
-        handle = self._client.get_workflow_handle(workflow_id, run_id=run_id)
-        first = await anext(handle.fetch_history_events(page_size=1))
-        start = first.workflow_execution_started_event_attributes
-        if (first.event_id != 1 or not first.HasField("workflow_execution_started_event_attributes")
-                or start.first_execution_run_id != run_id or start.original_execution_run_id != run_id
-                or start.continued_execution_run_id or start.attempt != 1
-                or start.HasField("parent_workflow_execution")
-                or getattr(start, "workflow_id", "") not in ("", workflow_id)
-                or start.workflow_type.name != description.workflow_type
-                or start.task_queue.name != self._queue or len(start.input.payloads) != 1):
-            raise ValueError
-        wire, = await self._client.data_converter.decode(start.input.payloads)
-        if type(wire) is not dict or self._request(wire) != request or wire != request.to_wire():
+        if self._request(wire) != request or wire != request.to_wire():
             raise ValueError
         return NativeWorkflowRef(workflow_id, run_id, str(request.run_id))
 
@@ -261,6 +291,23 @@ class TemporalNativeHost:
             return await self._activities.local_status(request)
         except NativeActivityError as error:
             raise NativeTemporalHostError(error.code) from None
+
+    def local_cleanup_state(self, value: object) -> str:
+        """Snapshot the same retained-owner proof used by drain, without polling a supervisor."""
+        request = self._request(value)
+        registry = self._activities
+        with registry._lock:
+            entry = registry._entries.get(request.run_id)
+            if entry is None or entry.fingerprint != request.fingerprint or entry.binding_invalid:
+                return 'unknown'
+            if (entry.factory_processed and entry.activity_finalized and not entry.inflight
+                    and not entry.offload_unproven and (entry.cleanup_task is None or entry.cleanup_task.done())
+                    and (entry.cleanup_proven or entry.factory_failed_without_owner)):
+                return 'closed'
+            if (entry.stop_requested or entry.cleanup_task is not None
+                    or entry.activity_finalized or entry.offload_unproven):
+                return 'pending'
+            return 'active'
 
     async def drain_retained(self, wait_seconds: float = 5) -> NativeDrainResult:
         """Stop local admission and drain on this host's activity event loop."""

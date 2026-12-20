@@ -33,8 +33,15 @@ class BudgetedNativeSupervisor(NativeRunSupervisor):
     def _run(self):
         try:
             super()._run()
-        finally:
-            self.reconcile_budget()
+        except BaseException as error:
+            try:
+                self.reconcile_budget()
+            except Exception:
+                # Keep the primary launch/observation error and its run code.
+                # A later status read can retry against durable authority.
+                error.add_note("native_budget_reconciliation_pending")
+            raise
+        self.reconcile_budget()
 
     def status(self):
         result = super().status()

@@ -118,7 +118,7 @@ class DurableFollowupHost:
         payload=validate_payload('start',payload)
         row=self._reauthorize(self._row(payload))
         if row.state!='planned':
-            return self._dto(row,payload,'start')
+            return self._dto(self._recover_workflow(row),payload,'start')
         if not self.authorization(row)['model_calls_enabled']:
             raise FollowupError('model_calls_disabled')
         report=row.frozen['identity']['binding']['report']
@@ -128,24 +128,70 @@ class DurableFollowupHost:
         row,claimed=self.store.queue(self.principal,row.turn_id,row.plan_sha256,
             KnowledgeScope.model_validate_json(json.dumps(self.scope_dto)),self.account_id)
         if claimed:
-            wire=dict(schema_version=1,turn_id=str(row.turn_id),plan_sha256=row.plan_sha256,
-                      attempt_id=str(row.attempt_id))
+            wire = self._dispatch(row)
             try:
-                workflow=self.scheduler(wire)
-                row=self.store.workflow(self.principal,row.turn_id,workflow)
+                workflow = self.scheduler(dict(wire))
+                row = self.store.workflow(self.principal, row.turn_id, workflow, wire=wire)
             except Exception:
-                try:
-                    self.store.finish(self.principal,wire,state='uncertain',error_code='followup_uncertain',
-                        cleanup=dict(known=False,pending=None,owner_thread_alive=None))
-                except Exception: pass
-                raise FollowupError('followup_uncertain') from None
-        return self._dto(row,payload,'start')
+                # The original activity may already have claimed or completed.
+                # Keep its queue open for a delayed first claim, never a retry.
+                if callable(getattr(self.scheduler, 'recover', None)):
+                    row = self._recover_workflow(self._row(wire))
+                    if row.workflow is None and row.state == 'queued':
+                        raise FollowupError('followup_uncertain') from None
+                else:
+                    try:
+                        self.store.finish(self.principal, wire, state='uncertain', dispatch_lost=True,
+                            error_code='followup_uncertain', cleanup=dict(known=False, pending=None, owner_thread_alive=None))
+                    except Exception:
+                        pass
+                    raise FollowupError('followup_uncertain') from None
+        return self._dto(row, payload, 'start')
 
-    def status(self,payload):
-        payload=validate_payload('status',payload)
-        row=self._reauthorize(self._row(payload))
-        row=self.store.recover_expired(self.principal,row.turn_id,row.plan_sha256)
-        return self._dto(row,payload,'status')
+    @staticmethod
+    def _dispatch(row):
+        return dict(schema_version=1, turn_id=str(row.turn_id), plan_sha256=row.plan_sha256,
+                    attempt_id=str(row.attempt_id))
+
+    def _recover_workflow(self, row):
+        recover = getattr(self.scheduler, 'recover', None)
+        if not callable(recover) or row.attempt_id is None or row.workflow is not None:
+            return row
+        wire = self._dispatch(row)
+        try:
+            ref = recover(dict(wire))
+        except Exception:
+            # A missing history or a successor proves nothing about the owner.
+            return self._row(wire)
+        return self.store.workflow(self.principal, row.turn_id, ref, wire=wire)
+
+    def status(self, payload):
+        payload = validate_payload('status', payload)
+        row = self._recover_workflow(self._reauthorize(self._row(payload)))
+        row = self.store.recover_expired(self.principal, row.turn_id, row.plan_sha256)
+        if row.state == 'uncertain' and row.manifest is not None and not row.cancel_requested:
+            row = self._recover_publication(row)
+        return self._dto(row, payload, 'status')
+
+    def _recover_publication(self, row):
+        """Only a closed owner's pinned manifest can be rechecked without generation."""
+        from .followup_process import ProcessOutcome
+        wire = self._dispatch(row)
+        deadline = time.monotonic() + min(20, row.frozen['identity']['limits']['max_run_seconds'])
+
+        def tick():
+            if time.monotonic() >= deadline:
+                raise FollowupError('timeout')
+
+        outcome = ProcessOutcome('completed', row.cleanup, None, row.manifest)
+        try:
+            _, _, context, _, bundle = self._verified_parent(row, deadline=deadline, tick=tick)
+            report = row.frozen['identity']['binding']['report']
+            prior = prior_conversation(self.store, self.root, self.principal, report['report_id'], report['plan_sha256'])
+            return self._publish(row, wire, outcome, deadline, tick, tick, report, context, bundle, prior)
+        except Exception:
+            # Preserve a competing completion, or keep the original held proof.
+            return self._reauthorize(self._row(wire))
 
     def cancel(self,payload):
         payload=validate_payload('cancel',payload)
@@ -169,7 +215,16 @@ class DurableFollowupHost:
         from nexaweave_execution.followup_contracts import dispatch
         from ..utils.safe_paths import ensure_directory
         dispatch(wire)
-        row=self.store.claim(self.principal,wire)
+        try:
+            row = self.store.claim(self.principal, wire)
+        except FollowupError as error:
+            if error.code != 'turn_conflict':
+                raise
+            row = self._row(wire)
+            if (str(row.attempt_id) != wire['attempt_id'] or row.state not in ('completed', 'cancelled', 'failed')
+                    or row.cleanup != dict(known=True, pending=False, owner_thread_alive=False)):
+                raise
+            return self._reauthorize(row).public(self.authorization(row))
         deadline=time.monotonic()+row.frozen['identity']['limits']['max_run_seconds']
         try:
             def checkpoint():
@@ -179,6 +234,9 @@ class DurableFollowupHost:
                     raise FollowupError('followup_cancelled')
                 if not self.authorization(current)['model_calls_enabled']:
                     raise FollowupError('model_calls_disabled')
+                if (current.state != 'generating' or str(current.attempt_id) != wire['attempt_id']
+                        or not current.owner_claimed):
+                    raise FollowupError('followup_uncertain')
                 if time.monotonic()>=deadline: raise FollowupError('timeout')
             def tick():
                 if time.monotonic()>=deadline: raise FollowupError('timeout')
@@ -204,60 +262,8 @@ class DurableFollowupHost:
             if outcome.state!='completed':
                 return self.store.finish(self.principal,wire,state=outcome.state,
                     cleanup=outcome.cleanup,error_code=outcome.error_code).public(self.authorization(row))
-            checkpoint(); self._reauthorize(self._row(wire),deadline=deadline,tick=tick)
-            with followup_files(self._output_root(row),outcome.manifest) as content:
-                answer=content['answer.md'].decode('utf-8')
-                validate_references(answer,context,require_native=False)
-                conversation=json.loads(content['conversation.json'])
-                validate_conversation(conversation,row.frozen['identity'],answer)
-                if conversation!=conversation_document(row.frozen['identity'],prior,answer,
-                        hashlib.sha256(content['answer.md']).hexdigest()):
-                    raise FollowupError('conflict')
-                turn=json.loads(content['turn.json'])
-                if (turn.get('identity')!=row.frozen['identity']
-                        or turn.get('publication_proof_scope')!='external_current_receipt_and_head'
-                        or any(key in turn for key in ('receipt','manifest','published_history_head_sha256'))):
-                    raise FollowupError('conflict')
-                if json.loads(content['native_evidence.json'])!=json.loads(bundle['native_evidence.json']):
-                    raise FollowupError('conflict')
-                before_evidence=json.loads(bundle['retrieval_evidence.json'])
-                after_evidence=json.loads(content['retrieval_evidence.json'])
-                if (type(after_evidence) is not dict or set(after_evidence)!=set(before_evidence)
-                        or any(after_evidence[key]!=before_evidence[key] for key in before_evidence if key!='retrievals')
-                        or type(after_evidence.get('retrievals')) is not list
-                        or len(after_evidence['retrievals'])>1000):
-                    raise FollowupError('conflict')
-                trace=json.loads(content['tool_trace.json'])
-                if (type(trace) is not dict or set(trace)!={'schema_version','executed'}
-                        or type(trace['schema_version']) is not int or trace['schema_version']!=1
-                        or type(trace['executed']) is not list or len(trace['executed'])>2):
-                    raise FollowupError('conflict')
-                for entry in trace['executed']:
-                    if (type(entry) is not dict or set(entry)!={'tool','parameters','observation'}
-                            or entry['tool'] not in ('recorded_native_events','quick_search','panorama_search','insight_forge')
-                            or type(entry['parameters']) is not dict or type(entry['observation']) is not str
-                            or len(entry['observation'])>1500):
-                        raise FollowupError('conflict')
-                receipt=dict(schema_version=1,turn_id=str(row.turn_id),plan_sha256=row.plan_sha256,
-                    parent_report_id=report['report_id'],parent_report_plan_sha256=report['plan_sha256'],
-                    parent_report_receipt_sha256=report['receipt_sha256'],
-                    context_sha256=row.frozen['identity']['context_sha256'],
-                    history_head_sha256=row.frozen['identity']['history']['head_sha256'],
-                    ordinal=row.frozen['identity']['history']['total_completed']+1,
-                    manifest_sha256=digest(outcome.manifest),
-                    output_language=row.frozen['identity']['options']['output_language'],
-                    reference_integrity='validated',semantic_support_status='not_reviewed')
-                validate_receipt(receipt,row.frozen['identity'],outcome.manifest)
-            checkpoint(); self._reauthorize(self._row(wire),deadline=deadline,tick=tick)
-            def verify_output():
-                if time.monotonic()>=deadline: raise FollowupError('timeout')
-                with followup_files(self._output_root(row),outcome.manifest) as final:
-                    if final['answer.md']!=answer.encode('utf-8'):
-                        raise FollowupError('conflict')
-                    validate_references(answer,context,require_native=False)
-                if time.monotonic()>=deadline: raise FollowupError('timeout')
-            completed=self.store.finish(self.principal,wire,state='completed',cleanup=outcome.cleanup,
-                receipt=receipt,manifest=outcome.manifest,answer=answer,verify_output=verify_output)
+            self.store.stage_publication(self.principal, wire, outcome.manifest, outcome.cleanup)
+            completed = self._publish(row, wire, outcome, deadline, checkpoint, tick, report, context, bundle, prior)
             return completed.public(self.authorization(completed))
         except Exception as error:
             code=getattr(error,'code','followup_uncertain')
@@ -266,12 +272,70 @@ class DurableFollowupHost:
             no_process='operation' not in locals()
             cleanup=(outcome.cleanup if known else dict(known=True,pending=False,owner_thread_alive=False)
                      if no_process else dict(known=False,pending=None,owner_thread_alive=None))
-            if cleanup['known'] and not cleanup['pending'] and code not in ('followup_uncertain','timeout'):
+            if (cleanup['known'] and not cleanup['pending'] and code not in ('followup_uncertain','timeout')
+                    and not (known and outcome.state == 'completed')):
                 state='cancelled' if code=='followup_cancelled' else 'failed'
             final=self.store.finish(self.principal,wire,state=state,cleanup=cleanup,
                 error_code=code if code in ('followup_cancelled','conflict','model_calls_disabled',
                     'unauthorized','result_too_large','timeout') else 'followup_uncertain')
             return final.public(self.authorization(final))
+
+    def _publish(self, row, wire, outcome, deadline, checkpoint, tick, report, context, bundle, prior):
+        checkpoint(); self._reauthorize(self._row(wire),deadline=deadline,tick=tick)
+        with followup_files(self._output_root(row),outcome.manifest) as content:
+            answer=content['answer.md'].decode('utf-8')
+            validate_references(answer,context,require_native=False)
+            conversation=json.loads(content['conversation.json'])
+            validate_conversation(conversation,row.frozen['identity'],answer)
+            if conversation!=conversation_document(row.frozen['identity'],prior,answer,
+                    hashlib.sha256(content['answer.md']).hexdigest()):
+                raise FollowupError('conflict')
+            turn=json.loads(content['turn.json'])
+            if (turn.get('identity')!=row.frozen['identity']
+                    or turn.get('publication_proof_scope')!='external_current_receipt_and_head'
+                    or any(key in turn for key in ('receipt','manifest','published_history_head_sha256'))):
+                raise FollowupError('conflict')
+            if json.loads(content['native_evidence.json'])!=json.loads(bundle['native_evidence.json']):
+                raise FollowupError('conflict')
+            before_evidence=json.loads(bundle['retrieval_evidence.json'])
+            after_evidence=json.loads(content['retrieval_evidence.json'])
+            if (type(after_evidence) is not dict or set(after_evidence)!=set(before_evidence)
+                    or any(after_evidence[key]!=before_evidence[key] for key in before_evidence if key!='retrievals')
+                    or type(after_evidence.get('retrievals')) is not list
+                    or len(after_evidence['retrievals'])>1000):
+                raise FollowupError('conflict')
+            trace=json.loads(content['tool_trace.json'])
+            if (type(trace) is not dict or set(trace)!={'schema_version','executed'}
+                    or type(trace['schema_version']) is not int or trace['schema_version']!=1
+                    or type(trace['executed']) is not list or len(trace['executed'])>2):
+                raise FollowupError('conflict')
+            for entry in trace['executed']:
+                if (type(entry) is not dict or set(entry)!={'tool','parameters','observation'}
+                        or entry['tool'] not in ('recorded_native_events','quick_search','panorama_search','insight_forge')
+                        or type(entry['parameters']) is not dict or type(entry['observation']) is not str
+                        or len(entry['observation'])>1500):
+                    raise FollowupError('conflict')
+            receipt=dict(schema_version=1,turn_id=str(row.turn_id),plan_sha256=row.plan_sha256,
+                parent_report_id=report['report_id'],parent_report_plan_sha256=report['plan_sha256'],
+                parent_report_receipt_sha256=report['receipt_sha256'],
+                context_sha256=row.frozen['identity']['context_sha256'],
+                history_head_sha256=row.frozen['identity']['history']['head_sha256'],
+                ordinal=row.frozen['identity']['history']['total_completed']+1,
+                manifest_sha256=digest(outcome.manifest),
+                output_language=row.frozen['identity']['options']['output_language'],
+                reference_integrity='validated',semantic_support_status='not_reviewed')
+            validate_receipt(receipt,row.frozen['identity'],outcome.manifest)
+        checkpoint(); self._reauthorize(self._row(wire),deadline=deadline,tick=tick)
+        def verify_output():
+            if time.monotonic()>=deadline: raise FollowupError('timeout')
+            with followup_files(self._output_root(row),outcome.manifest) as final:
+                if final['answer.md']!=answer.encode('utf-8'):
+                    raise FollowupError('conflict')
+                validate_references(answer,context,require_native=False)
+            if time.monotonic()>=deadline: raise FollowupError('timeout')
+        completed=self.store.finish(self.principal,wire,state='completed',cleanup=outcome.cleanup,
+            receipt=receipt,manifest=outcome.manifest,answer=answer,verify_output=verify_output)
+        return completed
 
     def read(self,payload):
         payload=validate_payload('read',payload)

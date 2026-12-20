@@ -198,6 +198,14 @@ class NativeRunSupervisor:
         self.coordinator.store.request_cancel(self.request.principal,
                                               self.request.run_id)
 
+    def _fence_execution_locked(self) -> None:
+        self._cancel_requested = True
+        # No child I/O on caller threads. A spawned driver also checks this
+        # gate if its owner was already inside a durable status read.
+        fence = getattr(self.coordinator.driver, "fence_execution", None)
+        if fence is not None:
+            fence()
+
     def fence_interview(self) -> None:
         """Prevent private dispatch or release without doing any I/O."""
         with self._condition:
@@ -398,7 +406,7 @@ class NativeRunSupervisor:
             phase = self._phase
             record = self._record
             local_cancel = self._cancel_requested or self._close_requested
-            pending = self._cleanup_pending
+            pending = self._cleanup_pending or (self._outcome.is_set() and not self._cleanup_done)
             thread = self._thread
             code = self._error_code
         if refresh and self._start_spent and phase not in ("new", "closed_before_start"):
@@ -434,13 +442,13 @@ class NativeRunSupervisor:
         """Close the one-shot start gate without I/O or starting an owner."""
         with self._condition:
             self._close_requested = True
-            self._cancel_requested = True
+            self._fence_execution_locked()
         self._wake.set()
 
     def request_cancel(self) -> SupervisorStatus:
         with self._condition:
             self.fence_interview()
-            self._cancel_requested = True
+            self._fence_execution_locked()
             active = self._start_spent and self._thread is not None
         self._wake.set()
         if active:
@@ -460,7 +468,7 @@ class NativeRunSupervisor:
             if self._record is None or self._record.state != RunState.completed:
                 self.fence_interview()
             self._close_requested = True
-            self._cancel_requested = True
+            self._fence_execution_locked()
             if self._thread is None:
                 try:
                     self._spawn_locked()  # cleanup-only owner; start is forbidden.

@@ -718,7 +718,10 @@ def test_shared_ingestion_preparation_cap_race(factory, tmp_path):
     assert host.budget.status('owner', host.account_id).remaining_microusd == 1
 
 
-def test_pg_attempt_fence_crash_and_lost_schedule_ack(factory, tmp_path):
+def test_pg_attempt_fence_crash_and_lost_schedule_ack(factory, tmp_path, monkeypatch):
+    from nexaweave_execution.preparation_contracts import PreparationDispatch
+    from nexaweave_execution.temporal_preparation_host import PreparationWorkflowRef
+
     host, scope, retained, chat, wires, _ = real_host(factory, tmp_path)
     planned = host.plan(request(retained))
     def lost(wire):
@@ -730,6 +733,19 @@ def test_pg_attempt_fence_crash_and_lost_schedule_ack(factory, tmp_path):
         host.start(reference(planned))
     assert host.status(reference(planned))['state'] == 'queued'
     assert host.start(reference(planned))['state'] == 'queued' and len(wires) == 1
+    dispatch = PreparationDispatch.from_wire(wires[0])
+    execution = str(uuid4())
+    host.store = PreparationStore(factory)
+    lost.recover = lambda wire: PreparationWorkflowRef(
+        PreparationDispatch(dispatch.operation_id, uuid4(), dispatch.plan_sha256),
+        dispatch.workflow_id, execution, 'RUNNING')
+    assert host.status(reference(planned))['state'] == 'uncertain'
+    assert host.store.get('owner', dispatch.operation_id).state == 'queued'
+    lost.recover = lambda wire: PreparationWorkflowRef(
+        PreparationDispatch.from_wire(wire), dispatch.workflow_id, execution, 'RUNNING')
+    assert host.status(reference(planned))['state'] == 'queued' and len(wires) == 1
+    with pytest.raises(PreparationAuthorityError):
+        host.store.claim('owner', wires[0], account_id=host.account_id, ceiling=3)
     row = host.store.claim('owner', wires[0])
     with pytest.raises(PreparationAuthorityError):
         PreparationStore(factory).claim('owner', row.dispatch)
@@ -737,6 +753,38 @@ def test_pg_attempt_fence_crash_and_lost_schedule_ack(factory, tmp_path):
         host.generate(wires[0])
     assert not chat.calls
     assert host.budget.status('owner', host.account_id).reserved_microusd == 4
+
+    # A different attempt loses its READY write after transport cleanup and
+    # real settlement. A cold status may finish only that exact publication.
+    other = host.plan(request(retained))
+    with pytest.raises(PreparationError):
+        host.start(reference(other))
+    second = PreparationDispatch.from_wire(wires[1])
+    original = host.store.update
+    def lose_ready(principal, dispatch, **changes):
+        if changes.get('state') == 'ready':
+            raise PreparationAuthorityError('preparation_unavailable')
+        return original(principal, dispatch, **changes)
+    with monkeypatch.context() as patch:
+        patch.setattr(host.store, 'update', lose_ready)
+        with pytest.raises(PreparationError):
+            host.generate(wires[1])
+    host.store = PreparationStore(factory)
+    execution = str(uuid4())
+    lost.recover = lambda wire: PreparationWorkflowRef(
+        PreparationDispatch.from_wire(wire), second.workflow_id, execution, 'FAILED')
+    before = host.budget.status('owner', host.account_id)
+    assert before.accounted_ceiling_microusd == 4 and before.reserved_microusd == 4
+    with monkeypatch.context() as patch:
+        patch.setattr(host, 'root', tmp_path / 'missing')
+        assert host.status(reference(other))['state'] == 'uncertain'
+        assert host.store.get('owner', second.operation_id).receipt is None
+    ready = host.status(reference(other))
+    assert ready['state'] == 'ready' and ready['receipt']
+    assert host.start(reference(other)) == host.status(reference(other)) == ready
+    assert host.store.get('owner', second.operation_id).dispatch == second
+    assert host.budget.status('owner', host.account_id) == before
+    assert len(wires) == 2 and len(chat.calls) == 4
 
 
 def test_stale_project_tombstone_and_binding_denied_before_files(factory, tmp_path, monkeypatch):

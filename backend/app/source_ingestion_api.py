@@ -6,7 +6,8 @@ from werkzeug.exceptions import BadRequest
 
 from .services.knowledge_ingestion_client import (MAX_BYTES, ENVELOPE_OVERHEAD,
     encoded, validate_payload, validate_result)
-from .services.knowledge_ingestion_facade import KnowledgeIngestionFacade, require_execution, execution_settings
+from .services.knowledge_ingestion_facade import (KnowledgeIngestionFacade, require_execution,
+    require_verification, execution_settings, verification_settings)
 from .services.knowledge_transport import KnowledgeTransportError, _json_object, _uuid
 from .services.knowledge_reader import KnowledgeReadError
 
@@ -66,6 +67,8 @@ def register_ingestion_routes(app, settings, *, ingestion_facade=None):
             if method == "execute":
                 # Injection never bypasses the operator's explicit authorization.
                 require_execution(execution_settings())
+            elif method == "verify_graph":
+                require_verification(verification_settings())
             data = reader().execute(method, graph_id, payload)
             validate_result(method, data, settings.scope, payload)
             body = encoded({"success": True, "data": data})
@@ -91,3 +94,5 @@ def register_ingestion_routes(app, settings, *, ingestion_facade=None):
                      lambda graph_id: run("execute", graph_id), methods=["POST"])
     app.add_url_rule("/api/source/ingestion/operation/<graph_id>/<operation_id>", "source_ingestion_status",
                      lambda graph_id, operation_id: run("status", graph_id, operation_id), methods=["GET"])
+    app.add_url_rule("/api/source/ingestion/verify-graph/<graph_id>", "source_ingestion_verify_graph",
+                     lambda graph_id: run("verify_graph", graph_id), methods=["POST"])

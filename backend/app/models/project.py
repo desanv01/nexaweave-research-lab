@@ -7,6 +7,8 @@ import os
 import json
 import uuid
 import shutil
+import tempfile
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Dict, Any, List, Optional
 from enum import Enum
@@ -55,6 +57,13 @@ class Project:
     
     # 错误信息
     error: Optional[str] = None
+    # Private recovery journal. Keep the inherited Project.to_dict snapshot
+    # schema stable for the storage bridge.
+    graph_generation: int = 0
+    graph_draft: Optional[dict] = None
+    graph_history: List[dict] = field(default_factory=list)
+    graph_actions: List[dict] = field(default_factory=list)
+    graph_receipt: Optional[dict] = None
     
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典"""
@@ -102,7 +111,12 @@ class Project:
             simulation_requirement=data.get('simulation_requirement'),
             chunk_size=data.get('chunk_size', 500),
             chunk_overlap=data.get('chunk_overlap', 50),
-            error=data.get('error')
+            error=data.get('error'),
+            graph_generation=data.get('graph_generation', 0),
+            graph_draft=data.get('graph_draft'),
+            graph_history=data.get('graph_history', []),
+            graph_actions=data.get('graph_actions', []),
+            graph_receipt=data.get('graph_receipt'),
         )
 
 
@@ -180,8 +194,52 @@ class ProjectManager:
         ensure_directory(cls.PROJECTS_DIR, project.project_id)
         meta_path = cls._get_project_meta_path(project.project_id)
         
-        with open(meta_path, 'w', encoding='utf-8') as f:
-            json.dump(project.to_dict(), f, ensure_ascii=False, indent=2)
+        payload = project.to_dict()
+        if (project.graph_generation or project.graph_draft or project.graph_history
+                or project.graph_actions or project.graph_receipt):
+            payload.update(graph_generation=project.graph_generation, graph_draft=project.graph_draft,
+                           graph_history=project.graph_history, graph_actions=project.graph_actions,
+                           graph_receipt=project.graph_receipt)
+        # The attempt, high-water mark and graph references must change together.
+        directory = os.path.dirname(meta_path)
+        fd, temp = tempfile.mkstemp(dir=directory, prefix='graph-', suffix='.tmp')
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                json.dump(payload, f, ensure_ascii=False, allow_nan=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp, meta_path)
+            if os.name != 'nt':
+                parent = os.open(directory, os.O_RDONLY)
+                try:
+                    os.fsync(parent)
+                finally:
+                    os.close(parent)
+        finally:
+            if os.path.exists(temp):
+                os.unlink(temp)
+
+    @classmethod
+    @contextmanager
+    def graph_owner(cls, project_id: str):
+        """One local writer, including across WSGI processes. Process exit releases ownership."""
+        import hashlib
+        cls._get_project_dir(project_id)
+        ensure_directory(cls.PROJECTS_DIR, '_graph_locks')
+        name = hashlib.sha256(os.path.normcase(project_id).encode()).hexdigest()
+        path = safe_path(cls.PROJECTS_DIR, '_graph_locks', name + '.lock')
+        with open(path, 'a+b') as lock:
+            try:
+                if os.name == 'nt':
+                    import msvcrt
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise BlockingIOError('Project graph already has a writer') from None
+            yield
     
     @classmethod
     def get_project(cls, project_id: str) -> Optional[Project]:
@@ -202,6 +260,8 @@ class ProjectManager:
         with open(meta_path, 'r', encoding='utf-8') as f:
             data = json.load(f)
         
+        if data.get('project_id') != project_id:
+            raise InvalidResourcePath('Project identity mismatch')
         return Project.from_dict(data)
     
     @classmethod
@@ -239,6 +299,8 @@ class ProjectManager:
             project
             for project in cls.list_projects(limit=None)
             if project.graph_id == graph_id
+            or (project.graph_draft or {}).get('graph_id') == graph_id
+            or any(item['graph_id'] == graph_id and not item.get('deleted') for item in project.graph_history)
         ]
     
     @classmethod

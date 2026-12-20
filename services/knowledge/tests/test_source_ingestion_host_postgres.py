@@ -7,9 +7,9 @@ import sys
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from threading import Event
+from threading import Barrier, Event
 from types import ModuleType
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import pytest
 from psycopg.conninfo import conninfo_to_dict
@@ -53,8 +53,11 @@ def setup(factory, *, provider=None, cap=10):
 
 
 def reply(host, method, payload):
-    return json.loads(host.dispatch(encoded({"version": 1, "request_id": str(uuid4()), "method": method,
+    request_id = str(uuid4())
+    response = json.loads(host.dispatch(encoded({"version": 1, "request_id": request_id, "method": method,
         "scope": host.settings.source.scope.model_dump(mode="json"), "payload": payload})))
+    assert response["request_id"] == request_id and response["version"] == 1
+    return response
 
 
 def test_owned_plan_execute_status_duplicate_changed_plan(factory):
@@ -104,6 +107,197 @@ def test_provider_uncertainty_holds_ceiling_and_no_retry(factory):
     assert host.budget.status("owner", host.settings.account_id).uncertain_microusd == 4
     assert reply(host, "execute", payload)["error"]["code"] == "uncertain"
     assert provider.calls == 1 and len(constructed) == 1
+
+
+@pytest.mark.parametrize("version", [1, 2, 4])
+def test_crashed_graph_attempt_recovers_once_from_exact_evidence(factory, monkeypatch, version):
+    from nexaweave_knowledge import ingestion_recovery
+    from nexaweave_knowledge.source_ingestion_host import validate_payload
+
+    if version == 2:
+        evidence = [uuid4(), uuid4()]
+        text = "a" * 20000 + "b" * 15000
+        display, scope, retained = owned_fixture(factory, text=text, passages=[
+            {"evidence_id": str(evidence[0]), "start": 0, "end": 20000},
+            {"evidence_id": str(evidence[1]), "start": 20000, "end": len(text)},
+        ])
+        account = uuid4()
+        BudgetLedger(factory).create_account("owner", scope.project_id, account, 10)
+        settings = IngestionSettings(SourceSettings("owner", display, scope, {}), True, False, account)
+        host = SourceIngestionHost(settings, connection_factory=factory)
+        payload = {"schema_version": 2, "evidence_id": str(evidence[1]),
+                   "source_revision": str(retained.source_revision), "ontology": ontology().model_dump(mode="json")}
+    else:
+        host, payload, _, _, retained = setup(factory)
+        scope, account = host.settings.source.scope, host.settings.account_id
+        display = host.settings.source.display_graph_id
+        if version == 4:
+            review = ReviewedOntologyHost(principal="owner", display_graph_id=display,
+                                          scope=scope, connection_factory=factory)
+            saved = review.save(
+                expected_revision=ProjectStore(factory).get("owner", scope.project_id).revision,
+                ontology={"entity_types": [{"name": "Speaker", "description": "Speaker",
+                    "attributes": [{"name": "role", "type": "text", "description": "Public role"}]}],
+                    "edge_types": []})
+            payload = {"schema_version": 4, "operation_id": payload["operation_id"],
+                       "source_revision": payload["source_revision"], "project_revision": saved.revision}
+    draft = reply(host, "plan", payload)["result"]
+    operation = UUID(draft["operation_id"])
+    fingerprint = draft.get("execution_fingerprint", draft["fingerprint"])
+    selector = {"operation_id": str(operation), "fingerprint": fingerprint}
+    if version == 4:
+        from nexaweave_execution.budgeted_ingestion import BudgetedIngestion
+        from nexaweave_knowledge.ingestion import KnowledgeIngestionCoordinator
+        plan, _, authorize = host._plan_saved_ontology(scope, operation, retained.source_revision, saved.revision, 4)
+        coordinator = KnowledgeIngestionCoordinator(host.ledger, FakeProvider(), timeout_seconds=10)
+        reservation = BudgetedIngestion(host.bridge, host.budget, coordinator)._admit_saved(
+            "owner", account, 4, plan, authorize)
+    else:
+        _, revision, spec, *window = validate_payload("execute", payload)
+        plan = host.bridge.plan("owner", display, revision, operation, spec,
+                                evidence_id=window[0] if window else None)
+        reservation = host.budget.reserve("owner", account, scope, operation, fingerprint, 4, plan.source.evidence_ids)
+        host.budget.start("owner", account, operation, reservation.attempt_id)
+        host.ledger.admit(scope, operation, fingerprint)
+    assert plan.request_fingerprint == fingerprint
+    claim = host.ledger.claim(scope, operation)
+    # Simulate loss of the writer at the marker boundary. A cold host has
+    # neither the original request nor authorization to call a model.
+    cold = SourceIngestionHost(replace(host.settings, model_calls_authorized=False, ceiling_microusd=None),
+        connection_factory=factory, provider_factory=lambda: pytest.fail("recovery constructed a provider"))
+    row = dict(episode_group=scope.group_id, marker_group=scope.group_id, content=plan.source.content,
+               episode_sha256=plan.source.source_sha256, marker_sha256=plan.source.source_sha256,
+               fingerprint=fingerprint, status="pending", evidence_ids=draft["evidence_ids"])
+    reads = []
+    barrier = Barrier(2)
+
+    async def read(settings, episode_id):
+        assert episode_id == scope.episode_uuid(operation)
+        reads.append(episode_id)
+        if row["status"] == "complete":
+            barrier.wait(timeout=10)
+        return [row]
+
+    monkeypatch.setattr(ingestion_recovery, "_read_rows", read)
+    wrong = dict(selector, fingerprint=draft["fingerprint"] if version == 4 else "0" * 64)
+    assert reply(cold, "verify_graph", wrong)["error"]["code"] == "conflict"
+    assert not reads
+    assert reply(cold, "verify_graph", selector)["error"]["code"] == "uncertain"
+    assert cold.ledger.get(scope, operation) == claim.operation
+    with factory() as conn:
+        assert cold.ledger._admission(conn, scope) == (operation, claim.attempt_id)
+    row["status"] = "complete"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(reply, cold, "verify_graph", selector) for _ in range(2)]
+        first, second = [future.result(timeout=20) for future in futures]
+    assert first["ok"] and second["ok"] and first["request_id"] != second["request_id"]
+    assert first["result"] == second["result"]
+    assert first["result"]["state"] == "completed" and first["result"]["budget_state"] == "started"
+    assert first["result"]["receipt"]["evidence_ids"] == draft["evidence_ids"]
+    reopened = reply(cold, "verify_graph", selector)
+    assert reopened["ok"] and reopened["result"] == first["result"] and len(reads) == 3
+    assert reopened["request_id"] not in {first["request_id"], second["request_id"]}
+    assert cold._reservation(scope, operation).attempt_id == reservation.attempt_id
+    assert cold.budget.status("owner", account).reserved_microusd == 4
+    with factory() as conn:
+        assert cold.ledger._admission(conn, scope) is None
+        assert conn.execute("SELECT attempt_id,outcome FROM mf_knowledge.attempts "
+                            "WHERE group_id=%s AND operation_id=%s", (scope.group_id, operation)).fetchall() == [
+                                (claim.attempt_id, "completed")]
+
+
+def test_graph_proof_cannot_complete_an_attempt_replaced_during_read(factory, monkeypatch):
+    from nexaweave_knowledge import ingestion_recovery
+
+    host, payload, provider, constructed, source = setup(factory)
+    scope, account = host.settings.source.scope, host.settings.account_id
+    draft = reply(host, "plan", payload)["result"]
+    operation, fingerprint = UUID(draft["operation_id"]), draft["fingerprint"]
+    reservation = host.budget.reserve("owner", account, scope, operation, fingerprint, 4,
+                                      tuple(item.evidence_id for item in source.passages))
+    host.budget.start("owner", account, operation, reservation.attempt_id)
+    host.ledger.admit(scope, operation, fingerprint)
+    original = host.ledger.claim(scope, operation)
+    replacements = []
+
+    async def interleave(settings, episode_id):
+        host.ledger.fail_no_effect(scope, operation, original.attempt_id, "fixture_no_effect")
+        replacements.append(host.ledger.claim(scope, operation))
+        return [dict(episode_group=scope.group_id, marker_group=scope.group_id, content=source.text,
+                     episode_sha256=source.text_sha256, marker_sha256=source.text_sha256,
+                     fingerprint=fingerprint, status="complete", evidence_ids=draft["evidence_ids"])]
+
+    monkeypatch.setattr(ingestion_recovery, "_read_rows", interleave)
+    selector = {"operation_id": str(operation), "fingerprint": fingerprint}
+    assert reply(host, "verify_graph", selector)["error"]["code"] == "uncertain"
+    assert reply(host, "verify_graph", selector)["error"]["code"] == "uncertain"
+    assert len(replacements) == 1 and host.ledger.get(scope, operation) == replacements[0].operation
+    assert not constructed and provider.calls == 0
+    assert host.budget.status("owner", account).reserved_microusd == 4
+
+
+@pytest.mark.neo4j
+@pytest.mark.skipif(os.getenv("KNOWLEDGE_INTEGRATION") != "1", reason="disposable Neo4j integration disabled")
+def test_installed_verify_graph_after_lost_postgres_ack(factory, tmp_path, monkeypatch):
+    """Real Graphiti marker and installed protected recovery, with canned extraction."""
+    from test_integration_neo4j import (
+        CommunityGraphiti, FixtureEmbedder, FixtureLLM, FixtureReranker, GraphitiKnowledgeProvider,
+    )
+    from test_source_ingestion_http_integration import _exchange, host, model_server, neo_scope, seed
+
+    display, scope, _, account, payload = seed(factory)
+    settings = IngestionSettings(SourceSettings("owner", display, scope, {}), True, True, account, 4,
+                                 configured()[0].provider_environment)
+    writes = []
+
+    class CountedProvider(GraphitiKnowledgeProvider):
+        async def ingest(self, *args):
+            writes.append(True)
+            return await super().ingest(*args)
+
+    def provider():
+        return CountedProvider(graphiti=CommunityGraphiti(
+            uri="bolt://127.0.0.1:17687", user="neo4j", password=os.environ["KNOWLEDGE_TEST_PASSWORD"],
+            llm_client=FixtureLLM(), embedder=FixtureEmbedder(), cross_encoder=FixtureReranker(),
+            max_coroutines=1))
+
+    writer = SourceIngestionHost(settings, connection_factory=factory, provider_factory=provider)
+    lost = []
+
+    def lose_ack(scope, operation, attempt, receipt):
+        lost.append((attempt, receipt))
+        raise BudgetUnavailable()
+
+    monkeypatch.setattr(writer.ledger, "complete", lose_ack)
+    operation = UUID(payload["operation_id"])
+    with neo_scope(scope) as driver, model_server() as (port, calls, errors, _):
+        assert reply(writer, "execute", payload)["error"]["code"] == "uncertain"
+        assert len(lost) == len(writes) == 1
+        attempt, receipt = lost[0]
+        selector = {"operation_id": str(operation), "fingerprint": receipt.fingerprint}
+        held = writer._reservation(scope, operation)
+        assert held.state.value == "uncertain"
+
+        def graph_counts():
+            rows, _, _ = driver.execute_query(
+                "MATCH (n {group_id:$group}) OPTIONAL MATCH (n)-[r]->() "
+                "RETURN count(DISTINCT n) AS nodes, count(r) AS edges, "
+                "count(DISTINCT CASE WHEN n:Episodic THEN n END) AS episodes, "
+                "count(DISTINCT CASE WHEN n:MiroFishIngest THEN n END) AS markers",
+                group=scope.group_id, routing_="r")
+            return dict(rows[0])
+
+        before = graph_counts()
+        assert before["episodes"] == before["markers"] == 1 and before["edges"] > 0
+        route = f"/api/source/ingestion/verify-graph/{display}"
+        with host(tmp_path / "reopen", scope, display, account, port) as (http, token, _):
+            status, _, body = _exchange(http, "POST", route, selector, token=token)
+            assert status == 200 and body["data"]["receipt"] == receipt.json_value()
+            assert body["data"]["budget_state"] == "uncertain"
+            assert _exchange(http, "POST", route, selector, token=token)[2] == body
+        assert writer.ledger.get(scope, operation).current_attempt == attempt
+        assert writer._reservation(scope, operation) == held
+        assert graph_counts() == before and len(writes) == 1 and calls == errors == []
 
 
 def test_settle_failure_retains_proven_graph_completion_and_held_money(factory, monkeypatch):

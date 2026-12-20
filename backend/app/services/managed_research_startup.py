@@ -197,8 +197,117 @@ def _managed_report_settings(settings, preparation_root, runtime):
     return artifact_root, int(ceiling_raw), model, events
 
 
-def _managed_report_allowed():
-    return os.environ.get(_PREFIX + "REPORT_ENABLED", "0") == "1"
+def _settings_guard(kind, account, runtime, *fields):
+    names = [_PREFIX + kind + "_" + field for field in fields]
+    pinned = {key: os.environ.get(key) for key in names}
+    if None in pinned.values():
+        raise ValueError("missing managed model setting")
+    pinned.update({_PREFIX + kind + "_ENABLED": "1", _PREFIX + "BUDGET_ACCOUNT_ID": str(account),
+                   _PREFIX + "RUNTIME_SHA256": runtime})
+
+    def allowed():
+        return all(os.environ.get(key) == value for key, value in pinned.items())
+    if not allowed():
+        raise ValueError("managed authorization mismatch")
+    return allowed
+
+
+def _local_settings(kind, account, runtime, *additional):
+    from .native_launch_models import ManagedLocalNativeBackend
+
+    prefix = _PREFIX + kind + "_"
+    allowed = _settings_guard(kind, account, runtime, "PORT", "MODEL", "CEILING_MICROUSD", *additional)
+    port, model = os.environ[prefix + "PORT"], os.environ[prefix + "MODEL"]
+    ceiling = os.environ[prefix + "CEILING_MICROUSD"]
+    if (re.fullmatch(r"[1-9][0-9]{0,4}", port) is None
+            or not ManagedLocalNativeBackend(int(port), model).configured()
+            or re.fullmatch(r"[1-9][0-9]{0,18}", ceiling) is None or int(ceiling) > 2**63 - 1):
+        raise ValueError("invalid managed model settings")
+    return int(port), model, int(ceiling), allowed
+
+
+def _managed_preparation_settings(account, runtime, recovery):
+    if os.environ.get(_PREFIX + "PREPARATION_ENABLED", "0") == "0":
+        return None
+    from .native_launch_models import ManagedPreparationChat
+
+    port, model, ceiling, allowed = _local_settings("PREPARATION", account, runtime)
+    endpoint = f"http://127.0.0.1:{port}/v1"
+    authorize = recovery.guard(allowed)
+
+    def client():
+        if not authorize():
+            raise ValueError("managed preparation disabled")
+        return ManagedPreparationChat(port, model, authorize)
+
+    return dict(authorize=authorize, chat_client_factory=client, model_name=model,
+                base_url=endpoint, ceiling_microusd=ceiling)
+
+
+def _managed_followup_settings(account, runtime, preparation_root, report_settings):
+    if os.environ.get(_PREFIX + "FOLLOWUP_ENABLED", "0") == "0":
+        return None
+    if report_settings is None:
+        raise ValueError("managed follow-up requires a report host")
+    from nexaweave_execution.native_owned_binding import _safe_ancestors
+    from .connected_followup_client import DEFAULT_LIMITS
+    from .report_models import BoundedReportModelFactory
+
+    port, model, ceiling, allowed = _local_settings("FOLLOWUP", account, runtime, "ARTIFACT_ROOT")
+    root = Path(os.environ[_PREFIX + "FOLLOWUP_ARTIFACT_ROOT"])
+    if (not root.is_absolute() or not _safe_ancestors(root) or not root.is_dir()
+            or root.resolve(strict=True) != root or root.parent == root or any(
+                root.is_relative_to(other) or other.is_relative_to(root)
+                for other in (preparation_root, report_settings[0]))):
+        raise ValueError("distinct owned follow-up root required")
+    factory = BoundedReportModelFactory(_LocalReportTransportFactory(port), model, dict(DEFAULT_LIMITS))
+    if not factory.configured() or len(pickle.dumps(factory)) > 65536:
+        raise ValueError("invalid managed follow-up model")
+    return root, ceiling, factory, allowed
+
+
+def _managed_native_settings(account, runtime):
+    enabled = os.environ.get(_PREFIX + "NATIVE_ENABLED", "0")
+    if enabled == "0":
+        return None
+    if enabled != "1":
+        raise ValueError("invalid managed native mode")
+
+    from .native_launch_models import BoundedNativeModelFactory, ManagedLocalNativeBackend
+
+    names = ("PORT", "MODEL", "CEILING_MICROUSD", "MAX_CALLS", "MAX_INPUT_BYTES", "MAX_OUTPUT_TOKENS",
+             "MAX_RUN_SECONDS", "TIMEOUT_SECONDS")
+    keys = {name: _PREFIX + "NATIVE_" + name for name in names}
+    pinned = {key: os.environ.get(key) for key in keys.values()}
+    pinned.update({_PREFIX + "NATIVE_ENABLED": "1", _PREFIX + "BUDGET_ACCOUNT_ID": str(account),
+                   _PREFIX + "RUNTIME_SHA256": runtime})
+    platforms_key = _PREFIX + "NATIVE_PLATFORMS"
+    pinned[platforms_key] = os.environ.get(platforms_key)
+    platforms = tuple(os.environ.get(platforms_key, "twitter").split(","))
+
+    def number(name):
+        value = pinned[keys[name]]
+        if value is None or re.fullmatch(r"[1-9][0-9]{0,18}", value) is None:
+            raise ValueError("invalid managed native numeric setting")
+        return int(value)
+
+    ceiling = number("CEILING_MICROUSD")
+    limits = {name.lower(): number(name) for name in
+              ("MAX_CALLS", "MAX_INPUT_BYTES", "MAX_OUTPUT_TOKENS", "MAX_RUN_SECONDS")}
+    backend = ManagedLocalNativeBackend(number("PORT"), pinned[keys["MODEL"]])
+    model = BoundedNativeModelFactory(
+        platforms, limits, backend, mode="local", transport_timeout_seconds=number("TIMEOUT_SECONDS"),
+        cooperative_transport=True,
+    )
+
+    def authorize():
+        return all(os.environ.get(key) == value for key, value in pinned.items())
+
+    if (ceiling > 2**63 - 1 or not backend.configured() or not model.configured()
+            or not authorize() or len(pickle.dumps(model)) > 65536):
+        raise ValueError("invalid managed native configuration")
+    return dict(model_label=backend.model, limits=limits, model_factory=model, ceiling_microusd=ceiling,
+                authorize=authorize)
 
 
 def _operator_store(settings):
@@ -251,18 +360,23 @@ def _operator_store(settings):
     return connect, account
 
 
-def _native_bridge(loop, temporal):
+def _native_bridge(loop, temporal, recovery=None):
     methods = {"start": temporal.start, "local_status": temporal.local_status, "cancel": temporal.cancel}
     # This is a pinned lookup of the existing execution, never another Start.
-    if callable(getattr(temporal, "recover", None)):
-        methods["recover"] = temporal.recover
+    for name in ("recover", "retry_cleanup"):
+        if callable(getattr(temporal, name, None)):
+            methods[name] = getattr(temporal, name)
 
     def call(method, request, reference):
         operation = methods[method]
+        if method == "start" and recovery is not None and not recovery.admitting():
+            raise RuntimeError("managed admission closed")
         args = (request, reference) if method == "cancel" else (request,)
         # The listener runs on its own threads. A timeout leaves the workflow
         # outcome to durable authority, with no cancellation or redispatch.
         future = asyncio.run_coroutine_threadsafe(operation(*args), loop)
+        if recovery is not None:
+            recovery.track(future)
         return future.result(timeout=12)
 
     return call
@@ -275,12 +389,14 @@ def _interrupt_http(connection):
         pass
 
 
-async def _serve(app, host, port):
+async def _serve(app, host, port, *, recovery=None):
     import io
     from threading import Event
     from time import monotonic
     from werkzeug.serving import WSGIRequestHandler, make_server
+    from .managed_recovery import ManagedRecovery
 
+    recovery = recovery or ManagedRecovery()
     sockets = set()
     sockets_lock = Lock()
     closing = Event()
@@ -352,17 +468,20 @@ async def _serve(app, host, port):
 
     def set_stop():
         if not stop.done():
+            recovery.begin()
             stop.set_result(None)
 
     previous_term = signal.signal(signal.SIGTERM, request_stop)
     try:
-        server = make_server(host, port, app, threaded=True, request_handler=ManagedRequestHandler)
+        server = make_server(host, port, recovery.listener(app), threaded=True, request_handler=ManagedRequestHandler)
         # Wait for admitted request threads while the Temporal loop remains open.
         server.daemon_threads = False
         serving = asyncio.create_task(asyncio.to_thread(server.serve_forever))
         try:
             await asyncio.wait((serving, stop), return_when=asyncio.FIRST_COMPLETED)
         finally:
+            primary = sys.exc_info()[1]
+            recovery.begin()
             # Stop admission before interrupting accepted socket I/O. A handler
             # whose setup races shutdown gets the same closed admission state.
             with sockets_lock:
@@ -371,16 +490,26 @@ async def _serve(app, host, port):
             for connection in accepted:
                 _interrupt_http(connection)
             try:
-                await asyncio.to_thread(server.shutdown)
-                await serving
-            finally:
-                await asyncio.to_thread(server.server_close)
+                async with asyncio.timeout(recovery.remaining()):
+                    try:
+                        await asyncio.to_thread(server.shutdown)
+                        await serving
+                    finally:
+                        await asyncio.to_thread(server.server_close)
+                    with sockets_lock:
+                        if sockets or server.socket.fileno() != -1:
+                            raise RuntimeError("managed HTTP cleanup pending")
+                    await recovery.late_replies()
+            except BaseException:
+                if primary is None:
+                    raise
+                primary.add_note("managed HTTP cleanup pending")
     finally:
         signal.signal(signal.SIGTERM, previous_term)
 
 
 async def _run_workers(config_class, settings, host, port, connect, account, root, runtime, temporal_config,
-                       report_settings):
+                       report_settings, *, native_settings=None):
     from temporalio.client import Client
     from nexaweave_execution.temporal_native_host import TemporalNativeHost
     from nexaweave_execution.temporal_preparation_host import TemporalPreparationHost
@@ -389,24 +518,29 @@ async def _run_workers(config_class, settings, host, port, connect, account, roo
     from .durable_preparation_host import DurablePreparationHost
     from .knowledge_preparation_facade import KnowledgePreparationFacade
     from .native_launch_facade import NativeLaunchFacade
+    from .managed_recovery import ManagedRecovery
 
+    recovery = ManagedRecovery()
+    prep_options = _managed_preparation_settings(account, runtime, recovery) or {}
+    followup_settings = _managed_followup_settings(account, runtime, root, report_settings)
+    native_options = dict(native_settings or {})
+    if native_options:
+        native_options["authorize"] = recovery.guard(native_options["authorize"])
     reader = KnowledgeReadFacade(settings)
     preparation = DurablePreparationHost(
         settings=settings, connection_factory=connect, read_facade=reader, artifact_root=root,
-        account_id=account,
+        account_id=account, **prep_options,
     )
     launch = DurableNativeLaunchHost(
         preparation_host=preparation, connection_factory=connect, runtime_sha256=runtime,
-        account_id=account,
+        account_id=account, **native_options,
     )
     address, namespace, queue = temporal_config
-    report_facade = None
-    async with AsyncExitStack() as workers:
+    report_facade = followup_facade = None
+    async with recovery.workers(AsyncExitStack()) as workers:
         async def drain_native(_exc_type, primary_error, _traceback):
             try:
-                drained = await native_worker.drain_retained()
-                if not drained.complete:
-                    raise RuntimeError("managed native owner drain incomplete")
+                await recovery.drain_native(native_worker)
             except BaseException:
                 if primary_error is None:
                     raise
@@ -416,14 +550,16 @@ async def _run_workers(config_class, settings, host, port, connect, account, roo
             client = await Client.connect(address, namespace=namespace)
             prep_worker = TemporalPreparationHost(
                 client=client, task_queue=queue + "-preparation", trusted_host=preparation,
+                allow_dispatch=prep_options.get("authorize"),
             )
             native_worker = TemporalNativeHost(
                 client=client, task_queue=queue + "-native", trusted_principal=settings.principal,
-                supervisor_factory=launch.supervisor_factory, max_retained=1, max_concurrent_activities=1,
+                supervisor_factory=recovery.supervisor_factory(launch.supervisor_factory),
+                max_retained=1, max_concurrent_activities=1, allow_dispatch=native_options.get("authorize"),
             )
             loop = asyncio.get_running_loop()
             preparation.scheduler = prep_worker.scheduler_for(loop)
-            launch.attach_temporal(native_worker, _native_bridge(loop, native_worker))
+            launch.attach_temporal(native_worker, _native_bridge(loop, native_worker, recovery))
             await workers.enter_async_context(prep_worker.worker())
             await workers.enter_async_context(native_worker.worker())
             workers.push_async_exit(drain_native)
@@ -433,27 +569,49 @@ async def _run_workers(config_class, settings, host, port, connect, account, roo
                 from .durable_report_host import DurableReportHost
 
                 report_root, ceiling, model, events = report_settings
+                report_allowed = recovery.guard(_settings_guard(
+                    "REPORT", account, runtime, "PORT", "MODEL", "CEILING_MICROUSD", "ARTIFACT_ROOT"))
                 reports = DurableReportHost(
                     settings, connect, reader, launch, report_root, account_id=account,
-                    ceiling_microusd=ceiling, authorize=_managed_report_allowed, model_factory=model,
+                    ceiling_microusd=ceiling, authorize=report_allowed, model_factory=model,
                     model_label=model.model_name, limits=model.limits, event_runtime=events,
                 )
                 report_worker = TemporalReportHost(
                     client=client, task_queue=queue + "-report", trusted_host=reports,
-                    allow_dispatch=_managed_report_allowed,
+                    allow_dispatch=report_allowed,
                 )
                 reports.scheduler = report_worker.scheduler_for(loop)
                 await workers.enter_async_context(report_worker.worker())
                 report_facade = ConnectedReportFacade(settings, host=reports)
+                if followup_settings is not None:
+                    from nexaweave_execution.temporal_followup import TemporalFollowupHost
+                    from .connected_followup_facade import ConnectedFollowupFacade
+                    from .durable_followup_host import DurableFollowupHost
+
+                    turn_root, turn_ceiling, turn_model, allowed = followup_settings
+                    turn_allowed = recovery.guard(lambda: report_allowed() and allowed())
+                    turns = DurableFollowupHost(
+                        settings, connect, reports, turn_root, account_id=account, authorize=turn_allowed,
+                        ceiling_microusd=turn_ceiling, model_factory=turn_model,
+                        model_label=turn_model.model_name, limits=turn_model.limits,
+                    )
+                    turn_worker = TemporalFollowupHost(
+                        client=client, task_queue=queue + "-followup", trusted_host=turns,
+                        allow_dispatch=turn_allowed,
+                    )
+                    turns.scheduler = turn_worker.scheduler_for(loop)
+                    await workers.enter_async_context(turn_worker.worker())
+                    followup_facade = ConnectedFollowupFacade(settings, host=turns)
 
         app = create_app(
             config_class, read_facade=reader,
             preparation_facade=KnowledgePreparationFacade(settings, host=preparation),
             native_launch_facade=NativeLaunchFacade(settings, host=launch),
             connected_report_facade=report_facade,
+            connected_followup_facade=followup_facade,
         )
-        # Report authorization does not authorize preparation or native launch.
-        await _serve(app, host, port)
+        # Report and native authorization are independent of preparation dispatch.
+        await _serve(app, host, port, recovery=recovery)
 
 
 def run_managed(*, config_class, host, port):
@@ -470,8 +628,10 @@ def run_managed(*, config_class, host, port):
         raise ValueError("owned preparation artifact root required")
     connect, account = _operator_store(settings)
     report_settings = _managed_report_settings(settings, root, runtime)
+    native_settings = _managed_native_settings(account, runtime)
     try:
         asyncio.run(_run_workers(config_class, settings, host, port, connect, account, root, runtime,
-                                 temporal_config, report_settings))
+                                 temporal_config, report_settings,
+                                 **({"native_settings": native_settings} if native_settings is not None else {})))
     except KeyboardInterrupt:
         pass

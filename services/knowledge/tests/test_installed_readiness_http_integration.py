@@ -14,6 +14,7 @@ import socket
 import subprocess
 import sys
 import time
+from textwrap import indent
 from uuid import uuid4
 
 import psycopg
@@ -26,7 +27,8 @@ from nexaweave_storage import ProjectStore, SourceStore
 from nexaweave_storage.validation import canonical_payload
 from test_project_store import snapshot
 from tools.run_installed_readiness_tests import (
-    MANAGED_ADDRESS, MANAGED_FIXTURE, MANAGED_REPORT_SELECTION, MANAGED_REPORT_WITNESS,
+    MANAGED_ADDRESS, MANAGED_FIXTURE, MANAGED_PROTECTED_NATIVE_SELECTION, MANAGED_PROTECTED_NATIVE_WITNESS,
+    MANAGED_REPORT_SELECTION, MANAGED_REPORT_WITNESS,
     MANAGED_SELECTION, MANAGED_WITNESS,
     MIGRATIONS, PG_DATABASE, PG_HOST, PG_PORT, PG_USER, RETAINED_OCR_SELECTION, ROOT, owned_process,
 )
@@ -34,6 +36,8 @@ from tools.run_unit_tests import _unit_environment
 
 
 pytestmark = pytest.mark.postgres
+MANAGED_RETAINED_NATIVE_SELECTION = "NEXAWEAVE_W55_MANAGED_RETAINED_NATIVE_SHUTDOWN"
+MANAGED_RETAINED_NATIVE_WITNESS = "installed_managed_retained_native_shutdown_passed"
 
 # Startup, process observation and stdin shutdown follow the accepted PR139
 # source HTTP fixture. This case needs no dependency on that test module.
@@ -65,9 +69,22 @@ from tools.run_unit_tests import LoopbackOnlySockets
 managed = os.environ.pop("SOURCE_HTTP_TEST_MANAGED", "") == "1"
 observe_report = os.environ.pop("SOURCE_HTTP_TEST_MANAGED_REPORT", "") == "1"
 observe_ocr = os.environ.pop("SOURCE_HTTP_TEST_RETAINED_OCR", "") == "1"
+observe_retained_native = os.environ.pop("SOURCE_HTTP_TEST_ACTIVE_NATIVE", "") == "1"
+observe_protected_native = os.environ.pop("SOURCE_HTTP_TEST_PROTECTED_NATIVE", "") == "1"
 shutdown_peer = os.environ.pop("SOURCE_HTTP_TEST_SHUTDOWN_PEER", "")
 shutdown_peer = int(shutdown_peer) if managed and shutdown_peer else None
+late_peer = os.environ.pop("SOURCE_HTTP_TEST_LATE_PEER", "")
+late_peer = int(late_peer) if shutdown_peer is not None and late_peer else None
+if observe_retained_native and (os.name != "nt" or shutdown_peer is None or late_peer is not None
+                                or observe_report or observe_ocr):
+    raise RuntimeError("active native fixture selection mismatch")
+if observe_protected_native and (os.name != "nt" or shutdown_peer is None or late_peer is not None
+                                 or observe_report or observe_ocr or observe_retained_native):
+    raise RuntimeError("protected native fixture selection mismatch")
 shutdown_socket = None
+late_socket = None
+late_reply = threading.local()
+late_release = threading.Event()
 shutdown_lock = threading.Lock()
 shutdown_marks = set()
 restart_witness = os.environ.pop("SOURCE_HTTP_TEST_RESTART_OWNER", "") == "1"
@@ -124,25 +141,123 @@ class ObservedWorkerStack(AsyncExitStack):
 
 
 native_drain_wrapped = False
+active_startup_wrapped = False
+protected_launch_wrapped = False
+active_native_witness = None
+active_native_host = None
+
+
+def wire_active_native_startup(startup):
+    from hashlib import sha256
+
+    run_workers, serve = startup._run_workers, startup._serve
+
+    async def observed_workers(config_class, settings, host, port, connect, *args, **kwargs):
+        global active_native_witness
+        assert active_native_witness is None and settings.principal == "owner"
+        fixture_dir = root / "services" / "knowledge" / "tests"
+        helper = fixture_dir / "managed_native_shutdown_witness.py"
+        assert helper.resolve(strict=True) == helper
+        with helper.open("rb") as stream:
+            raw = stream.read(9028)
+        assert len(raw) == 9027 and sha256(raw).hexdigest() == (
+            "ffb8b7471a4d8156c3d2a47ea9ce3360e2ac9b3f4c2175986e8fc22526c918a9"
+        )
+        sys.path.insert(0, str(fixture_dir))
+        import managed_native_shutdown_witness
+        assert Path(managed_native_shutdown_witness.__file__) == helper
+        active_native_witness = managed_native_shutdown_witness.ManagedNativeShutdownWitness(
+            connect, Path.cwd() / "held-native", project_id=settings.scope["project_id"],
+            project_revision=int(os.environ["NEXAWEAVE_MANAGED_PROJECT_REVISION"]),
+            principal=settings.principal,
+        )
+        return await run_workers(config_class, settings, host, port, connect, *args, **kwargs)
+
+    async def observed_serve(app, host, port, *, recovery):
+        assert active_native_witness is not None and active_native_host is not None
+        launcher = sys.modules["__main__"]
+        original_file = launcher.__file__
+        assert launcher.__spec__ is None
+        # Windows spawn must reload the guarded fixture, never the serving launcher.
+        launcher.__file__ = str(Path.cwd() / "source-http-child.py")
+        try:
+            await active_native_witness.start(active_native_host)
+        finally:
+            launcher.__file__ = original_file
+        mark_shutdown(b"native_owner_running")
+        return await serve(app, host, port, recovery=recovery)
+
+    startup._run_workers, startup._serve = observed_workers, observed_serve
+
+
+def observe_native_driver_launch():
+    from nexaweave_execution.native_process_driver import NativeProcessDriver
+    from nexaweave_execution.native_run_contracts import NativeRunUnavailable
+
+    launch = NativeProcessDriver.launch
+    stage_notes = {
+        "native_launch_stage=spawn", "native_launch_stage=ready_setup", "native_launch_stage=ready_wait",
+        "native_launch_stage=ready_queue_overflow", "native_launch_stage=ready_timeout",
+        "native_launch_stage=ready_eof", "native_launch_stage=ready_frame_read_error",
+        "native_launch_stage=ready_invalid_frame_or_identity", "native_launch_stage=ready_liveness",
+        "native_launch_stage=ready_drain", "native_launch_stage=ready_ownership",
+    }
+
+    def observed_launch(self, *args, **kwargs):
+        emit({"event": "native_launch", "stage": "entered"})
+        try:
+            child = launch(self, *args, **kwargs)
+        except NativeRunUnavailable as error:
+            stage = next((note for note in getattr(error, "__notes__", ()) if note in stage_notes), "unclassified")
+            emit({"event": "native_launch", "stage": stage})
+            raise
+        emit({"event": "native_launch", "stage": "ready"})
+        return child
+
+    NativeProcessDriver.launch = observed_launch
 
 
 def imports(name, *args, **kwargs):
-    global native_drain_wrapped
+    global native_drain_wrapped, active_startup_wrapped, protected_launch_wrapped
     if any(name == item or name.startswith(item + ".") for item in blocked):
         raise AssertionError("metadata backend imported a provider or runtime")
     imported = original(name, *args, **kwargs)
     if shutdown_peer is not None or observe_report:
         if name == "app.services.managed_research_startup":
-            sys.modules[name].AsyncExitStack = ObservedWorkerStack
+            startup = sys.modules[name]
+            startup.AsyncExitStack = ObservedWorkerStack
+            if observe_protected_native and not protected_launch_wrapped:
+                protected_launch_wrapped = True
+                observe_native_driver_launch()
+            if observe_retained_native and not active_startup_wrapped:
+                wire_active_native_startup(startup)
+                active_startup_wrapped = True
         elif name == "nexaweave_execution.temporal_native_host" and not native_drain_wrapped:
             host_type = sys.modules[name].TemporalNativeHost
             drain_retained = host_type.drain_retained
+            if observe_retained_native:
+                native_init = host_type.__init__
+
+                def observed_native_init(self, **kwargs):
+                    global active_native_host
+                    assert active_native_witness is not None and active_native_host is None
+                    assert kwargs.get("allow_dispatch") is None
+                    kwargs.update(supervisor_factory=active_native_witness.supervisor_factory,
+                                  allow_dispatch=active_native_witness.allow_dispatch)
+                    native_init(self, **kwargs)
+                    active_native_host = self
+
+                host_type.__init__ = observed_native_init
 
             async def observed_drain(self, *args, **kwargs):
                 mark_shutdown(b"native_drain_enter")
                 result = await drain_retained(self, *args, **kwargs)
-                if (result.admission_closed and result.complete
-                        and result.retained_count == result.closed_count == 0
+                if observe_retained_native:
+                    assert self is active_native_host
+                    await active_native_witness.verify_drained(self, result)
+                    mark_shutdown(b"native_drain_complete")
+                elif (result.admission_closed and result.complete
+                        and result.retained_count == result.closed_count == int(observe_protected_native)
                         and result.pending_run_ids == ()):
                     mark_shutdown(b"native_drain_complete")
                 return result
@@ -159,7 +274,12 @@ events = sys.stdout
 
 def emit(event):
     with lock:
-        print(json.dumps(event, separators=(",", ":")), file=events, flush=True)
+        if observe_protected_native:
+            # The real native child shares stdout. Keep fixture evidence on its own stream.
+            with open("source-http-events.jsonl", "a", encoding="utf-8") as event_log:
+                print(json.dumps(event, separators=(",", ":")), file=event_log)
+        else:
+            print(json.dumps(event, separators=(",", ":")), file=events, flush=True)
 
 
 python = Path(os.environ["KNOWLEDGE_PYTHON"])
@@ -323,8 +443,59 @@ def observe_direct_report(frame, event, result, module, name):
                     and directory is not None and not os.path.lexists(directory.name))
 
 
+def observe_late_reply(frame, event, result):
+    name = frame.f_code.co_name
+    if event == "call" and name == "_validate_reply":
+        call = frame.f_back
+        local = call.f_locals
+        process = local.get("process")
+        directory = local.get("private_directory")
+        client = local.get("self")
+        if (call.f_globals.get("__name__") != "app.services.knowledge_transport"
+                or call.f_code.co_name != "call" or client is not frame.f_locals.get("self")
+                or Path(client._script) != source_bootstrap or Path(client._python) != python
+                or local.get("completed") != {"writer_done", "reader_done"}
+                or process is None or process.poll() != 0 or directory is None
+                or not Path(directory.name).is_dir()
+                or not isinstance(frame.f_locals.get("raw"), bytes)
+                or frame.f_locals["raw"] is not local.get("body")
+                or frame.f_locals.get("request_id") != local.get("request_id")
+                or getattr(late_reply, "call", None) is not None):
+            mark_shutdown(b"late_reply_mismatch")
+            return
+        late_reply.call = call
+        mark_shutdown(b"late_reply_waiting")
+        late_reply.released = late_release.wait(8)
+        if not late_reply.released:
+            mark_shutdown(b"late_reply_timeout")
+    elif event == "return" and frame is getattr(late_reply, "call", None):
+        late_reply.call = None
+        local = frame.f_locals
+        if (not late_reply.released or local.get("failure") is not None
+                or result is None or result is not local.get("response")):
+            mark_shutdown(b"late_reply_refused")
+            return
+        try:
+            reply = json.loads(result)
+            ok = type(reply) is dict and reply.get("ok") is True
+        except (UnicodeError, ValueError, TypeError):
+            ok = False
+        if not ok:
+            mark_shutdown(b"late_reply_refused")
+            return
+        mark_shutdown(b"late_reply_validated")
+        owner, process = local["owner"], local["process"]
+        if (owner.process is process and owner.started and owner.closed and owner.tree_empty and owner.job is None
+                and process.poll() == 0 and process.stdin.closed and process.stdout.closed
+                and len(local["threads"]) == 2 and all(not thread.is_alive() for thread in local["threads"])
+                and not os.path.lexists(local["private_directory"].name)):
+            mark_shutdown(b"late_owner_closed")
+        else:
+            mark_shutdown(b"late_owner_unclosed")
+
+
 def observe(frame, event, _result):
-    global shutdown_socket, direct_report_child, direct_report_owner
+    global shutdown_socket, late_socket, direct_report_child, direct_report_owner
     module, name = frame.f_globals.get("__name__", ""), frame.f_code.co_name
     if observe_report:
         observe_direct_report(frame, event, _result, module, name)
@@ -333,8 +504,26 @@ def observe(frame, event, _result):
             mark_shutdown(b"socket_interrupt")
         if event == "return" and name == "set_stop" and frame.f_locals["stop"].done():
             mark_shutdown(b"loop_stop_set")
-        if event == "return" and name == "finish" and shutdown_socket is frame.f_locals["self"].request:
-            mark_shutdown(b"socket_finished")
+        if event == "return" and name == "finish":
+            request = frame.f_locals["self"].request
+            if shutdown_socket is request:
+                mark_shutdown(b"socket_finished")
+            if late_socket is request:
+                mark_shutdown(b"late_socket_finished")
+        if (event == "return" and name == "_interrupt_http" and late_socket is not None
+                and late_socket is frame.f_locals["connection"] and b"loop_stop_set" in shutdown_marks):
+            mark_shutdown(b"late_socket_interrupted")
+            late_release.set()
+    if late_socket is not None and getattr(late_reply, "socket", None) is late_socket:
+        # The source client overrides validation, and the facade validates again
+        # after the transport call closes. Hold only the transport invocation.
+        if (module == "app.services.knowledge_source_client" and event == "call"
+                and name == "_validate_reply" and frame.f_back is not None
+                and frame.f_back.f_globals.get("__name__") == "app.services.knowledge_transport"
+                and frame.f_back.f_code.co_name == "call"):
+            observe_late_reply(frame, event, _result)
+        elif module == "app.services.knowledge_transport" and event == "return" and name == "call":
+            observe_late_reply(frame, event, _result)
     if event != "return":
         return
     if restart_witness:
@@ -364,6 +553,9 @@ def observe(frame, event, _result):
         else:
             if peer == ("127.0.0.1", shutdown_peer):
                 shutdown_socket = request
+            if peer == ("127.0.0.1", late_peer):
+                late_socket = request
+                late_reply.socket = request
             emit({"event": "http_accepted", "peer_port": peer[1]})
     if module == "subprocess" and name == "__init__":
         child = frame.f_locals.get("self")
@@ -484,12 +676,34 @@ server = None
 shutdown_thread = None
 
 
+def observe_late_http(app):
+    def observed(environ, start_response):
+        if late_socket is None or getattr(late_reply, "socket", None) is not late_socket:
+            return app(environ, start_response)
+
+        def observe_status(status, headers, exc_info=None):
+            if (status == "200 OK" and dict(headers).get("Cache-Control") == "no-store"
+                    and environ.get("REQUEST_METHOD") == "GET"
+                    and environ.get("PATH_INFO") == "/api/source/library/" + os.environ["KNOWLEDGE_DISPLAY_GRAPH_ID"]
+                    and b"late_owner_closed" in shutdown_marks):
+                mark_shutdown(b"late_http_accepted")
+            else:
+                mark_shutdown(b"late_http_refused")
+            return start_response(status, headers, exc_info)
+
+        return app(environ, observe_status)
+
+    return observed
+
+
 def owned_listener(host, port, *args, **kwargs):
     global server, shutdown_thread
     mark_startup(b"listener_entered")
     if server is not None or host != "127.0.0.1" or port != 0:
         raise RuntimeError("protected listener admission mismatch")
     mark_startup(b"listener_admitted")
+    if late_peer is not None:
+        args = (observe_late_http(args[0]), *args[1:])
     server = make_server(host, port, *args, **kwargs)
     mark_startup(b"listener_bound")
     if server.server_address != ("127.0.0.1", server.server_port) or server.server_port <= 0:
@@ -518,9 +732,21 @@ def owned_listener(host, port, *args, **kwargs):
         raise RuntimeError("managed launcher did not install its ordinary shutdown handler")
 
     def stop():
+        if observe_protected_native:
+            # Keep the pipe unread while the real Windows native child is starting.
+            intent = Path("protected-native-stop.intent")
+            poll = threading.Event()
+            while not intent.is_file():
+                poll.wait(0.025)
+            with intent.open("rb") as stream:
+                if stream.read(3) != b"x\n":
+                    raise RuntimeError("protected native stop intent differs")
+            emit({"event": "native_stop", "stage": "intent"})
         stop_byte = sys.stdin.buffer.read(1)
         if stop_byte == b"x":
             mark_shutdown(b"stop_read")
+            if observe_protected_native:
+                emit({"event": "native_stop", "stage": "read"})
         if managed:
             # Windows process-delivered SIGTERM kills the child. The fixture
             # invokes the installed handler to exercise its graceful path.
@@ -580,7 +806,7 @@ def mark_managed_failure(error):
                 error = error.__context__
                 trace = error.__traceback__
                 continue
-        elif file == startup and 1 <= line <= 474:
+        elif file == startup and 1 <= line <= 660:
             stage = f"startup:{line}"
             if line == 111 and frame.f_code.co_name == "_verify_knowledge_child":
                 setting = frame.f_locals.get("setting")
@@ -684,13 +910,13 @@ def _events(path):
         return []
 
 
-def _get(port, route, token=None, *, payload=None):
+def _get(port, route, token=None, *, payload=None, timeout=65):
     headers = {"Authorization": "Bearer " + token} if token else {}
     body = None
     if payload is not None:
         body = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=65)
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         connection.request("POST" if body is not None else "GET", route, body=body, headers=headers)
         response = connection.getresponse()
@@ -741,7 +967,10 @@ _SHUTDOWN_MARKS = frozenset({
     b"stop_read", b"loop_stop_set", b"socket_interrupt", b"socket_finished",
     b"http_shutdown_returned", b"http_drained", b"native_drain_enter", b"native_drain_complete",
     b"native_exit_enter", b"native_exit_return", b"prep_exit_enter", b"prep_exit_return", b"launcher_returned",
-    b"report_exit_enter", b"report_exit_return",
+    b"report_exit_enter", b"report_exit_return", b"native_owner_running",
+    b"late_reply_waiting", b"late_socket_interrupted", b"late_reply_validated", b"late_owner_closed",
+    b"late_http_accepted", b"late_socket_finished", b"late_reply_mismatch", b"late_reply_timeout",
+    b"late_reply_refused", b"late_owner_unclosed", b"late_http_refused",
 })
 
 
@@ -789,7 +1018,8 @@ def _note_restart_owner(error, directory):
 
 @contextmanager
 def _host(directory, scope, display, pg, *, managed=None, refused=False, shutdown_peer=None,
-          restart_witness=False, ocr_parser_calls=None, report_writes=None):
+          restart_witness=False, ocr_parser_calls=None, report_writes=None, late_peer=None, retained_native=False,
+          protected_native=False):
     directory.mkdir()
     env = _unit_environment(directory)
     for key in list(env):
@@ -850,10 +1080,30 @@ def _host(directory, scope, display, pg, *, managed=None, refused=False, shutdow
     if shutdown_peer is not None:
         assert managed is not None and not refused
         env["SOURCE_HTTP_TEST_SHUTDOWN_PEER"] = str(shutdown_peer)
+    env.pop("SOURCE_HTTP_TEST_LATE_PEER", None)
+    if late_peer is not None:
+        assert shutdown_peer is not None and late_peer != shutdown_peer and report_writes is None
+        env["SOURCE_HTTP_TEST_LATE_PEER"] = str(late_peer)
+    env.pop("SOURCE_HTTP_TEST_ACTIVE_NATIVE", None)
+    if retained_native:
+        assert (os.environ.get(MANAGED_RETAINED_NATIVE_SELECTION) == "1" and shutdown_peer is not None
+                and late_peer is None and report_writes is None and ocr_parser_calls is None and not restart_witness)
+        env["SOURCE_HTTP_TEST_ACTIVE_NATIVE"] = "1"
+    env.pop("SOURCE_HTTP_TEST_PROTECTED_NATIVE", None)
+    if protected_native:
+        assert (os.environ.get(MANAGED_PROTECTED_NATIVE_SELECTION) == "1" and shutdown_peer is not None
+                and late_peer is None and report_writes is None and ocr_parser_calls is None
+                and not restart_witness and not retained_native)
+        env.update(SOURCE_HTTP_TEST_PROTECTED_NATIVE="1", NEXAWEAVE_NATIVE_TEST_OFFLINE="1")
     output = directory / "source-http-events.jsonl"
+    stdout = directory / "source-http-stdout.log" if protected_native else output
     errors = directory / "source-http-errors.log"
-    command = [os.environ["NEXAWEAVE_WORKBENCH_BACKEND_PYTHON"], "-I", "-u", "-c", _HTTP_CHILD]
-    with output.open("wb") as out, errors.open("wb") as err:
+    # Keep the reviewed fixture out of the Windows process command line.
+    child_script = directory / "source-http-child.py"
+    with child_script.open("x", encoding="utf-8", newline="\n") as stream:
+        stream.write('if __name__ == "__main__":\n' + indent(_HTTP_CHILD, "    ") if retained_native else _HTTP_CHILD)
+    command = [os.environ["NEXAWEAVE_WORKBENCH_BACKEND_PYTHON"], "-I", "-u", child_script.name]
+    with stdout.open("wb") as out, errors.open("wb") as err:
         with owned_process(command, cwd=directory, env=env, stdin=subprocess.PIPE, stdout=out, stderr=err) as process:
             if refused:
                 process.stdin.close()
@@ -893,6 +1143,11 @@ def _host(directory, scope, display, pg, *, managed=None, refused=False, shutdow
                     if process.poll() is None:
                         process.stdin.write(b"x")
                         process.stdin.flush()
+                        if protected_native:
+                            pending_intent = directory / "protected-native-stop.pending"
+                            with pending_intent.open("xb") as intent:
+                                intent.write(b"x\n")
+                            pending_intent.rename(directory / "protected-native-stop.intent")
                         stop_sent = True
                         process.wait(timeout=10)
                 except (OSError, subprocess.SubprocessError) as error:
@@ -910,7 +1165,7 @@ def _host(directory, scope, display, pg, *, managed=None, refused=False, shutdow
             assert process.returncode == 0
     events = _events(output)
     # Upload adds the persisted authority read before the OCR probe and commit.
-    source_calls = 1 if ocr_parser_calls is None else 2 + ocr_parser_calls
+    source_calls = 1 + int(late_peer is not None) if ocr_parser_calls is None else 2 + ocr_parser_calls
     session_calls = direct_calls = 0
     if report_writes is not None:
         observed = [event for event in events if event["event"] == "report_spawn"]
@@ -1018,11 +1273,12 @@ def _qualify_managed_startup(directory, connect, pg, scope, display, expected):
 
     # Keep the accepted incomplete request open through launcher shutdown.
     # The harness's 10s process deadline is shorter than the HTTP idle timeout.
-    with socket.socket() as incomplete:
+    with socket.socket() as incomplete, socket.socket() as late:
         incomplete.bind(("127.0.0.1", 0))
-        shutdown_peer = incomplete.getsockname()[1]
+        late.bind(("127.0.0.1", 0))
+        shutdown_peer, late_peer = incomplete.getsockname()[1], late.getsockname()[1]
         with _host(directory / "managed", scope, display, pg, managed=settings,
-                   shutdown_peer=shutdown_peer) as (port, token, events):
+                   shutdown_peer=shutdown_peer, late_peer=late_peer) as (port, token, events):
             assert _get(port, "/health")[2]["mode"] == "research_local"
             prep_status = "/api/preparation/" + display + "/status"
             native_status = "/api/native-launch/status/" + display
@@ -1050,12 +1306,31 @@ def _qualify_managed_startup(directory, connect, pg, scope, display, expected):
             while accepted not in _events(events):
                 assert time.monotonic() < deadline, "incomplete HTTP request never reached the launcher"
                 time.sleep(0.05)
+            late.settimeout(3)
+            late.connect(("127.0.0.1", port))
+            late.sendall((f"GET /api/source/library/{display} HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                          f"Authorization: Bearer {token}\r\nConnection: close\r\n\r\n").encode("ascii"))
+            deadline = time.monotonic() + 8
+            # Exiting the host sends its normal stop byte while the real reply
+            # is held. Observe in-process acceptance because shutdown closes the socket.
+            while True:
+                marks = _managed_shutdown_marks(directory / "managed")
+                if "late_reply_waiting" in marks:
+                    break
+                if "late_reply_mismatch" in marks or time.monotonic() >= deadline:
+                    pytest.fail(f"late source reply never reached validation: {marks}", pytrace=False)
+                time.sleep(0.05)
         marks = _managed_shutdown_marks(directory / "managed")
         order = (
+            "late_reply_waiting", "stop_read", "loop_stop_set", "late_socket_interrupted",
+            "late_reply_validated", "late_owner_closed", "late_http_accepted", "late_socket_finished",
             "http_drained", "native_drain_enter", "native_drain_complete", "native_exit_enter",
             "native_exit_return", "prep_exit_enter", "prep_exit_return", "launcher_returned",
         )
         before_http_drained = ("socket_finished", "http_shutdown_returned")
+        failures = {"late_reply_mismatch", "late_reply_timeout", "late_reply_refused",
+                    "late_owner_unclosed", "late_http_refused"}
+        assert not failures.intersection(marks), f"late protected reply failed: {marks}"
         assert set(before_http_drained + order) <= set(marks), f"managed shutdown markers missing: {marks}"
         assert all(marks.index(stage) < marks.index("http_drained") for stage in before_http_drained), (
             f"managed HTTP shutdown order differed: {marks}"
@@ -1197,6 +1472,10 @@ finally:
 
 
 def _managed_report_seed(directory):
+    return _managed_backend_seed(directory, _RESTORED_EVENT_SEED, "managed_report_seed")
+
+
+def _managed_backend_seed(directory, script, label):
     env = _unit_environment(directory)
     for key in list(env):
         if key.upper().startswith(("PG", "KNOWLEDGE_", "LLM_", "OPENAI_", "DEEPSEEK_", "ZEP_", "TEMPORAL_")):
@@ -1207,20 +1486,20 @@ def _managed_report_seed(directory):
         PYTHON_DOTENV_DISABLED="1",
         GRAPHITI_TELEMETRY_ENABLED="false",
     )
-    command = [os.environ["NEXAWEAVE_WORKBENCH_BACKEND_PYTHON"], "-I", "-u", "-c", _RESTORED_EVENT_SEED]
+    command = [os.environ["NEXAWEAVE_WORKBENCH_BACKEND_PYTHON"], "-I", "-u", "-c", script]
     with owned_process(command, cwd=directory, env=env, stdin=subprocess.DEVNULL,
                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
         output, _ = process.communicate(timeout=40)
         if process.returncode or len(output) > 4096:
-            pytest.fail("managed_report_seed_failed", pytrace=False)
-    marker = b"nexaweave_managed_report_seed="
+            pytest.fail(label + "_failed", pytrace=False)
+    marker = ("nexaweave_" + label + "=").encode("ascii")
     receipts = [line[len(marker):] for line in output.splitlines() if line.startswith(marker)]
     if len(receipts) != 1:
-        pytest.fail("managed_report_seed_missing_or_ambiguous_receipt", pytrace=False)
+        pytest.fail(label + "_missing_or_ambiguous_receipt", pytrace=False)
     try:
         return json.loads(receipts[0])
     except ValueError:
-        pytest.fail("managed_report_seed_invalid_receipt", pytrace=False)
+        pytest.fail(label + "_invalid_receipt", pytrace=False)
 
 
 @contextmanager
@@ -1620,6 +1899,397 @@ def test_clean_installed_migrations_and_owned_metadata_restart(tmp_path, record_
     assert _migration_receipts(connect) == receipts
     if managed:
         record_property(MANAGED_WITNESS, "passed")
+
+
+def test_installed_managed_retained_native_shutdown(tmp_path, record_property):
+    if os.environ.get(MANAGED_RETAINED_NATIVE_SELECTION) != "1":
+        pytest.skip("requires the exact managed retained native shutdown selector")
+    assert os.name == "nt" and os.environ.get(MANAGED_SELECTION) == "1"
+    assert all(os.environ.get(flag, "0") == "0" for flag in (MANAGED_REPORT_SELECTION, RETAINED_OCR_SELECTION))
+    from nexaweave_execution.budget import BudgetLedger
+
+    connect, pg, scope, display, before, binding, receipts = _installed_source_binding(tmp_path)
+    artifact = tmp_path / "managed-artifacts"
+    artifact.mkdir()
+    ledger = BudgetLedger(connect)
+    account = ledger.create_account("owner", scope.project_id, uuid4(), 16)
+    settings = _managed_settings(artifact, account.account_id, "a" * 64)
+    directory = tmp_path / "managed"
+
+    with socket.socket() as incomplete:
+        incomplete.bind(("127.0.0.1", 0))
+        peer = incomplete.getsockname()[1]
+        with _host(directory, scope, display, pg, managed=settings, shutdown_peer=peer,
+                   retained_native=True) as (port, token, events):
+            assert _managed_shutdown_marks(directory) == ["native_owner_running"]
+            assert _get(port, "/health")[2]["mode"] == "research_local"
+            status, headers, response = _get(port, "/api/source/library/" + display, token)
+            assert status == 200 and headers["Cache-Control"] == "no-store"
+            assert response["success"] is True and response["data"]["sources"] == []
+
+            incomplete.settimeout(3)
+            incomplete.connect(("127.0.0.1", port))
+            incomplete.sendall(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            accepted = {"event": "http_accepted", "peer_port": peer}
+            deadline = time.monotonic() + 3
+            while accepted not in _events(events):
+                assert time.monotonic() < deadline, "incomplete HTTP request never reached the launcher"
+                time.sleep(0.05)
+
+        marks = _managed_shutdown_marks(directory)
+        order = (
+            "native_owner_running", "stop_read", "loop_stop_set", "http_drained", "native_drain_enter",
+            "native_drain_complete", "native_exit_enter", "native_exit_return", "prep_exit_enter",
+            "prep_exit_return", "launcher_returned",
+        )
+        assert tuple(mark for mark in marks if mark in order) == order, f"managed native shutdown order differed: {marks}"
+        assert all(mark in marks and marks.index(mark) < marks.index("http_drained")
+                   for mark in ("socket_finished", "http_shutdown_returned")), f"managed HTTP shutdown order differed: {marks}"
+
+    assert ProjectStore(connect).get("owner", scope.project_id) == before
+    assert ScopeBindingStore(connect).resolve("owner", display) == binding
+    assert ledger.status("owner", account.account_id) == account
+    assert list(artifact.iterdir()) == [] and _migration_receipts(connect) == receipts
+    record_property(MANAGED_RETAINED_NATIVE_WITNESS, "passed")
+
+
+_NATIVE_READY_SEED = r'''
+from contextlib import redirect_stdout
+import json
+import os
+from pathlib import Path
+import sys
+
+root = Path(os.environ.pop("REPORT_TEST_ROOT"))
+sys.path[:0] = [str(root), str(root / "backend"), str(root / "backend/tests"),
+               str(root / "services/knowledge/tests")]
+from tools.run_unit_tests import LoopbackOnlySockets
+
+guard = LoopbackOnlySockets()
+guard.install()
+try:
+    import psycopg
+    from test_native_launch_store import migrate_all
+    from test_preparation_store import real_host, reference, request
+    from test_provider_neutral_preparation import ScriptedChat
+
+    class FirstHourChat(ScriptedChat):
+        def create(self, **kwargs):
+            reply = super().create(**kwargs)
+            message = reply.choices[0].message
+            data = json.loads(message.content)
+            if "agent_configs" in data:
+                for agent in data["agent_configs"]:
+                    agent.update(activity_level=1.0, active_hours=[0])
+            if "total_simulation_hours" in data:
+                data.update(agents_per_hour_min=1, agents_per_hour_max=1, off_peak_hours=[1])
+            message.content = json.dumps(data, ensure_ascii=False)
+            return reply
+
+    def connect():
+        return psycopg.connect(
+            os.environ["PROJECT_STORE_POSTGRES_TEST_DSN"], autocommit=True,
+            options="-c statement_timeout=10000 -c lock_timeout=5000 -c idle_in_transaction_session_timeout=15000",
+        )
+
+    artifact = Path.cwd() / "artifacts"
+    artifact.mkdir()
+    with redirect_stdout(sys.stderr):
+        migrate_all(connect)
+        prep, scope, retained, _, wires, _ = real_host(connect, artifact, cap=40, chat=FirstHourChat())
+        payload = request(retained)
+        payload["options"].update(platforms=["twitter"], max_rounds=1)
+        plan = prep.plan(payload)
+        prep.start(reference(plan))
+        prep.generate(wires[0])
+    row = prep.store.get("owner", plan["operation_id"], plan["plan_sha256"])
+    with (artifact / row.receipt["simulation_id"] / "simulation_config.json").open("rb") as config:
+        raw = config.read(262145)
+    assert len(raw) <= 262144
+    settings = json.loads(raw)
+    assert settings["time_config"]["agents_per_hour_min"] >= 1 and 0 not in settings["time_config"]["off_peak_hours"]
+    assert any(agent["activity_level"] == 1.0 and 0 in agent["active_hours"]
+               for agent in settings["agent_configs"])
+    assert (row.state == "ready" and row.model_calls_started and row.receipt is not None
+            and row.frozen["public"]["options"]["platforms"] == ["twitter"] and row.project_revision == 1)
+    assert prep.root == artifact and not guard.blocked_attempts
+    print("nexaweave_managed_native_ready_seed=" + json.dumps({
+        "scope": scope.model_dump(mode="json"), "display": prep.display_graph_id, "account": str(prep.account_id),
+        "preparation": {key: plan[key] for key in ("operation_id", "plan_sha256")},
+    }, separators=(",", ":")))
+finally:
+    guard.restore()
+'''
+
+
+_PROTECTED_NATIVE_LIMITS = dict(max_calls=2, max_input_bytes=262144, max_output_tokens=4096, max_run_seconds=90)
+
+
+@contextmanager
+def _held_protected_native_model():
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Event, Thread
+
+    model = "installed-owned-native"
+    admitted, disconnected = Event(), Event()
+    counts = dict(requests=0, refused=0)
+
+    class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            self.request.settimeout(2)
+            super().setup()
+
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            counts["requests"] += 1
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if (counts["requests"] != 1 or self.path != "/v1/chat/completions"
+                        or not 0 < length <= _PROTECTED_NATIVE_LIMITS["max_input_bytes"]
+                        or self.headers.get("Authorization") != "Bearer local"
+                        or self.headers.get("Transfer-Encoding") is not None):
+                    raise ValueError
+                raw = self.rfile.read(length)
+                if len(raw) != length:
+                    raise ValueError
+                payload = json.loads(raw)
+                if (payload["model"] != model or payload["stream"] is not False
+                        or payload["max_tokens"] != _PROTECTED_NATIVE_LIMITS["max_output_tokens"]
+                        or type(payload["messages"]) is not list or not payload["messages"]
+                        or type(payload["tools"]) is not list
+                        or not any(tool["type"] == "function" and tool["function"]["name"] == "create_post"
+                                   for tool in payload["tools"])):
+                    raise ValueError
+            except (KeyError, TypeError, ValueError, OSError):
+                counts["refused"] += 1
+                self.send_response(400)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+            # Hold the first real OASIS request until the cancelled child drops it.
+            admitted.set()
+            try:
+                self.connection.settimeout(18)
+                if self.connection.recv(1):
+                    raise ValueError
+            except ConnectionResetError:
+                disconnected.set()
+            except (OSError, ValueError):
+                counts["refused"] += 1
+            else:
+                disconnected.set()
+
+    class Server(HTTPServer):
+        def handle_error(self, *_args):
+            counts["refused"] += 1
+
+    with Server(("127.0.0.1", 0), Handler) as server:
+        worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
+        worker.start()
+        try:
+            yield server.server_port, model, admitted, disconnected, counts
+        finally:
+            server.shutdown()
+            worker.join(timeout=3)
+            assert not worker.is_alive()
+
+
+def _qualify_managed_protected_native_start(directory, connect, pg, scope, display, *, artifact_root,
+                                            account, runtime_sha256, preparation, launch_id):
+    """Exercise one real managed launch after the fixture commits the exact READY input."""
+    from nexaweave_execution.budget import BudgetLedger, ReservationState
+    from nexaweave_execution.native_launch_contracts import LaunchAuthorityError, NativeBudgetReceipt
+    from nexaweave_execution.native_launch_store import NativeLaunchStore
+    from nexaweave_execution.native_run_contracts import NativeRunDenied, RunState
+    from nexaweave_execution.native_run_store import NativeRunStore
+
+    assert os.environ.get(MANAGED_PROTECTED_NATIVE_SELECTION) == "1"
+    assert os.name == "nt" and os.environ.get(MANAGED_SELECTION) == "1"
+    assert all(os.environ.get(flag, "0") == "0"
+               for flag in (MANAGED_REPORT_SELECTION, RETAINED_OCR_SELECTION, MANAGED_RETAINED_NATIVE_SELECTION))
+    launches, runs, budget = NativeLaunchStore(connect), NativeRunStore(connect), BudgetLedger(connect)
+    initial_budget = budget.status("owner", account)
+    assert initial_budget.project_id == scope.project_id
+    with pytest.raises(LaunchAuthorityError) as absent:
+        launches.get("owner", launch_id)
+    assert absent.value.code == "not_found"
+    with pytest.raises(NativeRunDenied):
+        runs.get("owner", launch_id)
+    settings = _managed_settings(artifact_root, account, runtime_sha256)
+
+    with _held_protected_native_model() as (model_port, model, admitted, disconnected, counts), socket.socket() as pending:
+        prefix = "NEXAWEAVE_MANAGED_NATIVE_"
+        settings.update({prefix + key.upper(): str(value) for key, value in _PROTECTED_NATIVE_LIMITS.items()})
+        settings.update({prefix + "ENABLED": "1", prefix + "PORT": str(model_port), prefix + "MODEL": model,
+                         prefix + "CEILING_MICROUSD": "2", prefix + "TIMEOUT_SECONDS": "15"})
+        pending.bind(("127.0.0.1", 0))
+        peer = pending.getsockname()[1]
+        with _host(directory, scope, display, pg, managed=settings, shutdown_peer=peer,
+                   protected_native=True) as (port, token, events):
+            assert _managed_shutdown_marks(directory) == []
+            assert _get(port, "/api/source/library/" + display, token)[0] == 200
+            plan = dict(schema_version=1, launch_id=str(launch_id), preparation=preparation)
+            assert _get(port, "/api/native-launch/plan/" + display, payload=plan)[0] == 401
+
+            def native(action, payload, *, timeout=16):
+                status, headers, reply = _get(port, f"/api/native-launch/{action}/" + display, token,
+                                              payload=payload, timeout=timeout)
+                assert status == 200 and headers["Cache-Control"] == "no-store" and reply["success"] is True
+                return reply["data"]
+
+            review = native("plan", plan)
+            assert review["state"] == "planned" and review["receipt"] is None and review["workflow"] is None
+            assert review["authorization"] == {"model_calls_enabled": True}
+            assert review["request"]["platforms"] == ["twitter"] and review["model_label"] == model
+            assert review["limits"] == _PROTECTED_NATIVE_LIMITS and review["ceiling_microusd"] == "2"
+            assert budget.status("owner", account) == initial_budget and counts == dict(requests=0, refused=0)
+            ref = dict(schema_version=1, launch_id=str(launch_id), launch_sha256=review["launch_sha256"])
+
+            started = native("start", ref)
+            assert started["request"] == review["request"] and started["workflow"] is not None
+            from nexaweave_execution.native_run_contracts import NativeRunDenied
+
+            def deadline_failure(phase, snapshot):
+                stages = [event["stage"] for event in _events(events) if event["event"] == "native_launch"]
+                state = snapshot.state.value if snapshot else "unavailable"
+                child_bound = bool(snapshot and snapshot.child)
+                outcome = snapshot.receipt.outcome if snapshot and snapshot.receipt else "none"
+                pytest.fail(
+                    f"Protected native {phase}: state={state}; child_bound={child_bound}; "
+                    f"receipt={outcome}; driver={stages}; requests={counts['requests']}; refused={counts['refused']}",
+                    pytrace=False,
+                )
+
+            attachment_deadline = time.monotonic() + 60
+            snapshot = None
+            while time.monotonic() < attachment_deadline:
+                try:
+                    snapshot = runs.get("owner", launch_id)
+                except NativeRunDenied:
+                    snapshot = None
+                if snapshot is not None:
+                    if snapshot.state is RunState.running and snapshot.child is not None:
+                        break
+                    if snapshot.state not in (RunState.declared, RunState.starting, RunState.running):
+                        deadline_failure("ended before child attachment", snapshot)
+                time.sleep(0.15)
+            else:
+                deadline_failure("did not attach an owned child", snapshot)
+
+            # Cold engine import follows attachment. Give it the existing run budget;
+            # the model transport timeout begins when the owned peer receives its request.
+            peer_deadline = time.monotonic() + _PROTECTED_NATIVE_LIMITS["max_run_seconds"]
+            while not admitted.is_set():
+                remaining = peer_deadline - time.monotonic()
+                if remaining > 0 and admitted.wait(min(0.25, remaining)):
+                    break
+                snapshot = runs.get("owner", launch_id)
+                if remaining <= 0 or counts["refused"] or snapshot.state is not RunState.running:
+                    claimed = any(artifact_root.rglob(".native_prepared_start_claim"))
+                    engine_logging = any(artifact_root.rglob("simulation.log"))
+                    deadline_failure(f"peer unavailable (start_claim={claimed}, engine_log={engine_logging})", snapshot)
+            running = runs.get("owner", launch_id)
+            assert running.state is RunState.running and running.receipt is None
+            assert running.attempt_id is not None and running.owner_id is not None and running.child is not None
+            assert running.request.to_wire() == review["request"]
+            status = native("status", ref)
+            assert status["state"] == "running" and status["workflow"] == started["workflow"]
+            assert status["cleanup"]["known"] is True and status["cleanup"]["owner_thread_alive"] is True
+            assert not disconnected.is_set() and counts == dict(requests=1, refused=0)
+            assert native("cancel", ref)["cancel_requested"] is True
+
+            deadline = time.monotonic() + 10
+            while True:
+                remaining = deadline - time.monotonic()
+                assert remaining > 0, "the managed native cancellation did not settle before the deadline"
+                status = native("status", ref, timeout=remaining)
+                if (status["state"] == "cancelled" and status["cleanup"]
+                        == dict(known=True, pending=False, owner_thread_alive=False)):
+                    break
+                assert status["state"] in {"queued", "running", "cancelled"} and time.monotonic() < deadline
+                time.sleep(0.05)
+            assert status["workflow"] == started["workflow"] and status["cancel_requested"] is True
+            assert disconnected.wait(2), "the cancelled native child did not close its provider connection"
+            history_route = f"/api/operations/{display}/recent"
+            for _ in range(2):
+                code, headers, page = _get(port, history_route, token,
+                    payload={"operation_id": str(launch_id)}, timeout=8)
+                assert code == 200 and headers["Cache-Control"] == "no-store"
+                saved, = page["data"]["items"]
+                assert saved["kind"] == "native" and saved["operation_id"] == str(launch_id)
+                assert saved["fingerprint"] == review["launch_sha256"]
+                assert saved["work"] == "cancelled" and saved["charge"] == "settled"
+                assert saved["delivery"] == "verified" and saved["actions"] == ["check"]
+            assert counts == dict(requests=1, refused=0)
+
+            pending.settimeout(3)
+            pending.connect(("127.0.0.1", port))
+            pending.sendall(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            accepted = {"event": "http_accepted", "peer_port": peer}
+            deadline = time.monotonic() + 3
+            while accepted not in _events(events):
+                assert time.monotonic() < deadline
+                time.sleep(0.05)
+
+        marks = _managed_shutdown_marks(directory)
+        order = ("stop_read", "loop_stop_set", "http_drained", "native_drain_enter", "native_drain_complete",
+                 "native_exit_enter", "native_exit_return", "prep_exit_enter", "prep_exit_return", "launcher_returned")
+        assert tuple(mark for mark in marks if mark in order) == order, f"managed native shutdown order differed: {marks}"
+        assert all(mark in marks and marks.index(mark) < marks.index("http_drained")
+                   for mark in ("socket_finished", "http_shutdown_returned"))
+        assert counts == dict(requests=1, refused=0)
+        native_events = [event for event in _events(events) if event["event"] in {"native_launch", "native_stop"}]
+        assert native_events == [
+            {"event": "native_launch", "stage": "entered"},
+            {"event": "native_launch", "stage": "ready"},
+            {"event": "native_stop", "stage": "intent"},
+            {"event": "native_stop", "stage": "read"},
+        ]
+
+    terminal = runs.get("owner", launch_id)
+    assert terminal.state is RunState.cancelled and terminal.lease_until is None and terminal.cancel_requested
+    assert (terminal.request, terminal.attempt_id, terminal.owner_id, terminal.child) == (
+        running.request, running.attempt_id, running.owner_id, running.child)
+    receipt = terminal.receipt
+    assert receipt is not None and receipt.outcome == "cancelled" and receipt.to_wire() == status["receipt"]
+    assert (receipt.run_id, receipt.attempt_id, receipt.instance_id, receipt.request_fingerprint) == (
+        launch_id, running.attempt_id, running.child.instance_id, running.request.fingerprint)
+    launch = launches.get("owner", launch_id, review["launch_sha256"])
+    assert launch.state == "cancelled" and launch.receipt == status["receipt"] and launch.workflow == started["workflow"]
+    reservation = budget.native_reservation("owner", account, running.request, launch.launch_sha256)
+    assert reservation.state is ReservationState.settled and reservation.attempt_id == launch.budget_attempt_id
+    assert reservation.ceiling_microusd == 2 and type(reservation.receipt) is NativeBudgetReceipt
+    assert reservation.receipt.launch_sha256 == launch.launch_sha256 and reservation.receipt.native_receipt == receipt
+
+
+def test_installed_managed_protected_native_start(tmp_path, record_property):
+    if os.environ.get(MANAGED_PROTECTED_NATIVE_SELECTION) != "1":
+        pytest.skip("requires the exact managed protected native Start selector")
+    from nexaweave_execution.preparation_store import PreparationStore
+    from uuid import UUID
+
+    connect, pg, migrations = _installed_database(tmp_path)
+    seed_dir = tmp_path / "seed"
+    seed_dir.mkdir()
+    seed = _managed_backend_seed(seed_dir, _NATIVE_READY_SEED, "managed_native_ready_seed")
+    assert set(seed) == {"scope", "display", "account", "preparation"}
+    scope = KnowledgeScope.model_validate_json(json.dumps(seed["scope"]))
+    display = seed["display"]
+    preparation = seed["preparation"]
+    assert set(preparation) == {"operation_id", "plan_sha256"}
+    store = PreparationStore(connect)
+    ready = store.get("owner", preparation["operation_id"], preparation["plan_sha256"])
+    assert ready.state == "ready" and ready.model_calls_started and ready.project_id == scope.project_id
+    _qualify_managed_protected_native_start(
+        tmp_path / "managed", connect, pg, scope, display, artifact_root=seed_dir / "artifacts",
+        account=UUID(seed["account"]), runtime_sha256="c" * 64, preparation=preparation, launch_id=uuid4(),
+    )
+    assert store.get("owner", preparation["operation_id"], preparation["plan_sha256"]) == ready
+    assert _migration_receipts(connect) == migrations
+    record_property(MANAGED_PROTECTED_NATIVE_WITNESS, "passed")
 
 
 def test_installed_research_local_ocr_upload_and_restart(tmp_path):

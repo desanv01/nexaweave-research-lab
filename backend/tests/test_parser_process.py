@@ -7,6 +7,7 @@ import os
 import shutil
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -178,6 +179,85 @@ def test_windows_descendant_parser_cleanup_and_repeated_reuse(
         assert owner.process._handle.closed
         assert not owner.directory.exists()
         _assert_owned_cleanup(owned_processes)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux waitid and file locks")
+@pytest.mark.parametrize("hold_stdout", [True, False])
+def test_private_session_releases_descendant_after_parser_exits(
+    tmp_path, monkeypatch, owned_processes, parser_owners, hold_stdout
+):
+    import fcntl
+
+    marker = tmp_path / "descendant.lock"
+    child = (
+        "import fcntl,time; "
+        f"f=open({str(marker)!r},'wb'); fcntl.flock(f,fcntl.LOCK_EX); "
+        "f.write(b'ready'); f.flush(); time.sleep(12)"
+    )
+    body = (
+        "import subprocess\n"
+        "sys.stdin.buffer.read()\n"
+        f"child=subprocess.Popen([sys.executable,'-I','-u','-c',{child!r}], "
+        + ("stdout=sys.stdout" if hold_stdout else "stdout=subprocess.DEVNULL")
+        + ")\n"
+        f"marker={str(marker)!r}\n"
+        "while not os.path.exists(marker) or not os.path.getsize(marker): time.sleep(0.01)\n"
+        "sys.stdout.buffer.write(b'{\"version\":1,\"text\":\"ok\"}')\n"
+    )
+    _synthetic_worker(tmp_path, monkeypatch, body)
+    source = tmp_path / "source.txt"
+    source.write_text("untouched", encoding="ascii")
+    if hold_stdout:
+        with pytest.raises(ParserTimeoutError) as caught:
+            extract_text_isolated(source, timeout_seconds=2)
+        assert not getattr(caught.value, "__notes__", ())
+    else:
+        assert extract_text_isolated(source, timeout_seconds=5) == "ok"
+    assert marker.read_bytes() == b"ready"
+    with marker.open("rb") as probe:
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    pytest.fail("owned descendant still holds its file lock")
+                time.sleep(0.01)
+    assert parser_owners[0].closed and not Path(parser_owners[0]._directory_name).exists()
+    assert source.read_text(encoding="ascii") == "untouched"
+    _assert_owned_cleanup(owned_processes)
+
+
+@pytest.mark.parametrize("error", [ParserProtocolError, ParserTimeoutError])
+def test_parser_preserves_primary_failure_when_both_cleanup_steps_fail(
+    tmp_path, monkeypatch, owned_processes, error
+):
+    _synthetic_worker(tmp_path, monkeypatch, "sys.stdin.buffer.read(); print('bad frame')\n")
+    original_stop = parser_process._stop_and_reap
+    original_remove = parser_process.OwnedProcess.cleanup_private_directory
+
+    def failed_stop(owner, threads):
+        original_stop(owner, threads)
+        raise parser_process.OwnedProcessError(outcome_unknown=True)
+
+    def failed_remove(owner, directory):
+        original_remove(owner, directory)
+        raise OSError("private details")
+
+    monkeypatch.setattr(parser_process, "_stop_and_reap", failed_stop)
+    monkeypatch.setattr(parser_process.OwnedProcess, "cleanup_private_directory", failed_remove)
+    if error is ParserTimeoutError:
+        # Work completed after the caller's deadline, including spawn time.
+        from types import SimpleNamespace
+        ticks = iter([0.0, 2.0])
+        monkeypatch.setattr(parser_process, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    with pytest.raises(error) as caught:
+        extract_text_isolated(tmp_path / "private.txt", timeout_seconds=1 if error is ParserTimeoutError else 5)
+    assert caught.value.__notes__ == [
+        "parser_process_cleanup_incomplete", "parser_directory_cleanup_incomplete"]
+    assert str(caught.value) == error.code
+    _assert_owned_cleanup(owned_processes)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows preownership failure of actual suspended process")
@@ -560,7 +640,10 @@ def test_synthetic_failures_cleanup(
     source.write_text("x", encoding="utf-8")
     with pytest.raises(error_type) as caught:
         extract_text_isolated(
-            source, limits=ParseLimits(max_text_chars=1), timeout_seconds=0.7
+            source, limits=ParseLimits(max_text_chars=1),
+            # Only the stalled worker is a deadline test. Allow for process
+            # startup before classifying malformed output on busy hosts.
+            timeout_seconds=0.7 if error_type is ParserTimeoutError else 5,
         )
     assert str(source) not in str(caught.value)
     assert "private content" not in str(caught.value)

@@ -102,7 +102,32 @@ def test_distinct_review_queue_race_has_one_permanent_claim(factory,tmp_path):
     assert sum(row is not None for row in rows)==1
     winner=next(row for row in rows if row is not None)
     assert winner.dispatch_claimed and NativeLaunchStore(factory).get('owner',winner.run_id).dispatch_claimed
+    # Handoff has won, even if the workflow reply and native registration
+    # have not arrived. Cancel may only persist intent, never release.
+    assert host.store.begin_handoff('owner', winner, prep.account_id) == winner
+    pending = host.store.cancel('owner', winner.run_id, winner.launch_sha256)
+    assert pending.cancel_requested and pending.state == 'queued' and pending.workflow is None
+    held = host.budget.native_reservation('owner', prep.account_id, winner.request, winner.launch_sha256)
+    assert held.attempt_id == winner.budget_attempt_id and held.state == 'started'
+    with pytest.raises(LaunchAuthorityError):
+        host.store.begin_handoff('owner', winner, prep.account_id)
     host.store.scheduling_uncertain('owner',winner.run_id,winner.launch_sha256)
+    from nexaweave_execution.temporal_native_contracts import native_workflow_id
+    workflow = dict(workflow_id=native_workflow_id(winner.request), native_run_id=str(winner.run_id),
+                    temporal_run_id=str(uuid4()))
+    fresh = NativeLaunchStore(factory)
+    with pytest.raises(LaunchAuthorityError):
+        fresh.recover_workflow('owner', winner.run_id, winner.launch_sha256, uuid4(), workflow)
+    repaired = fresh.recover_workflow('owner', winner.run_id, winner.launch_sha256,
+                                      winner.budget_attempt_id, workflow)
+    assert repaired.workflow == workflow and repaired.budget_attempt_id == winner.budget_attempt_id
+    assert repaired.cancel_requested
+    assert host.budget.native_reservation('owner', prep.account_id, winner.request, winner.launch_sha256) == held
+    assert host.store.recover_workflow('owner', winner.run_id, winner.launch_sha256,
+                                       winner.budget_attempt_id, workflow) == repaired
+    with pytest.raises(LaunchAuthorityError):
+        fresh.recover_workflow('owner', winner.run_id, winner.launch_sha256, winner.budget_attempt_id,
+                               dict(workflow, temporal_run_id=str(uuid4())))
     alternate=host.store.get('owner',host.plan(declaration(plan))['request']['run_id'])
     with pytest.raises(LaunchAuthorityError):host.store.queue('owner',alternate.run_id,alternate.launch_sha256,uuid4())
 
@@ -525,8 +550,18 @@ def test_explicit_checkpoint_capture_authorizes_one_continuation(factory,tmp_pat
     finished=native_store.settle('owner',fork_request.run_id,claimed.attempt_id,fork_owner,fork_receipt)
     completed=store.observe('owner',queued_fork.run_id,queued_fork.launch_sha256,finished)
     assert completed.state=='completed' and completed.receipt==fork_receipt.to_wire()
+    from nexaweave_execution.temporal_native_contracts import native_workflow_id
+    exact = dict(workflow_id=native_workflow_id(fork_request), native_run_id=str(fork_request.run_id),
+                 temporal_run_id=str(uuid4()))
+    with pytest.raises(LaunchAuthorityError):
+        store.recover_workflow('owner', completed.run_id, completed.launch_sha256,
+                               completed.budget_attempt_id, dict(exact, workflow_id=native_workflow_id(winner.request)))
+    rebound = NativeLaunchStore(factory).recover_workflow(
+        'owner', completed.run_id, completed.launch_sha256, completed.budget_attempt_id, exact)
+    assert rebound == replace(completed, workflow=exact)
+    assert store.cancel('owner', completed.run_id, completed.launch_sha256) == rebound
     for replay in (registered,claimed,running,finished):
-        assert store.observe('owner',queued_fork.run_id,queued_fork.launch_sha256,replay)==completed
+        assert store.observe('owner',queued_fork.run_id,queued_fork.launch_sha256,replay)==rebound
     assert native_store.get('owner',source.run_id)==producer
     assert store.get('owner',source.run_id,source.launch_sha256)==source
 
@@ -628,6 +663,47 @@ def test_pg_locked_close_wins_before_stale_same_id_queue_and_release(factory,tmp
         assert not won and reply.state=='cancelled' and not reply.dispatch_claimed
         assert host.budget.native_reservation('owner',host.account_id,row.request,row.launch_sha256).state==ReservationState.released
     finally:closed.set()
+
+    # Cancel in a distinct committed transaction after the real queue returns
+    # and before Start can hand off to Temporal. Keep the original claim.
+    from test_native_launch_api import reference
+    host.temporal = object()
+    host.temporal_call = lambda *_: pytest.fail('unsent cancellation reached Temporal')
+    selector = reference(host.plan(declaration(plan)))
+    before = host.budget.status('owner', host.account_id)
+    queue = host.store.queue
+    claims = []
+    def cancel_after_queue(*args):
+        claimed, won = queue(*args)
+        assert won and claimed.state == 'queued' and claimed.dispatch_claimed
+        claims.append(claimed)
+        with pytest.raises(LaunchAuthorityError):
+            host.store.begin_handoff('owner', replace(claimed, budget_attempt_id=uuid4()), host.account_id)
+        # Rolling back the outer transaction must undo both the cancellation
+        # and the exact release, including the ledger's nested transaction.
+        with factory() as conn, conn.transaction(force_rollback=True):
+            local = NativeLaunchStore(lambda: nullcontext(conn))
+            assert local.cancel('owner', claimed.run_id, claimed.launch_sha256).state == 'cancelled'
+        assert host.store.get('owner', claimed.run_id) == claimed
+        assert host.budget.native_reservation(
+            'owner', host.account_id, claimed.request, claimed.launch_sha256).state == ReservationState.reserved
+        assert host.cancel(selector)['state'] == 'cancelled'
+        return claimed, won
+    host.store.queue = cancel_after_queue
+    result = host.start(selector)
+    claimed, = claims
+    assert result['state'] == 'cancelled' and result['cancel_requested']
+    assert result['workflow'] is result['receipt'] is None
+    host.store = NativeLaunchStore(factory)
+    assert host.status(selector) == host.start(selector) == host.cancel(selector) == result
+    reread = host.store.get('owner', claimed.run_id, claimed.launch_sha256)
+    assert reread == replace(claimed, state='cancelled', cancel_requested=True)
+    assert host.store.begin_handoff('owner', claimed, host.account_id) == reread
+    released = host.budget.native_reservation('owner', host.account_id, claimed.request, claimed.launch_sha256)
+    assert released.attempt_id == claimed.budget_attempt_id and released.state == ReservationState.released
+    assert host.budget.status('owner', host.account_id) == before
+    with pytest.raises(NativeRunDenied):
+        host.native.get('owner', claimed.run_id)
 
 
 def test_pg_distinct_review_start_race_releases_only_permanently_closed_loser(factory,tmp_path):

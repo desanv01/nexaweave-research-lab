@@ -60,7 +60,8 @@ LIMITS={'max_calls':20,'max_input_bytes':262144,'max_output_tokens':4096,'max_ru
 
 class MemoryLaunchStore:
     """Unit-only; production always constructs NativeLaunchStore."""
-    def __init__(self):
+    def __init__(self, budget):
+        self.budget=budget
         self.rows={}
         self.lock=threading.RLock()
     def get(self,principal,run_id,launch_sha256=None):
@@ -92,6 +93,15 @@ class MemoryLaunchStore:
         if any(other.dispatch_claimed and other.preparation_id==row.preparation_id for other in self.rows.values()):
             raise LaunchAuthorityError('conflict')
         return self.save(replace(row,state='queued',budget_attempt_id=attempt,dispatch_claimed=True)),True
+    def begin_handoff(self,principal,expected,account_id):
+        with self.lock:
+            row=self.get(principal,expected.run_id,expected.launch_sha256)
+            assert row.budget_attempt_id == expected.budget_attempt_id
+            if row.state == 'cancelled':
+                return row
+            assert row == expected and row.state == 'queued' and not row.cancel_requested
+            self.budget.start(principal,account_id,row.run_id,row.budget_attempt_id)
+            return row
     def workflow(self,principal,run_id,sha,value):
         return self.save(replace(self.get(principal,run_id,sha),workflow=value))
     def scheduling_uncertain(self,principal,run_id,sha):
@@ -99,6 +109,13 @@ class MemoryLaunchStore:
     def cancel(self,principal,run_id,sha):
         with self.lock:
             row=self.get(principal,run_id,sha)
+            if row.receipt is not None or row.cancel_requested:
+                return row
+            if (row.state == 'queued' and row.workflow is None
+                    and self.budget.rows[row.run_id].state == ReservationState.reserved):
+                self.budget.release_undispatched(principal,row.frozen['configuration']['account_id'],
+                                                 row.run_id,row.budget_attempt_id)
+                return self.save(replace(row,cancel_requested=True,state='cancelled'))
             return self.save(replace(row,cancel_requested=True,state='cancelled' if row.state=='planned' else row.state))
     def close_undispatched(self,principal,run_id,sha):
         with self.lock:
@@ -115,12 +132,12 @@ class MemoryNativeBudget:
         self.rows.setdefault(request.run_id,SimpleNamespace(state=ReservationState.reserved,attempt_id=uuid4()))
         return self.rows[request.run_id]
     def start(self,principal,account,run,attempt):
-        assert self.rows[run].attempt_id==attempt
+        assert self.rows[run].attempt_id==attempt and self.rows[run].state==ReservationState.reserved
         self.rows[run].state=ReservationState.started
     def mark_uncertain(self,principal,account,run,attempt,code):
         self.rows[run].state=ReservationState.uncertain
     def release_undispatched(self,principal,account,run,attempt):
-        assert self.rows[run].state==ReservationState.reserved
+        assert self.rows[run].attempt_id==attempt and self.rows[run].state==ReservationState.reserved
         self.rows[run].state=ReservationState.released
 
 
@@ -132,7 +149,8 @@ def host_fixture(tmp_path):
     host=DurableNativeLaunchHost(preparation_host=prep,connection_factory=lambda:None,runtime_sha256='c'*64,
         limits=LIMITS,model_factory=model,model_label='scripted',account_id=prep.account_id,
         ceiling_microusd=4,authorize=lambda:True)
-    host.store,host.budget=MemoryLaunchStore(),MemoryNativeBudget()
+    host.budget=MemoryNativeBudget()
+    host.store=MemoryLaunchStore(host.budget)
     class Native:
         def reconcile_expired(self,*args):
             raise NativeRunDenied()
@@ -142,7 +160,7 @@ def host_fixture(tmp_path):
     host.temporal=SimpleNamespace()
     calls=[]
     def bridge(method,request,ref):
-        if method=='local_status':
+        if method in {'local_status', 'recover'}:
             raise NativeLaunchError('native_launch_unavailable')
         from nexaweave_execution.temporal_native_host import NativeWorkflowRef
         calls.append(request)
@@ -257,6 +275,9 @@ def test_historical_paired_success_waits_for_its_reference_without_overwriting_r
     assert status['state'] == 'uncertain' and status['error_code'] == 'native_launch_uncertain'
     assert status['workflow'] is status['receipt'] is None and not calls
     assert host.store.get('owner', row.run_id) == saved and saved.receipt == receipt
+    assert host.local_cleanup_state(row.run_id) == 'unknown'
+    assert host.cancel(reference(planned)) == status
+    assert host.store.get('owner', row.run_id) == saved and not saved.cancel_requested
 
 
 def test_spawn_gate_module_import_is_lightweight():

@@ -182,7 +182,7 @@ class DurablePreparationHost(PreparationReadAuthority):
 
     def _new_client(self, attempt_id):
         with self._cleanup_lock:
-            if len(self._transport_owners) >= 4:
+            if attempt_id in self._transport_owners or len(self._transport_owners) >= 4:
                 raise PreparationError('busy')
             self._transport_owners.add(attempt_id)
         try:
@@ -193,20 +193,37 @@ class DurablePreparationHost(PreparationReadAuthority):
             raise
 
     def _close_client(self, attempt_id, client):
-        close = getattr(client, 'close', None)
-        if not callable(close):
-            with self._cleanup_lock:
-                self._transport_owners.discard(attempt_id)
-            return True
         with self._cleanup_lock:
-            self._pending_cleanup[attempt_id] = client
-            try:
-                close()
-            except Exception:
+            if attempt_id not in self._transport_owners:
+                return True
+            if self._pending_cleanup.get(attempt_id, client) is not client:
                 return False
-            self._pending_cleanup.pop(attempt_id, None)
-            self._transport_owners.discard(attempt_id)
-            return True
+            self._pending_cleanup[attempt_id] = client
+            return self._close_pending_locked(attempt_id)
+
+    def _close_pending_locked(self, attempt_id):
+        try:
+            close = getattr(self._pending_cleanup[attempt_id], 'close', None)
+            if callable(close):
+                close()
+        except Exception:
+            return False
+        del self._pending_cleanup[attempt_id]
+        self._transport_owners.discard(attempt_id)
+        return True
+
+    def cleanup_state(self, attempt_id: UUID) -> str:
+        if type(attempt_id) is not UUID:
+            return 'unknown'
+        with self._cleanup_lock:
+            if attempt_id in self._pending_cleanup:
+                return 'pending'
+            return 'active' if attempt_id in self._transport_owners else 'unknown'
+
+    def retry_cleanup(self, attempt_id: UUID) -> bool:
+        with self._cleanup_lock:
+            return (type(attempt_id) is UUID and attempt_id in self._pending_cleanup
+                    and self._close_pending_locked(attempt_id))
 
     def drain_cleanup(self):
         """Trusted operator retry for retained transports, never a model retry.
@@ -215,11 +232,11 @@ class DurablePreparationHost(PreparationReadAuthority):
         cleanup remains unproven; the caller must retain this host for retry.
         """
         with self._cleanup_lock:
-            pending = list(self._pending_cleanup.items())
-        for attempt, client in pending:
-            self._close_client(attempt, client)
+            pending = tuple(self._pending_cleanup)
+        for attempt in pending:
+            self.retry_cleanup(attempt)
         with self._cleanup_lock:
-            return not self._pending_cleanup
+            return not self._transport_owners
 
     def authorization(self):
         try:
@@ -427,6 +444,7 @@ class DurablePreparationHost(PreparationReadAuthority):
         if retained.text_sha256 != row.frozen['public']['source']['source_sha256']:
             raise PreparationError('conflict')
         if row.state != 'planned':
+            self._verify_generated_ready(row)
             return self._dto(row, 'start', payload)
         self._check_selected_model_context(row.frozen)
         if not self.authorization()['model_calls_enabled']:
@@ -438,6 +456,11 @@ class DurablePreparationHost(PreparationReadAuthority):
         reservation = self.budget.reserve_prepared(self.principal, self.account_id, scope,
                                                    row.operation_id, row.plan_sha256, self.ceiling)
         if reservation.state != ReservationState.reserved:
+            current = self._row(payload)
+            if current.state != 'planned' and current.budget_attempt_id == reservation.attempt_id:
+                self._owned_row(current, expected_revision=current.project_revision)
+                self._verify_generated_ready(current)
+                return self._dto(current, 'start', payload)
             raise PreparationError('preparation_uncertain')
         queued, won = self.store.queue(self.principal, row.operation_id, row.plan_sha256, reservation.attempt_id)
         if won:
@@ -447,14 +470,76 @@ class DurablePreparationHost(PreparationReadAuthority):
                 self.scheduler(queued.dispatch.to_wire())
             except Exception:
                 raise PreparationError('preparation_uncertain') from None
-        return self._dto(self._row(payload), 'start', payload)
+        current = self._row(payload)
+        if current.state == 'ready':
+            self._owned_row(current, expected_revision=current.project_revision)
+            self._verify_generated_ready(current)
+        return self._dto(current, 'start', payload)
+
+    def _verify_generated_ready(self, row):
+        if row.state == 'ready' and row.model_calls_started:
+            try:
+                if self._artifacts(row, self.root / ('sim_' + row.operation_id.hex)) != row.receipt:
+                    raise ValueError
+            except Exception:
+                raise PreparationError('preparation_uncertain') from None
+
+    def _recover_dispatch(self, row, payload, lookup):
+        from nexaweave_execution.temporal_preparation_host import PreparationWorkflowRef
+
+        # Acknowledgement is not stored in the frozen plan. Rebuild it directly
+        # from the first execution every time, outside the database transaction.
+        dispatch = row.dispatch
+        status = None
+        try:
+            ref = lookup(dispatch.to_wire())
+            if (type(ref) is PreparationWorkflowRef and ref.dispatch == dispatch
+                    and ref.workflow_id == dispatch.workflow_id
+                    and type(ref.temporal_run_id) is str and str(UUID(ref.temporal_run_id)) == ref.temporal_run_id):
+                status = ref.status
+        except Exception:
+            pass
+        current = self._row(payload)
+        if (current.dispatch != dispatch or current.budget_attempt_id != row.budget_attempt_id
+                or current.frozen != row.frozen):
+            raise PreparationError('conflict')
+        scope, _, retained = self._owned_row(current, expected_revision=current.project_revision)
+        if retained.text_sha256 != current.frozen['public']['source']['source_sha256']:
+            raise PreparationError('conflict')
+        if current.state not in {'queued', 'preparing', 'uncertain'} or status == 'RUNNING':
+            return current
+        if (status in ('COMPLETED', 'FAILED') and current.model_calls_started
+                and self.account_id is not None and self.cleanup_state(current.attempt_id) == 'unknown'):
+            # The generator closes its transport and settles the exact manifest
+            # before READY. A directory or workflow outcome alone proves neither.
+            root = self.root / ('sim_' + current.operation_id.hex)
+            try:
+                return self.store.recover_publication(current, self.account_id, scope,
+                                                      lambda: self._artifacts(current, root))
+            except Exception:
+                # A competing repair or the original READY write may have won.
+                latest = self._row(payload)
+                if latest.dispatch != dispatch or latest.budget_attempt_id != row.budget_attempt_id:
+                    raise PreparationError('conflict') from None
+                if latest.state in {'ready', 'failed', 'cancelled'}:
+                    return latest
+        # Project uncertainty without spending the one queued claim, releasing
+        # its budget or invalidating a live worker on a transient lookup error.
+        return replace(current, state='uncertain', stage='uncertain', error_code='preparation_uncertain')
 
     def status(self, payload):
         payload = validate_payload('status', payload)
         row = self._row(payload)
-        # Historical completed plans survive project revision changes, but still
-        # require owned binding and retained source. No filesystem/provider IO.
-        self._owned_row(row)
+        _, project, _ = self._owned_row(row)
+        lookup = getattr(self.scheduler, 'recover', None)
+        if row.state in {'queued', 'preparing', 'uncertain'} and callable(lookup):
+            row = self._recover_dispatch(row, payload, lookup)
+            _, project, _ = self._owned_row(row, expected_revision=row.project_revision)
+        # Historical receipts remain readable after a revision change. Never
+        # touch their files without current authority. Imported READY remains
+        # under its own immutable provenance checks in _dto.
+        if project.revision == row.project_revision:
+            self._verify_generated_ready(row)
         result = self._dto(row, 'status', payload)
         if row.frozen['public']['schema_version'] == 2:
             revision = row.project_revision if 'ready_origin' in result else None
@@ -773,7 +858,10 @@ class DurablePreparationHost(PreparationReadAuthority):
         from .preparation_dependencies import create_knowledge_preparation
         from .simulation_manager import SimulationManager
         dispatch = PreparationDispatch.from_wire(wire)
-        row = self.store.claim(self.principal, dispatch)
+        if cancelled():
+            raise PreparationError('preparation_uncertain')
+        self._row(dispatch.to_wire())
+        row = self.store.claim(self.principal, dispatch, account_id=self.account_id, ceiling=self.ceiling)
         deadline = time.monotonic() + self.generation_seconds
         client = None
         started = False
@@ -783,7 +871,8 @@ class DurablePreparationHost(PreparationReadAuthority):
             if cancelled() or time.monotonic() >= deadline:
                 raise PreparationError('preparation_uncertain')
             current = self.store.get(self.principal, dispatch.operation_id, dispatch.plan_sha256)
-            if current.state != 'preparing' or current.attempt_id != dispatch.attempt_id:
+            if (current.state != 'preparing' or current.attempt_id != dispatch.attempt_id
+                    or current.budget_attempt_id != row.budget_attempt_id):
                 raise PreparationError('preparation_uncertain')
 
         def first_call():
@@ -791,6 +880,7 @@ class DurablePreparationHost(PreparationReadAuthority):
             if not self.authorization()['model_calls_enabled']:
                 raise PreparationError('model_calls_disabled')
             self._owned_row(row, expected_revision=row.project_revision, deadline=deadline)
+            checkpoint()
             self.budget.start(self.principal, self.account_id, row.operation_id, row.budget_attempt_id)
             started = True
             self.store.update(self.principal, dispatch, stage='generating_profiles', completed=10, calls_started=True)
@@ -861,17 +951,17 @@ class DurablePreparationHost(PreparationReadAuthority):
                 raise PreparationError('preparation_uncertain')
             checkpoint()
             # Close the transport before READY; failure quarantines the result.
-            if not self._close_client(dispatch.attempt_id, client):
-                raise PreparationError('preparation_uncertain')
+            closed = self._close_client(dispatch.attempt_id, client)
             client = None
+            if not closed:
+                raise PreparationError('preparation_uncertain')
             checkpoint()
-            if row.frozen['public']['schema_version'] == 2:
-                self._owned_row(row, expected_revision=row.project_revision, deadline=deadline)
+            self._owned_row(row, expected_revision=row.project_revision, deadline=deadline)
             self.budget.settle_prepared(self.principal, self.account_id, scope, row.operation_id,
                 row.budget_attempt_id, row.plan_sha256, receipt['artifact_sha256'])
             checkpoint()
-            if row.frozen['public']['schema_version'] == 2:
-                self._owned_row(row, expected_revision=row.project_revision, deadline=deadline)
+            self._owned_row(row, expected_revision=row.project_revision, deadline=deadline)
+            checkpoint()
             self.store.update(self.principal, dispatch, state='ready', stage='ready', completed=100, receipt=receipt)
             return {'schema_version': 1, 'operation_id': str(row.operation_id),
                     'plan_sha256': row.plan_sha256, 'state': 'ready', 'artifact_sha256': receipt['artifact_sha256']}

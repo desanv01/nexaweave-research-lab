@@ -18,6 +18,7 @@ from nexaweave_execution.followup_contracts import (FollowupError, FILE_BYTES,
 from nexaweave_execution.report_contracts import validate_manifest as validate_parent_manifest
 from .connected_report_context import validate_context, validate_references
 from .report_models import BoundedReportModelFactory
+from .report_process import _pin_terminal, _terminal_manifest, _track_descendants, _signal_owned_group
 
 
 @contextmanager
@@ -300,7 +301,13 @@ def _child(connection,cancelled,frozen,factory,operation,parent_bundle,prior,dea
             if contents['answer.md']!=answer.encode('utf-8'):
                 raise FollowupError('conflict')
         model.close(); model=None
-        checkpoint(); connection.send(('done',manifest))
+        checkpoint()
+        _pin_terminal(frozen, manifest)
+        try:
+            connection.send(('done',manifest))
+        except (EOFError, OSError):
+            if '_terminal_slot' not in frozen:
+                raise
     except BaseException as error:
         try:
             code=getattr(error,'code','followup_failed')
@@ -337,7 +344,9 @@ class FollowupProcess:
         ctx=multiprocessing.get_context('spawn')
         parent,child=ctx.Pipe(duplex=True)
         event=ctx.Event()
-        process=ctx.Process(target=_child,args=(child,event,self.frozen,self.factory,
+        slot = ctx.RawArray('c', 4096)
+        missing_terminal = clean_exit = False
+        process=ctx.Process(target=_child,args=(child,event,dict(self.frozen, _terminal_slot=slot),self.factory,
             str(self.root),self.bundle,self.prior,deadline),
             name='mf-followup-'+self.frozen['identity']['turn_id'][:8])
         state,code,manifest='uncertain','followup_uncertain',None
@@ -365,15 +374,27 @@ class FollowupProcess:
             handshake=min(deadline,time.monotonic()+10)
             while time.monotonic()<deadline:
                 if heartbeat is not None: heartbeat()
-                for descendant in root_process.children(recursive=True) if root_process.is_running() else []:
-                    owned.setdefault(descendant.pid,descendant.create_time())
+                _track_descendants(root_process, owned)
                 if cancelled():
                     event.set(); state,code='cancelled','followup_cancelled'; break
                 checkpoint()
                 if not ready and time.monotonic()>=handshake:
                     code='timeout'; break
-                if parent.poll(0.1):
-                    message=parent.recv()
+                frame_ready = parent.poll(0.1)
+                if not frame_ready and not process.is_alive():
+                    frame_ready = parent.poll(0)
+                    if not frame_ready:
+                        missing_terminal = first_admitted
+                        break
+                if frame_ready:
+                    try:
+                        message=parent.recv()
+                    except EOFError:
+                        missing_terminal = first_admitted
+                        break
+                    if time.monotonic() >= (deadline if ready else handshake):
+                        code = 'timeout'
+                        break
                     if message==('ready',) and not ready:
                         parent.send(('checking','go'))
                         if os.name!='nt' and os.getpgid(process.pid)!=process.pid:
@@ -400,8 +421,6 @@ class FollowupProcess:
                         break
                     else:
                         raise FollowupError('invalid_reply')
-                elif not process.is_alive():
-                    break
             else:
                 code='timeout'
         except BaseException as error:
@@ -424,15 +443,20 @@ class FollowupProcess:
                         try: job.close()
                         except BaseException: pass
                 elif ready and os.name!='nt':
-                    try: os.killpg(process.pid,signal.SIGTERM)
+                    try: _signal_owned_group(process.pid,owned[process.pid],signal.SIGTERM)
                     except ProcessLookupError: pass
-                    except OSError: state,code='uncertain','followup_uncertain'
+                    except OSError:
+                        job_closed = False
+                        state,code='uncertain','followup_uncertain'
                 try:
                     current=psutil.Process(process.pid)
                     if owned.get(current.pid)==current.create_time():
                         for descendant in current.children(recursive=True):
                             owned.setdefault(descendant.pid,descendant.create_time())
                 except psutil.NoSuchProcess: pass
+                except psutil.Error:
+                    job_closed = False
+                    state,code = 'uncertain','followup_uncertain'
                 for pid,created in reversed(list(owned.items())):
                     try:
                         target=psutil.Process(pid)
@@ -441,16 +465,18 @@ class FollowupProcess:
                     except psutil.Error: state,code='uncertain','followup_uncertain'
                 process.join(timeout=min(2,max(0,cleanup_deadline-time.monotonic())))
                 if ready and os.name!='nt':
-                    try: os.killpg(process.pid,signal.SIGKILL)
+                    try: _signal_owned_group(process.pid,owned[process.pid],signal.SIGKILL)
                     except ProcessLookupError: pass
-                    except OSError: state,code='uncertain','followup_uncertain'
+                    except OSError:
+                        job_closed = False
+                        state,code='uncertain','followup_uncertain'
                 for pid,created in reversed(list(owned.items())):
                     try:
                         target=psutil.Process(pid)
                         if target.create_time()==created and target.is_running():
                             target.kill()
                             remaining=cleanup_deadline-time.monotonic()
-                            if remaining>0: target.wait(timeout=remaining)
+                            if pid!=process.pid and remaining>0: target.wait(timeout=remaining)
                     except psutil.NoSuchProcess: pass
                     except psutil.Error: state,code='uncertain','followup_uncertain'
                 process.join(timeout=max(0,cleanup_deadline-time.monotonic()))
@@ -470,10 +496,15 @@ class FollowupProcess:
                     except (ProcessLookupError,psutil.NoSuchProcess): pass
                     except (OSError,psutil.Error): closed=False
             if process.pid is not None and not process.is_alive():
-                if state=='completed' and process.exitcode!=0:
+                clean_exit = process.exitcode == 0
+                if state=='completed' and not clean_exit:
                     state,code='uncertain','followup_uncertain'
                 process.close()
         cleanup=dict(known=True,pending=not closed,owner_thread_alive=not closed)
         if not closed:
             return ProcessOutcome('uncertain',cleanup,'followup_uncertain',None)
+        if missing_terminal and clean_exit and time.monotonic() < deadline and not cancelled():
+            manifest = _terminal_manifest(slot, self.frozen['identity'], validate_manifest)
+            if manifest is not None:
+                state, code = 'completed', None
         return ProcessOutcome(state,cleanup,code,manifest if state=='completed' else None)

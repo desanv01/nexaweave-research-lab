@@ -1,5 +1,28 @@
 import service from './index'
 
+// A navigation/reload alone never authorizes a process launch.
+let initialRun = null
+export const requestInitialRun = id => { initialRun = id }
+export const consumeInitialRun = id => {
+  const requested = initialRun === id
+  initialRun = null
+  return requested
+}
+
+const generations = new Map()
+const remember = id => response => {
+  const generation = response.data?.generation
+  if (Number.isSafeInteger(generation)) generations.set(id, generation)
+  return response
+}
+const targeted = data => ({
+  ...data,
+  expected_generation: data.expected_generation ?? generations.get(data.simulation_id)
+})
+
+export const getSimulationOperation = (id, operation_id) =>
+  service.get(`/api/simulation/${id}/operations`, { params: { operation_id } })
+
 /**
  * 创建模拟
  * @param {Object} data - { project_id, graph_id?, enable_twitter?, enable_reddit? }
@@ -29,7 +52,7 @@ export const getPrepareStatus = (data) => {
  * @param {string} simulationId
  */
 export const getSimulation = (simulationId) => {
-  return service.get(`/api/simulation/${simulationId}`)
+  return service.get(`/api/simulation/${simulationId}`).then(remember(simulationId))
 }
 
 /**
@@ -83,7 +106,7 @@ export const listSimulations = (projectId) => {
  * @param {Object} data - { simulation_id, platform?, max_rounds?, enable_graph_memory_update? }
  */
 export const startSimulation = (data) => {
-  return service.post('/api/simulation/start', data)
+  return service.post('/api/simulation/start', data).then(remember(data.simulation_id))
 }
 
 /**
@@ -91,7 +114,7 @@ export const startSimulation = (data) => {
  * @param {Object} data - { simulation_id }
  */
 export const stopSimulation = (data) => {
-  return service.post('/api/simulation/stop', data)
+  return service.post('/api/simulation/stop', targeted(data))
 }
 
 /**
@@ -159,7 +182,7 @@ export const getSimulationActions = (simulationId, params = {}) => {
  * @param {Object} data - { simulation_id, timeout? }
  */
 export const closeSimulationEnv = (data) => {
-  return service.post('/api/simulation/close-env', data)
+  return service.post('/api/simulation/close-env', targeted(data))
 }
 
 /**
@@ -175,7 +198,7 @@ export const getEnvStatus = (data) => {
  * @param {Object} data - { simulation_id, interviews: [{ agent_id, prompt }] }
  */
 export const interviewAgents = (data) => {
-  return service.post('/api/simulation/interview/batch', data)
+  return service.post('/api/simulation/interview/batch', targeted(data))
 }
 
 /**

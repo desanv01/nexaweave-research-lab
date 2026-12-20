@@ -448,6 +448,7 @@ const chatHistoryCache = ref({}) // 缓存所有对话记录: { 'report_agent': 
 const isSending = ref(false)
 const chatMessages = ref(null)
 const chatInputRef = ref(null)
+let reportRevision = 0
 
 // Survey State
 const selectedAgents = ref(new Set())
@@ -505,7 +506,7 @@ const saveChatHistory = () => {
   if (chatHistory.value.length === 0) return
   
   if (chatTarget.value === 'report_agent') {
-    chatHistoryCache.value['report_agent'] = [...chatHistory.value]
+    chatHistoryCache.value['report_agent'] = chatHistory.value
   } else if (selectedAgentIndex.value !== null) {
     chatHistoryCache.value[`agent_${selectedAgentIndex.value}`] = [...chatHistory.value]
   }
@@ -572,6 +573,9 @@ const sendMessage = async () => {
   if (!chatInput.value.trim() || isSending.value) return
   
   const message = chatInput.value.trim()
+  const target = chatTarget.value
+  const revision = reportRevision
+  const history = chatHistory.value
   chatInput.value = ''
   
   // Add user message
@@ -586,14 +590,17 @@ const sendMessage = async () => {
   
   try {
     if (chatTarget.value === 'report_agent') {
-      await sendToReportAgent(message)
+      await sendToReportAgent(message, history, revision)
     } else {
       await sendToAgent(message)
     }
   } catch (err) {
+    if (target === 'report_agent' && revision !== reportRevision) return
     addLog(t('log.sendFailed', { error: err.message }))
-    chatHistory.value.push({
+    if (target === 'report_agent') history[history.length - 1].unconfirmed = true
+    history.push({
       role: 'assistant',
+      unconfirmed: true,
       content: t('step5.errorOccurred', { error: err.message }),
       timestamp: new Date().toISOString()
     })
@@ -605,12 +612,14 @@ const sendMessage = async () => {
   }
 }
 
-const sendToReportAgent = async (message) => {
+const sendToReportAgent = async (message, history, revision) => {
   addLog(t('log.sendToReportAgent', { message: message.substring(0, 50) }))
   
   // Build chat history for API
-  const historyForApi = chatHistory.value
+  const confirmed = history
     .slice(0, -1)
+    .filter(msg => !msg.unconfirmed)
+  const historyForApi = confirmed
     .slice(-10) // Keep last 10 messages
     .map(msg => ({
       role: msg.role,
@@ -619,12 +628,14 @@ const sendToReportAgent = async (message) => {
   
   const res = await chatWithReport({
     simulation_id: props.simulationId,
+    report_id: props.reportId || undefined,
+    position: confirmed.length / 2,
     message: message,
     chat_history: historyForApi
   })
-  
+  if (revision !== reportRevision) return
   if (res.success && res.data) {
-    chatHistory.value.push({
+    history.push({
       role: 'assistant',
       content: res.data.response || res.data.answer || t('step5.noResponse'),
       timestamp: new Date().toISOString()
@@ -782,13 +793,19 @@ const submitSurvey = async () => {
 // Load Report Data
 const loadReportData = async () => {
   if (!props.reportId) return
+  const revision = reportRevision
   
   try {
     addLog(t('log.loadReportData', { id: props.reportId }))
     
     // Get report info
-    const reportRes = await getReport(props.reportId)
+    const reportRes = await getReport(props.reportId, true)
+    if (revision !== reportRevision) return
     if (reportRes.success && reportRes.data) {
+      if (Array.isArray(reportRes.data.chat_history) && !isSending.value) {
+        chatHistoryCache.value.report_agent = reportRes.data.chat_history
+        if (chatTarget.value === 'report_agent') chatHistory.value = chatHistoryCache.value.report_agent
+      }
       // Load agent logs to get report outline and sections
       await loadAgentLogs()
     }
@@ -846,22 +863,25 @@ const handleClickOutside = (e) => {
 // Lifecycle
 onMounted(() => {
   addLog(t('log.step5Init'))
-  loadReportData()
   document.addEventListener('click', handleClickOutside)
 })
 
 onUnmounted(() => {
+  reportRevision++
   surveyRevision++
   profileRevision++
   releaseSurveyDownload?.()
   document.removeEventListener('click', handleClickOutside)
 })
 
-watch(() => props.reportId, (newId) => {
+watch([() => props.reportId, () => props.simulationId], ([newId]) => {
+  reportRevision++
+  chatHistoryCache.value.report_agent = []
+  if (chatTarget.value === 'report_agent') chatHistory.value = []
   if (newId) {
     loadReportData()
   }
-}, { immediate: true })
+}, { immediate: true, flush: 'sync' })
 
 watch([selectedAgents, surveyQuestion], () => { surveyRevision++ }, { flush: 'sync' })
 

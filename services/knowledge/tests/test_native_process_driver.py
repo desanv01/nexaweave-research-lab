@@ -133,13 +133,26 @@ def adversarial_child(connection, request_bytes, attempt_text, instance_text,
     if not connection.poll(go_timeout):
         return
     decode_message(connection.recv_bytes(MAX_MESSAGE))
+    if factory.mode.startswith("late-"):
+        # The parent releases this child only after cancel's first queue read.
+        deadline = time.monotonic() + 5
+        while not Path(factory.marker).exists():
+            if time.monotonic() >= deadline:
+                os._exit(8)
+            time.sleep(0.01)
+        if factory.mode == "late-missing":
+            return
+        if factory.mode == "late-crash":
+            os._exit(9)
     terminal = {"kind": "terminal", **base,
                 "request_fingerprint": value.fingerprint,
                 "outcome": "completed", "evidence_sha256": "d" * 64}
-    if factory.mode == "wrong-terminal":
+    if factory.mode == "late-failed":
+        terminal["outcome"] = "failed"
+    if factory.mode in ("wrong-terminal", "late-wrong-terminal"):
         terminal["run_id"] = str(uuid4())
     connection.send_bytes(encode_message(terminal))
-    if factory.mode == "duplicate-terminal":
+    if factory.mode in ("duplicate-terminal", "late-duplicate-terminal"):
         connection.send_bytes(encode_message(terminal))
     connection.close()
 
@@ -200,6 +213,55 @@ def test_crash_has_no_terminal_proof(tmp_path):
         assert result.status == "unknown" and result.receipt is None
     finally:
         driver.close()
+
+
+def test_local_fence_blocks_go_after_child_attachment(tmp_path):
+    marker = tmp_path / "never-started"
+    driver = NativeProcessDriver(FileFactory(str(marker)))
+    value, attempt = request(), uuid4()
+    try:
+        child = driver.launch(value, attempt)
+        driver.fence_execution()
+        result = driver.observe(value, attempt, child)
+        assert result.status == "cancelled" and not driver._owned.sent_go
+        assert driver.cancel(value, attempt, child) == result
+        assert not marker.exists()
+    finally:
+        assert driver.close()
+
+
+@pytest.mark.parametrize("mode,expected", [
+    ("late-completed", "completed"), ("late-failed", "failed"),
+    ("late-wrong-terminal", "unknown"), ("late-duplicate-terminal", "unknown"),
+    ("late-missing", "unknown"), ("late-crash", "unknown"),
+])
+def test_cancel_drains_exit_between_initial_poll_and_stop(tmp_path, monkeypatch, mode, expected):
+    marker = tmp_path / "finish"
+    monkeypatch.setattr(driver_module, "child_main", adversarial_child)
+    driver = NativeProcessDriver(FileFactory(str(marker), mode), observe_seconds=0.01)
+    value, attempt = request(), uuid4()
+    stop = driver._stop
+
+    def finish_before_stop(process):
+        marker.touch()
+        process.join(5)
+        return stop(process)
+
+    try:
+        child = driver.launch(value, attempt)
+        assert driver.observe(value, attempt, child).status == "running"
+        monkeypatch.setattr(driver, "_stop", finish_before_stop)
+        result = driver.cancel(value, attempt, child)
+        assert marker.exists() and result.status == expected
+        if expected == "unknown":
+            assert result.receipt is None
+        else:
+            assert result.receipt.evidence_sha256 == "d" * 64
+        assert driver.observe(value, attempt, child) == result
+        assert driver.cancel(value, attempt, child) == result
+    finally:
+        monkeypatch.setattr(driver, "_stop", stop)
+        assert driver.close()
 
 
 def test_cancel_during_owned_execution_is_bounded(tmp_path):
@@ -300,6 +362,36 @@ def test_no_ready_timeout_is_bounded_on_message_and_stream_pipes(tmp_path, monke
         driver.launch(request(), uuid4())
     assert Path(marker).read_text(encoding="ascii") == "child-waiting"
     assert driver.close() is True
+
+
+@pytest.mark.parametrize("launched", [False, True])
+def test_reader_start_failure_retains_and_joins_any_started_thread(tmp_path, monkeypatch, launched):
+    thread_type = driver_module.threading.Thread
+    start = thread_type.start
+    join = thread_type.join
+    readers, joined = [], []
+
+    def fail_start(thread):
+        if thread.name != "native-owned-frame-reader":
+            return start(thread)
+        readers.append(thread)
+        if launched:
+            start(thread)
+        raise RuntimeError("reader interrupted")
+
+    def record_join(thread, timeout=None):
+        if thread in readers:
+            joined.append(thread)
+        return join(thread, timeout)
+
+    monkeypatch.setattr(thread_type, "start", fail_start)
+    monkeypatch.setattr(thread_type, "join", record_join)
+    driver = NativeProcessDriver(FileFactory(str(tmp_path / "unused")))
+    with pytest.raises(NativeRunUnavailable):
+        driver.launch(request(), uuid4())
+    assert driver.close()
+    assert len(readers) == 1 and not readers[0].is_alive()
+    assert joined == (readers if launched else [])
 
 
 def test_malformed_ready_message_is_rejected_on_windows_pipe(tmp_path, monkeypatch):

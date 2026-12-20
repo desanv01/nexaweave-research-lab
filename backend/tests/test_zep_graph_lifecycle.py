@@ -1,6 +1,7 @@
 from datetime import datetime
 import threading
 
+import pytest
 from flask import Flask
 from types import SimpleNamespace
 
@@ -9,6 +10,15 @@ from app.api import simulation as simulation_api
 from app.models.project import Project, ProjectStatus
 from app.services.simulation_manager import SimulationStatus
 from app.models.task import TaskStatus
+
+
+@pytest.fixture(autouse=True)
+def _isolated_project_locks(tmp_path, monkeypatch):
+    monkeypatch.setattr(graph_api.ProjectManager, "PROJECTS_DIR", str(tmp_path))
+
+
+RESET = dict(operation_id="reviewed-reset", expected_generation=0, expected_graph_id="graph-1",
+             expected_draft_id=None)
 
 
 def _project(status, graph_id="graph-1"):
@@ -35,7 +45,7 @@ def _json_result(result):
     return response.get_json(), status
 
 
-def test_project_reset_deletes_the_cloud_graph_before_clearing_reference(monkeypatch):
+def test_project_reset_retains_the_graph_and_replays_only_the_same_generation(monkeypatch):
     project = _project(ProjectStatus.GRAPH_COMPLETED)
     events = []
 
@@ -60,12 +70,21 @@ def test_project_reset_deletes_the_cloud_graph_before_clearing_reference(monkeyp
     )
 
     app = Flask(__name__)
-    with app.test_request_context("/api/graph/project/proj-1/reset", method="POST"):
+    with app.test_request_context("/api/graph/project/proj-1/reset", method="POST", json=RESET):
         body, status = _json_result(graph_api.reset_project("proj-1"))
 
     assert status == 200
     assert body["success"] is True
-    assert events == [("cloud-delete", "graph-1"), ("save", None)]
+    assert body["data"]["generation"] == 1
+    with app.test_request_context("/api/graph/project/proj-1/reset", method="POST", json=RESET):
+        repeated, status = _json_result(graph_api.reset_project("proj-1"))
+    assert status == 200 and repeated["reused"] and repeated["data"] == body["data"]
+    for changed in ({}, dict(RESET, operation_id="stale-tab"), dict(RESET, expected_generation=1)):
+        with app.test_request_context("/api/graph/project/proj-1/reset", method="POST", json=changed):
+            assert _json_result(graph_api.reset_project("proj-1"))[1] == 409
+    assert events == [("save", None)]
+    assert [(r["graph_id"], r["batch_id"], r["generation"]) for r in project.graph_history] == [
+        ("graph-1", "batch-1", 0)]
     assert project.zep_batch_id is None
     assert project.status == ProjectStatus.ONTOLOGY_GENERATED
 
@@ -85,7 +104,7 @@ def test_project_reset_refuses_a_graph_with_an_active_simulation(monkeypatch):
     )
 
     app = Flask(__name__)
-    with app.test_request_context("/api/graph/project/proj-1/reset", method="POST"):
+    with app.test_request_context("/api/graph/project/proj-1/reset", method="POST", json=RESET):
         body, status = _json_result(graph_api.reset_project("proj-1"))
 
     assert status == 409
@@ -179,12 +198,16 @@ def test_stale_build_after_restart_is_recoverable_instead_of_reused(monkeypatch)
 
     assert status == 409
     assert body["recoverable"] is True
-    assert project.status == ProjectStatus.FAILED
-    assert saved == [ProjectStatus.FAILED]
+    with app.test_request_context("/api/graph/build", method="POST", json={"project_id": "proj-1", "force": True}):
+        assert _json_result(graph_api.build_graph())[1] == 409
+    assert project.status == ProjectStatus.GRAPH_BUILDING
+    assert project.graph_id == "graph-1" and saved == []
 
 
 def test_stale_build_resumes_a_persisted_processing_batch(monkeypatch):
     project = _project(ProjectStatus.GRAPH_BUILDING)
+    operation = graph_api.GraphBuilderService.build_operation_id("graph-1", ["source text"])
+    project.zep_batch_operation_id = operation
     created_threads = []
 
     class Tasks:
@@ -194,13 +217,19 @@ def test_stale_build_resumes_a_persisted_processing_batch(monkeypatch):
         def create_task(self, _description):
             return "task-resumed"
 
-    class Builder:
+    class Builder(graph_api.GraphBuilderService):
         def __init__(self, **_kwargs):
             pass
 
         def get_batch_summary(self, batch_id):
             assert batch_id == "batch-1"
-            return SimpleNamespace(status="processing")
+            return SimpleNamespace(status="processing", batch_id=batch_id, item_count=1, metadata={
+                "mirofish_operation_id": operation, "graph_id": "graph-1", "chunk_count": 1})
+
+        def _list_batch_items(self, batch_id):
+            return [SimpleNamespace(item_id="item-1", episode_uuid="episode-1", sequence_index=0,
+                                    status="processing", metadata={"mirofish_operation_id": operation,
+                                    "chunk_index": 0, "chunk_sha256": graph_api.recovery.digest("source text")})]
 
     class Thread:
         def __init__(self, *, target, daemon):
@@ -328,7 +357,7 @@ def test_force_must_be_a_json_boolean(monkeypatch):
     assert "boolean" in body["error"]
 
 
-def test_graph_reset_and_memory_start_cannot_cross_between_delete_and_clear(
+def test_graph_reset_and_memory_start_cannot_cross_between_review_and_clear(
     monkeypatch,
 ):
     project = _project(ProjectStatus.GRAPH_COMPLETED)
@@ -338,24 +367,21 @@ def test_graph_reset_and_memory_start_cannot_cross_between_delete_and_clear(
         graph_id=project.graph_id,
         status=SimulationStatus.READY,
     )
-    delete_entered = threading.Event()
-    allow_delete = threading.Event()
+    review_entered = threading.Event()
+    allow_reset = threading.Event()
     runner_called = []
 
-    class Builder:
-        def __init__(self, **_kwargs):
-            pass
-
-        def delete_graph(self, graph_id):
-            assert graph_id == "graph-1"
-            delete_entered.set()
-            assert allow_delete.wait(timeout=2)
+    def check_consumers(graph_id):
+        assert graph_id == "graph-1"
+        review_entered.set()
+        assert allow_reset.wait(timeout=2)
+        return []
 
     class Simulations:
         def get_simulation(self, _simulation_id):
             return simulation
 
-    monkeypatch.setattr(graph_api, "GraphBuilderService", Builder)
+    monkeypatch.setattr(graph_api, "_active_graph_consumers", check_consumers)
     monkeypatch.setattr(graph_api.Config, "ZEP_API_KEY", "test-key")
     monkeypatch.setattr(
         graph_api.ProjectManager,
@@ -384,7 +410,7 @@ def test_graph_reset_and_memory_start_cannot_cross_between_delete_and_clear(
 
     def reset():
         with app.test_request_context(
-            "/api/graph/project/proj-1/reset", method="POST"
+            "/api/graph/project/proj-1/reset", method="POST", json=RESET
         ):
             results["reset"] = _json_result(graph_api.reset_project("proj-1"))
 
@@ -401,14 +427,14 @@ def test_graph_reset_and_memory_start_cannot_cross_between_delete_and_clear(
 
     reset_thread = threading.Thread(target=reset)
     reset_thread.start()
-    assert delete_entered.wait(timeout=2)
+    assert review_entered.wait(timeout=2)
 
     start_thread = threading.Thread(target=start)
     start_thread.start()
     start_thread.join(timeout=0.05)
     assert start_thread.is_alive()
 
-    allow_delete.set()
+    allow_reset.set()
     reset_thread.join(timeout=2)
     start_thread.join(timeout=2)
 

@@ -146,7 +146,8 @@ def test_failed_ingestion_cannot_generate_a_report_after_restart(monkeypatch):
     assert "successfully completed" in body["error"]
 
 
-def test_report_reader_lease_blocks_graph_start_and_delete(monkeypatch):
+def test_report_reader_lease_blocks_graph_start_and_delete(monkeypatch, tmp_path):
+    monkeypatch.setattr(report_api.ReportManager, "REPORTS_DIR", str(tmp_path))
     simulation = SimpleNamespace(
         simulation_id="sim-1",
         project_id="proj-1",
@@ -295,3 +296,34 @@ def test_report_reader_lease_blocks_graph_start_and_delete(monkeypatch):
     finally:
         if report_id:
             unregister_graph_reader("graph-1", report_id)
+
+
+def test_cross_process_reader_blocks_mutation_until_actual_owner_exits(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from pathlib import Path
+    from app.models.project import ProjectManager
+
+    # This process acts as the reader. A fresh, independent interpreter sees
+    # only OS leases and the shared project root, never our Python registry.
+    from app.utils.zep_lifecycle import register_graph_reader
+    monkeypatch.setattr(ProjectManager, "PROJECTS_DIR", str(tmp_path))
+    code = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from app.models.project import ProjectManager
+from app.utils.zep_lifecycle import get_graph_readers, register_graph_reader
+ProjectManager.PROJECTS_DIR = sys.argv[2]
+assert get_graph_readers('graph-1') == ['other-worker']
+assert not get_graph_readers('graph-2')
+register_graph_reader('graph-2', 'interrupted')
+"""
+    register_graph_reader("graph-1", "reader-1")
+    try:
+        subprocess.run([sys.executable, "-I", "-B", "-c", code, str(Path(__file__).resolve().parents[1]),
+                        str(tmp_path)], cwd=tmp_path, check=True, timeout=45, stdin=subprocess.DEVNULL)
+        assert get_graph_readers("graph-1") == ["reader-1"]
+        assert not get_graph_readers("graph-2")
+    finally:
+        unregister_graph_reader("graph-1", "reader-1")
+    assert not get_graph_readers("graph-1")

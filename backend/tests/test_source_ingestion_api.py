@@ -86,6 +86,48 @@ def test_default_off_even_with_injected_facade(host, monkeypatch):
     assert not facade.calls
 
 
+def test_verify_graph_requires_only_bound_identity_and_revalidates_held_receipt(host, monkeypatch):
+    http, facade, headers, settings = host
+    route = "/api/source/ingestion/verify-graph/display"
+    body = {"operation_id": str(uuid4()), "fingerprint": "a" * 64}
+    group, episode = identities(settings.scope, body["operation_id"])
+    evidence = [str(uuid4())]
+    receipt = {"group_id": group, "episode_id": episode,
+               "fingerprint": body["fingerprint"], "evidence_ids": evidence}
+    data = dict(body, schema_version=1, scope=settings.scope, episode_id=episode,
+                evidence_ids=evidence, state="completed", graph_ingestion_executed=True,
+                budget_state="uncertain", ceiling_microusd=4, model_calls_made=None,
+                actual_usage_microusd=None, receipt=receipt)
+
+    def execute(method, graph_id, request):
+        facade.calls.append((method, graph_id, request))
+        return data
+
+    monkeypatch.setattr(facade, "execute", execute)
+    monkeypatch.delenv("KNOWLEDGE_INGESTION_ENABLED", raising=False)
+    monkeypatch.delenv("KNOWLEDGE_INGESTION_ACCOUNT_ID", raising=False)
+    monkeypatch.delenv("KNOWLEDGE_MODEL_CALLS_AUTHORIZED", raising=False)
+    assert http.post(route, json=body).status_code == 401
+    assert http.post(route, json=body, headers=headers).status_code == 403
+    monkeypatch.setenv("KNOWLEDGE_INGESTION_ENABLED", "true")
+    assert http.post(route, json=body, headers=headers).status_code == 403
+    monkeypatch.setenv("KNOWLEDGE_INGESTION_ACCOUNT_ID", str(uuid4()))
+    assert http.post(route.replace("display", "foreign"), json=body, headers=headers).status_code == 404
+    for change in ({"fingerprint": "A" * 64}, {"operation_id": "bad"}, {"ontology": {}},
+                   {"evidence_id": str(uuid4())}, {"attempt_id": str(uuid4())}, {"account_id": str(uuid4())}):
+        assert http.post(route, json=dict(body, **change), headers=headers).status_code == 400
+    assert not facade.calls
+    response = http.post(route, json=body, headers=headers)
+    assert response.status_code == 200 and response.json == {"success": True, "data": data}
+    assert response.headers["Cache-Control"] == "no-store"
+    assert facade.calls == [("verify_graph", "display", body)]
+    data["fingerprint"] = receipt["fingerprint"] = "b" * 64
+    assert http.post(route, json=body, headers=headers).json["error"]["code"] == "outcome_unknown"
+    data["fingerprint"] = receipt["fingerprint"] = body["fingerprint"]
+    data["budget_state"] = "released"
+    assert http.post(route, json=body, headers=headers).json["error"]["code"] == "outcome_unknown"
+
+
 @pytest.mark.parametrize("mutate", [lambda dto: dto.update(scope=scope()),
     lambda dto: dto.update(operation_id=str(uuid4())), lambda dto: dto.update(episode_id=str(uuid4())),
     lambda dto: dto.update(spending_authorized=True), lambda dto: dto.update(model_calls_made=0),
@@ -124,6 +166,8 @@ def test_readonly_absence_and_provider_free_factory(host, monkeypatch):
     monkeypatch.setenv("NEXAWEAVE_APP_MODE", "graphiti_readonly")
     assert create_app(ingestion_facade=facade).test_client().post(
         "/api/source/ingestion/plan/display", json=payload(), headers=headers).status_code == 404
+    assert create_app(ingestion_facade=facade).test_client().post(
+        "/api/source/ingestion/verify-graph/display", json={}, headers=headers).status_code == 404
 
 
 def test_complete_receipt_identity_and_strict_booleans():
@@ -161,3 +205,28 @@ def test_lost_reply_not_retried():
     with pytest.raises(KnowledgeTransportFailure):
         facade.execute("plan", "display", payload())
     assert len(calls) == 1
+
+
+def test_graph_verification_child_has_no_model_authority(monkeypatch, tmp_path):
+    from app.services.knowledge_source_client import CHILD_KEYS
+    from app.services.knowledge_transport import KnowledgeProcessClient
+
+    def capture(self, python, script, *, timeout_seconds, child_environment):
+        self.environment = child_environment
+
+    monkeypatch.setattr(KnowledgeProcessClient, "__init__", capture)
+    graph_keys = {"KNOWLEDGE_NEO4J_URI", "KNOWLEDGE_NEO4J_USER", "KNOWLEDGE_NEO4J_PASSWORD"}
+    child = {key: "bound" for key in set(CHILD_KEYS) | graph_keys}
+    script = tmp_path / "site-packages" / "nexaweave_knowledge" / "read_bootstrap.py"
+    settings = ReadHostSettings("python", str(script), "token", "owner", "display", scope(), child)
+    admission = {"KNOWLEDGE_INGESTION_ENABLED": "true", "KNOWLEDGE_INGESTION_ACCOUNT_ID": str(uuid4()),
+                 "KNOWLEDGE_OPERATING_PROFILE": "local_only"}
+    supplied = dict(admission, KNOWLEDGE_NEO4J_URI="unbound", KNOWLEDGE_MODEL_CALLS_AUTHORIZED="true",
+                    KNOWLEDGE_LLM_API_KEY="ignored", KNOWLEDGE_INGESTION_CEILING_MICROUSD="4")
+    client = KnowledgeIngestionProcessClient(settings, "verify_graph", supplied)
+    assert client.environment == {**child, **admission}
+    frame = {"version": 1, "request_id": str(uuid4()), "method": "verify_graph", "scope": settings.scope,
+             "payload": {"operation_id": str(uuid4()), "fingerprint": "a" * 64}}
+    assert client._validate_request(encoded(frame)) == frame["request_id"]
+    with pytest.raises(KnowledgeInvalidRequest):
+        client._validate_request(encoded(dict(frame, method="execute", payload=payload())))

@@ -1,5 +1,5 @@
 """Owned follow-up journal, completed history chain, and shared-budget admission."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from importlib.resources import files
 import hashlib
@@ -14,9 +14,9 @@ from .followup_contracts import (FollowupError, FollowupBudgetReceipt, IDENTITY,
     budget_episode, budget_fingerprint, digest, empty_head, encoded, next_head,
     validate_history, validate_identity, validate_manifest, validate_receipt,
     validate_result, _validate_completed_pair, dispatch, exact, sha, uuid_string,
-    validate_answer_references)
+    validate_answer_references, workflow_id)
 from .report_contracts import ReportError
-from .report_store import ReportStore
+from .report_store import ReportStore, _check_workflow, _claim_execution, _CLOSED
 
 
 @contextmanager
@@ -104,7 +104,8 @@ class TurnRecord:
             authorization=authorization or dict(model_calls_enabled=False, budget_configured=False),
             state=self.state, progress=self.progress, workflow=self.workflow,
             receipt=self.receipt, receipt_sha256=digest(self.receipt) if self.receipt else None,
-            manifest=self.manifest, published_history_head_sha256=self.published_head_sha256,
+            manifest=self.manifest if self.state == 'completed' else None,
+            published_history_head_sha256=self.published_head_sha256,
             cleanup=self.cleanup, cancel_requested=self.cancel_requested, error_code=self.error_code)
         return validate_result(value, value['binding']['display_graph_id'], value['binding']['scope'],
             dict(schema_version=1, turn_id=str(self.turn_id), plan_sha256=self.plan_sha256),
@@ -138,8 +139,17 @@ def _record(raw):
             raise ValueError
         if row.state in ('queued','generating','completed','failed','uncertain') and not row.dispatch_claimed:
             raise ValueError
+        if row.workflow is not None and not _check_workflow(row.workflow, workflow_id(dict(
+                schema_version=1, turn_id=str(row.turn_id), plan_sha256=row.plan_sha256,
+                attempt_id=str(row.attempt_id)))):
+            raise ValueError
         if row.state == 'completed' and not (row.owner_claimed and row.first_possible_request):
             raise ValueError
+        if row.state != 'completed' and row.manifest is not None:
+            if (row.state not in ('generating','uncertain') or not row.first_possible_request
+                    or row.cleanup != _CLOSED or row.receipt is not None):
+                raise ValueError
+            validate_manifest(row.manifest)
         row.public()
         return row
     except (ValueError, TypeError, KeyError, FollowupError):
@@ -421,40 +431,77 @@ class FollowupStore:
                  row.frozen['identity']['limits']['max_run_seconds']+30,row.turn_id))
             return self._get(conn, principal, row.turn_id), True
 
+    def _active(self, conn, row):
+        identity = row.frozen['identity']
+        report = identity['binding']['report']
+        self._bound_parent(self._parent(conn, row.principal, row.report_id, report['plan_sha256']), report)
+        head = self._head(conn, row.principal, row.report_id, report['plan_sha256'], True)
+        if (head[4] != row.turn_id or head[2] != identity['history']['head_sha256']
+                or head[3] != identity['history']['total_completed']):
+            raise FollowupError('history_changed')
+
     def claim(self, principal, wire):
         dispatch(wire)
         with transaction(self.connect) as conn:
             row = self._get(conn, principal, wire['turn_id'], True)
-            if row.plan_sha256 != wire['plan_sha256'] or str(row.attempt_id) != wire['attempt_id'] or row.state != 'queued' or row.owner_claimed:
+            execution = _claim_execution(wire, workflow_id(wire), row.workflow, FollowupError('followup_uncertain'))
+            if (row.plan_sha256 != wire['plan_sha256'] or str(row.attempt_id) != wire['attempt_id']
+                    or row.state != 'queued' or row.owner_claimed or row.cancel_requested
+                    or not conn.execute('SELECT owner_deadline > clock_timestamp() FROM mf_followup.turns WHERE turn_id=%s',
+                                        (row.turn_id,)).fetchone()[0]):
                 raise FollowupError('turn_conflict')
-            report=row.frozen['identity']['binding']['report']
-            self._bound_parent(self._parent(conn, principal, row.report_id, report['plan_sha256']),report)
-            conn.execute("UPDATE mf_followup.turns SET owner_claimed=true,state='generating',progress=%s,updated_at=now() WHERE turn_id=%s",
-                (Jsonb(dict(stage='generating',percent=0,completed_sections=0,total_sections=0)),row.turn_id))
+            self._active(conn, row)
+            conn.execute("UPDATE mf_followup.turns SET workflow=%s,owner_claimed=true,state='generating',progress=%s,updated_at=now() WHERE turn_id=%s",
+                (execution,Jsonb(dict(stage='generating',percent=0,completed_sections=0,total_sections=0)),row.turn_id))
             return self._get(conn, principal, row.turn_id)
 
-    def workflow(self, principal, turn_id, value):
+    def workflow(self, principal, turn_id, value, *, wire):
+        dispatch(wire)
         with transaction(self.connect) as conn:
             row = self._get(conn, principal, turn_id, True)
-            if not row.dispatch_claimed or row.workflow is not None and row.workflow != value:
+            if (not row.dispatch_claimed or wire['turn_id'] != str(row.turn_id)
+                    or wire['plan_sha256'] != row.plan_sha256 or wire['attempt_id'] != str(row.attempt_id)
+                    or not _check_workflow(value, workflow_id(wire))
+                    or row.workflow is not None and row.workflow != value):
                 raise FollowupError('turn_conflict')
+            if row.workflow is not None:
+                return row
+            if row.state in ('queued', 'generating', 'uncertain'):
+                self._active(conn, row)
+            else:
+                report = row.frozen['identity']['binding']['report']
+                self._bound_parent(self._parent(conn, principal, row.report_id, report['plan_sha256']), report)
             conn.execute('UPDATE mf_followup.turns SET workflow=%s,updated_at=now() WHERE turn_id=%s',(Jsonb(value),row.turn_id))
             return self._get(conn, principal, turn_id)
 
     def first_request(self, principal, wire):
+        dispatch(wire)
         with transaction(self.connect) as conn:
             row = self._get(conn, principal, wire['turn_id'], True)
-            if row.plan_sha256 != wire['plan_sha256'] or str(row.attempt_id) != wire['attempt_id'] or row.state != 'generating' or row.cancel_requested:
+            if row.plan_sha256 != wire['plan_sha256'] or str(row.attempt_id) != wire['attempt_id']:
+                raise FollowupError('turn_conflict')
+            if row.cancel_requested:
                 raise FollowupError('followup_cancelled')
-            conn.execute('UPDATE mf_followup.turns SET first_possible_request=true,updated_at=now() WHERE turn_id=%s',(row.turn_id,))
+            if row.state != 'generating' or not row.owner_claimed or row.first_possible_request:
+                raise FollowupError('turn_conflict')
+            self._active(conn, row)
+            if not conn.execute('UPDATE mf_followup.turns SET first_possible_request=true,updated_at=now() WHERE turn_id=%s AND owner_deadline>clock_timestamp() RETURNING turn_id',(row.turn_id,)).fetchone():
+                raise FollowupError('followup_uncertain')
 
     def cancel(self, principal, turn_id, plan_sha256):
         with transaction(self.connect) as conn:
             row = self._get(conn, principal, turn_id, True)
             if row.plan_sha256 != plan_sha256:
                 raise FollowupError('turn_conflict')
+            if row.state in ('completed','failed','cancelled') or row.cancel_requested:
+                return row
             conn.execute("UPDATE mf_followup.turns SET cancel_requested=true,state=CASE WHEN state='planned' THEN 'cancelled' ELSE state END,progress=CASE WHEN state='planned' THEN %s ELSE progress END,error_code=CASE WHEN state='planned' THEN 'followup_cancelled' ELSE error_code END,updated_at=now() WHERE turn_id=%s",
                 (Jsonb(dict(stage='cancelled',percent=0,completed_sections=0,total_sections=0)),row.turn_id))
+            if row.dispatch_claimed and (not row.owner_claimed or row.manifest is not None):
+                wire = dict(schema_version=1, turn_id=str(row.turn_id), plan_sha256=plan_sha256,
+                            attempt_id=str(row.attempt_id))
+                return self.finish(principal, wire, state='cancelled', cleanup=_CLOSED,
+                                   error_code='followup_cancelled', _conn=conn)
             return self._get(conn, principal, turn_id)
 
     def recover_expired(self, principal, turn_id, plan_sha256):
@@ -469,17 +516,42 @@ class FollowupStore:
                 cleanup=dict(known=False,pending=None,owner_thread_alive=None))
         return row
 
+    def stage_publication(self, principal, wire, manifest, cleanup):
+        dispatch(wire)
+        validate_manifest(manifest)
+        with transaction(self.connect) as conn:
+            row = self._get(conn, principal, wire['turn_id'], True)
+            if (row.plan_sha256 != wire['plan_sha256'] or str(row.attempt_id) != wire['attempt_id']
+                    or row.state not in ('generating','uncertain') or not row.first_possible_request
+                    or cleanup != _CLOSED or row.manifest is not None and row.manifest != manifest):
+                raise FollowupError('turn_conflict')
+            if row.cancel_requested:
+                raise FollowupError('followup_cancelled')
+            self._active(conn, row)
+            conn.execute('UPDATE mf_followup.turns SET manifest=%s,cleanup=%s,updated_at=now() WHERE turn_id=%s',
+                         (Jsonb(manifest), Jsonb(cleanup), row.turn_id))
+
     def finish(self, principal, wire, *, state, cleanup, error_code=None, receipt=None,
-               manifest=None, answer=None, verify_output=None):
+               manifest=None, answer=None, verify_output=None, dispatch_lost=False, _conn=None):
         from .budget import BudgetLedger, ReservationState
         from nexaweave_knowledge.contracts import KnowledgeScope
         dispatch(wire)
-        with transaction(self.connect) as conn:
+        with (transaction(self.connect) if _conn is None else nullcontext(_conn)) as conn:
             row = self._get(conn, principal, wire['turn_id'], True)
             if row.plan_sha256 != wire['plan_sha256'] or str(row.attempt_id) != wire['attempt_id']:
                 raise FollowupError('turn_conflict')
             if row.state in ('completed','failed','cancelled'):
                 return row
+            if dispatch_lost and (row.owner_claimed or row.workflow is not None):
+                return row
+            if state != 'completed' and (receipt is not None or manifest is not None or answer is not None):
+                raise FollowupError('turn_conflict')
+            if state in ('failed', 'cancelled') and cleanup != _CLOSED:
+                state, error_code = 'uncertain', 'followup_uncertain'
+            if row.cancel_requested and cleanup == _CLOSED:
+                state, error_code, manifest = 'cancelled', 'followup_cancelled', None
+            elif row.manifest is not None and state != 'completed':
+                state, error_code, cleanup = 'uncertain', 'followup_uncertain', _CLOSED
             if state not in ('completed','failed','cancelled','uncertain'):
                 raise FollowupError('invalid_request')
             identity = row.frozen['identity']
@@ -492,7 +564,8 @@ class FollowupStore:
             completed = state == 'completed'
             closed = cleanup == dict(known=True,pending=False,owner_thread_alive=False)
             if completed:
-                if (row.cancel_requested or not closed
+                if (row.cancel_requested or not closed or not row.first_possible_request
+                        or row.manifest is not None and manifest != row.manifest
                         or head[2] != identity['history']['head_sha256']
                         or head[3] != identity['history']['total_completed'] or head[3]>=1000):
                     raise FollowupError('history_changed')
@@ -517,14 +590,17 @@ class FollowupStore:
                             completed_sections=0,total_sections=0)
             conn.execute('UPDATE mf_followup.turns SET state=%s,cleanup=%s,progress=%s,error_code=%s,receipt=%s,manifest=%s,answer_sha256=%s,answer_prefix=%s,answer_characters=%s,published_head_sha256=%s,updated_at=now() WHERE turn_id=%s',
                 (state,Jsonb(cleanup),Jsonb(progress),error_code,Jsonb(receipt) if completed else None,
-                 Jsonb(manifest) if completed else None,answer_hash if completed else None,
+                 Jsonb(manifest) if completed else Jsonb(row.manifest) if state == 'uncertain' and row.manifest else None,
+                 answer_hash if completed else None,
                  answer[:4000] if completed else None,len(answer) if completed else None,
                  published if completed else None,row.turn_id))
             account_id = UUID(row.frozen['configuration']['account_id'])
             BudgetLedger._account(conn, principal, account_id, lock=True)
             reservation = BudgetLedger._row(conn, account_id, row.turn_id)
             scope = KnowledgeScope.model_validate_json(json.dumps(identity['binding']['scope']))
-            if not _matches_budget_reservation(row, reservation, scope):
+            if (not _matches_budget_reservation(row, reservation, scope)
+                    or reservation.state not in (ReservationState.started, ReservationState.uncertain)
+                    or reservation.receipt is not None):
                 raise FollowupError('budget_denied')
             budget_state = 'settled' if completed else ('released' if closed and not row.first_possible_request and state != 'uncertain' else 'uncertain')
             proof = _completed_budget_proof(row, receipt) if completed else None

@@ -39,7 +39,9 @@
     <main class="content-area">
       <!-- Left Panel: Graph -->
       <div class="panel-wrapper left" :style="leftPanelStyle">
-        <GraphPanel 
+        <GraphPanel
+          v-if="graphData || graphLoading"
+          :key="currentReportId"
           :graphData="graphData"
           :loading="graphLoading"
           :currentPhase="4"
@@ -47,31 +49,45 @@
           @refresh="refreshGraph"
           @toggle-maximize="toggleMaximize('graph')"
         />
+        <div v-else class="read-state" role="status">
+          <template v-if="graphId || currentStatus === 'completed' || readError">
+            <p>{{ t('log.graphLoadFailed', { error: t('common.noData') }) }}</p>
+            <code v-if="graphId">{{ graphId }}</code>
+            <button v-if="graphId" type="button" @click="refreshGraph">{{ t('graph.refreshGraph') }}</button>
+          </template>
+          <p v-else>{{ t('common.loading') }}</p>
+        </div>
       </div>
 
       <!-- Right Panel: Step4 报告生成 -->
       <div class="panel-wrapper right" :style="rightPanelStyle">
+        <div v-if="readError" class="read-state" role="alert">
+          <p>{{ readError === 'failed' ? t('api.reportGenerateFailed') : t('api.reportProgressNotAvail', { id: currentReportId }) }}</p>
+          <button type="button" @click="openReport">{{ t('common.retry') }}</button>
+        </div>
         <Step4Report
+          v-else-if="reportData"
+          :key="currentReportId"
           :reportId="currentReportId"
-          :simulationId="simulationId"
+          :simulationId="reportData.simulation_id"
+          :report="reportData"
           :systemLogs="systemLogs"
           @add-log="addLog"
-          @update-status="updateStatus"
         />
+        <div v-else class="read-state" role="status">{{ t('common.loading') }}</div>
       </div>
     </main>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, shallowRef, computed, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import GraphPanel from '../components/GraphPanel.vue'
 import Step4Report from '../components/Step4Report.vue'
-import { getProject, getGraphData } from '../api/graph'
-import { getSimulation } from '../api/simulation'
-import { getReport } from '../api/report'
+import { getGraphData } from '../api/graph'
+import { getReport, getReportStatus } from '../api/report'
 import LanguageSwitcher from '../components/LanguageSwitcher.vue'
 
 const route = useRoute()
@@ -87,9 +103,10 @@ const props = defineProps({
 const viewMode = ref('workbench')
 
 // Data State
-const currentReportId = ref(route.params.reportId)
-const simulationId = ref(null)
-const projectData = ref(null)
+const currentReportId = computed(() => route.params.reportId)
+const reportData = shallowRef(null)
+const readError = ref(null)
+const graphId = ref(null)
 const graphData = ref(null)
 const graphLoading = ref(false)
 const systemLogs = ref([])
@@ -128,10 +145,6 @@ const addLog = (msg) => {
   }
 }
 
-const updateStatus = (status) => {
-  currentStatus.value = status
-}
-
 // --- Layout Methods ---
 const toggleMaximize = (target) => {
   if (viewMode.value === target) {
@@ -141,80 +154,123 @@ const toggleMaximize = (target) => {
   }
 }
 
-// --- Data Logic ---
-const loadReportData = async () => {
+// Keep the selected report and its graph independent of the project's latest revision.
+const resourceId = value => typeof value === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/.test(value)
+let generation = 0
+let pollTimer
+let graphRequest = 0
+
+function invalidate() {
+  generation++
+  graphRequest++
+  clearTimeout(pollTimer)
+  graphData.value = null
+  graphId.value = null
+  graphLoading.value = false
+  reportData.value = null
+}
+
+async function refreshGraph() {
+  const id = graphId.value
+  if (!id || graphLoading.value) return
+  const request = ++graphRequest
+  graphLoading.value = true
   try {
-    addLog(t('log.loadReportData', { id: currentReportId.value }))
+    const res = await getGraphData(id)
+    if (request !== graphRequest) return
+    const graph = res?.data
+    graphData.value = res?.success === true && graph?.graph_id === id &&
+      Array.isArray(graph.nodes) && Array.isArray(graph.edges) ? graph : null
+    if (graphData.value) addLog(t('log.graphDataLoadSuccess'))
+  } catch {
+    if (request === graphRequest) graphData.value = null
+  } finally {
+    if (request === graphRequest) graphLoading.value = false
+  }
+}
 
-    // 获取 report 信息以获取 simulation_id
-    const reportRes = await getReport(currentReportId.value)
-    if (reportRes.success && reportRes.data) {
-      const reportData = reportRes.data
-      simulationId.value = reportData.simulation_id
+function openReport() {
+  invalidate()
+  const ticket = generation
+  const id = currentReportId.value
+  const current = () => ticket === generation && id === currentReportId.value
+  systemLogs.value = []
+  readError.value = null
+  currentStatus.value = 'processing'
 
-      if (simulationId.value) {
-        // 获取 simulation 信息
-        const simRes = await getSimulation(simulationId.value)
-        if (simRes.success && simRes.data) {
-          const simData = simRes.data
+  function fail(reason = 'unavailable') {
+    invalidate()
+    readError.value = reason
+    currentStatus.value = 'error'
+  }
 
-          // 获取 project 信息
-          if (simData.project_id) {
-            const projRes = await getProject(simData.project_id)
-            if (projRes.success && projRes.data) {
-              projectData.value = projRes.data
-              addLog(t('log.projectLoadSuccess', { id: projRes.data.project_id }))
+  if (!resourceId(id)) return fail()
+  addLog(t('log.loadReportData', { id }))
 
-              // 获取 graph 数据
-              if (projRes.data.graph_id) {
-                await loadGraph(projRes.data.graph_id)
-              }
-            }
-          }
+  function matching(res) {
+    const row = res?.data
+    if (res?.success !== true || row?.report_id !== id || !resourceId(row.simulation_id) ||
+        (reportData.value && reportData.value.simulation_id !== row.simulation_id) ||
+        (graphId.value && row.graph_id != null && row.graph_id !== graphId.value)) {
+      throw new Error('Report identity mismatch')
+    }
+    return row
+  }
+
+  async function check() {
+    try {
+      // A generation claim may exist before its first metadata file. Status
+      // can establish that it is pending, but only the saved report has text.
+      let row
+      if (!reportData.value || !graphId.value) {
+        try {
+          const res = await getReport(id)
+          if (!current()) return
+          row = matching(res)
+        } catch (error) {
+          if (!current() || error.response?.status !== 404) throw error
         }
       }
-    } else {
-      addLog(t('log.getReportInfoFailed', { error: reportRes.error || t('common.unknownError') }))
+      if (!row) {
+        const status = await getReportStatus(id)
+        if (!current()) return
+        row = matching(status)
+        if (row.status === 'completed') {
+          const res = await getReport(id)
+          if (!current()) return
+          const saved = matching(res)
+          if (saved.simulation_id !== row.simulation_id || saved.status !== 'completed' ||
+              (row.graph_id != null && saved.graph_id !== row.graph_id)) return fail()
+          row = saved
+        }
+      }
+      if (row.status === 'failed') return fail('failed')
+      if (!['pending', 'planning', 'generating', 'processing', 'completed'].includes(row.status)) return fail()
+      if (row.status === 'completed') {
+        const sections = row.outline?.sections
+        const completeSections = Array.isArray(sections) && sections.length > 0 && sections.every(section =>
+          typeof section?.title === 'string' && typeof section.content === 'string' && section.content.trim())
+        if (!completeSections && !(typeof row.markdown_content === 'string' && row.markdown_content.trim())) {
+          return fail()
+        }
+        if (graphId.value && row.graph_id !== graphId.value) return fail()
+        currentStatus.value = 'completed'
+      }
+      reportData.value = row
+      if (!graphId.value && resourceId(row.graph_id)) {
+        graphId.value = row.graph_id
+        refreshGraph()
+      }
+      if (row.status !== 'completed') pollTimer = setTimeout(check, 3000)
+    } catch {
+      if (current()) fail()
     }
-  } catch (err) {
-    addLog(t('log.loadException', { error: err.message }))
   }
+  check()
 }
 
-const loadGraph = async (graphId) => {
-  graphLoading.value = true
-  
-  try {
-    const res = await getGraphData(graphId)
-    if (res.success) {
-      graphData.value = res.data
-      addLog(t('log.graphDataLoadSuccess'))
-    }
-  } catch (err) {
-    addLog(t('log.graphLoadFailed', { error: err.message }))
-  } finally {
-    graphLoading.value = false
-  }
-}
-
-const refreshGraph = () => {
-  if (projectData.value?.graph_id) {
-    loadGraph(projectData.value.graph_id)
-  }
-}
-
-// Watch route params
-watch(() => route.params.reportId, (newId) => {
-  if (newId && newId !== currentReportId.value) {
-    currentReportId.value = newId
-    loadReportData()
-  }
-}, { immediate: true })
-
-onMounted(() => {
-  addLog(t('log.reportViewInit'))
-  loadReportData()
-})
+watch(currentReportId, openReport, { immediate: true, flush: 'sync' })
+onBeforeUnmount(invalidate)
 </script>
 
 <style scoped>
@@ -349,5 +405,26 @@ onMounted(() => {
 
 .panel-wrapper.left {
   border-right: 1px solid #EAEAEA;
+}
+
+.read-state {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  text-align: center;
+  height: 100%;
+  padding: 0 24px;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+
+.read-state button {
+  min-height: 44px;
+  background: #222;
+  color: white;
+  padding: 8px 16px;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
 }
 </style>

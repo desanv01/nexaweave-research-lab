@@ -62,7 +62,7 @@ class MemoryStore:
         self.rows[str(operation)] = row
         return row, True
 
-    def claim(self, principal, dispatch):
+    def claim(self, principal, dispatch, *, account_id=None, ceiling=None):
         from nexaweave_execution.preparation_contracts import PreparationDispatch
         dispatch = PreparationDispatch.from_wire(dispatch)
         row = self.get(principal, dispatch.operation_id, dispatch.plan_sha256)
@@ -584,6 +584,10 @@ def test_duplicate_start_lost_ack_and_frozen_plan_recovery(tmp_path):
     assert host.status(status_request(planned))['state'] == 'queued'
     assert host.start(status_request(planned))['state'] == 'queued'
     assert len(wires) == 1 and not chat.calls
+    with pytest.raises(PreparationError):
+        host.generate(wires[0], cancelled=lambda: True)
+    assert host.status(status_request(planned))['state'] == 'queued'
+    assert not host.budget.starts and not chat.calls
     host.generate(wires[0])
     with pytest.raises(PreparationAuthorityError):
         host.generate(wires[0])
@@ -702,6 +706,10 @@ def test_corrupt_published_bytes_denied_by_native_binder(tmp_path, name):
     path = tmp_path / ('sim_' + UUID(planned['operation_id']).hex) / name
     path.chmod(0o644)
     path.write_bytes(b'{}')
+    with pytest.raises(PreparationError, match='preparation_uncertain'):
+        host.status(status_request(planned))
+    with pytest.raises(PreparationError, match='preparation_uncertain'):
+        host.start(status_request(planned))
     with pytest.raises((PreparationError, ValueError, TypeError)):
         host.bind_native(status_request(planned), run_id=uuid4(), runtime_sha256='a' * 64, model_factory=dict)
 
@@ -733,9 +741,18 @@ def test_unproven_client_cleanup_retains_host_and_denies_ready(tmp_path):
     with pytest.raises(PreparationError):
         host.generate(row.dispatch.to_wire())
     assert host.status(status_request(planned))['state'] == 'uncertain'
+    assert host.cleanup_state(row.attempt_id) == 'pending'
+    assert len(closed) == 1
+    before = len(closed)
+    assert not host.retry_cleanup(uuid4()) and len(closed) == before
     assert host.drain_cleanup() is False
     chat.close = lambda: closed.append(1)
+    before = len(closed)
+    assert host.retry_cleanup(row.attempt_id)
+    assert host.cleanup_state(row.attempt_id) == 'unknown'
+    assert not host.retry_cleanup(row.attempt_id)
     assert host.drain_cleanup() is True and len(chat.calls) == 4
+    assert len(closed) == before + 1
 
 
 class ScriptedBoth(ScriptedChat):

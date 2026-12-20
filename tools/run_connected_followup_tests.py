@@ -23,6 +23,7 @@ ENGINE_TARGET = ROOT / 'backend/engine_tests/test_connected_followup_process.py'
 PG_TARGET = ROOT / 'services/knowledge/tests/test_connected_followup_integration.py'
 PG_STORE_TARGET = ROOT / 'services/knowledge/tests/test_followup_store.py'
 PG_BUDGET_TARGET = ROOT / 'services/knowledge/tests/test_followup_budget.py'
+PG_HISTORY_TARGET = ROOT / 'services/knowledge/tests/test_recent_operations_postgres.py'
 MARKERS = ('postgres: approved disposable PostgreSQL authority\n'
            'connected_followup_engine: actual locked connected followup\n'
            'connected_followup_temporal: freshly inherited-generated real PGTemporal connected followup\n'
@@ -47,7 +48,7 @@ def child(mode: str, journey: bool = False, store_only: bool = False, browser_jo
             passed = 0
             skipped = 0
             paths = {}
-            targets = {path.name: 0 for path in (*UNIT_TARGETS, PG_STORE_TARGET, PG_BUDGET_TARGET, PG_TARGET, ENGINE_TARGET)}
+            targets = {path.name: 0 for path in (*UNIT_TARGETS, PG_STORE_TARGET, PG_BUDGET_TARGET, PG_HISTORY_TARGET, PG_TARGET, ENGINE_TARGET)}
 
             diagnostic_origin = None
             diagnostic_records = 0
@@ -126,8 +127,8 @@ def child(mode: str, journey: bool = False, store_only: bool = False, browser_jo
             selection = 'not postgres'
             required = (ENGINE_TARGET.name,)
         elif mode == 'integration':
-            targets = ((PG_STORE_TARGET, PG_BUDGET_TARGET) if store_only else
-                       (PG_TARGET,) if journey or browser_journey else (PG_STORE_TARGET, PG_BUDGET_TARGET, PG_TARGET))
+            stores = (PG_STORE_TARGET, PG_BUDGET_TARGET, PG_HISTORY_TARGET)
+            targets = (stores if store_only else (PG_TARGET,) if journey or browser_journey else (*stores, PG_TARGET))
             selection = 'postgres'
             required = tuple(path.name for path in targets)
         else:
@@ -146,7 +147,7 @@ def child(mode: str, journey: bool = False, store_only: bool = False, browser_jo
                     accounting.collected == accounting.passed and accounting.skipped == 0 and
                     all(accounting.targets[name] > 0 for name in required))
         if store_only:
-            expected = {PG_STORE_TARGET.name: 4, PG_BUDGET_TARGET.name: 1}
+            expected = {PG_STORE_TARGET.name: 5, PG_BUDGET_TARGET.name: 1, PG_HISTORY_TARGET.name: 1}
             collected_targets = {name: sum(path == name for path in accounting.paths.values())
                                  for name in set(accounting.paths.values())}
             passed_targets = {name: count for name, count in accounting.targets.items() if count}
