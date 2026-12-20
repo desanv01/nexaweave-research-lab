@@ -9,6 +9,27 @@ from app.services.native_launch_client import NativeLaunchError, IDENTITY, IDENT
 from test_provider_neutral_preparation import SCOPE
 
 
+def test_actor_scratch_uses_canonical_temp_and_removes_only_its_own_copy(tmp_path, monkeypatch):
+    from app.services import actor_owner
+
+    sibling = tmp_path / 'retained'
+    sibling.mkdir()
+    alias = sibling / '..'
+    if actor_owner.os.name == 'nt':
+        import ctypes
+        short = ctypes.create_unicode_buffer(32768)
+        length = ctypes.windll.kernel32.GetShortPathNameW(str(tmp_path), short, len(short))
+        if 0 < length < len(short):
+            alias = short.value
+    monkeypatch.setattr(actor_owner.tempfile, 'gettempdir', lambda: str(alias))
+    with actor_owner._scratch_child() as child:
+        assert not child.exists() and child.parent.parent == tmp_path.resolve()
+        assert child.parent == child.parent.resolve(strict=True)
+        child.mkdir()
+        (child / 'private-copy').write_bytes(b'owned')
+    assert sibling.is_dir() and not child.parent.exists()
+
+
 def declaration():
     return {'schema_version':1,'launch_id':str(uuid4()),
             'preparation':{'operation_id':str(uuid4()),'plan_sha256':'a'*64}}

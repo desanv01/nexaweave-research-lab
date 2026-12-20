@@ -119,7 +119,7 @@ STARTUP = (
     ("backend/app/native_launch_api.py", 6413, "443fc5ca4f1abda9812eb1118434cb806fa6f75bc2c24afbc21245b14bfbf914"),
     ("backend/app/services/actor_operations.py", 18368, "b02a85ed40774d45be1470a39d0a511d61d986e18a6745db2591d2ff65820e83"),
     ("backend/app/services/actor_allowance.py", 8426, "be486cb409ab9b13674cf04919cf35d6448f4ef7075913088535b50b5a1b889a"),
-    ("backend/app/services/actor_owner.py", 8303, "5527ae4d0ff67413abd65ecd2f9366a115f6f4ffeb582e6aa94a72cf42fc1e9d"),
+    ("backend/app/services/actor_owner.py", 9057, "9469795af348fe9ec0f28b35b50afe17dbfdd720744ded578724fde5dc738fb7"),
     ("backend/app/services/actor_protocol.py", 5493, "cd74800886fe9ad4db964d2131205759f77ce3f1673d38ffafe4aa7395305852"),
     ("backend/app/services/actor_artifact.py", 4316, "e6fb34d75e76dc4d3fea944b530a47fd16ce8edf4d773253b2dcbe481ca06d0d"),
     ("backend/app/services/native_actor_boundary.py", 8600, "767468ed36253e8fb6981e37ba1eadf4eeb601da85a758c1be589d12ea0e70f6"),

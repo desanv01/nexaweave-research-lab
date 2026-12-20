@@ -92,8 +92,22 @@ def _checkpoint_http(monkeypatch, host, observations):
                                 'owner', host.display_graph_id, host.scope_dto, {})
     monkeypatch.setattr(ReadHostSettings, 'from_config', classmethod(lambda _cls, _config: settings))
 
+    class ObservedLaunchFacade(NativeLaunchFacade):
+        def execute(self, method, graph_id, payload):
+            try:
+                return super().execute(method, graph_id, payload)
+            except Exception as exc:
+                if method.startswith('actors:'):
+                    # Do not print paths, payloads, local variables or exception text.
+                    import traceback
+                    cause = exc.__context__ or exc
+                    frames = traceback.extract_tb(cause.__traceback__)[-8:]
+                    print('actor_failure', method, type(cause).__name__, getattr(cause, 'winerror', None),
+                          [(Path(f.filename).name, f.name, f.lineno) for f in frames], flush=True)
+                raise
+
     client = create_app(
-        native_launch_facade=NativeLaunchFacade(settings, host=host),
+        native_launch_facade=ObservedLaunchFacade(settings, host=host),
         native_observations_facade=NativeObservationsFacade(settings, host=observations),
     ).test_client()
     headers = {'Authorization': 'Bearer ' + settings.token}

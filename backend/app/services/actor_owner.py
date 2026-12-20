@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
 import multiprocessing
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -138,11 +139,12 @@ class Endpoint:
             self.closed = True
             for pipe in (self.pipe, self.child):
                 if pipe is not None and not pipe.closed:
-                    if pipe is self.pipe and self.info is None and pipe.poll(0):
+                    if pipe is self.pipe and self.info is None:
                         try:
-                            message = _read(pipe)
-                            if 'failure' in message:
-                                self.failure = message
+                            if pipe.poll(0):
+                                message = _read(pipe)
+                                if 'failure' in message:
+                                    self.failure = message
                         except (OSError, EOFError, ValueError):
                             pass
                     pipe.close()
@@ -171,6 +173,21 @@ class OwnerRegistry:
 
 
 @contextmanager
+def _scratch_child():
+    """Expand Windows short TEMP names before binding the private output.
+
+    Native validators require a canonical directory. Never normalize or
+    redirect a supplied producer or checkpoint path to satisfy this check.
+    """
+    parent = Path(tempfile.gettempdir()).resolve(strict=True)
+    with tempfile.TemporaryDirectory(dir=parent, prefix='nw-ask-') as tmp:
+        root = Path(tmp)
+        if root.resolve(strict=True) != root or not os.path.samestat(root.stat(), root.lstat()):
+            raise NativeLaunchError('conflict')
+        yield root / 'child'
+
+
+@contextmanager
 def restored_owner(host, row):
     # Bind a fresh read-only child. Never call queue_checkpoint or materialize
     # the intended continuation's output path.
@@ -189,16 +206,18 @@ def restored_owner(host, row):
     factory = host._checkpoint_factory(prep, ref, req, checkpoint)
     ctx = multiprocessing.get_context('spawn')
     endpoint = Endpoint(req)
-    with tempfile.TemporaryDirectory(prefix='nw-ask-') as tmp:
+    with _scratch_child() as child:
         key = 'child_dir' if req.schema_version == 2 else 'output_dir'
-        factory = replace(factory, **{key: str(Path(tmp) / 'child')})
+        factory = replace(factory, **{key: str(child)})
         pipe = endpoint.open(ctx, uuid4(), uuid4())
         process = ctx.Process(target=_restore, args=(pipe, factory, req, endpoint.owner))
         try:
             process.start()
             endpoint.spawned()
             if not endpoint.ready(45):
-                raise NativeLaunchError('native_launch_unavailable')
+                error = NativeLaunchError('native_launch_unavailable')
+                error.add_note('restored owner refused' if endpoint.failure else 'restored owner not ready')
+                raise error
             yield endpoint
         finally:
             try:
