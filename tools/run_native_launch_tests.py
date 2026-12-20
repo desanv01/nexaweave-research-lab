@@ -26,6 +26,36 @@ ENGINE_TARGET = ROOT / 'backend/engine_tests/test_connected_preparation_native_l
 ENSEMBLE_TARGET = ROOT / 'backend/engine_tests/test_native_seed_ensemble.py'
 REDDIT_CHECKPOINT_TARGET = ROOT / 'backend/engine_tests/test_protected_reddit_checkpoint.py'
 PAIRED_CHECKPOINT_TARGET = ROOT / 'backend/engine_tests/test_protected_paired_checkpoint.py'
+ENGINE_TARGETS = (ENGINE_TARGET, ENSEMBLE_TARGET, REDDIT_CHECKPOINT_TARGET, PAIRED_CHECKPOINT_TARGET)
+# Each Windows job owns independent PostgreSQL and Temporal services. Check
+# the entire collection before dividing it, including the two variants of
+# the Twitter checkpoint test. An unassigned or renamed case fails both jobs.
+_TWITTER = 'test_generated_twitter_checkpoint_and_continuation_through_protected_http'
+_INHERITED = 'test_new_inherited_ready_artifacts_run_actual_both_platforms_through_pg_temporal'
+ENGINE_PARTS = {
+    'engine-core': frozenset({
+        *((ENGINE_TARGET, f'{_INHERITED}[{label}]') for label in
+          ('paired', 'twitter-interview', 'actors', 'live-twitter', 'live-reddit')),
+        (ENGINE_TARGET, _TWITTER + '[cancelled]'),
+        (ENSEMBLE_TARGET, 'test_protected_seed_ensemble_settles_in_order_and_replays'),
+        (ENSEMBLE_TARGET, 'test_protected_round_limit_pair_preserves_missing_member_and_shared_cap'),
+    }),
+    'engine-restored': frozenset({
+        (ENGINE_TARGET, _TWITTER + '[completed]'),
+        (REDDIT_CHECKPOINT_TARGET, 'test_protected_reddit_capture_and_fresh_continuation'),
+        (PAIRED_CHECKPOINT_TARGET, 'test_protected_paired_capture_and_continuation'),
+    }),
+}
+
+
+def engine_membership(mode, collected):
+    core, restored = ENGINE_PARTS['engine-core'], ENGINE_PARTS['engine-restored']
+    if (core & restored or len(collected) != len(core) + len(restored)
+            or set(collected) != core | restored):
+        raise ValueError('native launch engine inventory mismatch')
+    return [key in ENGINE_PARTS[mode] for key in collected]
+
+
 UNIT_REGRESSIONS = (ROOT / 'services/knowledge/tests/test_budget.py',)
 PG_REGRESSIONS = (
     ROOT / 'services/knowledge/tests/test_budget_postgres.py',
@@ -64,12 +94,36 @@ def child(mode: str) -> int:
             node_paths = {}
             targets = {p.name: 0 for p in (*NEW_TARGETS, ENGINE_TARGET, ENSEMBLE_TARGET, REDDIT_CHECKPOINT_TARGET, PAIRED_CHECKPOINT_TARGET)}
             passed_nodes = set()
+            verified_inventory = False
+
+            @pytest.hookimpl(trylast=True)
+            def pytest_collection_modifyitems(self, config, items):
+                if mode not in ENGINE_PARTS:
+                    return
+                keys = [(Path(item.path).resolve(), item.name) for item in items]
+                try:
+                    membership = engine_membership(mode, keys)
+                except ValueError as exc:
+                    raise pytest.UsageError(str(exc)) from None
+                selected, other = [], []
+                for item, belongs in zip(items, membership, strict=True):
+                    (selected if belongs else other).append(item)
+                config.hook.pytest_deselected(items=other)
+                items[:] = selected
+                self.verified_inventory = True
 
             def pytest_collection_finish(self, session):
                 self.collected = len(session.items)
                 self.node_paths = {item.nodeid: Path(item.path).name for item in session.items}
 
+            def pytest_runtest_logstart(self, nodeid, location):
+                if mode in ENGINE_PARTS:
+                    print('native_launch_start', mode, nodeid, flush=True)
+
             def pytest_runtest_logreport(self, report):
+                if mode in ENGINE_PARTS and report.when == 'call':
+                    print('native_launch_end', mode, report.nodeid, report.outcome,
+                          round(report.duration, 3), flush=True)
                 if report.skipped:
                     self.skipped += 1
                 if report.when == 'call' and report.passed:
@@ -92,10 +146,11 @@ def child(mode: str) -> int:
             targets = (PAIRED_CHECKPOINT_TARGET,)
             selection = 'native_launch_engine'
             required = (PAIRED_CHECKPOINT_TARGET.name,)
-        elif mode == 'engine':
-            targets = (ENGINE_TARGET, ENSEMBLE_TARGET, REDDIT_CHECKPOINT_TARGET, PAIRED_CHECKPOINT_TARGET)
+        elif mode == 'engine' or mode in ENGINE_PARTS:
+            targets = ENGINE_TARGETS
             selection = 'native_launch_engine'
-            required = tuple(path.name for path in targets)
+            required = (tuple(path.name for path in targets) if mode == 'engine'
+                        else {path.name for path, _ in ENGINE_PARTS[mode]})
         elif mode in ('integration', 'hosted-integration'):
             targets = NEW_TARGETS + (PG_REGRESSIONS if mode == 'integration' else ())
             selection = '(postgres or native_launch_temporal) and not native_launch_engine'
@@ -117,6 +172,14 @@ def child(mode: str) -> int:
         complete = proof.collected > 0 and proof.skipped == 0 and all(proof.targets[n] > 0 for n in required)
         if mode == 'paired-recovery':
             complete = complete and result == 0 and proof.passed == proof.collected == 1
+        if mode in ENGINE_PARTS:
+            expected = ENGINE_PARTS[mode]
+            passed = {(proof.node_paths[node], node.rsplit('::', 1)[-1]) for node in proof.passed_nodes}
+            complete = (complete and proof.verified_inventory and result == 0
+                        and proof.collected == proof.passed == len(expected)
+                        and proof.passed_nodes == proof.node_paths.keys()
+                        and passed == {(path.name, name) for path, name in expected})
+            print('native_launch_engine_members', mode, json.dumps(sorted(passed)))
         if mode == 'hosted-integration':
             complete = (complete and result == 0
                         and proof.collected == proof.passed == sum(HOSTED_COUNTS.values())
@@ -139,7 +202,7 @@ def child(mode: str) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
-    for mode in ('unit', 'fixture', 'integration', 'temporal', 'engine', 'paired-recovery'):
+    for mode in ('unit', 'fixture', 'integration', 'temporal', 'engine', 'paired-recovery', *ENGINE_PARTS):
         group.add_argument('--' + mode, dest='mode', action='store_const', const=mode)
     group.add_argument('--hosted-integration', dest='mode', action='store_const',
                        const='hosted-integration', help=argparse.SUPPRESS)
