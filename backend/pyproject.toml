@@ -55,4 +55,7 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["app"]
+packages = ["app", "scripts"]
+exclude = ["/scripts/test_profile_format.py", "/scripts/validate_zep_cloud_integration.py"]
+
+[tool.hatch.build.hooks.custom]
