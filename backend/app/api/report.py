@@ -49,7 +49,9 @@ def _invalid_storage_path(_error):
 
 from ..config import Config
 from ..services.report_agent import ReportAgent, ReportManager, ReportStatus
-from ..services.legacy_report_recovery import LegacyReports, ReportConflict
+from ..services.legacy_report_recovery import LegacyReports, ReportConflict, TurnRefused, digest
+from ..services import legacy_project_spending
+from ..utils.legacy_allowance import LegacyAllowanceError
 from ..services.legacy_simulation_recovery import SimulationLedger
 from ..services.simulation_manager import SimulationManager
 from ..services.simulation_runner import SimulationRunner, RunnerStatus
@@ -317,6 +319,9 @@ def generate_report():
             prior = None
             if generation == 0 and not instance and not store.status({"simulation_id": simulation_id}):
                 prior = ReportManager.get_report_by_simulation(simulation_id)
+            grant = legacy_project_spending.prepare(request, store, kind='report',
+                project_id=state.project_id, graph_id=graph_id, operation_id=data.get('operation_id'),
+                fingerprint=digest([plan, {**data, 'force_regenerate': force_regenerate, 'operation_id': None}]))
             receipt, owner = store.admit(
                 data, plan, prior,
                 lambda rid: task_manager.create_task(task_type="report_generate", metadata={
@@ -325,6 +330,20 @@ def generate_report():
             if not owner:
                 return _receipt_response(receipt)
             report_id, task_id = receipt["report_id"], receipt["task_id"]
+
+            def local_authorized():
+                current = SimulationManager().get_simulation(simulation_id)
+                linked = ProjectManager.get_project(plan['project_id'])
+                run = SimulationRunner.get_run_state(simulation_id)
+                return bool(current and linked and run and current.project_id == linked.project_id == plan['project_id']
+                    and linked.status == ProjectStatus.GRAPH_COMPLETED
+                    and linked.graph_id == graph_id and current.graph_id in (None, graph_id)
+                    and linked.simulation_requirement == simulation_requirement
+                    and run.runner_status.value == plan['status']
+                    and getattr(run, 'started_at', None) == plan['started_at']
+                    and getattr(run, 'completed_at', None) == plan['completed_at']
+                    and ZepGraphMemoryManager.get_updater(simulation_id) is None
+                    and _verify_run(data, ledger, current, linked, run) == (generation, instance, project_generation))
 
             def run_generate():
                 try:
@@ -336,20 +355,13 @@ def generate_report():
                         message=t('api.initReportAgent')
                     )
 
-                    agent = ReportAgent(
-                        graph_id=graph_id,
-                        simulation_id=simulation_id,
-                        simulation_requirement=simulation_requirement
-                    )
-
                     def publish(report):
                         if (report.report_id != report_id or
                                 report.simulation_requirement != simulation_requirement):
                             raise ReportConflict("Different report returned by worker")
+                        check()
                         store.seal(report, task_id)
                         store.recover(report_id)
-
-                    agent.legacy_publish = publish
 
                     def progress_callback(stage, progress, message):
                         task_manager.update_task(
@@ -358,14 +370,17 @@ def generate_report():
                             message=f"[{stage}] {message}"
                         )
 
-                    report = agent.generate_report(
-                        progress_callback=progress_callback,
-                        report_id=report_id
-                    )
-                    if report.status == ReportStatus.COMPLETED:
+                    with legacy_project_spending.owned_agent(grant, store, report_id=report_id,
+                            owner=task_id, local_authorized=local_authorized, agent_type=ReportAgent,
+                            graph_id=graph_id, simulation_id=simulation_id,
+                            simulation_requirement=simulation_requirement) as (agent, check):
+                        agent.legacy_publish = publish
+                        report = agent.generate_report(progress_callback=progress_callback, report_id=report_id)
                         # Also support adapters which return a final report directly.
-                        if store.status({"task_id": task_id})["status"] == "generating":
+                        if (report.status == ReportStatus.COMPLETED
+                                and store.status({"task_id": task_id})["status"] == "generating"):
                             publish(report)
+                    if report.status == ReportStatus.COMPLETED:
                         task_manager.complete_task(
                             task_id,
                             result={
@@ -809,19 +824,46 @@ def chat_with_report_agent():
                     or report.simulation_id != simulation_id or report.graph_id != graph_id
                     or project.graph_id != graph_id or report.simulation_requirement != simulation_requirement):
                 raise ReportConflict("Open the matching completed report to continue")
-            key, attempt, result = store.claim_turn(data, report, get_locale())
+            locale = get_locale()
+            report_plan = digest(report.to_dict())
+            grant = legacy_project_spending.prepare(request, store, kind='chat',
+                project_id=state.project_id, graph_id=graph_id, operation_id=data.get('operation_id'),
+                fingerprint=digest([report_plan, locale, {**data, 'operation_id': None, 'chat_history': chat_history}]))
+            key, attempt, result = store.claim_turn(data, report, locale)
             if attempt is not None:
-                register_graph_reader(graph_id, attempt)
+                try:
+                    register_graph_reader(graph_id, attempt)
+                except Exception:
+                    if type(grant) is dict:
+                        store.record_turn_admission(key, report.report_id, attempt,
+                                                    grant['fingerprint'], 'preflight_refused')
+                        raise TurnRefused('preflight_refused') from None
+                    raise
         if attempt is not None:
             try:
-                agent = ReportAgent(graph_id=graph_id, simulation_id=simulation_id,
-                                    simulation_requirement=simulation_requirement)
-                agent.legacy_parent = report
-                result = agent.chat(message=message, chat_history=chat_history)
-                current = ReportManager.get_report(report.report_id)
-                if not current or current.to_dict() != report.to_dict():
-                    raise ReportConflict("Report changed while answering")
-                result = store.answer(key, attempt, result)
+                def local_authorized():
+                    simulation = SimulationManager().get_simulation(simulation_id)
+                    linked = ProjectManager.get_project(state.project_id)
+                    current = ReportManager.get_report(report.report_id)
+                    return bool(simulation and linked and current
+                        and simulation.project_id == linked.project_id == state.project_id
+                        and linked.status == ProjectStatus.GRAPH_COMPLETED
+                        and linked.graph_id == graph_id and simulation.graph_id in (None, graph_id)
+                        and linked.graph_generation == project.graph_generation
+                        and linked.simulation_requirement == simulation_requirement
+                        and digest(current.to_dict()) == report_plan)
+
+                with legacy_project_spending.owned_agent(grant, store, report_id=report.report_id,
+                        owner=attempt, local_authorized=local_authorized, agent_type=ReportAgent,
+                        graph_id=graph_id, simulation_id=simulation_id,
+                        simulation_requirement=simulation_requirement) as (agent, check):
+                    agent.legacy_parent = report
+                    result = agent.chat(message=message, chat_history=chat_history)
+                    current = ReportManager.get_report(report.report_id)
+                    if not current or current.to_dict() != report.to_dict():
+                        raise ReportConflict("Report changed while answering")
+                    check()
+                    result = store.answer(key, attempt, result)
             finally:
                 unregister_graph_reader(graph_id, attempt)
         
@@ -830,6 +872,10 @@ def chat_with_report_agent():
             "data": result
         })
         
+    except TurnRefused as error:
+        return jsonify(success=False, error=str(error), reason=error.reason, dispatched=False), 409
+    except LegacyAllowanceError:
+        return _conflict("Legacy generation is unavailable. Check the original operation.")
     except ReportConflict as error:
         return _conflict(error)
     except InvalidResourcePath:

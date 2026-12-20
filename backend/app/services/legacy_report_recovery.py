@@ -16,6 +16,14 @@ class ReportConflict(Exception):
     """A retry cannot safely claim the requested work."""
 
 
+class TurnRefused(ReportConflict):
+    """Terminal no-effect result. The original key can never authorize work."""
+    def __init__(self, reason):
+        self.reason = reason
+        detail = "The allowance was denied." if reason == "budget_denied" else "Preflight was refused."
+        super().__init__(detail + " No model request was sent. Review a new turn to continue.")
+
+
 def encode(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False,
                       separators=(",", ":"))
@@ -73,6 +81,10 @@ class LegacyReports:
                 operation_id TEXT PRIMARY KEY, report_id TEXT, position INTEGER,
                 fingerprint TEXT, plan TEXT, history_hash TEXT, attempt TEXT, question TEXT,
                 answer TEXT, checksum TEXT, UNIQUE(report_id, position))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS turn_admissions(
+                operation_id TEXT PRIMARY KEY, report_id TEXT NOT NULL, position INTEGER NOT NULL,
+                fingerprint TEXT NOT NULL, attempt TEXT NOT NULL, disposition TEXT NOT NULL
+                CHECK(disposition IN ('admission_attempted','preflight_refused','budget_denied')))""")
             yield db
 
     def admit(self, data, plan, existing, create_task):
@@ -107,7 +119,8 @@ class LegacyReports:
             # operation IDs, including the original one, stay pinned forever.
             lineage = latest["predecessor"] if latest else None
             key = request_key(data, "generate_" + digest([fingerprint, lineage]))
-            if db.execute("SELECT 1 FROM turns WHERE operation_id=?", (key,)).fetchone():
+            if db.execute("""SELECT 1 FROM turns WHERE operation_id=?
+                    UNION ALL SELECT 1 FROM turn_admissions WHERE operation_id=?""", (key, key)).fetchone():
                 raise ReportConflict("Operation already belongs to a conversation")
             saved = db.execute("SELECT * FROM requests WHERE operation_id=?", (key,)).fetchone()
             owner = False
@@ -296,7 +309,16 @@ class LegacyReports:
         with self.transaction() as db:
             if db.execute("SELECT 1 FROM requests WHERE operation_id=?", (key,)).fetchone():
                 raise ReportConflict("Operation already belongs to a report")
+            admission = db.execute("SELECT * FROM turn_admissions WHERE operation_id=?", (key,)).fetchone()
+            if admission:
+                if admission['fingerprint'] != fingerprint or admission['report_id'] != report.report_id:
+                    raise ReportConflict("Turn inputs changed")
+                if admission['disposition'] in ('preflight_refused', 'budget_denied'):
+                    raise TurnRefused(admission['disposition'])
             saved = db.execute("SELECT * FROM turns WHERE operation_id=?", (key,)).fetchone()
+            if admission and (not saved or saved['attempt'] != admission['attempt']
+                              or saved['position'] != admission['position']):
+                raise ReportConflict("Turn ownership changed")
             if saved:
                 if saved["fingerprint"] != fingerprint:
                     raise ReportConflict("Turn inputs changed")
@@ -318,6 +340,38 @@ class LegacyReports:
             db.execute("INSERT INTO turns VALUES(?,?,?,?,?,?,?,?,NULL,NULL)",
                        (key, report.report_id, position, fingerprint, plan, previous, attempt, question))
             return key, attempt, None
+
+    def record_turn_admission(self, key, report_id, attempt, fingerprint, disposition):
+        """Fence a single admission or atomically retire its proven unsent tail.
+
+        Only the original worker may record a reserve denial. A preflight
+        refusal cannot overwrite an earlier attempt to reserve. Unknown
+        PostgreSQL outcomes leave both the fence and pending turn intact.
+        """
+        identity = (key, report_id, attempt, fingerprint)
+        with self.transaction() as db:
+            if disposition == 'budget_denied':
+                updated = db.execute("""UPDATE turn_admissions SET disposition='budget_denied'
+                    WHERE operation_id=? AND report_id=? AND attempt=? AND fingerprint=?
+                    AND disposition='admission_attempted'""", identity)
+            elif disposition in ('admission_attempted', 'preflight_refused'):
+                updated = db.execute("""INSERT INTO turn_admissions
+                    SELECT operation_id, report_id, position, fingerprint, attempt, ?
+                    FROM turns WHERE operation_id=? AND report_id=? AND attempt=? AND fingerprint=?
+                    AND answer IS NULL AND checksum IS NULL
+                    ON CONFLICT(operation_id) DO NOTHING""", (disposition, *identity))
+            else:
+                raise ReportConflict("Unknown turn disposition")
+            if updated.rowcount != 1:
+                raise ReportConflict("Turn ownership changed")
+            if disposition != 'admission_attempted':
+                removed = db.execute("""DELETE FROM turns WHERE operation_id=? AND report_id=?
+                    AND attempt=? AND fingerprint=? AND answer IS NULL AND checksum IS NULL
+                    AND position=(SELECT position FROM turn_admissions WHERE operation_id=?)
+                    AND position=(SELECT MAX(position) FROM turns WHERE report_id=?)""",
+                    (*identity, key, report_id))
+                if removed.rowcount != 1:
+                    raise ReportConflict("Turn ownership changed")
 
     def answer(self, key, attempt, result):
         if not isinstance(result.get("response"), str) or not result["response"].strip():

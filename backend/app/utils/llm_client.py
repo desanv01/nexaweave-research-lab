@@ -9,6 +9,7 @@ import re
 from typing import Optional, Dict, Any, List
 
 from ..config import Config
+from .legacy_allowance import LegacyChat
 from .openai_chat_compat import create_chat_completion, extract_chat_completion_text
 
 
@@ -103,8 +104,7 @@ class LLMClient:
         if not self.api_key:
             raise ValueError("LLM_API_KEY 未配置")
         
-        from openai import OpenAI
-        self.client = OpenAI(
+        self.client = LegacyChat(
             api_key=self.api_key,
             base_url=self.base_url
         )
@@ -215,16 +215,13 @@ class LLMClient:
                 if attempt >= max_attempts:
                     raise
 
-                # A caller-supplied cap is the common cause of a partial JSON
-                # object. Omit it for the one bounded retry so the provider can
-                # use its model-specific output limit.
-                had_token_cap = request_max_tokens is not None
+                # Drop the compatibility hint on regeneration. A paid
+                # transport always applies the reviewed operation limit.
                 request_max_tokens = None
                 logger.warning(
                     "LLM returned unusable JSON (finish_reason=%s); "
-                    "retrying content generation%s",
+                    "retrying content generation",
                     error.finish_reason or "unknown",
-                    " without an output token cap" if had_token_cap else "",
                 )
 
         if last_error is not None:  # pragma: no cover - defensive loop guard

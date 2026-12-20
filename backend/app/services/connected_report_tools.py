@@ -1,13 +1,57 @@
 """Distinct recorded native capability over a frozen context, no graph disguise."""
+import hashlib
 import json
 import re
 from .connected_report_client import ReportError, encoded, exact, integer
 from .connected_report_context import admitted_source_passages
 
 
+def _selected_references(context, parameters, channel):
+    try:
+        exact(parameters, ('references',))
+        references = parameters['references']
+        allowed = {'[[' + key + ']]' for key in context['binding']['reference_keys']
+                   if key.startswith(channel + ':')}
+        if (type(references) is not list or not 1 <= len(references) <= 6
+                or any(type(ref) is not str or ref not in allowed for ref in references)
+                or len(set(references)) != len(references)):
+            raise ValueError
+        return references
+    except (TypeError, ValueError, KeyError):
+        raise ReportError('invalid_request') from None
+
+
+def source_passages(context, parameters):
+    """Look up the exact pinned excerpts without widening a graph search."""
+    references = _selected_references(context, parameters, 'source')
+    index = {row['reference']: row for row in admitted_source_passages(context)}
+    rows = []
+    for reference in references:
+        row = index.get(reference)
+        if (not row or hashlib.sha256(row['excerpt'].encode('utf-8')).hexdigest()
+                != row['excerpt_sha256']):
+            raise ReportError('conflict')
+        rows.append(row)
+    return rows
+
+
 class RecordedNativeEvents:
     def __init__(self, context):
         self.context = context
+
+    def selected(self, parameters):
+        """Batch exact pins, including non-contiguous records across platforms."""
+        rows = []
+        for reference in _selected_references(self.context, parameters, 'native'):
+            _, platform, offset, checksum = reference[2:-2].split(':')
+            records = self.context['native_records'][platform]
+            row = next((item for item in records if item['index'] == int(offset)), None)
+            if (not row or row['record_sha256'] != checksum
+                    or hashlib.sha256(row['raw_json'].encode('utf-8')).hexdigest() != checksum):
+                raise ReportError('conflict')
+            rows.append(dict(row, reference=reference, platform=platform,
+                             run_id=self.context['binding']['native']['run_id']))
+        return rows
 
     def __call__(self, parameters):
         try:

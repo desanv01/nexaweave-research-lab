@@ -144,7 +144,13 @@ class DurableNativeLaunchHost:
                 and type(self.ceiling) is int and 1 <= self.ceiling <= 2**63-1
                 and self.model_factory is not None and self.model_factory.configured()
                 and self.model_factory.limits == self.limits
+                and (self.model_factory.mode == 'scripted'
+                     or self.model_factory.backend_factory.model == self.model_label)
                 and self.temporal is not None and callable(self.temporal_call))
+            if enabled and self.model_factory.mode == 'hosted':
+                from .research_transport import hosted_terms
+                enabled = (hosted_terms("NATIVE", self.model_label)
+                           == self.model_factory.backend_factory.terms_sha256)
             if row is not None:
                 identity = row.frozen['identity']
                 enabled = enabled and (identity['limits']==self.limits and identity['model_label']==self.model_label
@@ -879,11 +885,22 @@ class DurableNativeLaunchHost:
                               audited_scripted_interview=self._interview_reply)
         else:
             factory = self._checkpoint_factory(prep, ref, request, checkpoint)
+        model = getattr(factory, 'prepared', factory).model_factory
+        if model is not self.model_factory:
+            raise NativeLaunchError('conflict')
+        if model.mode in ('local', 'hosted'):
+            from .native_metering import NativeChannel, MeteredNativeDriver
+            channel = NativeChannel()
+            factory = channel.bind(factory)
         host = NativePreparedHost(principal=self.principal,request=request,session_factory=factory,
             connection_factory=self.connect,dispatch_allowed=lambda req:self._dispatch_allowed(row,req,execution))
-        # Use the existing driver/coordinator; replace only the unstarted
-        # supervisor with its permitted ledger-settling subclass.
-        return BudgetedNativeSupervisor(request,host.supervisor.coordinator,ledger=self.budget,
+        coordinator = host.supervisor.coordinator
+        if model.mode in ('local', 'hosted'):
+            coordinator.driver = MeteredNativeDriver(
+                coordinator, channel, request, model, connect=self.connect,
+                account=self.account_id, attempt=row.budget_attempt_id,
+            )
+        return BudgetedNativeSupervisor(request,coordinator,ledger=self.budget,
             account_id=self.account_id,scope=KnowledgeScope.model_validate_json(json.dumps(self.scope_dto)),
             budget_attempt_id=row.budget_attempt_id,launch_sha256=row.launch_sha256,
             poll_seconds=host.supervisor.poll_seconds,call_budget_seconds=host.supervisor.call_budget_seconds)

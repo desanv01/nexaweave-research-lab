@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from ..config import Config
 from ..utils.logger import get_logger
 from ..utils.llm_client import LLMClient
+from ..utils.legacy_allowance import LegacyAllowanceError
 from ..utils.locale import get_locale, t
 
 logger = get_logger('nexaweave.zep_tools')
@@ -1146,6 +1147,8 @@ class ZepToolsService:
             # 确保是字符串列表
             return [str(sq) for sq in sub_queries[:max_queries]]
             
+        except LegacyAllowanceError:
+            raise
         except Exception as e:
             if getattr(self, "strict_neutral", False):
                 raise
@@ -1645,6 +1648,8 @@ class ZepToolsService:
             
             return selected_agents, valid_indices, reasoning
             
+        except LegacyAllowanceError:
+            raise
         except Exception as e:
             logger.warning(t("console.llmSelectAgentFailed", error=e))
             # 降级：选择前N个
@@ -1693,6 +1698,8 @@ class ZepToolsService:
             
             return response.get("questions", [f"关于{interview_requirement}，您有什么看法？"])
             
+        except LegacyAllowanceError:
+            raise
         except Exception as e:
             logger.warning(t("console.generateInterviewQuestionsFailed", error=e))
             return [
@@ -1751,6 +1758,8 @@ class ZepToolsService:
             )
             return summary
             
+        except LegacyAllowanceError:
+            raise
         except Exception as e:
             logger.warning(t("console.generateInterviewSummaryFailed", error=e))
             # 降级：简单拼接

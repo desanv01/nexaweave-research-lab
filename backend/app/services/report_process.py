@@ -330,8 +330,10 @@ def _managed_windows_factory(factory):
     if os.name != 'nt' or type(factory) is not BoundedReportModelFactory:
         return False
     import sys
+    from .report_gateway import GatewayTransportFactory
     managed = sys.modules.get(__package__ + '.managed_research_startup')
-    return type(factory.transport_factory) is getattr(managed, '_LocalReportTransportFactory', None)
+    return (type(factory.transport_factory) is GatewayTransportFactory
+            or type(factory.transport_factory) is getattr(managed, '_LocalReportTransportFactory', None))
 
 
 class ReportProcess:
@@ -542,6 +544,7 @@ class ReportProcess:
 
         from ..utils.owned_process import OwnedProcess
         from .native_observation_reader import _safe
+        from .report_gateway import GatewayTransportFactory
         from .report_windows_child import BOOTSTRAP_BYTES, CONTROL_BYTES, receive, send
 
         owner = OwnedProcess()
@@ -623,6 +626,9 @@ class ReportProcess:
                              port=port, model=self.factory.model_name,
                              frozen=dict(identity=identity, context=self.frozen['context'],
                                          configuration=dict(factory_sha256=pinned)))
+            if type(self.factory.transport_factory) is GatewayTransportFactory:
+                # The writer sends this private frame only after Job ownership.
+                bootstrap.update(version=2, token=self.factory.transport_factory.token)
             if len(encoded(bootstrap)) > BOOTSTRAP_BYTES:
                 raise ReportError('result_too_large')
 

@@ -1,4 +1,5 @@
 <script setup>
+import AllowanceReview from './AllowanceReview.js'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { freshId, ingestionPassages, operationId, validateOntology, ontologyNameIssue, ontologyDescriptionIssue } from '../../api/sourceIngestion.js'
 import { copyFor } from '../../i18n/workbench.js'
@@ -426,6 +427,7 @@ async function dismissPlan() { if (locked.value) return; plan.value = null; snap
     </form>
     <p class="feedback" role="status" aria-live="polite" aria-atomic="true">{{ copy[phase] || '' }} {{ errorText }}</p>
     <article v-if="plan && editingReviewed === (plan.schema_version === 4)" ref="reviewPanel" class="plan-review" tabindex="-1" @keydown.esc.stop.prevent="dismissPlan"><h3>{{ copy.review }}</h3><p>{{ copy.planFlags }}</p><dl><dt>{{ copy.operation }}</dt><dd class="operation-id">{{ plan.operation_id }}</dd><dt>{{ copy.episode }}</dt><dd>{{ plan.episode_id }}</dd><dt>{{ plan.schema_version === 4 ? ontologyCopy.reviewFingerprint : copy.fingerprint }}</dt><dd>{{ plan.fingerprint }}</dd><template v-if="plan.schema_version === 4"><dt>{{ ontologyCopy.executionFingerprint }}</dt><dd>{{ plan.execution_fingerprint }}</dd><dt>{{ ontologyCopy.projectRevision }}</dt><dd>{{ plan.project_revision }}</dd></template><dt>{{ copy.evidence }}</dt><dd>{{ plan.evidence_ids.length }}</dd><dt>{{ copy.ontologyRevision }}</dt><dd>{{ plan.ontology_revision }}</dd></dl><ul><li v-for="id in plan.evidence_ids" :key="id">{{ id }}</li></ul>
+      <AllowanceReview kind="ingestion" />
       <dl v-if="plan.window" class="passage-review">
         <dt>{{ passageCopy.selection }}</dt><dd>{{ passageCopy.position(plan.window.ordinal, plan.window.count) }}</dd>
         <dt>{{ sourceCopy.offsets }}</dt><dd>{{ plan.window.start }}–{{ plan.window.end }}</dd>
@@ -436,6 +438,7 @@ async function dismissPlan() { if (locked.value) return; plan.value = null; snap
     </article>
     <div v-if="attempt" class="attempt"><h3>{{ copy.submitted }}</h3><p class="operation-id">{{ attempt.known.operation_id }}</p><p>{{ copy.noRetry }}</p><button type="button" :disabled="unavailable" @click="statusKnown">{{ copy.checkStatus }}</button></div>
     <article v-if="outcome" ref="recentOutcome" tabindex="-1" class="outcome"><h3>{{ copy.outcome }}</h3><p class="operation-id">{{ outcome.operation_id }}</p><dl><dt>{{ copy.graphState }}</dt><dd>{{ copy.graphStates[outcome.state] }}</dd><dt>{{ copy.budgetState }}</dt><dd>{{ copy.budgetStates[outcome.budget_state] }}</dd><dt>{{ copy.ceiling }}</dt><dd>{{ outcome.ceiling_microusd ?? copy.unknown }}</dd><dt>{{ copy.actualCharge }}</dt><dd>{{ copy.unknown }}</dd><dt>{{ copy.modelCalls }}</dt><dd>{{ copy.unknown }}</dd></dl><p>{{ copy.separate }}</p>
+      <AllowanceReview :operation-id="outcome.operation_id" />
       <details v-if="outcome.receipt?.evidence_ids?.length">
         <summary>{{ copy.evidence }} · {{ outcome.receipt.evidence_ids.length }}</summary>
         <dl><dt>{{ copy.episode }}</dt><dd>{{ outcome.receipt.episode_id }}</dd><dt>{{ copy.fingerprint }}</dt><dd>{{ outcome.receipt.fingerprint }}</dd></dl>

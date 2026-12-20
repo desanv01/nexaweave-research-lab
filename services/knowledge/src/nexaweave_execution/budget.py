@@ -134,14 +134,15 @@ def _transaction(factory: Callable[[], psycopg.Connection]) -> Iterator[psycopg.
     except psycopg.Error:
         raise BudgetUnavailable() from None
 
-def _catalog(conn: psycopg.Connection) -> str:
+def _catalog(conn: psycopg.Connection, schema: str = "mf_execution") -> str:
     queries = (
         "SELECT c.relname,c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='mf_execution' AND c.relkind='r' ORDER BY c.relname",
         "SELECT c.relname,a.attnum,a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull,pg_get_expr(d.adbin,d.adrelid) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid LEFT JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum WHERE n.nspname='mf_execution' AND c.relkind='r' AND a.attnum>0 AND NOT a.attisdropped ORDER BY c.relname,a.attnum",
         "SELECT c.relname,x.conname,x.contype,pg_get_constraintdef(x.oid,true),x.condeferrable,x.condeferred FROM pg_constraint x JOIN pg_class c ON c.oid=x.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='mf_execution' AND c.relkind='r' ORDER BY c.relname,x.conname",
         "SELECT t.relname,i.relname,pg_get_indexdef(i.oid) FROM pg_index x JOIN pg_class t ON t.oid=x.indrelid JOIN pg_class i ON i.oid=x.indexrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname='mf_execution' AND t.relkind='r' ORDER BY t.relname,i.relname",
     )
-    return hashlib.sha256(json.dumps([conn.execute(q).fetchall() for q in queries], default=str,
+    return hashlib.sha256(json.dumps([conn.execute(q.replace("'mf_execution'", "%s"), (schema,)).fetchall()
+                                      for q in queries], default=str,
                                      separators=(",", ":")).encode()).hexdigest()
 
 def migrate(connection: psycopg.Connection) -> None:
@@ -165,6 +166,17 @@ def migrate(connection: psycopg.Connection) -> None:
                 connection.execute(sql)
                 connection.execute("INSERT INTO mf_execution.schema_migrations(version,checksum,schema_checksum) VALUES (1,%s,%s)",
                                    (checksum, _catalog(connection)))
+            extension = files("nexaweave_execution").joinpath("migrations/0002_spending.sql").read_text("utf-8")
+            digest = hashlib.sha256(extension.encode()).hexdigest()
+            if connection.execute("SELECT to_regnamespace('mf_spending') IS NULL").fetchone()[0]:
+                connection.execute(extension)
+                connection.execute("INSERT INTO mf_spending.schema_migrations(version,checksum,schema_checksum) "
+                                   "VALUES (2,%s,%s)", (digest, _catalog(connection, "mf_spending")))
+            else:
+                rows = connection.execute("SELECT version,checksum,schema_checksum "
+                                          "FROM mf_spending.schema_migrations").fetchall()
+                if rows != [(2, digest, _catalog(connection, "mf_spending"))]:
+                    raise MigrationMismatch()
     except (OSError, psycopg.Error):
         raise MigrationMismatch() from None
 
@@ -251,8 +263,11 @@ class BudgetLedger:
 
     @staticmethod
     def _account(conn, principal, account_id, *, lock=False):
+        # Admission reads totals in the next statement after waiting on this
+        # lock. A repeatable snapshot could omit the preceding writer's debit.
+        locking = " AND current_setting('transaction_isolation')='read committed' FOR UPDATE" if lock else ""
         row = conn.execute("SELECT account_id,principal,project_id,cap_microusd FROM mf_execution.accounts "
-                           "WHERE account_id=%s AND principal=%s" + (" FOR UPDATE" if lock else ""),
+                           "WHERE account_id=%s AND principal=%s" + locking,
                            (account_id, principal)).fetchone()
         if row is None:
             raise BudgetDenied()
@@ -266,13 +281,10 @@ class BudgetLedger:
 
     @staticmethod
     def _totals(conn, account_id):
-        rows = conn.execute("SELECT state,COALESCE(sum(ceiling_microusd),0) FROM mf_execution.reservations "
-                            "WHERE account_id=%s GROUP BY state", (account_id,)).fetchall()
-        amounts = {state: int(value) for state, value in rows}
-        accounted = amounts.get("settled", 0)
-        uncertain = amounts.get("uncertain", 0)
-        reserved = amounts.get("reserved", 0) + amounts.get("started", 0) + uncertain
-        return accounted, reserved, uncertain
+        from .spending import account_totals
+        accounted, reserved, uncertain, _, _ = account_totals(conn, account_id)
+        # The v1 status includes the uncertain subset in its reserved field.
+        return accounted, reserved + uncertain, uncertain
 
     def status(self, principal: str, account_id: UUID) -> BudgetStatus:
         principal, account_id = _principal(principal), _uuid(account_id)

@@ -39,6 +39,15 @@ def main():
                         raise ValueError
         if any(name in sys.modules for name in ("nexaweave_knowledge.provider", "graphiti_core", "neo4j", "camel", "openai")):
             raise ValueError
+        # Only the protected execution launcher can provide these tariff fields.
+        # Status, graph verification and read children do not receive them.
+        import os
+        if (os.environ.get("KNOWLEDGE_OPERATING_PROFILE") == "hybrid"
+                and os.environ.get("KNOWLEDGE_METER_HOSTED_ALLOWED") == "1"):
+            for name in ("HOSTED_ALLOWED", "HOSTED_EXPIRES_UTC", "PRICE_GENERATION",
+                         "PRICE_EMBEDDING", "PRICE_RERANKING"):
+                if "KNOWLEDGE_METER_" + name in os.environ:
+                    os.environ["NEXAWEAVE_" + name] = os.environ["KNOWLEDGE_METER_" + name]
         serve_once(SourceIngestionHost(IngestionSettings.from_environment()), sys.stdin.buffer, sys.stdout.buffer)
         return 0
     except Exception:

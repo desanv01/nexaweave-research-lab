@@ -41,7 +41,10 @@ class BudgetedNativeSupervisor(NativeRunSupervisor):
                 # A later status read can retry against durable authority.
                 error.add_note("native_budget_reconciliation_pending")
             raise
-        self.reconcile_budget()
+        terminal = self.reconcile_budget()
+        finish = getattr(self.coordinator.driver, "remember_settlement", None)
+        if callable(finish) and terminal.receipt is not None and terminal.state == RunState.completed:
+            finish(terminal.receipt.evidence_sha256)
 
     def status(self):
         result = super().status()

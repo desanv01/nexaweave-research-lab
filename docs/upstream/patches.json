@@ -3,6 +3,14 @@
   "note": "Explicit baseline differences. Entries are unverified candidates until main reviews and accepts the exact revision.",
   "entries": [
     {
+      "imported_path": ".dockerignore",
+      "original_sha256": "39736c39991fe06532be721143afdd06d002fd43a3adb23f94775619abbd4d36",
+      "current_sha256": "bc34a0898cc7f489dcb10f9020589132ecc80a0dde044aafb8b0ea00e40477af",
+      "reason": "W5.4/W5.5 Exclude local credential files from container build contexts.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
+    },
+    {
       "imported_path": ".github/star-history/history.json",
       "original_sha256": "a3bae74b68fc2f6fc37d53f88e2e6a680c74808058e885d4207bfc9de5c8442c",
       "current_sha256": "64dbf7318d6758f12e684509a41e11099c24c344ea3802b039145879a82a8d2d",
@@ -34,10 +42,10 @@
     {
       "imported_path": "backend/app/api/report.py",
       "original_sha256": "afebaad104c822dc1804940537e5925913166e8fde8fb06e08a74e00da1b8afe",
-      "current_sha256": "d1384fd3de6c7958e5d7ce0697b8384710fcef768e3fa25b280fd70cd991c10d",
-      "reason": "Validate report/simulation IDs and section bounds; preserve safe path errors through HTTP handlers. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W5.4/W5.5 Reopen the matching report or conversation and preserve the saved result across missing replies and competing requests.",
-      "phase": "W5.4/W5.5",
-      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
+      "current_sha256": "ba96afe89aafcb37a88180709e6f4896363faec9d43a0552bae2b1c6d2ac2ce2",
+      "reason": "Validate report/simulation IDs and section bounds; preserve safe path errors through HTTP handlers. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W5.4/W5.5 Reopen the matching report or conversation and preserve the saved result across missing replies and competing requests. W5.1/W5.2/W3.1 Bind report generation and conversation spending to a reviewed managed project and preserve recovery on price refusal.",
+      "phase": "W5.1/W5.2/W3.1",
+      "review_status": "Reviewed project allowance and follow-up changes. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/app/api/simulation.py",
@@ -80,16 +88,18 @@
     {
       "imported_path": "backend/app/services/oasis_profile_generator.py",
       "original_sha256": "ed9cd3416a46b922bc2f9bf0e9623435d9b96bdf0198db27602ca8c4f0dd0e37",
-      "current_sha256": "3493f3db8dbbd3284689f1bd935148ebe8571bfa6e1c8616bd29d06f7ba21e05",
-      "reason": "U03j basic-only/local RNG and inherited Twitter formatting. U03k explicit injected chat/context, strict neutral parsing without fallback, preserving legacy defaults. U03n strict-neutral realtime/final Reddit serialization preserves missing demographic attributes and supplied values; legacy defaults remain. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W1.3 extracts the existing profile row loader for reuse by the owned read-only prepared profile child. W1.3 prevents generated handle collisions for strict grounded actors before paired-platform profile serialization.",
-      "phase": "NexaWeave canonical rebrand"
+      "current_sha256": "621c240c160f7e5be8ec18e5618de98c7c9ba978f41f131278e08cb79179db5c",
+      "reason": "U03j basic-only/local RNG and inherited Twitter formatting. U03k explicit injected chat/context, strict neutral parsing without fallback, preserving legacy defaults. U03n strict-neutral realtime/final Reddit serialization preserves missing demographic attributes and supplied values; legacy defaults remain. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W1.3 extracts the existing profile row loader for reuse by the owned read-only prepared profile child. W1.3 prevents generated handle collisions for strict grounded actors before paired-platform profile serialization. W5.1/W5.2/W3.1 Require scoped admission before model requests and retain uncertain charges on lost replies.",
+      "phase": "W5.1/W5.2/W3.1",
+      "review_status": "Reviewed project allowance and follow-up changes. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/app/services/ontology_generator.py",
       "original_sha256": "9cf783df52d8ef80f11527c65ea9b4467c0b294064d559123a86f197d82d1cc5",
-      "current_sha256": "53266f1eda850875ded4321920793072670b21018dd41de61898a23b47151bbd",
-      "reason": "NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities.",
-      "phase": "NexaWeave canonical rebrand"
+      "current_sha256": "09e21880b78ec5cac6ad1c5525461040495882310da0e896e255629e2537c144",
+      "reason": "NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W5.1/W5.2/W3.1 Require scoped admission before model requests and retain uncertain charges on lost replies.",
+      "phase": "W5.1/W5.2/W3.1",
+      "review_status": "Reviewed project allowance and follow-up changes. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/app/services/report_agent.py",
@@ -102,9 +112,10 @@
     {
       "imported_path": "backend/app/services/simulation_config_generator.py",
       "original_sha256": "3bb128db01398dd344a2a4c12875f424f7b9ae9c2a7b89f99c42e1ac555396d1",
-      "current_sha256": "d9c1cd892c7cda92de517dbc927003f1d3574c12fbeee0ba039478d388cc0622",
-      "reason": "Defer SDK imports and inject trusted chat client; explicit strict neutral configuration rejects incomplete/truncated responses without changing legacy defaults. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. Group1 multi-source preparation adds an explicit require_complete_document policy that rejects document/context truncation before time/event generation; the default legacy truncation path remains unchanged.",
-      "phase": "NexaWeave canonical rebrand"
+      "current_sha256": "d707bb545366d5d01916ff672c25e75b1d5f36fadc6a8a4e7726147931f3ed13",
+      "reason": "Defer SDK imports and inject trusted chat client; explicit strict neutral configuration rejects incomplete/truncated responses without changing legacy defaults. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. Group1 multi-source preparation adds an explicit require_complete_document policy that rejects document/context truncation before time/event generation; the default legacy truncation path remains unchanged. W5.1/W5.2/W3.1 Require scoped admission before model requests and retain uncertain charges on lost replies.",
+      "phase": "W5.1/W5.2/W3.1",
+      "review_status": "Reviewed project allowance and follow-up changes. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/app/services/simulation_ipc.py",
@@ -147,9 +158,10 @@
     {
       "imported_path": "backend/app/services/zep_tools.py",
       "original_sha256": "5a2142a6a8662d764a9e31f1b12c2d19f03729f28bfd3e353ac0bcbf71d3e3be",
-      "current_sha256": "cf81ab8107e44f072bc18f3c1c2fe82ea6808d9249af5387a66278814f77cc31",
-      "reason": "Defer legacy SDK imports; preserve inherited research algorithms with explicit strict-neutral input/failure handling and source-evidence labels. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities.",
-      "phase": "NexaWeave canonical rebrand"
+      "current_sha256": "3053ab6c6d471b416a87c268f19ca9284d975ba76fdd0a59266c874efe34cd23",
+      "reason": "Defer legacy SDK imports; preserve inherited research algorithms with explicit strict-neutral input/failure handling and source-evidence labels. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W5.1/W5.2/W3.1 Require scoped admission before model requests and retain uncertain charges on lost replies.",
+      "phase": "W5.1/W5.2/W3.1",
+      "review_status": "Reviewed project allowance and follow-up changes. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/app/utils/__init__.py",
@@ -168,9 +180,10 @@
     {
       "imported_path": "backend/app/utils/llm_client.py",
       "original_sha256": "c10c12e3d8a5bf16c3bc9b03eb64c438313108b9a9b743c4450785f1477a35e3",
-      "current_sha256": "fee7ae894819de36dffc02da7f1f27fcd4b515abeb3403345b3998dd9e7a606a",
-      "reason": "Defer OpenAI import until actual client construction so injected report workflows import without model SDK; default client behavior retained.",
-      "phase": "U03l"
+      "current_sha256": "b4204a512a8c2ff667c70498f4d8885494e285c7b567ad69c56011cc2f144404",
+      "reason": "Defer OpenAI import until actual client construction so injected report workflows import without model SDK; default client behavior retained. W5.1/W5.2/W3.1 Require scoped admission before model requests and retain uncertain charges on lost replies.",
+      "phase": "W5.1/W5.2/W3.1",
+      "review_status": "Reviewed project allowance and follow-up changes. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/app/utils/logger.py",
@@ -178,6 +191,21 @@
       "current_sha256": "18e37110380b9d4ea5d8ebaa6898cd3895a342b8ea5246580b47f9069b6c089a",
       "reason": "NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities.",
       "phase": "NexaWeave canonical rebrand"
+    },
+    {
+      "imported_path": "backend/app/utils/ontology.py",
+      "original_sha256": "c220fff465ae465ad6c8b2fc263ca623a37394e78a4b9d0d8ad7bfc114e88d5c",
+      "current_sha256": "5d769e6ad7386bf448be0465283b6505ab8c7cf9d36ca117b38b650d81895a9d",
+      "reason": "W1.2 adds strict validation for reviewed ontology definitions and endpoint pairs. W1.2 shares exact reviewed ontology validation with the installed owned source child.",
+      "phase": "W1.2 reviewed ontology validation"
+    },
+    {
+      "imported_path": "backend/app/utils/openai_chat_compat.py",
+      "original_sha256": "0eb743e6d62e0c1d867a12914a5a1636e0ed694540d23d929048fa5e6cb7068e",
+      "current_sha256": "fd7d538fe002495bd3df99fab99283162dcff8668d032054bb75447ba84a321f",
+      "reason": "W5.1/W5.2/W3.1 Require scoped admission before model requests and retain uncertain charges on lost replies.",
+      "phase": "W5.1/W5.2/W3.1",
+      "review_status": "Reviewed project allowance and follow-up changes. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/app/utils/retry.py",
@@ -192,6 +220,14 @@
       "current_sha256": "64be45a11c8689ddbc1eb9ccb1165206eddd69dda79e1539f31256cc0c00bb78",
       "reason": "NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities.",
       "phase": "NexaWeave canonical rebrand"
+    },
+    {
+      "imported_path": "backend/app/utils/zep_lifecycle.py",
+      "original_sha256": "3df1ffe202992fd40acc05634aaa58c3214550df585a13ac3d6243f0140c4c0c",
+      "current_sha256": "8091eeb21289453189714b5cb391c84413c43ac40b25848476461e4d21a9424e",
+      "reason": "W5.4/W5.5 Retain published graph history and verify the reviewed generation, batch and readers before recovery or replacement.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/app/utils/zep_paging.py",
@@ -224,26 +260,26 @@
     {
       "imported_path": "backend/scripts/run_parallel_simulation.py",
       "original_sha256": "e1ee10de9a4599a8b18d01f0678f9f9caf4e0846c2355f302aaf0d56ed95e942",
-      "current_sha256": "8e286f3ea6260b3910ac5fa37d51e5078664d212c9ad9aff3b1f8f12bb31c62e",
-      "reason": "Delegate file IPC to shared bounded transport, preserving parallel platform selection, interview dispatch and availability status flags. U03m defers native/CLI setup to execution, closes owned environments, and supplies a trusted injected native session without changing inherited action algorithms. U03n uses an explicit trusted neutral Reddit graph seam for honestly partial native profiles; legacy loader remains unchanged. U07a trusted opt-in initial native follows, full-minute local eligibility/probability and initial-event trace cursor; missing controls/direct CLI defaults preserved. U07f shared whole-batch seed admission, sequential native response/post/trace-proven execution, exact repeated/interleaved seed preservation and initial trace cursor; autonomous loops/catalogs unchanged; installed execution preferred with trusted legacy fallback. W4.2 adds trusted opt-in first-round capture hooks and deadline-bound trace projection; ordinary action algorithms and CLI defaults are retained. Capture-only runner position is forwarded through the existing owned W4.2 boundary when explicitly enabled. W4.3 extracts existing platform action trace reads. Issue #106 shares the native round step among both legacy loops and the opt-in paired checkpoint scheduler. W4.6 optionally delivers the selected native Twitter seed before Reddit decisions after the reviewed completed-round delay, retaining the existing round-zero transfer and bridge-off behavior.",
-      "phase": "U02c/U03m/U03n/U07a/U07f/W4.2/W4.6",
-      "review_status": "W4.6-A verified controlled transfers in both directions with native feed evidence. W4.6-B adds bounded propagation before decisions and collection of committed events after decisions under the paired coordinator."
+      "current_sha256": "472bb283a679a07a0dcfd4440f2f3089f783a8269abb72935534cfab3bff3b34",
+      "reason": "Delegate file IPC to shared bounded transport, preserving parallel platform selection, interview dispatch and availability status flags. U03m defers native/CLI setup to execution, closes owned environments, and supplies a trusted injected native session without changing inherited action algorithms. U03n uses an explicit trusted neutral Reddit graph seam for honestly partial native profiles; legacy loader remains unchanged. U07a trusted opt-in initial native follows, full-minute local eligibility/probability and initial-event trace cursor; missing controls/direct CLI defaults preserved. U07f shared whole-batch seed admission, sequential native response/post/trace-proven execution, exact repeated/interleaved seed preservation and initial trace cursor; autonomous loops/catalogs unchanged; installed execution preferred with trusted legacy fallback. W4.2 adds trusted opt-in first-round capture hooks and deadline-bound trace projection; ordinary action algorithms and CLI defaults are retained. Capture-only runner position is forwarded through the existing owned W4.2 boundary when explicitly enabled. W4.3 extracts existing platform action trace reads. Issue #106 shares the native round step among both legacy loops and the opt-in paired checkpoint scheduler. W4.6 optionally delivers the selected native Twitter seed before Reddit decisions after the reviewed completed-round delay, retaining the existing round-zero transfer and bridge-off behavior. W5.1/W5.2/W3.1 Prevent an inherited standalone simulation from silently launching an unbound hosted client.",
+      "phase": "W5.1/W5.2/W3.1",
+      "review_status": "Reviewed project allowance and follow-up changes. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/scripts/run_reddit_simulation.py",
       "original_sha256": "edd537c023f8169d78054ecc261d7dca28b5a83af27bdd5bf5edcf2df68d361a",
-      "current_sha256": "883d38e818b17c8c817f2a2b607d71713ac177f6869ba881057c7b197a61dd55",
-      "reason": "Delegate file IPC to shared bounded transport without changing native interview or action dispatch. U03m defers native/CLI setup to execution, closes owned environments, and supplies a trusted injected native session without changing inherited action algorithms. U07f shared whole-batch seed admission, sequential native response/post/trace-proven execution, exact repeated/interleaved seed preservation and initial trace cursor; autonomous loops/catalogs unchanged; installed execution preferred with trusted legacy fallback.",
-      "phase": "U02c/U03m/U07f",
-      "review_status": "Main exact source reviewed; U07f relevant local/hosted qualification pending"
+      "current_sha256": "e0807ffe81ac7c53de0c77d44b81b7a7d96f65cdb6f031ab76b61cc261c8170d",
+      "reason": "Delegate file IPC to shared bounded transport without changing native interview or action dispatch. U03m defers native/CLI setup to execution, closes owned environments, and supplies a trusted injected native session without changing inherited action algorithms. U07f shared whole-batch seed admission, sequential native response/post/trace-proven execution, exact repeated/interleaved seed preservation and initial trace cursor; autonomous loops/catalogs unchanged; installed execution preferred with trusted legacy fallback. W5.1/W5.2/W3.1 Prevent an inherited standalone simulation from silently launching an unbound hosted client.",
+      "phase": "W5.1/W5.2/W3.1",
+      "review_status": "Reviewed project allowance and follow-up changes. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/scripts/run_twitter_simulation.py",
       "original_sha256": "cd766f1a55b5cec48a776ce5bb7b072dcfe7a07bd8b0f63f7c1b2b5464b772bf",
-      "current_sha256": "7ae3b7e40517698e1393a6ec6fb164059786b66d52fcc848ea0c0a7b78ec7424",
-      "reason": "Delegate file IPC to shared bounded transport without changing native interview or action dispatch. U03m defers native/CLI setup to execution, closes owned environments, and supplies a trusted injected native session without changing inherited action algorithms. U07f shared whole-batch seed admission, sequential native response/post/trace-proven execution, exact repeated/interleaved seed preservation and initial trace cursor; autonomous loops/catalogs unchanged; installed execution preferred with trusted legacy fallback.",
-      "phase": "U02c/U03m/U07f",
-      "review_status": "Main exact source reviewed; U07f relevant local/hosted qualification pending"
+      "current_sha256": "b067802c4fbe3c1e8a28be6802a392ff231e1dd925f5dcd531cd766a7ce11a79",
+      "reason": "Delegate file IPC to shared bounded transport without changing native interview or action dispatch. U03m defers native/CLI setup to execution, closes owned environments, and supplies a trusted injected native session without changing inherited action algorithms. U07f shared whole-batch seed admission, sequential native response/post/trace-proven execution, exact repeated/interleaved seed preservation and initial trace cursor; autonomous loops/catalogs unchanged; installed execution preferred with trusted legacy fallback. W5.1/W5.2/W3.1 Prevent an inherited standalone simulation from silently launching an unbound hosted client.",
+      "phase": "W5.1/W5.2/W3.1",
+      "review_status": "Reviewed project allowance and follow-up changes. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/scripts/validate_zep_cloud_integration.py",
@@ -253,6 +289,13 @@
       "phase": "NexaWeave canonical rebrand"
     },
     {
+      "imported_path": "backend/tests/test_ontology_attributes.py",
+      "original_sha256": "2959000b2f327755bd75cefd24c6c46300c1cae8aeb70ee69f9d07989963c22c",
+      "current_sha256": "4c6465c9725cb00a798322006d16bb613fdfd23692e4842d6db85943b69cc63f",
+      "reason": "W1.2 adds focused fixtures for strict ontology validation and detached accepted edits.",
+      "phase": "W1.2 reviewed ontology validation"
+    },
+    {
       "imported_path": "backend/tests/test_zep_cloud_contracts.py",
       "original_sha256": "6bba5c2d520671e83792951ca9682648ac405ff425d9775ca0233763a715ccca",
       "current_sha256": "b556db61c79fc2ee525890b4bfc2cfef08fded2689c8934d8ee0851dd7de9211",
@@ -260,11 +303,27 @@
       "phase": "NexaWeave canonical rebrand"
     },
     {
+      "imported_path": "backend/tests/test_zep_graph_lifecycle.py",
+      "original_sha256": "a698574e2bc8dd3fb7f4f8e19df4c8e09f1bab49f527ba3341c43f3e516b4031",
+      "current_sha256": "ae28b6fd8f6908db6fa553d1bec5f2f8435bb35fe71abc8273da59f5edd4d9d0",
+      "reason": "W5.4/W5.5 Retain published graph history and verify the reviewed generation, batch and readers before recovery or replacement.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
+    },
+    {
       "imported_path": "backend/tests/test_zep_graph_memory_updater.py",
       "original_sha256": "18eb0df889a0fe438a94a8c51d485b0c93eff707f4a579d122169671c08e1ed8",
       "current_sha256": "d5582f6ccfef072316137c3ab63ef63c93a0d9a329321e300bd62ebb8b365a0e",
       "reason": "NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities.",
       "phase": "NexaWeave canonical rebrand"
+    },
+    {
+      "imported_path": "backend/tests/test_zep_report_barrier.py",
+      "original_sha256": "04ebfee7524cf56af246efea54bbc13be43098ef90c85de149df6ab9e1a5c119",
+      "current_sha256": "7a9a970da66d294b5fc44645ac8ad9f0f84c0963057073f1af9532957f900b7c",
+      "reason": "W5.4/W5.5 Retain published graph history and verify the reviewed generation, batch and readers before recovery or replacement.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/uv.lock",
@@ -303,11 +362,67 @@
       "phase": "U07i"
     },
     {
+      "imported_path": "frontend/src/api/graph.js",
+      "original_sha256": "9bf050fc4a9db7865b1877264d58ecd1803009fff5ce2540fdba3e36698c5423",
+      "current_sha256": "42d6717cca85476924a0c06ad6e7834a17243b91aa0a0876a543041fe354605a",
+      "reason": "W5.4/W5.5 Retain published graph history and verify the reviewed generation, batch and readers before recovery or replacement.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
+    },
+    {
+      "imported_path": "frontend/src/api/report.js",
+      "original_sha256": "451c0a29397457085a43a8560d6d0a2113a5a6dc87f764e6aa3bd10a1a8421f1",
+      "current_sha256": "cb881b30cd5714c33d3be5b1f3be4efcb66c1985aeece4d1d044eef304e59c98",
+      "reason": "W5.4/W5.5 Reopen the matching report or conversation and preserve the saved result across missing replies and competing requests.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
+    },
+    {
+      "imported_path": "frontend/src/api/simulation.js",
+      "original_sha256": "ddc3acb9059dc3c28d9a852f64e3a15d8e6cbb89934137463d9d66068493e9e6",
+      "current_sha256": "2906dbce17c80a4d295430200cca3354c98b29a2e736326eb980d8722d982cf7",
+      "reason": "W5.4/W5.5 Bind legacy simulation actions and interactions to the reviewed run and preserve operation state through restart and cleanup.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
+    },
+    {
+      "imported_path": "frontend/src/components/GraphPanel.vue",
+      "original_sha256": "10f297a24b93155adee025f043a10813298738cb39f127af5d67deb669af0468",
+      "current_sha256": "7e41bcaf1c8be5d32de27949e61941da238cc923c767edd022ffc16e1f7d9d54",
+      "reason": "W6.1 localizes graph controls and metadata, preserves displayed values and makes relation disclosure keyboard accessible.",
+      "phase": "U11 workbench and languages",
+      "review_status": "Scoped review complete. Exact hosted checks pending."
+    },
+    {
+      "imported_path": "frontend/src/components/HistoryDatabase.vue",
+      "original_sha256": "5689a7f8ab62d0abecea9330f7395c68895da3612feded54bcff2c016089a888",
+      "current_sha256": "374172acfd415b106ffce67bd8f397206a149b918c40e70b8bc518f1adef55cc",
+      "reason": "W6.1 localizes history replay labels, the accessible close name, and replay guidance.",
+      "phase": "U11 workbench and languages",
+      "review_status": "Scoped review complete. Exact hosted checks pending."
+    },
+    {
       "imported_path": "frontend/src/components/LanguageSwitcher.vue",
       "original_sha256": "ada45b2c551c6e818791dfc495ffd492c9d6d9cd6a65a713a08ca9ecc4dedd58",
       "current_sha256": "48d415d4c27eebbe7b1a9e32accd223efcd0543a70cd7e778949344a176fbb85",
       "reason": "Use shared persisted UI locale with localized accessible labels, keyboard navigation and focus return; preserve existing language options and visual style.",
       "phase": "Shared EN/ZH/MS locale foundation and unattended browser operation"
+    },
+    {
+      "imported_path": "frontend/src/components/Step1GraphBuild.vue",
+      "original_sha256": "2eda6d5ad075363a9b4bc198eedf72ef04d52a41d9e539968d0c9371168e308d",
+      "current_sha256": "975e3c03a34ca4e882b1d397aeac45f784639e0836d3b80471bf6920ccd95c76",
+      "reason": "W6.1 localizes initial graph ontology detail labels while preserving the displayed ontology and existing workflow.",
+      "phase": "W6.1",
+      "review_status": "Scoped review complete. Exact hosted checks pending."
+    },
+    {
+      "imported_path": "frontend/src/components/Step3Simulation.vue",
+      "original_sha256": "66258c64ec91e4ebfc87e29013e3270bece2d526b43f384bcd4e9f1c90209d32",
+      "current_sha256": "14f1f8d7e06e39ab14c370ede2dba8dd1db1b6f24045ca77e48d40326226e03a",
+      "reason": "W6.1 localizes simulation monitor captions and action timestamps while preserving incoming actions and simulation behavior. W5.4/W5.5 Bind legacy simulation actions and interactions to the reviewed run and preserve operation state through restart and cleanup.",
+      "phase": "W5.4/W5.5",
+      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
     },
     {
       "imported_path": "frontend/src/components/Step4Report.vue",
@@ -483,108 +598,6 @@
       "current_sha256": "7ee244e4673703961c40a6f02ab11e63dc13fc54437aee5cbb3d6cc5ca0412ba",
       "reason": "Use this repository identity and observed aggregate star count; preserve original upstream state/chart bytes under docs/upstream/star-history references; never relabel upstream counts as NexaWeave popularity.",
       "phase": "NexaWeave canonical rebrand"
-    },
-    {
-      "imported_path": "backend/app/utils/ontology.py",
-      "original_sha256": "c220fff465ae465ad6c8b2fc263ca623a37394e78a4b9d0d8ad7bfc114e88d5c",
-      "current_sha256": "5d769e6ad7386bf448be0465283b6505ab8c7cf9d36ca117b38b650d81895a9d",
-      "reason": "W1.2 adds strict validation for reviewed ontology definitions and endpoint pairs. W1.2 shares exact reviewed ontology validation with the installed owned source child.",
-      "phase": "W1.2 reviewed ontology validation"
-    },
-    {
-      "imported_path": "backend/tests/test_ontology_attributes.py",
-      "original_sha256": "2959000b2f327755bd75cefd24c6c46300c1cae8aeb70ee69f9d07989963c22c",
-      "current_sha256": "4c6465c9725cb00a798322006d16bb613fdfd23692e4842d6db85943b69cc63f",
-      "reason": "W1.2 adds focused fixtures for strict ontology validation and detached accepted edits.",
-      "phase": "W1.2 reviewed ontology validation"
-    },
-    {
-      "imported_path": "frontend/src/components/GraphPanel.vue",
-      "original_sha256": "10f297a24b93155adee025f043a10813298738cb39f127af5d67deb669af0468",
-      "current_sha256": "7e41bcaf1c8be5d32de27949e61941da238cc923c767edd022ffc16e1f7d9d54",
-      "reason": "W6.1 localizes graph controls and metadata, preserves displayed values and makes relation disclosure keyboard accessible.",
-      "phase": "U11 workbench and languages",
-      "review_status": "Scoped review complete. Exact hosted checks pending."
-    },
-    {
-      "imported_path": "frontend/src/components/Step1GraphBuild.vue",
-      "original_sha256": "2eda6d5ad075363a9b4bc198eedf72ef04d52a41d9e539968d0c9371168e308d",
-      "current_sha256": "975e3c03a34ca4e882b1d397aeac45f784639e0836d3b80471bf6920ccd95c76",
-      "reason": "W6.1 localizes initial graph ontology detail labels while preserving the displayed ontology and existing workflow.",
-      "phase": "W6.1",
-      "review_status": "Scoped review complete. Exact hosted checks pending."
-    },
-    {
-      "imported_path": "frontend/src/components/HistoryDatabase.vue",
-      "original_sha256": "5689a7f8ab62d0abecea9330f7395c68895da3612feded54bcff2c016089a888",
-      "current_sha256": "374172acfd415b106ffce67bd8f397206a149b918c40e70b8bc518f1adef55cc",
-      "reason": "W6.1 localizes history replay labels, the accessible close name, and replay guidance.",
-      "phase": "U11 workbench and languages",
-      "review_status": "Scoped review complete. Exact hosted checks pending."
-    },
-    {
-      "imported_path": "frontend/src/components/Step3Simulation.vue",
-      "original_sha256": "66258c64ec91e4ebfc87e29013e3270bece2d526b43f384bcd4e9f1c90209d32",
-      "current_sha256": "14f1f8d7e06e39ab14c370ede2dba8dd1db1b6f24045ca77e48d40326226e03a",
-      "reason": "W6.1 localizes simulation monitor captions and action timestamps while preserving incoming actions and simulation behavior. W5.4/W5.5 Bind legacy simulation actions and interactions to the reviewed run and preserve operation state through restart and cleanup.",
-      "phase": "W5.4/W5.5",
-      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
-    },
-    {
-      "imported_path": ".dockerignore",
-      "original_sha256": "39736c39991fe06532be721143afdd06d002fd43a3adb23f94775619abbd4d36",
-      "current_sha256": "bc34a0898cc7f489dcb10f9020589132ecc80a0dde044aafb8b0ea00e40477af",
-      "reason": "W5.4/W5.5 Exclude local credential files from container build contexts.",
-      "phase": "W5.4/W5.5",
-      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
-    },
-    {
-      "imported_path": "backend/app/utils/zep_lifecycle.py",
-      "original_sha256": "3df1ffe202992fd40acc05634aaa58c3214550df585a13ac3d6243f0140c4c0c",
-      "current_sha256": "8091eeb21289453189714b5cb391c84413c43ac40b25848476461e4d21a9424e",
-      "reason": "W5.4/W5.5 Retain published graph history and verify the reviewed generation, batch and readers before recovery or replacement.",
-      "phase": "W5.4/W5.5",
-      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
-    },
-    {
-      "imported_path": "backend/tests/test_zep_graph_lifecycle.py",
-      "original_sha256": "a698574e2bc8dd3fb7f4f8e19df4c8e09f1bab49f527ba3341c43f3e516b4031",
-      "current_sha256": "ae28b6fd8f6908db6fa553d1bec5f2f8435bb35fe71abc8273da59f5edd4d9d0",
-      "reason": "W5.4/W5.5 Retain published graph history and verify the reviewed generation, batch and readers before recovery or replacement.",
-      "phase": "W5.4/W5.5",
-      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
-    },
-    {
-      "imported_path": "backend/tests/test_zep_report_barrier.py",
-      "original_sha256": "04ebfee7524cf56af246efea54bbc13be43098ef90c85de149df6ab9e1a5c119",
-      "current_sha256": "7a9a970da66d294b5fc44645ac8ad9f0f84c0963057073f1af9532957f900b7c",
-      "reason": "W5.4/W5.5 Retain published graph history and verify the reviewed generation, batch and readers before recovery or replacement.",
-      "phase": "W5.4/W5.5",
-      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
-    },
-    {
-      "imported_path": "frontend/src/api/graph.js",
-      "original_sha256": "9bf050fc4a9db7865b1877264d58ecd1803009fff5ce2540fdba3e36698c5423",
-      "current_sha256": "42d6717cca85476924a0c06ad6e7834a17243b91aa0a0876a543041fe354605a",
-      "reason": "W5.4/W5.5 Retain published graph history and verify the reviewed generation, batch and readers before recovery or replacement.",
-      "phase": "W5.4/W5.5",
-      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
-    },
-    {
-      "imported_path": "frontend/src/api/report.js",
-      "original_sha256": "451c0a29397457085a43a8560d6d0a2113a5a6dc87f764e6aa3bd10a1a8421f1",
-      "current_sha256": "cb881b30cd5714c33d3be5b1f3be4efcb66c1985aeece4d1d044eef304e59c98",
-      "reason": "W5.4/W5.5 Reopen the matching report or conversation and preserve the saved result across missing replies and competing requests.",
-      "phase": "W5.4/W5.5",
-      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
-    },
-    {
-      "imported_path": "frontend/src/api/simulation.js",
-      "original_sha256": "ddc3acb9059dc3c28d9a852f64e3a15d8e6cbb89934137463d9d66068493e9e6",
-      "current_sha256": "2906dbce17c80a4d295430200cca3354c98b29a2e736326eb980d8722d982cf7",
-      "reason": "W5.4/W5.5 Bind legacy simulation actions and interactions to the reviewed run and preserve operation state through restart and cleanup.",
-      "phase": "W5.4/W5.5",
-      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
     }
   ]
 }

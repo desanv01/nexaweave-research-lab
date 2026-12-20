@@ -245,16 +245,27 @@ class DurableReportHost:
             checkpoint()
             self._reauthorize(row, deadline=deadline, tick=tick)
             operation = Path(ensure_directory(str(self.root), row.report_id.hex))
-            outcome = ReportProcess(frozen=row.frozen, model_factory=self.model_factory, operation_root=operation).run(
-                checkpoint=checkpoint, first_call=lambda: self.store.first_request(self.principal, wire),
-                progress=lambda value: self.store.progress(self.principal, wire, value),
-                cancelled=lambda: self._row(wire).cancel_requested or bool(callable(cancelled) and cancelled()), heartbeat=heartbeat,
-                reauthorize=lambda: self._reauthorize(self._row(wire), deadline=deadline, tick=tick), deadline=deadline)
+            from .report_gateway import managed_calls
+            def reauthorize():
+                self._reauthorize(self._row(wire), deadline=deadline, tick=tick)
+            with managed_calls(self, row, checkpoint, reauthorize) as (factory, frozen):
+                outcome = ReportProcess(frozen=frozen, model_factory=factory, operation_root=operation).run(
+                    checkpoint=checkpoint, first_call=lambda: self.store.first_request(self.principal, wire),
+                    progress=lambda value: self.store.progress(self.principal, wire, value),
+                    cancelled=lambda: self._row(wire).cancel_requested or bool(callable(cancelled) and cancelled()),
+                    heartbeat=heartbeat, reauthorize=reauthorize, deadline=deadline)
             if outcome.state != 'completed':
+                if frozen.get('_price_refused') is True and outcome.cleanup == dict(
+                        known=True, pending=False, owner_thread_alive=False):
+                    return self.store.finish(self.principal, wire, state='failed',
+                        cleanup=outcome.cleanup, error_code='budget_denied',
+                        price_refused=True).public(self.authorization(row))
                 return self.store.finish(self.principal, wire, state=outcome.state, cleanup=outcome.cleanup,
                     error_code=outcome.error_code).public(self.authorization(row))
             self.store.stage_publication(self.principal, wire, outcome.manifest, outcome.cleanup)
             completed = self._publish(row, wire, outcome, deadline, checkpoint, tick)
+            from .report_gateway import settle_drained
+            settle_drained(frozen, completed)
             return completed.public(self.authorization(completed))
         except Exception as error:
             code = getattr(error, 'code', 'report_uncertain')

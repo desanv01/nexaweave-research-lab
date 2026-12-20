@@ -17,6 +17,7 @@ from nexaweave_execution.followup_contracts import (FollowupError, FILE_BYTES,
     validate_manifest, validate_conversation)
 from nexaweave_execution.report_contracts import validate_manifest as validate_parent_manifest
 from .connected_report_context import validate_context, validate_references
+from .evidence_challenge import PREFIX, run_challenge, verify_challenge
 from .report_models import BoundedReportModelFactory
 from .report_process import _pin_terminal, _terminal_manifest, _track_descendants, _signal_owned_group
 
@@ -259,11 +260,22 @@ def _child(connection,cancelled,frozen,factory,operation,parent_bundle,prior,dea
         agent=create_connected_report_agent(context,
             requirement=frozen['parent_requirement'],
             output_language=identity['options']['output_language'],model_client=model)
-        history=[]
-        for pair in identity['history']['pairs']:
-            history.extend([dict(role='user',content=pair['question']),
-                            dict(role='assistant',content=pair['answer_prefix'])])
-        result=agent.chat(identity['options']['question'],history)
+        question=identity['options']['question']
+        challenge=question.startswith(PREFIX)
+        if challenge:
+            # Preserve the ordinary sidecar preflight. Exact passage and
+            # event lookups do not add synthetic graph retrievals to it.
+            metadata,_=ReportManager.read_evidence(report_id)
+            agent.zep_tools.restore_evidence(metadata)
+            result=run_challenge(identity,context,prose,model)
+            allowed_tools={'source_passages','recorded_native_events'}
+        else:
+            history=[]
+            for pair in identity['history']['pairs']:
+                history.extend([dict(role='user',content=pair['question']),
+                                dict(role='assistant',content=pair['answer_prefix'])])
+            result=agent.chat(question,history)
+            allowed_tools=agent.tools
         checkpoint()
         answer=result['response']
         if type(answer) is not str or not answer.strip() or len(answer.encode('utf-8'))>16384:
@@ -272,10 +284,12 @@ def _child(connection,cancelled,frozen,factory,operation,parent_bundle,prior,dea
         trace=result.get('executed_trace')
         if type(trace) is not list or len(trace)>2 or any(type(item) is not dict
                 or set(item)!= {'tool','parameters','observation'}
-                or item['tool'] not in agent.tools or item['tool']=='interview_agents'
+                or item['tool'] not in allowed_tools or item['tool']=='interview_agents'
                 or type(item['parameters']) is not dict or type(item['observation']) is not str
                 or len(item['observation'])>1500 for item in trace):
             raise FollowupError('followup_failed')
+        if challenge:
+            verify_challenge(identity,context,prose,answer,trace)
         if len(encoded(trace))>FILE_BYTES:
             raise FollowupError('result_too_large')
         answer_sha=hashlib.sha256(answer.encode('utf-8')).hexdigest()

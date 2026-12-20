@@ -20,6 +20,7 @@ from datetime import datetime
 
 from ..config import Config
 from ..utils.logger import get_logger
+from ..utils.legacy_allowance import LegacyAllowanceError, LegacyChat, is_loopback
 from ..utils.locale import get_language_instruction, t
 from ..utils.openai_chat_compat import create_chat_completion, extract_chat_completion_text
 if TYPE_CHECKING:
@@ -244,8 +245,7 @@ class SimulationConfigGenerator:
         elif not self.api_key:
             raise ValueError("LLM_API_KEY 未配置")
         else:
-            from openai import OpenAI
-            self.client = OpenAI(api_key=self.api_key, base_url=self.base_url)
+            self.client = LegacyChat(api_key=self.api_key, base_url=self.base_url)
     
     def generate_config(
         self,
@@ -374,6 +374,9 @@ class SimulationConfigGenerator:
             )
         
         # 构建最终参数
+        # Keep the existing injected READY contract and local compatibility
+        # labels. A paid legacy route belongs only in its parent process.
+        include_labels = is_loopback(self.base_url) or self.base_url == "injected://fixture"
         params = SimulationParameters(
             simulation_id=simulation_id,
             project_id=project_id,
@@ -384,8 +387,8 @@ class SimulationConfigGenerator:
             event_config=event_config,
             twitter_config=twitter_config,
             reddit_config=reddit_config,
-            llm_model=self.model_name,
-            llm_base_url=self.base_url,
+            llm_model=self.model_name if include_labels else "",
+            llm_base_url=self.base_url if include_labels else "",
             generation_reasoning=" | ".join(reasoning_parts)
         )
         
@@ -473,7 +476,6 @@ class SimulationConfigGenerator:
                     ],
                     response_format={"type": "json_object"},
                     temperature=0.7 - (attempt * 0.1),  # 每次重试降低温度
-                    # 不设置max_tokens，让LLM自由发挥
                 )
                 
                 content = extract_chat_completion_text(response)
@@ -504,6 +506,8 @@ class SimulationConfigGenerator:
                     
                     last_error = e
                     
+            except LegacyAllowanceError:
+                raise
             except Exception as e:
                 if getattr(self, "strict_generation", False):
                     raise RuntimeError("configuration_generation_failed") from None
@@ -626,6 +630,8 @@ class SimulationConfigGenerator:
 
         try:
             return self._call_llm_with_retry(prompt, system_prompt)
+        except LegacyAllowanceError:
+            raise
         except Exception as e:
             if getattr(self, "strict_generation", False):
                 raise
@@ -747,6 +753,8 @@ class SimulationConfigGenerator:
 
         try:
             return self._call_llm_with_retry(prompt, system_prompt)
+        except LegacyAllowanceError:
+            raise
         except Exception as e:
             if getattr(self, "strict_generation", False):
                 raise
@@ -922,6 +930,8 @@ class SimulationConfigGenerator:
                                 "sentiment_bias", "stance", "influence_weight"} <= set(cfg)
                            for cfg in llm_configs.values())):
                 raise ValueError("incomplete agent configuration")
+        except LegacyAllowanceError:
+            raise
         except Exception as e:
             if getattr(self, "strict_generation", False):
                 raise

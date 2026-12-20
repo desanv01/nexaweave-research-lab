@@ -233,6 +233,8 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
   const monitorStates = ['queued', 'starting', 'running']
   const observations = createNativeObservationsChannel({ fetchImpl, deadlineMs, connection: () => authenticated && connection ? { ...connection } : null, denied: () => disconnect() })
   const reports = createConnectedReportsChannel({ fetchImpl, deadlineMs, connection: () => authenticated && connection ? { ...connection } : null, denied: () => disconnect() })
+  // Inspecting an older citation must never abort another report's active Start.
+  const parentReads = createConnectedReportsChannel({ fetchImpl, deadlineMs, connection: () => authenticated && connection ? { ...connection } : null, denied: () => disconnect() })
   const followups = createConnectedFollowupsChannel({ fetchImpl, deadlineMs, connection: () => authenticated && connection ? { ...connection } : null, denied: () => disconnect() })
   const ensemble = createNativeEnsembleChannel({ fetchImpl, deadlineMs, connection: () => authenticated ? connection : null,
     donorFor: id => {
@@ -240,7 +242,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       return donor?.options.reddit_checkpoint ? null : donor
     }, denied: disconnect })
   function cancelShared(preservePopulation = false) { generation++; active?.abort(); monitor?.abort(); active = monitor = null; activeMethod = null; if (!preservePopulation) populationAdmission = null }
-  function cancel(preservePopulation = false) { reports.cancel(); followups.cancel(); cancelShared(preservePopulation) }
+  function cancel(preservePopulation = false) { reports.cancel(); parentReads.cancel(); followups.cancel(); cancelShared(preservePopulation) }
   function clearNativeLaunch() {
     observations.clear()
     monitor?.abort(); monitor = null
@@ -249,7 +251,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     if (active && activeMethod?.startsWith('nativeLaunch')) cancel()
     nativePlans.clear(); forkPreview = null
   }
-  function disconnect() { ensemble.disconnect(); reports.clear(); followups.clear(); observations.clear(); cancel(); connection = null; authenticated = false; ingestionScope = null; populationAdmission = null; preparationPlans.clear(); preparationStarted.clear(); nativePlans.clear(); nativeStarted.clear(); forkPreview = null }
+  function disconnect() { ensemble.disconnect(); reports.clear(); parentReads.clear(); followups.clear(); observations.clear(); cancel(); connection = null; authenticated = false; ingestionScope = null; populationAdmission = null; preparationPlans.clear(); preparationStarted.clear(); nativePlans.clear(); nativeStarted.clear(); forkPreview = null }
   async function request(method, payload, ingestionContext, options = {}) {
     if (!connection || (method !== 'graph' && !authenticated)) fail('disconnected')
     const twoHop = method === 'twoHop'
@@ -615,7 +617,8 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     connectedFollowupRead: (payload, known) => followups.read(payload, known),
     connectedFollowupDownload: (payload, known) => followups.download(payload, known),
     connectedFollowupHistory: payload => followups.history(payload),
-    clearConnectedFollowups: () => followups.clear(),
+    connectedFollowupParent: (payload, known) => parentReads.read(payload, known),
+    clearConnectedFollowups: () => { parentReads.clear(); followups.clear() },
     ingestionPlan: (payload, inspected, scope, saved) => request('ingestionPlan', payload, { inspected, scope, saved }),
     ingestionExecute: (payload, known) => request('ingestionExecute', payload, { known, scope: known.scope }),
     ingestionStatus: (payload, known, scope, project) => request('ingestionStatus', payload, { known, scope, project }),

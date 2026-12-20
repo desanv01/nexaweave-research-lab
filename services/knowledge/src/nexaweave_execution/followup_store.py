@@ -532,7 +532,7 @@ class FollowupStore:
                          (Jsonb(manifest), Jsonb(cleanup), row.turn_id))
 
     def finish(self, principal, wire, *, state, cleanup, error_code=None, receipt=None,
-               manifest=None, answer=None, verify_output=None, dispatch_lost=False, _conn=None):
+               manifest=None, answer=None, verify_output=None, dispatch_lost=False, _conn=None, price_refused=False):
         from .budget import BudgetLedger, ReservationState
         from nexaweave_knowledge.contracts import KnowledgeScope
         dispatch(wire)
@@ -602,7 +602,15 @@ class FollowupStore:
                     or reservation.state not in (ReservationState.started, ReservationState.uncertain)
                     or reservation.receipt is not None):
                 raise FollowupError('budget_denied')
-            budget_state = 'settled' if completed else ('released' if closed and not row.first_possible_request and state != 'uncertain' else 'uncertain')
+            # Exclusive parent saw the very first reservation denied and
+            # fenced and joined the sender. Confirm no competing inventory
+            # under the account lock before freeing the reservation.
+            refused = (price_refused is True and closed and state in ('failed', 'cancelled')
+                       and row.owner_claimed and reservation.state == ReservationState.started
+                       and not conn.execute("SELECT 1 FROM mf_spending.operations "
+                           "WHERE account_id=%s AND operation_id=%s",
+                           (account_id, row.turn_id)).fetchone())
+            budget_state = 'settled' if completed else ('released' if closed and (refused or not row.first_possible_request) and state != 'uncertain' else 'uncertain')
             proof = _completed_budget_proof(row, receipt) if completed else None
             conn.execute('UPDATE mf_execution.reservations SET state=%s,receipt=%s,error_code=%s,updated_at=now() WHERE account_id=%s AND operation_id=%s',
                 (budget_state,Jsonb(proof.json_value()) if proof else None,

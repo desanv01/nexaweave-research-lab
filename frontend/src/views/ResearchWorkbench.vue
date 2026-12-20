@@ -1,6 +1,7 @@
 <script setup>
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { createRecentOperationsChannel } from '../api/recentOperations.js'
+import AllowanceReview, { provideAllowance } from '../components/workbench/AllowanceReview.js'
 import { operationsCopyFor } from '../i18n/recentOperations.js'
 import { createWorkbenchClient, WorkbenchError, awareTimestamp } from '../api/workbench.js'
 import { copyFor, safeError } from '../i18n/workbench.js'
@@ -40,11 +41,13 @@ const RecentOperations = defineAsyncComponent(() => import('../components/workbe
 const recentCopy = computed(() => operationsCopyFor(locale.value))
 const recentOpen = ref(false), sourcePane = ref(null), recentToggle = ref(null)
 const reportsPane = ref(null), followupPane = ref(null), ingestionPane = ref(null)
-const recent = createRecentOperationsChannel({ denied(code) {
+function denied(code) {
   disconnect()
   errorCode.value = code
   status.value = 'denied'
-} })
+}
+const recent = createRecentOperationsChannel({ denied })
+const spending = provideAllowance(locale, denied)
 const recentMethods = Object.freeze({
   recent: recent.recent, verify: recent.verify, cleanup: recent.cleanup, status: recent.status,
   cancelNative: recent.cancelNative,
@@ -97,6 +100,7 @@ const reportMethods = Object.freeze(Object.fromEntries([
   catch (e) { if (['unauthorized', 'origin_denied', 'disconnected'].includes(e?.code)) disconnect(); throw e }
 }]).concat([['clear', () => client.clearConnectedReports()]])))
 const followupMethods = Object.freeze(Object.fromEntries([
+  ['readParent', 'connectedFollowupParent'],
   ['plan', 'connectedFollowupPlan'], ['start', 'connectedFollowupStart'], ['status', 'connectedFollowupStatus'],
   ['cancel', 'connectedFollowupCancel'], ['read', 'connectedFollowupRead'], ['download', 'connectedFollowupDownload'],
   ['history', 'connectedFollowupHistory']
@@ -194,7 +198,7 @@ const populationMethods = Object.freeze({
 let generation = 0
 const reviewReset = ref(0)
 const graphEntries = computed(() => graphData.value?.[graphKind.value] || [])
-function clearProtected() { recentOpen.value = false; recent.clear(); clearNativeViews(); sourceCatalog.value = null; sourceReset.value++; populationReset.value++; preparationReset.value++; nativeReset.value++; nativeReady.value = null; inspectedSource.value = null; graphData.value = null; result.value = null; graphPage.value = 0 }
+function clearProtected() { recentOpen.value = false; recent.clear(); spending.clear(); clearNativeViews(); sourceCatalog.value = null; sourceReset.value++; populationReset.value++; preparationReset.value++; nativeReset.value++; nativeReady.value = null; inspectedSource.value = null; graphData.value = null; result.value = null; graphPage.value = 0 }
 function disconnect() { generation++; client.disconnect(); token.value = ''; reveal.value = false; connected.value = false; busy.value = false; clearProtected(); errorCode.value = ''; ingestionRequest.value = ''; status.value = 'disconnected' }
 function cancel() { generation++; twoHopReset.value++; reviewReset.value++; experimentCancel.value++; populationReset.value++; client.ensemble.cancel(); client.cancel(); busy.value = false; status.value = 'cancelled'; errorCode.value = ''; if (!connected.value) { client.disconnect(); token.value = ''; clearProtected() } }
 async function operation(action, connecting = false, source = false, ingestion = '', population = false, preserveProtected = false, graphRefresh = false) {
@@ -223,7 +227,10 @@ async function connect() {
   token.value = ''; reveal.value = false
   const epoch = generation + 1
   const data = await operation(() => client.connect(credentials), true)
-  if (epoch === generation && connected.value && data) recent.bind(credentials, data.graph_id)
+  if (epoch === generation && connected.value && data) {
+    recent.bind(credentials, data.graph_id)
+    spending.bind(credentials, data.graph_id)
+  }
   return data
 }
 function refreshGraph() {
@@ -272,6 +279,7 @@ onBeforeUnmount(disconnect)
         </form><p id="connection-help" class="help">{{ copy.privacy }}</p>
         <p class="status" role="status" aria-live="polite" aria-atomic="true">{{ copy.status[status] }}<span v-if="bannerError"> · {{ bannerError }}</span><span v-if="populationStatus"> · {{ populationStatus }}</span></p><button v-if="busy" type="button" @click="cancel">{{ copy.cancel }}</button>
       </section>
+      <AllowanceReview v-if="connected && graphData" header />
       <div v-if="connected && graphData" class="operations-entry" id="operations-entry">
         <button ref="recentToggle" class="recent-toggle" type="button" :aria-expanded="recentOpen" aria-controls="recent-panel"
           @click="recentOpen ? closeRecent() : (recentOpen = true)">
@@ -353,4 +361,13 @@ onBeforeUnmount(disconnect)
 .operations-entry{margin-bottom:24px;display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap}
 .operations-entry .help{margin:0}.operations-entry #recent-panel{flex-basis:100%;min-width:0}
 .recent-toggle{display:inline-flex;align-items:center;gap:10px}.recent-toggle[aria-expanded=true]{border-color:var(--primary)}
+.workbench :deep(.allowance){min-width:0;overflow-wrap:anywhere;border-inline-start:3px solid var(--blue,var(--primary));padding:8px 14px;margin:16px 0;background:var(--paper,var(--canvas));color:var(--text,var(--ink))}
+.workbench :deep(.allowance-header){padding:20px;margin:0 0 24px;background:var(--surface);border:1px solid var(--border);border-radius:8px}
+.workbench :deep(.allowance-metrics),.workbench :deep(.allowance-buttons){display:flex;align-items:center;flex-wrap:wrap;gap:8px 18px;font-variant-numeric:tabular-nums}
+.workbench :deep(.allowance-buttons){margin:10px 0}
+.workbench :deep(.allowance-buttons button){background:transparent;color:var(--blue,var(--primary));border:1px solid currentColor;border-radius:5px;max-width:100%;font:inherit;padding:8px 12px;min-height:44px;cursor:pointer}
+.workbench :deep(.allowance-buttons button:focus-visible){outline:3px solid currentColor;outline-offset:3px}
+@media(prefers-color-scheme:dark){
+  .workbench :deep(.allowance-header),.workbench :deep(.allowance:not(.recent-operations *)){--ink:#eef4f5;--primary:#9abdfb;--border:#39494e;--surface:#1a2328;--canvas:#12191d;color-scheme:dark}
+}
 </style>

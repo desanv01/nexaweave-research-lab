@@ -112,12 +112,14 @@ class _ChildConnection:
 def _bootstrap(value):
     from uuid import UUID
 
-    from .managed_research_startup import _LocalReportTransportFactory
     from .report_models import BoundedReportModelFactory
 
-    if type(value) is not dict or set(value) != {'version', 'frozen', 'operation', 'deadline', 'port', 'model'}:
+    if type(value) is not dict or type(value.get('version')) is not int or value['version'] not in (1, 2):
         raise ValueError
-    if type(value['version']) is not int or value['version'] != 1:
+    keys = {'version', 'frozen', 'operation', 'deadline', 'port', 'model'}
+    if value['version'] == 2:
+        keys.add('token')
+    if set(value) != keys:
         raise ValueError
     frozen, port, deadline = value['frozen'], value['port'], value['deadline']
     if type(frozen) is not dict or set(frozen) != {'identity', 'context', 'configuration'}:
@@ -134,8 +136,14 @@ def _bootstrap(value):
     if (not operation.is_absolute() or operation.resolve(strict=True) != operation
             or operation.name != UUID(identity['report_id']).hex):
         raise ValueError
+    if value['version'] == 2:
+        from .report_gateway import GatewayTransportFactory
+        transport = GatewayTransportFactory(port, value['token'])
+    else:
+        from .managed_research_startup import _LocalReportTransportFactory
+        transport = _LocalReportTransportFactory(port)
     # Keep the original default-limits insertion order for the factory hash.
-    factory = BoundedReportModelFactory(_LocalReportTransportFactory(port), value['model'], dict(DEFAULT_LIMITS))
+    factory = BoundedReportModelFactory(transport, value['model'], dict(DEFAULT_LIMITS))
     if not factory.configured():
         raise ValueError
     return frozen, factory, operation, deadline

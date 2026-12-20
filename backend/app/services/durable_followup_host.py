@@ -102,7 +102,10 @@ class DurableFollowupHost:
                 raise FollowupError('turn_conflict')
             self._reauthorize(prior)
             return self._dto(prior,payload,'plan')
-        parent,binding,context,provenance,_=freeze_parent(self.parent,payload['report_id'],payload['report_plan_sha256'])
+        parent,binding,context,provenance,bundle=freeze_parent(self.parent,payload['report_id'],payload['report_plan_sha256'])
+        if payload['question'].startswith('[Evidence] '):
+            from .evidence_challenge import validate_selection
+            validate_selection(payload['question'], context, bundle['full_report.md'].decode('utf-8'))
         history=self.store.latest(self.principal,payload['report_id'],payload['report_plan_sha256'])
         if payload['expected_history_sha256'] is not None and payload['expected_history_sha256']!=history['head_sha256']:
             raise FollowupError('history_changed')
@@ -253,17 +256,29 @@ class DurableFollowupHost:
             operation=Path(ensure_directory(str(self.root),row.turn_id.hex))
             ephemeral=dict(row.frozen,parent_manifest=parent.manifest,
                 parent_requirement=parent.frozen['identity']['options']['requirement'])
-            outcome=FollowupProcess(frozen=ephemeral,model_factory=self.model_factory,
-                operation_root=operation,parent_bundle=bundle,prior=prior).run(
-                checkpoint=checkpoint,first_call=lambda:self.store.first_request(self.principal,wire),
-                cancelled=lambda:self._row(wire).cancel_requested or bool(callable(cancelled) and cancelled()),
-                heartbeat=heartbeat,reauthorize=lambda:self._reauthorize(self._row(wire),deadline=deadline,tick=tick),
-                deadline=deadline)
+            from .report_gateway import managed_calls
+            def reauthorize():
+                self._reauthorize(self._row(wire),deadline=deadline,tick=tick)
+            with managed_calls(self, row, checkpoint, reauthorize) as (factory, frozen):
+                if frozen is not row.frozen:
+                    ephemeral['configuration'] = frozen['configuration']
+                outcome=FollowupProcess(frozen=ephemeral,model_factory=factory,
+                    operation_root=operation,parent_bundle=bundle,prior=prior).run(
+                    checkpoint=checkpoint,first_call=lambda:self.store.first_request(self.principal,wire),
+                    cancelled=lambda:self._row(wire).cancel_requested or bool(callable(cancelled) and cancelled()),
+                    heartbeat=heartbeat,reauthorize=reauthorize,deadline=deadline)
             if outcome.state!='completed':
+                if frozen.get('_price_refused') is True and outcome.cleanup == dict(
+                        known=True, pending=False, owner_thread_alive=False):
+                    return self.store.finish(self.principal, wire, state='failed',
+                        cleanup=outcome.cleanup, error_code='budget_denied',
+                        price_refused=True).public(self.authorization(row))
                 return self.store.finish(self.principal,wire,state=outcome.state,
                     cleanup=outcome.cleanup,error_code=outcome.error_code).public(self.authorization(row))
             self.store.stage_publication(self.principal, wire, outcome.manifest, outcome.cleanup)
             completed = self._publish(row, wire, outcome, deadline, checkpoint, tick, report, context, bundle, prior)
+            from .report_gateway import settle_drained
+            settle_drained(frozen, completed)
             return completed.public(self.authorization(completed))
         except Exception as error:
             code=getattr(error,'code','followup_uncertain')
@@ -309,12 +324,20 @@ class DurableFollowupHost:
                     or type(trace['schema_version']) is not int or trace['schema_version']!=1
                     or type(trace['executed']) is not list or len(trace['executed'])>2):
                 raise FollowupError('conflict')
+            challenge = row.frozen['identity']['options']['question'].startswith('[Evidence] ')
+            tools = ('recorded_native_events','quick_search','panorama_search','insight_forge')
+            if challenge:
+                tools += ('source_passages',)
             for entry in trace['executed']:
                 if (type(entry) is not dict or set(entry)!={'tool','parameters','observation'}
-                        or entry['tool'] not in ('recorded_native_events','quick_search','panorama_search','insight_forge')
+                        or entry['tool'] not in tools
                         or type(entry['parameters']) is not dict or type(entry['observation']) is not str
                         or len(entry['observation'])>1500):
                     raise FollowupError('conflict')
+            if challenge:
+                from .evidence_challenge import verify_challenge
+                verify_challenge(row.frozen['identity'], context,
+                                 bundle['full_report.md'].decode('utf-8'), answer, trace['executed'])
             receipt=dict(schema_version=1,turn_id=str(row.turn_id),plan_sha256=row.plan_sha256,
                 parent_report_id=report['report_id'],parent_report_plan_sha256=report['plan_sha256'],
                 parent_report_receipt_sha256=report['receipt_sha256'],

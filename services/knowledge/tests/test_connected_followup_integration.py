@@ -564,6 +564,14 @@ async def test_actual_report_followup_history_and_disabled_exports(factory, tmp_
                 validate_read as validate_turn_read, validate_download as validate_turn_download,
                 next_head, empty_head)
             from app.services.durable_followup_host import DurableFollowupHost
+            from followup_allowance_fixture import (AllowanceBrowserSession, race_last_allowance,
+                scoped_allowance, settled_allowance)
+            from nexaweave_execution.spending import SpendingLedger
+            ceilings = {preparation_row.operation_id: prep.ceiling, native_row.run_id: native_host.ceiling,
+                        row.report_id: report_capacity.ceiling_microusd}
+            allowance = settled_allowance(factory, before_budget, ceilings)
+            saved_costs = {}
+            browser_exports = {}
             with factory() as conn:
                 migrate_followups(conn)
             follow_enabled = [True]
@@ -585,12 +593,12 @@ async def test_actual_report_followup_history_and_disabled_exports(factory, tmp_
             phases.end('followup-setup')
             async with follow_temporal.worker():
                 if browser_mode:
-                    from followup_browser_fixture import FollowupBrowserSession
                     browser_root = tmp_path / 'followup-browser'
                     browser_root.mkdir()
-                    browser = FollowupBrowserSession(directory=browser_root, prep=prep, native_host=native_host,
+                    browser = AllowanceBrowserSession(directory=browser_root, prep=prep, native_host=native_host,
                         reports=reports, followups=followups, report_reference=reference,
                         report_result=completed, deadline=deadline)
+                    browser.expected_summary = allowance
                     await asyncio.to_thread(browser.__enter__)
                     for locale in ('en', 'zh', 'ms'):
                         proof = await asyncio.to_thread(browser.perform, 'locale', dict(locale=locale))
@@ -625,6 +633,8 @@ async def test_actual_report_followup_history_and_disabled_exports(factory, tmp_
                                                 prep.account_id, finished[0][0], identity, follow_log)
                     if browser:
                         await asyncio.to_thread(browser.perform, 'followup-start', identity)
+                    elif ordinal == 2:
+                        await asyncio.to_thread(race_last_allowance, factory, prep, payload, followups, identity)
                     else:
                         await asyncio.to_thread(followups.start,identity)
                     owned = followups.store.get('owner',identity['turn_id'],identity['plan_sha256'])
@@ -641,6 +651,14 @@ async def test_actual_report_followup_history_and_disabled_exports(factory, tmp_
                     assert result['receipt']['semantic_support_status']=='not_reviewed'
                     phases.end(turn_phase + '-result-proof')
                     phases.start(turn_phase + '-protected-read-publication-proof')
+                    ceilings[owned.turn_id] = 4
+                    status = native_host.budget.status('owner', prep.account_id)
+                    allowance = settled_allowance(factory, status, ceilings)
+                    cost = SpendingLedger(factory).summary('owner', status.project_id, operation_id=owned.turn_id)
+                    assert cost == scoped_allowance(allowance, identity['turn_id'])
+                    saved_costs[owned.turn_id] = cost['operations'][0]
+                    if browser:
+                        browser.expected_summary = allowance
                     read_turn = (await asyncio.to_thread(browser.perform, 'followup-read', identity) if browser
                                  else await asyncio.to_thread(followups.read,identity))
                     validate_turn_read(read_turn,prep.display_graph_id,followups.scope_dto,identity,'owner')
@@ -671,6 +689,7 @@ async def test_actual_report_followup_history_and_disabled_exports(factory, tmp_
                             artifact = downloaded['artifact']
                             assert proof == dict(turn_id=identity['turn_id'], plan_sha256=identity['plan_sha256'],
                                 kind=kind, name=artifact['name'], size=artifact['size'], sha256=artifact['sha256'])
+                            browser_exports[identity['turn_id'], kind] = proof
                         history = await asyncio.to_thread(browser.perform, 'followup-history',
                             dict(schema_version=1,report_id=reference['report_id'],report_plan_sha256=reference['plan_sha256'],before_ordinal=None))
                         assert history['total_completed'] == ordinal and history['head_sha256'] == head
@@ -696,6 +715,8 @@ async def test_actual_report_followup_history_and_disabled_exports(factory, tmp_
             phases.start('followup-disabled-history-exports-recovery')
             rows=[json.loads(line) for line in follow_log.read_text().splitlines()]
             assert sum('call' in row for row in rows)==6 and sum(row.get('closed',False) for row in rows)==2
+            assert [row.get('call') for row in rows] == [1, 2, 3, None] * 2
+            assert [row['calls'] for row in rows if row.get('closed')] == [3, 3]
             follow_enabled[0]=False
             final_budget=native_host.budget.status('owner',prep.account_id)
             if browser_mode:
@@ -712,6 +733,8 @@ async def test_actual_report_followup_history_and_disabled_exports(factory, tmp_
                 if browser:
                     recovered_browser = await asyncio.to_thread(browser.perform, 'followup-recover', {**identity, 'reload':True})
                     assert recovered_browser['receipt'] == result['receipt']
+                    assert recovered_browser['receipt_sha256'] == result['receipt_sha256']
+                    assert recovered_browser['published_history_head_sha256'] == result['published_history_head_sha256']
                     read_browser = await asyncio.to_thread(browser.perform, 'followup-read', identity)
                     validate_turn_read(read_browser, prep.display_graph_id, followups.scope_dto, identity, 'owner')
                     assert read_browser['content'] == answer
@@ -721,8 +744,13 @@ async def test_actual_report_followup_history_and_disabled_exports(factory, tmp_
                             report_plan_sha256=reference['plan_sha256'], before_ordinal=None))
                     assert history_browser == page
                     for kind in ('answer', 'conversation'):
-                        await asyncio.to_thread(browser.perform, 'followup-export', {**identity, 'kind':kind})
+                        proof = await asyncio.to_thread(browser.perform, 'followup-export', {**identity, 'kind':kind})
+                        assert proof == browser_exports[identity['turn_id'], kind]
                 retained=followups.store.get('owner',identity['turn_id'],identity['plan_sha256'])
+                restored = SpendingLedger(factory).summary(
+                    'owner', final_budget.project_id, operation_id=retained.turn_id)
+                assert restored == scoped_allowance(allowance, identity['turn_id'])
+                assert restored['operations'] == [saved_costs[retained.turn_id]]
                 again=await recover(followups.start,identity)
                 assert again['receipt']==result['receipt']
                 reread=await recover(followups.read,identity)
@@ -742,6 +770,7 @@ async def test_actual_report_followup_history_and_disabled_exports(factory, tmp_
                         assert [item['tool'] for item in json.loads(raw)['executed']]==['quick_search','recorded_native_events']
                 assert followups.store.get('owner',identity['turn_id'],identity['plan_sha256'])==retained
             assert native_host.budget.status('owner',prep.account_id)==final_budget and follow_log.read_bytes()==final_log
+            assert settled_allowance(factory, final_budget, ceilings) == allowance
             assert all((parent_root/name).read_bytes()==raw for name,raw in parent_files.items())
             assert all((input_root/name).read_bytes()==raw for name,raw in {**original_inputs,**original_outputs}.items())
             assert report_log.read_bytes()==before_calls

@@ -3,6 +3,7 @@ import { guardWorkbenchPromise } from './nativeEnsemble.js'
 import { validatePreparationResult } from './simulationPreparation.js'
 import { nativeLaunchIdentity, validateNativeLaunchResult } from './nativeLaunch.js'
 import { validateIngestionResult } from './sourceIngestion.js'
+import { allowanceRequest, validateAllowance } from './allowance.js'
 
 export const filters = Object.freeze(['all', 'attention', 'running', 'completed', 'cancelled'])
 const kinds = ['ingestion', 'preparation', 'native', 'report', 'followup', 'source']
@@ -86,7 +87,7 @@ export function createRecentOperationsChannel({ fetchImpl = globalThis.fetch, de
     if (signal?.aborted) fail('cancelled')
     cancel()
     const current = session, controller = new AbortController()
-    const cap = ['preparation', 'verify-graph'].includes(route) ? 263168 : ['native', 'native-cancel'].includes(route) ? 65664 : 131072
+    const cap = route === 'allowance' ? 1048576 : ['preparation', 'verify-graph'].includes(route) ? 263168 : ['native', 'native-cancel'].includes(route) ? 65664 : 131072
     const path = route === 'preparation' ? '/api/preparation/' + current.graph + '/status'
       : route === 'native' ? '/api/native-launch/status/' + current.graph
         : route === 'native-cancel' ? '/api/native-launch/cancel/' + current.graph
@@ -96,7 +97,7 @@ export function createRecentOperationsChannel({ fetchImpl = globalThis.fetch, de
     const abort = () => controller.abort()
     signal?.addEventListener('abort', abort, { once: true })
     let expired = false, reader, response
-    const timer = setTimeout(() => { expired = true; abort() }, ['recent', 'retry-cleanup'].includes(route) ? deadlineMs : 125000)
+    const timer = setTimeout(() => { expired = true; abort() }, ['recent', 'retry-cleanup', 'allowance'].includes(route) ? deadlineMs : 125000)
     const guard = guardWorkbenchPromise(controller, () => expired)
     const owned = () => {
       if (session !== current || active !== controller || controller.signal.aborted) fail(expired ? 'deadline' : 'cancelled')
@@ -261,5 +262,9 @@ export function createRecentOperationsChannel({ fetchImpl = globalThis.fetch, de
         value.fingerprint !== payload.fingerprint || !value.receipt) fail()
     return value
   }
-  return Object.freeze({ bind, clear, cancel, recent, verify, cleanup, status, verifyGraph, cancelNative })
+  async function allowance(operationId = null, { signal } = {}) {
+    const data = await post('allowance', allowanceRequest(operationId), signal)
+    return validateAllowance(data, operationId)
+  }
+  return Object.freeze({ bind, clear, cancel, recent, verify, cleanup, status, verifyGraph, cancelNative, allowance })
 }

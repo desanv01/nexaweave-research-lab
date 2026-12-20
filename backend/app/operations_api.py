@@ -37,7 +37,7 @@ def register_operation_routes(app, settings, **facades):
             response.headers["X-Content-Type-Options"] = "nosniff"
         return response
 
-    def run(graph_id, cleanup):
+    def run(graph_id, cleanup, *, allowance=False):
         try:
             if graph_id != settings.display_graph_id:
                 raise RecoveryError("not_found")
@@ -45,6 +45,9 @@ def register_operation_routes(app, settings, **facades):
             if not capacity.acquire(blocking=False):
                 raise RecoveryError("busy")
             try:
+                if allowance:
+                    from .services.recent_operations import spending_summary
+                    return jsonify(success=True, data=spending_summary(settings, facades, body))
                 return jsonify(success=True, data=recent(settings, facades, body, cleanup=cleanup))
             finally:
                 capacity.release()
@@ -61,6 +64,10 @@ def register_operation_routes(app, settings, **facades):
     @app.post("/api/operations/<graph_id>/recent")
     def operations_recent(graph_id):
         return run(graph_id, False)
+
+    @app.post("/api/operations/<graph_id>/allowance")
+    def operations_allowance(graph_id):
+        return run(graph_id, False, allowance=True)
 
     @app.post("/api/operations/<graph_id>/retry-cleanup")
     def operations_retry_cleanup(graph_id):

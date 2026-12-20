@@ -159,11 +159,56 @@ class _LocalReportTransportFactory:
             raise
 
 
+def _research_route(kind, model):
+    route = os.environ.get(_PREFIX + kind + "_ROUTE", "loopback")
+    if route == "loopback":
+        raw = os.environ[_PREFIX + kind + "_PORT"]
+        if not re.fullmatch(r"[1-9][0-9]{0,4}", raw) or int(raw) > 65535:
+            raise ValueError("invalid managed port")
+        return _LocalReportTransportFactory(int(raw))
+    if route != "deepseek" or _PREFIX + kind + "_PORT" in os.environ:
+        raise ValueError("ambiguous managed route")
+    from .research_transport import hosted_terms
+    from .report_gateway import HostedReportTransportFactory
+    try:
+        terms = hosted_terms(kind, model)
+    except Exception:
+        # Missing or revoked dispatch authority must not hide existing files.
+        return _ReadOnlyRoute()
+    return HostedReportTransportFactory(terms)
+
+
+@dataclass(frozen=True)
+class _ReadOnlyRoute:
+    def __call__(self, **_):
+        raise ValueError("managed generation disabled")
+
+
+def _research_guard(kind, account, runtime, factory):
+    if type(factory.transport_factory) is _ReadOnlyRoute:
+        return lambda: False
+    key = _PREFIX + kind + "_ROUTE"
+    route = os.environ.get(key, "loopback")
+    names = ["MODEL", "CEILING_MICROUSD", "ARTIFACT_ROOT"]
+    if route == "loopback":
+        names.append("PORT")
+    base = _settings_guard(kind, account, runtime, *names)
+
+    def allowed():
+        if not base() or os.environ.get(key, "loopback") != route:
+            return False
+        try:
+            return _research_route(kind, factory.model_name) == factory.transport_factory
+        except Exception:
+            return False
+    return allowed
+
+
 def _managed_report_settings(settings, preparation_root, runtime):
     enabled = os.environ.get(_PREFIX + "REPORT_ENABLED", "0")
-    if enabled == "0":
+    if enabled == "0" and _PREFIX + "REPORT_ARTIFACT_ROOT" not in os.environ:
         return None
-    if enabled != "1":
+    if enabled not in {"0", "1"}:
         raise ValueError("invalid managed report mode")
 
     from nexaweave_execution.native_owned_binding import _safe_ancestors
@@ -177,13 +222,12 @@ def _managed_report_settings(settings, preparation_root, runtime):
             or artifact_root.parent == artifact_root
             or artifact_root.is_relative_to(preparation_root) or preparation_root.is_relative_to(artifact_root)):
         raise ValueError("distinct owned report artifact root required")
-    port_raw = os.environ[_PREFIX + "REPORT_PORT"]
-    ceiling_raw = os.environ[_PREFIX + "REPORT_CEILING_MICROUSD"]
-    if (re.fullmatch(r"[1-9][0-9]{0,4}", port_raw) is None or int(port_raw) > 65535
-            or re.fullmatch(r"[1-9][0-9]{0,18}", ceiling_raw) is None or int(ceiling_raw) > 2**63 - 1):
+    model_name = os.environ.get(_PREFIX + "REPORT_MODEL", "read-only") if enabled == "0" else os.environ[_PREFIX + "REPORT_MODEL"]
+    ceiling_raw = "1" if enabled == "0" else os.environ[_PREFIX + "REPORT_CEILING_MICROUSD"]
+    if (re.fullmatch(r"[1-9][0-9]{0,18}", ceiling_raw) is None or int(ceiling_raw) > 2**63 - 1):
         raise ValueError("invalid managed report port or ceiling")
     model = BoundedReportModelFactory(
-        _LocalReportTransportFactory(int(port_raw)), os.environ[_PREFIX + "REPORT_MODEL"], dict(DEFAULT_LIMITS),
+        _ReadOnlyRoute() if enabled == "0" else _research_route("REPORT", model_name), model_name, dict(DEFAULT_LIMITS),
     )
     if not model.configured() or len(pickle.dumps(model)) > 65536:
         raise ValueError("invalid managed report model")
@@ -231,36 +275,80 @@ def _managed_preparation_settings(account, runtime, recovery):
         return None
     from .native_launch_models import ManagedPreparationChat
 
-    port, model, ceiling, allowed = _local_settings("PREPARATION", account, runtime)
-    endpoint = f"http://127.0.0.1:{port}/v1"
+    terms = None
+    route_key = _PREFIX + "PREPARATION_ROUTE"
+    if os.environ.get(route_key, "loopback") == "loopback":
+        port, model, ceiling, guard = _local_settings("PREPARATION", account, runtime)
+        endpoint = f"http://127.0.0.1:{port}/v1"
+
+        def allowed():
+            return guard() and os.environ.get(route_key, "loopback") == "loopback"
+    else:
+        from .research_transport import hosted_terms
+        model = os.environ[_PREFIX + "PREPARATION_MODEL"]
+        try:
+            terms = hosted_terms("PREPARATION", model)
+        except Exception:
+            if os.environ.get(route_key) != "deepseek":
+                raise
+            return None
+        price = os.environ[_PREFIX + "PREPARATION_CEILING_MICROUSD"]
+        if (_PREFIX + "PREPARATION_PORT" in os.environ
+                or not re.fullmatch(r"[1-9][0-9]{0,18}", price) or int(price) > 2**63 - 1):
+            raise ValueError("invalid hosted preparation")
+        guard = _settings_guard("PREPARATION", account, runtime, "MODEL", "CEILING_MICROUSD", "ROUTE")
+        port, ceiling, endpoint = None, int(price), "https://api.deepseek.com"
+
+        def allowed():
+            try:
+                return (guard() and _PREFIX + "PREPARATION_PORT" not in os.environ
+                        and hosted_terms("PREPARATION", model) == terms)
+            except Exception:
+                return False
     authorize = recovery.guard(allowed)
 
     def client():
         if not authorize():
             raise ValueError("managed preparation disabled")
-        return ManagedPreparationChat(port, model, authorize)
+        if terms is None:
+            return ManagedPreparationChat(port, model, authorize)
+        return ManagedPreparationChat(None, model, authorize, terms_sha256=terms)
 
     return dict(authorize=authorize, chat_client_factory=client, model_name=model,
                 base_url=endpoint, ceiling_microusd=ceiling)
 
 
 def _managed_followup_settings(account, runtime, preparation_root, report_settings):
-    if os.environ.get(_PREFIX + "FOLLOWUP_ENABLED", "0") == "0":
+    enabled = os.environ.get(_PREFIX + "FOLLOWUP_ENABLED", "0")
+    if enabled == "0" and _PREFIX + "FOLLOWUP_ARTIFACT_ROOT" not in os.environ:
         return None
+    if enabled not in ("0", "1"):
+        raise ValueError("invalid managed follow-up mode")
     if report_settings is None:
         raise ValueError("managed follow-up requires a report host")
     from nexaweave_execution.native_owned_binding import _safe_ancestors
     from .connected_followup_client import DEFAULT_LIMITS
     from .report_models import BoundedReportModelFactory
 
-    port, model, ceiling, allowed = _local_settings("FOLLOWUP", account, runtime, "ARTIFACT_ROOT")
+    if enabled == "0":
+        model, ceiling = os.environ.get(_PREFIX + "FOLLOWUP_MODEL", "read-only"), 1
+    elif os.environ.get(_PREFIX + "FOLLOWUP_ROUTE", "loopback") == "loopback":
+        _, model, ceiling, _ = _local_settings("FOLLOWUP", account, runtime, "ARTIFACT_ROOT")
+    else:
+        model = os.environ[_PREFIX + "FOLLOWUP_MODEL"]
+        raw = os.environ[_PREFIX + "FOLLOWUP_CEILING_MICROUSD"]
+        if not re.fullmatch(r"[1-9][0-9]{0,18}", raw) or int(raw) > 2**63 - 1:
+            raise ValueError("invalid managed follow-up ceiling")
+        ceiling = int(raw)
     root = Path(os.environ[_PREFIX + "FOLLOWUP_ARTIFACT_ROOT"])
     if (not root.is_absolute() or not _safe_ancestors(root) or not root.is_dir()
             or root.resolve(strict=True) != root or root.parent == root or any(
                 root.is_relative_to(other) or other.is_relative_to(root)
                 for other in (preparation_root, report_settings[0]))):
         raise ValueError("distinct owned follow-up root required")
-    factory = BoundedReportModelFactory(_LocalReportTransportFactory(port), model, dict(DEFAULT_LIMITS))
+    route = _ReadOnlyRoute() if enabled == "0" else _research_route("FOLLOWUP", model)
+    factory = BoundedReportModelFactory(route, model, dict(DEFAULT_LIMITS))
+    allowed = _research_guard("FOLLOWUP", account, runtime, factory)
     if not factory.configured() or len(pickle.dumps(factory)) > 65536:
         raise ValueError("invalid managed follow-up model")
     return root, ceiling, factory, allowed
@@ -294,13 +382,36 @@ def _managed_native_settings(account, runtime):
     ceiling = number("CEILING_MICROUSD")
     limits = {name.lower(): number(name) for name in
               ("MAX_CALLS", "MAX_INPUT_BYTES", "MAX_OUTPUT_TOKENS", "MAX_RUN_SECONDS")}
-    backend = ManagedLocalNativeBackend(number("PORT"), pinned[keys["MODEL"]])
+    route_key = _PREFIX + "NATIVE_ROUTE"
+    route = os.environ.get(route_key, "loopback")
+    if route == "loopback":
+        backend = ManagedLocalNativeBackend(number("PORT"), pinned[keys["MODEL"]])
+    elif route == "deepseek" and pinned[keys["PORT"]] is None:
+        from .native_launch_models import ManagedHostedNativeBackend
+        from .research_transport import hosted_terms
+        name = pinned[keys["MODEL"]]
+        try:
+            terms = hosted_terms("NATIVE", name)
+        except Exception:
+            return None
+        backend = ManagedHostedNativeBackend(name, terms)
+    else:
+        raise ValueError("invalid managed native route")
     model = BoundedNativeModelFactory(
-        platforms, limits, backend, mode="local", transport_timeout_seconds=number("TIMEOUT_SECONDS"),
+        platforms, limits, backend, mode="local" if route == "loopback" else "hosted",
+        transport_timeout_seconds=number("TIMEOUT_SECONDS"),
         cooperative_transport=True,
     )
 
     def authorize():
+        if os.environ.get(route_key, "loopback") != route:
+            return False
+        if route == "deepseek":
+            try:
+                if hosted_terms("NATIVE", name) != terms:
+                    return False
+            except Exception:
+                return False
         return all(os.environ.get(key) == value for key, value in pinned.items())
 
     if (ceiling > 2**63 - 1 or not backend.configured() or not model.configured()
@@ -354,8 +465,11 @@ def _operator_store(settings):
             or str(project.project_id) != scope["project_id"]
             or project.principal != settings.principal or project.revision != int(revision)):
         raise ValueError("managed project or scope mismatch")
-    balance = BudgetLedger(connect).status(settings.principal, account)
-    if balance.project_id != project.project_id:
+    # Resolve ownership independently from admission. A frozen balance
+    # still permits authenticated inspection, exports and reconciliation.
+    with connect() as conn:
+        account_binding = BudgetLedger._account(conn, settings.principal, account)
+    if account_binding[2] != project.project_id:
         raise ValueError("managed budget account ownership mismatch")
     return connect, account
 
@@ -569,8 +683,7 @@ async def _run_workers(config_class, settings, host, port, connect, account, roo
                 from .durable_report_host import DurableReportHost
 
                 report_root, ceiling, model, events = report_settings
-                report_allowed = recovery.guard(_settings_guard(
-                    "REPORT", account, runtime, "PORT", "MODEL", "CEILING_MICROUSD", "ARTIFACT_ROOT"))
+                report_allowed = recovery.guard(_research_guard("REPORT", account, runtime, model))
                 reports = DurableReportHost(
                     settings, connect, reader, launch, report_root, account_id=account,
                     ceiling_microusd=ceiling, authorize=report_allowed, model_factory=model,

@@ -103,9 +103,14 @@ class IngestionSettings:
         uuid_value(str(self.account_id))
         _money(self.ceiling_microusd)
         values = self.provider_environment or {}
-        for key in ("KNOWLEDGE_LLM_BASE_URL", "KNOWLEDGE_LLM_MODEL", "KNOWLEDGE_LLM_API_KEY",
-                    "KNOWLEDGE_EMBEDDING_BASE_URL", "KNOWLEDGE_EMBEDDING_MODEL", "KNOWLEDGE_EMBEDDING_API_KEY",
-                    "KNOWLEDGE_EMBEDDING_DIMENSION", "KNOWLEDGE_NEO4J_URI", "KNOWLEDGE_NEO4J_USER", "KNOWLEDGE_NEO4J_PASSWORD"):
+        roles = ["LLM", "EMBEDDING"]
+        if values.get("KNOWLEDGE_SEARCH_RECIPE") == "hybrid_cross_encoder":
+            roles.append("RERANKER")
+        required = ["KNOWLEDGE_EMBEDDING_DIMENSION", "KNOWLEDGE_NEO4J_URI",
+                    "KNOWLEDGE_NEO4J_USER", "KNOWLEDGE_NEO4J_PASSWORD"]
+        required.extend(f"KNOWLEDGE_{role}_{field}" for role in roles
+                        for field in ("BASE_URL", "MODEL", "API_KEY"))
+        for key in required:
             value = values.get(key)
             if type(value) is not str or not 1 <= len(value) <= 1024 or any(ord(c) < 32 or ord(c) == 127 for c in value):
                 raise SourceError("model_calls_disabled")
@@ -114,16 +119,17 @@ class IngestionSettings:
             if not dimension.isascii() or not dimension.isdecimal() or str(int(dimension)) != dimension or not 1 <= int(dimension) <= 4096:
                 raise ValueError
             profile = values.get("KNOWLEDGE_OPERATING_PROFILE", "hybrid")
-            if profile not in {"hybrid", "local_only"}:
+            local_embedding = values.get("KNOWLEDGE_LOCAL_EMBEDDING", "false")
+            if profile not in {"hybrid", "local_only"} or local_embedding not in {"true", "false"}:
                 raise ValueError
-            for key in ("KNOWLEDGE_LLM_BASE_URL", "KNOWLEDGE_EMBEDDING_BASE_URL", "KNOWLEDGE_NEO4J_URI"):
+            for key in ["KNOWLEDGE_NEO4J_URI", *(f"KNOWLEDGE_{role}_BASE_URL" for role in roles)]:
                 endpoint = urlsplit(values[key])
                 bolt = key == "KNOWLEDGE_NEO4J_URI"
                 if (endpoint.scheme not in ({"bolt", "neo4j"} if bolt else {"http", "https"})
                         or not endpoint.hostname or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment
                         or (bolt and endpoint.path) or (endpoint.port is not None and not 1 <= endpoint.port <= 65535)):
                     raise ValueError
-                if profile == "local_only":
+                if profile == "local_only" or (key == "KNOWLEDGE_EMBEDDING_BASE_URL" and local_embedding == "true"):
                     from .local_transport import local_endpoint
                     local_endpoint(values[key], bolt=bolt)
         except Exception:
@@ -157,7 +163,13 @@ class LazyGraphitiProvider:
                         await initialize()
                 else:
                     from .provider import GraphitiKnowledgeProvider, ProviderConfig
-                    candidate = GraphitiKnowledgeProvider(ProviderConfig.from_env())
+                    # Bind to the same host snapshot that passed admission,
+                    # never a later process-wide endpoint or model setting.
+                    # Older injected adapters expose only from_env().
+                    loader = getattr(ProviderConfig, "from_mapping", None)
+                    config = (loader(self.settings.provider_environment) if loader is not None
+                              else ProviderConfig.from_env())
+                    candidate = GraphitiKnowledgeProvider(config)
                     await candidate.initialize()
             except BaseException:
                 # Failed/cancelled initialization is terminal for this wrapper.

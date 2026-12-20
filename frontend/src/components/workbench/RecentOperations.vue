@@ -1,4 +1,5 @@
 <script setup>
+import AllowanceReview from './AllowanceReview.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { filters, allowsVisit, validOperationId, sameOperation } from '../../api/recentOperations.js'
 import { observableNativeLaunch } from '../../api/nativeLaunch.js'
@@ -430,6 +431,7 @@ function escape(event) {
               <ul><li v-for="file in proof.preparation.receipt.files" :key="file.name">{{ file.name }}<p class="pin">{{ file.sha256 }}</p></li></ul>
             </template>
           </section>
+          <AllowanceReview v-if="selected.kind !== 'source'" :operation-id="selected.operation_id" />
           <details class="identifiers"><summary>{{ copy.evidence }}</summary>
             <p>{{ copy.fingerprint }} · v{{ selected.schema_version }}</p><p class="pin">{{ selected.fingerprint || copy.states.unknown }}</p>
           </details>

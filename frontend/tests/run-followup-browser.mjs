@@ -122,6 +122,7 @@ async function* commands() {
 const followupRoute = method => `/api/connected-followup/${method}/${connection.display_graph_id}`
 const reportRoute = () => `/api/connected-report/status/${connection.display_graph_id}`
 const graphRoute = () => `/api/graph/data/${connection.display_graph_id}`
+const allowanceRoute = () => `/api/operations/${connection.display_graph_id}/allowance`
 const scope = () => page.locator('.connected-followup')
 const record = id => scope().locator(`.turn-record[data-turn-id="${id}"]`)
 function identity(payload, extra = '') {
@@ -189,6 +190,7 @@ function observe() {
     const url = new URL(request.url())
     const allowed = request.method() === 'GET' && url.pathname === graphRoute()
       || request.method() === 'POST' && (url.pathname === reportRoute()
+        || (['followup-plan', 'followup-read'].includes(currentStage) && url.pathname === allowanceRoute())
         || ['plan', 'start', 'status', 'read', 'download', 'history'].some(method => url.pathname === followupRoute(method)))
     if (!allowed || url.search || url.hash) fault = true
     if (request.method() === 'POST' && /\/connected-followup\/(plan|start)\//.test(url.pathname)) {
@@ -323,6 +325,53 @@ async function history(payload) {
   check(total === completedCount)
   return { report_id: parent.report_id, total_completed: total, head_sha256: head }
 }
+
+const usd = units => 'USD 0.' + String(units).padStart(6, '0')
+const displayed = async locator => (await boundedText(locator, 256)).trim().replace(/\s+/g, ' ')
+async function checkBalance() {
+  const metrics = page.locator('.allowance-header .allowance-metrics')
+  await visible(metrics)
+  check((await displayed(metrics.locator('strong'))).endsWith(usd(8 - 4 * completedCount)))
+  check((await displayed(metrics.locator('span'))).endsWith(usd(0)))
+}
+
+async function projectCosts() {
+  const header = page.locator('.allowance-header')
+  const load = header.locator('.allowance-check')
+  await enabled(load)
+  await exchange(allowanceRoute(), 'POST', () => load.press('Enter', { timeout: remaining() }), 65536, {})
+  const detail = header.locator('.allowance-detail')
+  await click(detail)
+  const breakdown = header.locator('.allowance-breakdown')
+  await visible(breakdown)
+  await checkBalance()
+  const expected = { cap: usd(12), accounted: usd(4 + 4 * completedCount),
+    reserved: usd(0), uncertain: usd(0), confirmed: 'Unknown', calculated: 'Unknown' }
+  for (const [key, value] of Object.entries(expected)) {
+    check(await displayed(breakdown.locator(`[data-cost-field="${key}"]`)) === value)
+  }
+  check(await bound(() => breakdown.locator('[data-cost-operation]').count()) === 3 + completedCount)
+  await click(detail)
+}
+
+async function turnCosts(id) {
+  const row = record(id)
+  await exchange(allowanceRoute(), 'POST', () => click(row.locator('.allowance-check')), 65536, { operation_id: id })
+  const detail = row.locator(`.allowance-breakdown [data-cost-operation="${id}"]`)
+  const save = detail.locator('.allowance-export')
+  await enabled(save)
+  await checkBalance()
+  check((await displayed(detail.locator('summary'))).includes(id + ' · Settled'))
+  const costs = detail.locator(':scope > dl dd')
+  check(await displayed(costs.nth(0)) === usd(4))
+  check(await displayed(costs.nth(1)) === 'Unknown' && await displayed(costs.nth(2)) === 'Unknown')
+  const waiting = page.waitForEvent('download', { timeout: remaining() })
+  waiting.catch(() => {})
+  await click(save)
+  const receipt = await hashDownload(await bound(() => waiting), `cost-${id}.json`, id)
+  return receipt.cost_sha256
+}
+
 async function plan(payload) {
   fields(payload, 'question output_language expected_history_sha256')
   check(turns.size < 2 && completedCount === turns.size)
@@ -331,7 +380,21 @@ async function plan(payload) {
     && payload.output_language === (turns.size === 0 ? 'en' : 'ms'))
   digest(payload.expected_history_sha256)
   await english()
+  await projectCosts()
   await bound(() => page.locator('#followup-question').fill(payload.question, { timeout: remaining() }))
+  if (!turns.size) {
+    // An unpinned challenge cannot be reviewed. Return to the original
+    // ordinary draft without spending a third turn on this UI check.
+    const optIn = scope().locator('#followup-challenge')
+    const requests = requestCount
+    check(!await bound(() => optIn.isChecked()))
+    await click(optIn)
+    await enabled(scope().locator('.challenge-read'))
+    check(await bound(() => scope().locator('.followup-review').isDisabled()))
+    await click(optIn)
+    await enabled(scope().locator('.followup-review'))
+    check(requests === requestCount && await bound(() => page.locator('#followup-question').inputValue()) === payload.question)
+  }
   await bound(() => page.locator('#followup-language').selectOption(payload.output_language, { timeout: remaining() }))
   const before = await history({ schema_version: 1, report_id: parent.report_id,
     report_plan_sha256: parent.plan_sha256, before_ordinal: null })
@@ -392,11 +455,12 @@ async function operation(payload, method) {
       return value.length > 0 && value.length <= 16384
     }))
     check(shown); result.rendered = true
+    result.cost_sha256 = await turnCosts(payload.turn_id)
   }
   return result
 }
 
-async function hashDownload(download, expectedName) {
+async function hashDownload(download, expectedName, costId = null) {
   check(await bound(() => download.failure()) === null)
   check(download.suggestedFilename() === expectedName)
   const saved = path.join(downloadRoot, `export-${exportCount}-${expectedName}`)
@@ -407,16 +471,29 @@ async function hashDownload(download, expectedName) {
   try {
     const before = await bound(() => file.stat()); integer(before.size, 2097152, 1)
     check(before.isFile())
+    if (costId) check(before.size <= 16384)
     const hashing = createHash('sha256'), buffer = Buffer.alloc(32768)
+    const costBytes = []
     let total = 0
     while (true) {
       const value = await bound(() => file.read(buffer, 0, Math.min(buffer.length, 2097153 - total), null))
       if (!value.bytesRead) break
       total += value.bytesRead; check(total <= 2097152); hashing.update(buffer.subarray(0, value.bytesRead))
+      if (costId) costBytes.push(Buffer.from(buffer.subarray(0, value.bytesRead)))
     }
     const after = await bound(() => file.stat())
     check(total === before.size && after.size === before.size && after.ino === before.ino && after.mtimeMs === before.mtimeMs)
-    return { size: total, sha256: hashing.digest('hex') }
+    const proof = { size: total, sha256: hashing.digest('hex') }
+    if (costId) {
+      const savedCost = commandJson(decoder.decode(Buffer.concat(costBytes)))
+      fields(savedCost, 'schema_version currency unit checked_at operation')
+      check(savedCost.schema_version === 1 && savedCost.currency === 'USD' && savedCost.unit === 'microUSD')
+      check(new Date(savedCost.checked_at).toISOString() === savedCost.checked_at)
+      check(savedCost.operation.operation_id === costId)
+      proof.cost_sha256 = sha(JSON.stringify(savedCost.operation, (_, value) => plain(value)
+        ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value))
+    }
+    return proof
   } catch (error) { primary = error; throw error }
   finally {
     const errors = []
@@ -449,6 +526,15 @@ async function recover(payload) {
   const known = identity(payload, 'reload')
   check(typeof payload.reload === 'boolean' && known.completed)
   if (payload.reload) {
+    if (context.pages().length === 1) {
+      // Keep the original completed view open while a fresh, narrow tab
+      // reconnects. Both pages remain under the same request monitor.
+      page = await bound(() => context.newPage())
+      observe()
+      await bound(() => page.setViewportSize({ width: 390, height: 844 }))
+      await bound(() => page.goto(FRONTEND + '/research', { waitUntil: 'domcontentloaded', timeout: remaining() }))
+    }
+    check(context.pages().length === 2 && mutations.size === 4)
     await bound(() => page.reload({ waitUntil: 'domcontentloaded', timeout: remaining() }))
     locale = ''; await english(); await recoverParent()
   } else await english()

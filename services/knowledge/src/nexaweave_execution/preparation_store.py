@@ -682,7 +682,15 @@ class PreparationStore:
         except LedgerError:
             raise PreparationAuthorityError('preparation_unavailable') from None
 
-    def put(self, principal, frozen):
+    def preparation_terms(self, principal, operation, plan_sha256):
+        with transaction(self._connect) as conn:
+            row = conn.execute('SELECT principal,plan_sha256,terms_sha256 FROM mf_spending.preparation_terms '
+                               'WHERE operation_id=%s', (operation,)).fetchone()
+            if row and row[:2] != (principal, plan_sha256):
+                raise PreparationAuthorityError('conflict')
+            return row[2] if row else None
+
+    def put(self, principal, frozen, *, hosted_terms=None):
         # Detach caller memory and require finite bounded JSON before persistence.
         raw = json.dumps(frozen, ensure_ascii=True, allow_nan=False, separators=(',', ':'))
         if len(raw) > 16 * 1024 * 1024:
@@ -699,11 +707,19 @@ class PreparationStore:
             if conn.execute('SELECT 1 FROM mf_preparation.seed_pairs WHERE alternate_operation_id=%s',
                             (operation,)).fetchone() is not None:
                 raise PreparationAuthorityError('conflict')
-            conn.execute('INSERT INTO mf_preparation.plans(operation_id,principal,project_id,project_revision,display_graph_id,request_sha256,plan_sha256,frozen,state,stage,completed) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,\'planned\',\'planned\',0) ON CONFLICT DO NOTHING',
+            inserted = conn.execute('INSERT INTO mf_preparation.plans(operation_id,principal,project_id,project_revision,display_graph_id,request_sha256,plan_sha256,frozen,state,stage,completed) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,\'planned\',\'planned\',0) ON CONFLICT DO NOTHING',
                          (operation, principal, project, public['project_revision'], public['display_graph_id'], request_hash, public['plan_sha256'], Jsonb(frozen)))
             row = self._get(conn, principal, operation)
             if row.request_sha256 != request_hash or _restored_row_exists(conn, row):
                 raise PreparationAuthorityError('conflict')
+            if hosted_terms is not None:
+                if inserted.rowcount == 1:
+                    conn.execute("INSERT INTO mf_spending.preparation_terms VALUES(%s,%s,%s,%s)",
+                                 (operation, principal, row.plan_sha256, hosted_terms))
+                elif not conn.execute("SELECT 1 FROM mf_spending.preparation_terms WHERE operation_id=%s "
+                                      "AND principal=%s AND plan_sha256=%s AND terms_sha256=%s",
+                                      (operation, principal, public['plan_sha256'], hosted_terms)).fetchone():
+                    raise PreparationAuthorityError('conflict')
             return row
 
     @staticmethod
