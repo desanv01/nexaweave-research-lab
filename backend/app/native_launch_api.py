@@ -29,6 +29,43 @@ def register_native_launch_routes(app, settings, *, native_launch_facade=None):
         return Response(encoded({'success': False, 'error': {'code': code}}),
                         status=STATUS[code], content_type='application/json')
 
+    def actors(action, graph_id):
+        from .services.actor_protocol import MAX_REQUEST, MAX_RESULT, validate
+        from .services.preparation_client import canonical
+        try:
+            if graph_id != settings.display_graph_id:
+                raise NativeLaunchError('not_found')
+            scope = settings.scope
+            if scope['layer'] != 'source' or scope['run_id'] is not None or scope['branch_id'] is not None:
+                raise NativeLaunchError('unauthorized')
+            if (request.args or request.mimetype != 'application/json' or request.headers.get('Transfer-Encoding')
+                    or request.headers.get('Content-Encoding') or request.content_length is None
+                    or not 0 < request.content_length <= MAX_REQUEST):
+                raise NativeLaunchError('invalid_request')
+            raw = request.stream.read(MAX_REQUEST + 1)
+            if len(raw) != request.content_length:
+                raise NativeLaunchError('invalid_request')
+            payload = validate(action, _json_object(raw))
+            data = facade.execute('actors:' + action, graph_id, payload)
+            download = action == 'download'
+            body = canonical(data) if download else encoded({'success': True, 'data': data})
+            if len(body) > MAX_RESULT:
+                raise NativeLaunchError('result_too_large')
+            response = Response(body, content_type='application/json')
+            if download:
+                response.headers['Access-Control-Expose-Headers'] = 'Content-Disposition'
+                response.headers['Content-Disposition'] = 'attachment; filename="actor-' + payload['operation_id'] + '.json"'
+            return response
+        except NativeLaunchError as error:
+            return failure(error.code)
+        except (BadRequest, ValueError, TypeError, UnicodeError, RecursionError):
+            return failure('invalid_request')
+        except Exception:
+            return failure('internal_error')
+
+    app.add_url_rule('/api/native-launch/actors/<action>/<graph_id>', 'native_launch_actors',
+                     actors, methods=['POST'])
+
     def run(method, graph_id):
         try:
             if graph_id != settings.display_graph_id:

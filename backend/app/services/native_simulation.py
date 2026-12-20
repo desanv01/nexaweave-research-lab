@@ -594,9 +594,11 @@ class NativeSimulationSession:
     def _claim_fresh_start(self):
         # This bridge is a one-shot runner. Keep the exclusive claim even after
         # failure: an uncertain native side effect must never be reset by retry.
+        self.startup_stage = 'preexisting_output'
         if self._native_output_exists():
             raise NeutralCapabilityError("invalid_request")
         try:
+            self.startup_stage = 'exclusive_claim'
             descriptor = os.open(self.simulation_dir / self._claim_name,
                                  os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except OSError:
@@ -745,12 +747,14 @@ class NativeSimulationSession:
         previous_random_state = random.getstate()
         completed = False
         try:
+            self.startup_stage = 'engine_import'
             native._load_native_engine()
             logs = native.SimulationLogManager(str(self.simulation_dir))
             random.seed(self.seed)
             # Fail adapter construction before either native platform task
             # starts, under the same seed and RNG restoration as native rounds.
             if "reddit" in self._platforms:
+                self.startup_stage = 'reddit_graph'
                 self._reddit_actions = tuple(native.REDDIT_ACTIONS)
                 self._reddit_graph = build_reddit_agent_graph(
                     self._profiles["reddit"], self._models["reddit"],
@@ -759,6 +763,7 @@ class NativeSimulationSession:
                 operation = (native.run_twitter_simulation if platform == "twitter"
                              else native.run_reddit_simulation)
                 logger = (logs.get_twitter_logger() if platform == "twitter" else logs.get_reddit_logger())
+                self.startup_stage = 'platform_' + platform
                 result = await observe_startup(self, operation, platform, self._config,
                                                str(self.simulation_dir), logger, logs, self.max_rounds,
                                                native_dependencies=self)
@@ -801,6 +806,7 @@ class NativeSimulationSession:
         try:
             self._start_deadline = time.monotonic() + self.timeout_seconds
             self._runner.run(asyncio.wait_for(self._start_async(), self.timeout_seconds))
+            self.startup_stage = 'completed'
             self._started = True
             return self
         except BaseException as error:

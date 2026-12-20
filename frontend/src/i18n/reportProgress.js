@@ -1,5 +1,6 @@
 const reportProgressCopy = {
   en: {
+    unknownPlatform: 'Unknown platform',
     reportTag: 'Prediction Report',
     reportIdLabel: 'ID:',
     waitingForReport: 'Waiting for Report Agent...',
@@ -25,6 +26,7 @@ const reportProgressCopy = {
     elapsedMinutes: (minutes, seconds) => `${minutes}m ${seconds}s`
   },
   zh: {
+    unknownPlatform: '平台不明',
     reportTag: '预测报告',
     reportIdLabel: '编号：',
     waitingForReport: '正在等待报告智能体…',
@@ -50,6 +52,7 @@ const reportProgressCopy = {
     elapsedMinutes: (minutes, seconds) => `${minutes}分${seconds}秒`
   },
   ms: {
+    unknownPlatform: 'Platform tidak diketahui',
     reportTag: 'Laporan Ramalan',
     reportIdLabel: 'ID:',
     waitingForReport: 'Menunggu Ejen Laporan…',

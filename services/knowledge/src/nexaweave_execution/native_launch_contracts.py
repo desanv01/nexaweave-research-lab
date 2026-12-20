@@ -45,6 +45,8 @@ def _version(value, keys):
     if type(version) is not int or version not in (1, 2, 3, 4, 5):
         raise ValueError
     expected = keys if version == 1 else keys | {'checkpoint'}
+    if version == 1 and value.get('retain_actors') is True:
+        expected = expected | {'retain_actors'}
     if set(value) != expected:
         raise ValueError
     return version

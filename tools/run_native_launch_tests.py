@@ -19,6 +19,7 @@ NEW_TARGETS = (
     ROOT / 'backend/tests/test_durable_native_launch.py',
     ROOT / 'services/knowledge/tests/test_native_launch_store.py',
     ROOT / 'services/knowledge/tests/test_native_launch_budget.py',
+    ROOT / 'services/knowledge/tests/test_actor_store.py',
     ROOT / 'services/knowledge/tests/test_temporal_connected_launch.py',
 )
 ENGINE_TARGET = ROOT / 'backend/engine_tests/test_connected_preparation_native_launch.py'
@@ -31,6 +32,7 @@ PG_REGRESSIONS = (
     ROOT / 'services/knowledge/tests/test_preparation_store.py',
 )
 HOSTED_COUNTS = {
+    'test_actor_store.py': 8,
     'test_native_launch_store.py': 9,
     'test_native_launch_budget.py': 2,
     'test_temporal_connected_launch.py': 2,
@@ -97,7 +99,7 @@ def child(mode: str) -> int:
         elif mode in ('integration', 'hosted-integration'):
             targets = NEW_TARGETS + (PG_REGRESSIONS if mode == 'integration' else ())
             selection = '(postgres or native_launch_temporal) and not native_launch_engine'
-            required = ('test_native_launch_store.py', 'test_native_launch_budget.py',
+            required = ('test_actor_store.py', 'test_native_launch_store.py', 'test_native_launch_budget.py',
                         'test_temporal_connected_launch.py')
         else:
             targets = NEW_TARGETS + UNIT_REGRESSIONS

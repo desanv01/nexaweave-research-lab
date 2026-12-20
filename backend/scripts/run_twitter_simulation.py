@@ -180,6 +180,7 @@ class IPCHandler:
             
             # 执行Interview
             actions = {agent: interview_action}
+            self._begin_interviews('twitter', [{'agent_id': agent_id, 'prompt': prompt}])
             await self.env.step(actions)
             
             # 从数据库获取结果
@@ -226,6 +227,7 @@ class IPCHandler:
                 return False
             
             # 执行批量Interview
+            self._begin_interviews('twitter', interviews)
             await self.env.step(actions)
             
             # 获取所有结果
@@ -247,48 +249,13 @@ class IPCHandler:
             self.send_response(command_id, "failed", error=error_msg)
             return False
     
+    def _begin_interviews(self, platform, interviews):
+        from native_interview_cursor import InterviewCursor
+        InterviewCursor.begin(self, platform, interviews)
+
     def _get_interview_result(self, agent_id: int) -> Dict[str, Any]:
-        """从数据库获取最新的Interview结果"""
-        db_path = os.path.join(self.simulation_dir, "twitter_simulation.db")
-        
-        result = {
-            "agent_id": agent_id,
-            "response": None,
-            "timestamp": None
-        }
-        
-        if not os.path.exists(db_path):
-            return result
-        
-        try:
-            conn = sqlite3.connect(db_path)
-            cursor = conn.cursor()
-            
-            # 查询最新的Interview记录
-            cursor.execute("""
-                SELECT user_id, info, created_at
-                FROM trace
-                WHERE action = ? AND user_id = ?
-                ORDER BY created_at DESC
-                LIMIT 1
-            """, (ActionType.INTERVIEW.value, agent_id))
-            
-            row = cursor.fetchone()
-            if row:
-                user_id, info_json, created_at = row
-                try:
-                    info = json.loads(info_json) if info_json else {}
-                    result["response"] = info.get("response", info)
-                    result["timestamp"] = created_at
-                except json.JSONDecodeError:
-                    result["response"] = info_json
-            
-            conn.close()
-            
-        except Exception as e:
-            print(f"  读取Interview结果失败: {e}")
-        
-        return result
+        from native_interview_cursor import InterviewCursor
+        return InterviewCursor.result(self, agent_id, 'twitter')
     
     async def process_commands(self) -> bool:
         """

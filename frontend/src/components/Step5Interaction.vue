@@ -90,6 +90,10 @@
           </div>
         </div>
           <div class="action-bar-tabs">
+            <button v-if="$slots.actors" type="button" class="tab-pill protected-actors" :aria-pressed="activeTab === 'actors'"
+              :class="{ active: activeTab === 'actors' }" @click="saveChatHistory(); activeTab = 'actors'; showAgentDropdown = false">
+              {{ surveyCopy.protectedActors }}
+            </button>
             <button 
               class="tab-pill"
               :class="{ active: activeTab === 'chat' && chatTarget === 'report_agent' }"
@@ -146,6 +150,7 @@
           </div>
         </div>
 
+        <div v-if="activeTab === 'actors'" class="actor-panel"><slot name="actors" /></div>
         <!-- Chat Mode -->
         <div v-if="activeTab === 'chat'" class="chat-container">
 
@@ -269,6 +274,7 @@
                     {{ msg.role === 'user' ? 'You' : (chatTarget === 'report_agent' ? 'Report Agent' : (selectedAgent?.username || 'Agent')) }}
                   </span>
                   <span class="message-time">{{ formatTime(msg.timestamp) }}</span>
+                  <span v-if="msg.platform">{{ msg.platform }}</span>
                 </div>
                 <div class="message-text" v-html="renderSafeMarkdown(msg.content)"></div>
               </div>
@@ -313,6 +319,7 @@
 
         <!-- Survey Mode -->
         <div v-if="activeTab === 'survey'" class="survey-container">
+          <p v-if="surveyError" role="alert" class="survey-error">{{ surveyCopy.unavailable }}</p>
           <!-- Survey Setup -->
           <div class="survey-setup">
             <div class="setup-section">
@@ -421,7 +428,7 @@ import { chatWithReport, getReport, getAgentLog } from '../api/report'
 import { getEnvStatus, getSimulationProfilesRealtime, interviewAgents } from '../api/simulation'
 import { renderSafeMarkdown } from '../utils/safeMarkdown'
 import { guidedSurveyCopyFor } from '../i18n/guidedSurvey.js'
-import { availableSurveyPlatforms, captureSurvey, downloadSurveyResults, serializeSurveyResults, surveyResultSnapshot } from '../utils/surveyResults.js'
+import { availableSurveyPlatforms, captureSurvey, downloadSurveyResults, profileId, serializeSurveyResults, surveyResultSnapshot } from '../utils/surveyResults.js'
 
 const { t, locale } = useI18n()
 
@@ -458,6 +465,7 @@ const isSurveying = ref(false)
 const surveyCopy = computed(() => guidedSurveyCopyFor(locale.value))
 const surveyReplyCount = computed(() => surveyResults.value?.replies.filter(row => row.status === 'received').length ?? 0)
 const surveyExportError = ref('')
+const surveyError = ref(false)
 let releaseSurveyDownload
 let surveyRevision = 0
 let profileRevision = 0
@@ -508,7 +516,7 @@ const saveChatHistory = () => {
   if (chatTarget.value === 'report_agent') {
     chatHistoryCache.value['report_agent'] = chatHistory.value
   } else if (selectedAgentIndex.value !== null) {
-    chatHistoryCache.value[`agent_${selectedAgentIndex.value}`] = [...chatHistory.value]
+    chatHistoryCache.value[`agent_${selectedAgentIndex.value}`] = chatHistory.value
   }
 }
 
@@ -527,6 +535,7 @@ const selectReportAgentChat = () => {
 }
 
 const selectSurveyTab = () => {
+  saveChatHistory()
   activeTab.value = 'survey'
   selectedAgent.value = null
   selectedAgentIndex.value = null
@@ -535,23 +544,22 @@ const selectSurveyTab = () => {
 
 const toggleAgentDropdown = () => {
   showAgentDropdown.value = !showAgentDropdown.value
-  if (showAgentDropdown.value) {
-    activeTab.value = 'chat'
-    chatTarget.value = 'agent'
-  }
 }
 
 const selectAgent = (agent, idx) => {
   // 保存当前对话记录
   saveChatHistory()
   
+  const id = profileId(agent, idx)
+  if (id === null) return
+  activeTab.value = 'chat'
   selectedAgent.value = agent
-  selectedAgentIndex.value = idx
+  selectedAgentIndex.value = id
   chatTarget.value = 'agent'
   showAgentDropdown.value = false
   
   // 恢复该 Agent 的对话记录
-  chatHistory.value = chatHistoryCache.value[`agent_${idx}`] || []
+  chatHistory.value = chatHistoryCache.value[`agent_${id}`] || []
   addLog(t('log.selectChatTarget', { name: agent.username }))
 }
 
@@ -592,10 +600,10 @@ const sendMessage = async () => {
     if (chatTarget.value === 'report_agent') {
       await sendToReportAgent(message, history, revision)
     } else {
-      await sendToAgent(message)
+      await sendToAgent(message, history, revision)
     }
   } catch (err) {
-    if (target === 'report_agent' && revision !== reportRevision) return
+    if (revision !== reportRevision) return
     addLog(t('log.sendFailed', { error: err.message }))
     if (target === 'report_agent') history[history.length - 1].unconfirmed = true
     history.push({
@@ -646,69 +654,31 @@ const sendToReportAgent = async (message, history, revision) => {
   }
 }
 
-const sendToAgent = async (message) => {
-  if (!selectedAgent.value || selectedAgentIndex.value === null) {
-    throw new Error(t('step5.selectAgentFirst'))
+const sendToAgent = async (message, history, revision) => {
+  const agent_id = selectedAgentIndex.value
+  const simulation_id = props.simulationId
+  if (agent_id === null || profiles.value.filter((row, i) => profileId(row, i) === agent_id).length !== 1) {
+    throw new Error(surveyCopy.value.unavailable)
   }
-  
-  addLog(t('log.sendToAgent', { name: selectedAgent.value.username, message: message.substring(0, 50) }))
-  
-  // Build prompt with chat history
-  let prompt = message
-  if (chatHistory.value.length > 1) {
-    const historyContext = chatHistory.value
-      .slice(0, -1)
-      .slice(-6)
-      .map(msg => `${msg.role === 'user' ? '提问者' : '你'}：${msg.content}`)
-      .join('\n')
-    prompt = `以下是我们之前的对话：\n${historyContext}\n\n现在我的新问题是：${message}`
-  }
-  
-  const res = await interviewAgents({
-    simulation_id: props.simulationId,
-    interviews: [{
-      agent_id: selectedAgentIndex.value,
-      prompt: prompt
-    }]
+  const status = await getEnvStatus({ simulation_id })
+  if (revision !== reportRevision) return
+  const platforms = availableSurveyPlatforms(status, simulation_id)
+  if (!platforms.length) throw new Error(surveyCopy.value.unavailable)
+  const interviews = platforms.map(platform => {
+    const prior = history.slice(0, -1).filter(turn => turn.platform === platform && !turn.unconfirmed)
+      .slice(-3).map(turn => turn.question + '\n' + turn.content)
+    return { agent_id, platform, prompt: [...prior, message].join('\n\n') }
   })
-  
-  if (res.success && res.data) {
-    // 正确的数据路径: res.data.result.results 是一个对象字典
-    // 格式: {"twitter_0": {...}, "reddit_0": {...}} 或单平台 {"reddit_0": {...}}
-    const resultData = res.data.result || res.data
-    const resultsDict = resultData.results || resultData
-    
-    // 将对象字典转换为数组，优先获取 reddit 平台的回复
-    let responseContent = null
-    const agentId = selectedAgentIndex.value
-    
-    if (typeof resultsDict === 'object' && !Array.isArray(resultsDict)) {
-      // 优先使用 reddit 平台回复，其次 twitter
-      const redditKey = `reddit_${agentId}`
-      const twitterKey = `twitter_${agentId}`
-      const agentResult = resultsDict[redditKey] || resultsDict[twitterKey] || Object.values(resultsDict)[0]
-      if (agentResult) {
-        responseContent = agentResult.response || agentResult.answer
-      }
-    } else if (Array.isArray(resultsDict) && resultsDict.length > 0) {
-      // 兼容数组格式
-      responseContent = resultsDict[0].response || resultsDict[0].answer
-    }
-    
-    if (responseContent) {
-      chatHistory.value.push({
-        role: 'assistant',
-        content: responseContent,
-        timestamp: new Date().toISOString()
-      })
-      addLog(t('log.agentReplied', { name: selectedAgent.value.username }))
-    } else {
-      throw new Error(t('step5.noResponse'))
-    }
-  } else {
-    throw new Error(res.error || t('step5.requestFailed'))
+  const res = await interviewAgents({ simulation_id, interviews })
+  if (revision !== reportRevision) return
+  if (!res.success || !res.data) throw new Error(t('step5.requestFailed'))
+  const survey = { simulation_id, question: message, actors: [{ agent_id }] }
+  for (const row of surveyResultSnapshot(survey, res.data, platforms).replies) {
+    history.push({ role: 'assistant', platform: row.platform, question: message, content: row.answer ?? surveyCopy.value.missing,
+      unconfirmed: !row.answer, timestamp: row.timestamp })
   }
 }
+
 
 const scrollToBottom = () => {
   nextTick(() => {
@@ -740,6 +710,7 @@ const clearAgentSelection = () => {
 }
 
 const clearSurveyResults = () => {
+  surveyError.value = false
   surveyResults.value = null
   surveyExportError.value = ''
   releaseSurveyDownload?.()
@@ -768,23 +739,32 @@ const submitSurvey = async () => {
 
   const survey = captureSurvey(props.simulationId, question, selectedAgents.value, profiles.value)
   const revision = surveyRevision
-  const interviews = survey.actors.map(({ agent_id }) => ({ agent_id, prompt: survey.question }))
   clearSurveyResults()
   isSurveying.value = true
-  addLog(t('log.sendSurvey', { count: interviews.length }))
+  addLog(t('log.sendSurvey', { count: survey.actors.length }))
 
   try {
     const request = { simulation_id: survey.simulation_id }
     const status = await getEnvStatus(request).catch(() => null)
     if (revision !== surveyRevision) return
     const platforms = availableSurveyPlatforms(status, survey.simulation_id)
+    if (!platforms.length || survey.actors.some(row => row.agent_id === null) ||
+        new Set(survey.actors.map(row => row.agent_id)).size !== survey.actors.length) {
+      surveyError.value = true
+      return
+    }
+    const interviews = survey.actors.flatMap(({ agent_id }) =>
+      platforms.map(platform => ({ agent_id, platform, prompt: survey.question })))
     const res = await interviewAgents({ ...request, interviews })
     if (revision !== surveyRevision) return
     if (!res.success || !res.data) throw new Error(res.error || t('step5.requestFailed'))
     surveyResults.value = surveyResultSnapshot(survey, res.data, platforms)
     addLog(t('log.receivedReplies', { count: surveyReplyCount.value }))
   } catch (err) {
-    if (revision === surveyRevision) addLog(t('log.surveySendFailed', { error: err.message }))
+    if (revision === surveyRevision) {
+      surveyError.value = true
+      addLog(t('log.surveySendFailed', { error: err.message }))
+    }
   } finally {
     isSurveying.value = false
   }
@@ -876,8 +856,10 @@ onUnmounted(() => {
 
 watch([() => props.reportId, () => props.simulationId], ([newId]) => {
   reportRevision++
-  chatHistoryCache.value.report_agent = []
-  if (chatTarget.value === 'report_agent') chatHistory.value = []
+  chatHistoryCache.value = {}
+  chatHistory.value = []
+  selectedAgent.value = selectedAgentIndex.value = null
+  chatInput.value = ''
   if (newId) {
     loadReportData()
   }
@@ -897,6 +879,7 @@ watch(() => props.simulationId, simulationId => {
 
 <style scoped>
 .interaction-panel {
+  container-type:inline-size;
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -1238,6 +1221,7 @@ watch(() => props.simulationId, simulationId => {
 
 /* Right Panel - Interaction */
 .right-panel {
+  min-width:0;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -1247,6 +1231,7 @@ watch(() => props.simulationId, simulationId => {
 
 /* Action Bar - Professional Design */
 .action-bar {
+  flex-wrap:wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1291,6 +1276,7 @@ watch(() => props.simulationId, simulationId => {
 }
 
 .action-bar-tabs {
+  flex-wrap:wrap;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -2506,6 +2492,15 @@ watch(() => props.simulationId, simulationId => {
   border: none;
   border-top: 1px solid #E5E7EB;
   margin: 24px 0;
+}
+.actor-panel{padding:1rem;overflow:auto;min-height:0;overflow-wrap:anywhere}
+.tab-pill:focus-visible{outline:3px solid #227ace;outline-offset:2px}
+@container(max-width:940px){
+  .main-split-layout{flex-direction:column;overflow:auto}
+  .left-panel.report-style{width:100%;min-width:0;max-height:25%;padding:12px;box-sizing:border-box}
+  .right-panel{min-height:75%;overflow:auto}
+  .action-bar{padding:8px}
+  .action-bar-tabs{flex-basis:100%;justify-content:start}
 }
 </style>
 

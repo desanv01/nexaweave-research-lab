@@ -19,7 +19,11 @@ class NativeLaunchFacade:
 
     def execute(self, method, graph_id, payload):
         history = method in checkpoint_history.METHODS
-        payload = (checkpoint_history.request_for if history else validate_payload)(method, payload)
+        if method.startswith('actors:'):
+            from .actor_protocol import validate
+            payload = validate(method[7:], payload)
+        else:
+            payload = (checkpoint_history.request_for if history else validate_payload)(method, payload)
         if graph_id != self.settings.display_graph_id:
             raise NativeLaunchError('not_found')
         if self.host is None or (self.host.principal != self.settings.principal
@@ -28,6 +32,9 @@ class NativeLaunchFacade:
         if not self._calls.acquire(blocking=False):
             raise NativeLaunchError('busy')
         try:
+            if method.startswith('actors:'):
+                from .actor_operations import ActorOperations
+                return ActorOperations(self.host).execute(method[7:], payload)
             if history:
                 return checkpoint_history.execute(self.host, method, payload)
             return getattr(self.host, method)(payload)

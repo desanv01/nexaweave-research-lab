@@ -848,30 +848,14 @@ const parseInterview = (text) => {
       if (answerMatch) {
         const answerText = answerMatch[1].trim()
         
-        // 分离Twitter和Reddit回答
-        const twitterMatch = answerText.match(/【Twitter平台回答】\n?([\s\S]*?)(?=【Reddit平台回答】|$)/)
-        const redditMatch = answerText.match(/【Reddit平台回答】\n?([\s\S]*?)$/)
-        
-        if (twitterMatch) {
-          interview.twitterAnswer = twitterMatch[1].trim()
-        }
-        if (redditMatch) {
-          interview.redditAnswer = redditMatch[1].trim()
-        }
-        
-        // 平台回退逻辑（兼容旧格式：只有一个平台标记的情况）
-        if (!twitterMatch && redditMatch) {
-          // 只有 Reddit 回答，仅在非占位文本时复制为默认显示
-          if (interview.redditAnswer && interview.redditAnswer !== '（该平台未获得回复）') {
-            interview.twitterAnswer = interview.redditAnswer
+        const sections = answerText.split(/【(Twitter|Reddit)平台回答】/)
+        const markers = sections.filter((_, i) => i % 2 === 1)
+        if (sections[0].trim() || new Set(markers).size !== markers.length) {
+          interview.unknownAnswer = answerText
+        } else {
+          for (let i = 1; i < sections.length; i += 2) {
+            interview[sections[i].toLowerCase() + 'Answer'] = sections[i+1].trim()
           }
-        } else if (twitterMatch && !redditMatch) {
-          if (interview.twitterAnswer && interview.twitterAnswer !== '（该平台未获得回复）') {
-            interview.redditAnswer = interview.twitterAnswer
-          }
-        } else if (!twitterMatch && !redditMatch) {
-          // 没有分平台标记（极旧格式），整体作为回答
-          interview.twitterAnswer = answerText
         }
       }
       
@@ -1407,7 +1391,7 @@ const InterviewDisplay = {
     
     // 获取某个问题对应的回答
     const getAnswerForQuestion = (interview, qIdx, platform) => {
-      const answer = platform === 'twitter' ? interview.twitterAnswer : (interview.redditAnswer || interview.twitterAnswer)
+      const answer = interview[platform + 'Answer']
       if (!answer || isPlaceholderText(answer)) return answer || ''
 
       const questionCount = interview.questions?.length || 1
@@ -1428,7 +1412,7 @@ const InterviewDisplay = {
       const twitterAnswer = getAnswerForQuestion(interview, qIdx, 'twitter')
       const redditAnswer = getAnswerForQuestion(interview, qIdx, 'reddit')
       // 两个平台都有真实回答（非占位文本）且内容不同
-      return !isPlaceholderText(twitterAnswer) && !isPlaceholderText(redditAnswer) && twitterAnswer !== redditAnswer
+      return twitterAnswer && redditAnswer && !isPlaceholderText(twitterAnswer) && !isPlaceholderText(redditAnswer)
     }
     
     return () => h('div', { class: 'interview-display' }, [
@@ -1490,9 +1474,11 @@ const InterviewDisplay = {
             : [props.result.interviews[activeIndex.value]?.question || 'No question available']
           ).map((question, qIdx) => {
             const interview = props.result.interviews[activeIndex.value]
-            const currentPlatform = getPlatformTab(activeIndex.value, qIdx)
-            const answerText = getAnswerForQuestion(interview, qIdx, currentPlatform)
             const hasDualPlatform = hasMultiplePlatforms(interview, qIdx)
+            const currentPlatform = hasDualPlatform ? getPlatformTab(activeIndex.value, qIdx) :
+              interview.unknownAnswer ? 'unknown' : !isPlaceholderText(getAnswerForQuestion(interview, qIdx, 'reddit')) &&
+                getAnswerForQuestion(interview, qIdx, 'reddit') ? 'reddit' : interview.twitterAnswer ? 'twitter' : 'reddit'
+            const answerText = getAnswerForQuestion(interview, qIdx, currentPlatform)
             const expandKey = `${activeIndex.value}-${qIdx}`
             const isExpanded = expandedAnswers.value.has(expandKey)
             const isPlaceholder = isPlaceholderText(answerText)
@@ -1512,7 +1498,8 @@ const InterviewDisplay = {
                 h('div', { class: 'qa-badge a-badge' }, `A${qIdx + 1}`),
                 h('div', { class: 'qa-content' }, [
                   h('div', { class: 'qa-answer-header' }, [
-                    h('div', { class: 'qa-sender' }, interview?.name || 'Agent'),
+                    h('div', { class: 'qa-sender' }, (interview?.name || 'Agent') + ' · ' +
+                      (currentPlatform === 'unknown' ? progressCopy.value.unknownPlatform : currentPlatform)),
                     // 双平台切换按钮（仅在有真实双平台回答时显示）
                     hasDualPlatform && h('div', { class: 'platform-switch' }, [
                       h('button', {

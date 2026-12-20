@@ -203,6 +203,8 @@ async def test_protected_paired_capture_and_continuation(factory, tmp_path, monk
         assert (await post(f'/api/native-launch/cancel/{graph}', cancel_ref))['state'] == 'cancelled'
         assert (await post(f'/api/native-launch/start/{graph}', cancel_ref))['state'] == 'cancelled'
         continuation = await post(f'/api/native-launch/plan/{graph}', spec)
+        from test_connected_preparation_native_launch import question_checkpoint
+        await question_checkpoint(host, continuation, monkeypatch)
         restored, restore_factory = await run(continuation, lose_ack=True)
         resumed = await post(f'/api/native-launch/reopen/{graph}', reference(capture))
         assert resumed['continuation']['receipt'] == restored.receipt.to_wire()
