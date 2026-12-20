@@ -265,6 +265,51 @@ def test_unknown_observation_fences_and_close_wait_is_bounded():
     assert driver.launches == 1
 
 
+@pytest.mark.parametrize("action", ["request_cancel", "fence_start", "close"])
+def test_local_stop_fences_an_observation_already_in_progress(monkeypatch, action):
+    req, store, driver, supervisor = host()
+    observing, release, fenced = threading.Event(), threading.Event(), threading.Event()
+
+    def stale_observation(*args):
+        observing.set()
+        assert release.wait(5)
+        assert fenced.is_set()
+        return driver.cancel(*args)
+
+    monkeypatch.setattr(driver, "fence_execution", fenced.set, raising=False)
+    monkeypatch.setattr(driver, "observe", stale_observation)
+    try:
+        supervisor.start(5)
+        assert observing.wait(5)
+        if action == "close":
+            assert not supervisor.close(0.01)
+        else:
+            getattr(supervisor, action)()
+        assert fenced.is_set()
+    finally:
+        release.set()
+    assert supervisor.wait(5).run_state == RunState.cancelled
+    assert supervisor.close(5)
+    assert driver.launches == driver.cancels == driver.closes == 1
+
+
+def test_budget_reconciliation_failure_preserves_primary_run_error(monkeypatch):
+    from nexaweave_execution.budgeted_native_supervisor import BudgetedNativeSupervisor
+
+    req, store, driver, supervisor = host(dispatch=False)
+    budgeted = BudgetedNativeSupervisor(req, supervisor.coordinator, ledger=None,
+        account_id=uuid4(), scope=None, budget_attempt_id=uuid4(), launch_sha256="a" * 64)
+
+    def unavailable():
+        raise RuntimeError("private ledger detail")
+
+    monkeypatch.setattr(budgeted, "reconcile_budget", unavailable)
+    with pytest.raises(NativeRunDenied) as caught:
+        budgeted._run()
+    assert caught.value.__notes__ == ["native_budget_reconciliation_pending"]
+    assert driver.launches == 0
+
+
 def test_failed_cleanup_retries_on_later_close():
     req, store, driver, supervisor = host()
     driver.fail_first_close = True

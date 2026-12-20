@@ -14,6 +14,21 @@ def execution_settings():
     return {key: os.environ[key] for key in EXECUTION_KEYS if key in os.environ}
 
 
+def verification_settings():
+    return {key: os.environ[key] for key in (
+        "KNOWLEDGE_INGESTION_ENABLED", "KNOWLEDGE_INGESTION_ACCOUNT_ID", "KNOWLEDGE_OPERATING_PROFILE")
+        if key in os.environ}
+
+
+def require_verification(values):
+    if values.get("KNOWLEDGE_INGESTION_ENABLED") != "true":
+        raise KnowledgeReadError("source_denied")
+    try:
+        _uuid(values.get("KNOWLEDGE_INGESTION_ACCOUNT_ID"))
+    except ValueError:
+        raise KnowledgeReadError("budget_denied") from None
+
+
 def require_execution(values):
     try:
         if values.get("KNOWLEDGE_INGESTION_ENABLED") != "true" or values.get("KNOWLEDGE_MODEL_CALLS_AUTHORIZED") != "true":
@@ -43,10 +58,13 @@ class KnowledgeIngestionFacade:
         if graph_id != self._settings.display_graph_id:
             raise KnowledgeReadError("not_found")
         validate_payload(method, payload)
-        values = execution_settings() if self._environment is None else dict(self._environment)
+        settings = verification_settings if method == "verify_graph" else execution_settings
+        values = settings() if self._environment is None else dict(self._environment)
         if method == "execute":
             # Also enforced in the installed host after fresh persisted authority.
             require_execution(values)
+        elif method == "verify_graph":
+            require_verification(values)
         if not self._slots.acquire(blocking=False):
             raise KnowledgeBusy()
         try:

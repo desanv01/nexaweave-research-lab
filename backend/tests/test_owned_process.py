@@ -156,6 +156,41 @@ def test_active_tree_cleanup_failure_is_reported_and_handle_closed(subject, monk
         owner.stop([])
     assert caught.value.outcome_unknown and job.closed and process.killed
     assert not owner.tree_empty and not owner.closed
+    with pytest.raises(subject.OwnedProcessError) as repeated:
+        owner.stop([])
+    assert repeated.value._cleanup_stage == caught.value._cleanup_stage == "job_teardown"
+    assert not owner.closed
+
+
+def test_interrupted_job_teardown_reaps_root_without_claiming_closure(subject, monkeypatch):
+    job = Job()
+    process = windows_double(subject, monkeypatch, job)
+
+    def interrupted(deadline):
+        raise KeyboardInterrupt()
+
+    job.terminate_and_wait = interrupted
+    owner = subject.OwnedProcess()
+    owner.start(lambda *a, **k: process, ["fixed"])
+    with pytest.raises(KeyboardInterrupt):
+        owner.stop([])
+    assert job.closed and process.killed and process._handle.closed
+    assert process.stdin.closed and process.stdout.closed
+    assert not owner.tree_empty and not owner.closed
+    with pytest.raises(subject.OwnedProcessError):
+        owner.stop([])
+
+
+def test_owner_cannot_replace_or_restart_child(subject, monkeypatch):
+    owner = subject.OwnedProcess()
+    process = windows_double(subject, monkeypatch, Job())
+    owner.start(lambda *a, **k: process, ["fixed"])
+    with pytest.raises(subject.OwnedProcessError):
+        owner.start(lambda *a, **k: pytest.fail("second launch"), ["fixed"])
+    owner.stop([])
+    with pytest.raises(subject.OwnedProcessError):
+        owner.start(lambda *a, **k: pytest.fail("restart"), ["fixed"])
+    assert owner.process is process
 
 
 def test_live_io_thread_never_causes_unbounded_buffered_close(subject):
@@ -400,7 +435,7 @@ def kernel_double(monkeypatch, subject, *, assignment=True, thread_owner=123,
         "QueryInformationJobObject": lambda *a: 1,
         "OpenProcess": lambda *a: 0,
         "IsProcessInJob": lambda *a: 0,
-        "WaitForSingleObject": lambda *a: 0xffffffff,
+        "WaitForSingleObject": lambda *a: 258,
         "CloseHandle": lambda handle: closed.append(handle) or 1,
         "CreateToolhelp32Snapshot": lambda *a: 88,
         "Thread32First": first, "Thread32Next": next_entry,
@@ -599,6 +634,19 @@ def test_toolhelp_never_resumes_ambiguous_or_foreign_thread(subject, monkeypatch
         assert resumed == [99] and 99 in closed
 
 
+@pytest.mark.parametrize("wait", [0, 0xffffffff])
+def test_matching_thread_pid_does_not_authorize_resume_after_root_loss(subject, monkeypatch, wait):
+    closed, opened, resumed, _ = kernel_double(monkeypatch, subject)
+    job = subject._WindowsJob()
+    waited = []
+    job.api.WaitForSingleObject.body = lambda *args: waited.append(args) or wait
+    with pytest.raises(subject.OwnedProcessError):
+        job.resume(Process())
+    job.close()
+    assert opened == [100] and waited == [(Process._handle, 0)]
+    assert not resumed and closed == [99, 88, 77]
+
+
 def test_failed_job_configuration_closes_created_handle(subject, monkeypatch):
     closed, _, _, _ = kernel_double(monkeypatch, subject, set_limits=False)
     with pytest.raises(subject.OwnedProcessError):
@@ -710,6 +758,33 @@ def test_real_posix_smoke_has_no_job_or_windows_flags(subject, tmp_path):
     process.wait(timeout=3)
     owner.stop([])
     assert owner.job is None and owner.closed and process.stdout.closed
+
+
+@pytest.mark.parametrize("loss", ["not_child", "foreign_session", "foreign_group", "reaped"])
+def test_private_session_never_signals_a_group_without_ownership(subject, monkeypatch, loss):
+    from types import SimpleNamespace
+    signals = []
+    owner = subject.OwnedProcess()
+    owner.process = Process()
+    owner._private_session = owner.started = True
+    if loss == "reaped":
+        owner.process.returncode = 0
+
+    def peek():
+        if loss == "not_child":
+            raise ChildProcessError()
+        return None
+
+    monkeypatch.setattr(owner, "_peek_exit", peek)
+    monkeypatch.setattr(subject, "os", SimpleNamespace(name="posix",
+        getsid=lambda pid: pid + (loss == "foreign_session"),
+        getpgid=lambda pid: pid + (loss == "foreign_group"),
+        killpg=lambda *args: signals.append(args)))
+    for _ in range(2):
+        with pytest.raises(subject.OwnedProcessError) as caught:
+            owner.stop([])
+        assert caught.value._cleanup_stage == "session_teardown"
+        assert not signals and not owner.closed and not owner.process.killed
 
 BACKEND_CLIENT = Path(__file__).resolve().parents[1] / "app" / "services" / "knowledge_transport.py"
 

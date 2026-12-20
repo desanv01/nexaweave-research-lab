@@ -22,6 +22,7 @@ from .local_transport import LocalPolicyViolation, LocalTransport, local_endpoin
 
 from .contracts import FactResult, GraphPage, GraphPageRequest, IngestResult, KnowledgeScope, OntologySpec, SearchQuery, SearchResult, SourceEnvelope
 from .operations import CompletionReceipt, request_fingerprint
+from .ingestion_recovery import COMPLETION_QUERY, verified_completion
 
 os.environ["GRAPHITI_TELEMETRY_ENABLED"] = "false"  # before any graphiti_core import
 
@@ -382,31 +383,10 @@ class GraphitiKnowledgeProvider(GraphPageProvider):
                 raise ValueError
         except (AttributeError, TypeError, ValueError) as exc:
             raise ValueError("invalid knowledge proof request") from None
-        episode_id = str(scope.episode_uuid(source.operation_id))
-        rows = await self._rows(
-            "MATCH (e:Episodic {uuid: $uuid}), (o:MiroFishIngest {uuid: $uuid}) "
-            "RETURN e.group_id AS episode_group, e.content AS content, "
-            "e.source_description AS episode_sha256, o.group_id AS marker_group, "
-            "o.sha256 AS marker_sha256, o.fingerprint AS fingerprint, "
-            "o.status AS status, o.evidence_ids AS evidence_ids",
-            uuid=episode_id,
-        )
-        if len(rows) != 1:
-            raise ReconciliationRequired("knowledge completion proof missing or ambiguous")
-        row = rows[0]
-        evidence = row["evidence_ids"]
-        if (row["episode_group"] != scope.group_id or row["marker_group"] != scope.group_id
-                or row["content"] != source.content
-                or not isinstance(row["content"], str)
-                or hashlib.sha256(row["content"].encode("utf-8")).hexdigest() != source.source_sha256
-                or row["episode_sha256"] != source.source_sha256
-                or row["marker_sha256"] != source.source_sha256
-                or row["fingerprint"] != fingerprint or row["status"] != "complete"
-                or not isinstance(evidence, list)
-                or evidence != [str(item) for item in source.evidence_ids]):
-            raise ReconciliationRequired("knowledge completion proof does not match request")
-        return CompletionReceipt(scope.group_id, scope.episode_uuid(source.operation_id),
-                                 fingerprint, source.evidence_ids)
+        expected = CompletionReceipt(scope.group_id, scope.episode_uuid(source.operation_id),
+                                     fingerprint, source.evidence_ids)
+        rows = await self._rows(COMPLETION_QUERY, uuid=str(expected.episode_id))
+        return verified_completion(rows, expected, source.content, source.source_sha256)
 
     async def search(self, scope: KnowledgeScope, query: SearchQuery) -> SearchResult:
         if query.recorded_before is not None:

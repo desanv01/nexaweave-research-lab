@@ -6,6 +6,7 @@ Step2: Zep实体读取与过滤、OASIS模拟准备与运行（全程自动化�
 import os
 import traceback
 from contextlib import nullcontext
+from functools import wraps, partial
 from flask import request, jsonify, send_file
 from . import simulation_bp
 from ..utils.safe_paths import InvalidResourcePath, validate_resource_id, safe_path
@@ -48,6 +49,8 @@ from ..config import Config
 from ..services.zep_entity_reader import ZepEntityReader
 from ..services.oasis_profile_generator import OasisProfileGenerator
 from ..services.simulation_manager import SimulationManager, SimulationStatus
+from ..services.legacy_simulation_recovery import Conflict, SimulationLedger, digest
+from ..services.simulation_ipc import durable_command
 from ..services.simulation_runner import (
     SimulationRunner,
     RunnerStatus,
@@ -61,6 +64,124 @@ from ..models.project import ProjectManager
 from ..services.report_agent import ReportManager
 
 logger = get_logger('nexaweave.api.simulation')
+
+
+def _ledger(simulation_id):
+    return SimulationLedger(Config.OASIS_SIMULATION_DATA_DIR, simulation_id)
+
+
+def _conflict(error):
+    return jsonify(success=False, error=str(error), pending=True), 409
+
+
+def _project_generation(state, project, data):
+    current = getattr(project, "graph_generation", 0)
+    expected = data.get("expected_project_generation", current)
+    if (not project or project.graph_id != state.graph_id or type(expected) is not int
+            or expected != current or getattr(state, "project_generation", None) not in {None, current}):
+        raise Conflict("Project generation changed. Review this simulation again.")
+    return current
+
+
+def _project_writer(view):
+    @wraps(view)
+    def guarded():
+        data = request.get_json(silent=True) or {}
+        simulation_id = data.get("simulation_id") if isinstance(data, dict) else None
+        if not simulation_id or not os.path.isdir(_ledger(simulation_id).directory):
+            return view()
+        state = SimulationManager().get_simulation(simulation_id)
+        if not state:
+            return view()
+        try:
+            with ProjectManager.graph_owner(state.project_id):
+                return view()
+        except BlockingIOError:
+            return _conflict("Project graph already has an owner")
+    return guarded
+
+
+def _recover_command(receipt):
+    response = receipt.get("response")
+    if not response:
+        if receipt["kind"] == "close" and receipt["cleanup"] == "closed" and receipt["work"] in {
+            "stopped", "completed",
+        }:
+            return jsonify(success=True, data=receipt)
+        if receipt["delivery"] == "unsent" and receipt["work"] == "failed":
+            return jsonify(success=False, data=receipt, error="Command was not sent"), 400
+        return jsonify(success=False, pending=True, data=receipt,
+                       error="Command outcome unconfirmed. Check this operation again."), 202
+    result = dict(success=response["status"] == "completed", result=response.get("result"),
+                  timestamp=response["timestamp"], operation_id=receipt["operation_id"],
+                  generation=receipt["generation"], recipients=receipt["recipients"],
+                  cleanup=receipt["cleanup"])
+    if receipt["kind"] == "interview":
+        result["agent_id"] = receipt["recipients"][0]["agent_id"]
+    elif receipt["kind"] != "close":
+        result["interviews_count"] = receipt["interviews_count"]
+    return jsonify(success=result["success"], data=result)
+
+
+def _command(kind):
+    """Lookup precedes the environment check, including after a late reply."""
+    def decorate(view):
+        @wraps(view)
+        def dispatch():
+            data = request.get_json(silent=True)
+            if not isinstance(data, dict) or not data.get("simulation_id"):
+                return view()
+            ledger = _ledger(data["simulation_id"])
+            if not os.path.isdir(ledger.directory):
+                return view()
+            try:
+                prior = ledger.match(kind, data)
+                if prior:
+                    return _recover_command(prior)
+                env = SimulationRunner.get_env_status_detail(data["simulation_id"])
+                platforms = [name for name in ("twitter", "reddit") if env.get(name + "_available")]
+                if not platforms:
+                    start = ledger.lookup(kind="start")
+                    platform = (start or {}).get("platform")
+                    state = SimulationManager().get_simulation(data["simulation_id"])
+                    platforms = ([platform] if platform in {"twitter", "reddit"} else
+                                 [name for name in ("twitter", "reddit")
+                                  if getattr(state, "enable_" + name, False)])
+                record, admitted = ledger.claim(kind, data, platforms=platforms)
+                if not admitted:
+                    return _recover_command(ledger.lookup(record["operation_id"]))
+            except Conflict as error:
+                return _conflict(error)
+            key = record["operation_id"]
+            token = durable_command.set(partial(ledger.bind_command, record))
+            try:
+                reply = view()
+            finally:
+                durable_command.reset(token)
+            confirmed = ledger.lookup(key)
+            if confirmed.get("command_id"):
+                ledger.update(key, work="unknown" if kind != "close" else "stopping")
+                return _recover_command(ledger.lookup(key))
+            if kind == "close" and not isinstance(reply, tuple) and reply.get_json().get("success"):
+                ledger.update(key, work="completed", delivery="verified", cleanup="closed")
+            else:
+                ledger.update(key, work="failed", delivery="unsent", cleanup="closed")
+            return reply
+        return dispatch
+    return decorate
+
+
+@simulation_bp.route('/<simulation_id>/operations', methods=['GET'])
+def get_simulation_operation(simulation_id):
+    if not SimulationManager().get_simulation(simulation_id):
+        return jsonify(success=False, error="Simulation not found"), 404
+    ledger = _ledger(simulation_id)
+    key = request.args.get("operation_id")
+    record = ledger.lookup(key)
+    if key and not record:
+        return jsonify(success=False, error="Operation not found"), 404
+    return jsonify(success=True, data=dict(simulation_id=simulation_id,
+                                           generation=ledger.generation(), operation=record))
 
 
 def _get_default_platform(simulation_id: str) -> str:
@@ -296,6 +417,8 @@ def create_simulation():
             enable_twitter=data.get('enable_twitter', True),
             enable_reddit=data.get('enable_reddit', True),
         )
+        state.project_generation = getattr(project, "graph_generation", 0)
+        manager._save_simulation_state(state)
         
         return jsonify({
             "success": True,
@@ -379,12 +502,12 @@ def _check_simulation_prepared(simulation_id: str) -> tuple:
         # 如果 config_generated=True 且文件存在，认为准备完成
         # 以下状态都说明准备工作已完成：
         # - ready: 准备完成，可以运行
-        # - preparing: 如果 config_generated=True 说明已完成
+        # Preparing remains nonterminal until the preparation owner publishes READY.
         # - running: 正在运行，说明准备早就完成了
         # - completed: 运行完成，说明准备早就完成了
         # - stopped: 已停止，说明准备早就完成了
         # - failed: 运行失败（但准备是完成的）
-        prepared_statuses = ["ready", "preparing", "running", "completed", "stopped", "failed"]
+        prepared_statuses = ["ready", "running", "completed", "stopped", "failed"]
         if status in prepared_statuses and config_generated:
             # 获取文件统计信息
             profiles_file = safe_path(Config.OASIS_SIMULATION_DATA_DIR, simulation_id, "reddit_profiles.json")
@@ -395,21 +518,6 @@ def _check_simulation_prepared(simulation_id: str) -> tuple:
                 with open(profiles_file, 'r', encoding='utf-8') as f:
                     profiles_data = json.load(f)
                     profiles_count = len(profiles_data) if isinstance(profiles_data, list) else 0
-            
-            # 如果状态是preparing但文件已完成，自动更新状态为ready
-            if status == "preparing":
-                try:
-                    state_data["status"] = "ready"
-                    from datetime import datetime
-                    state_data["updated_at"] = datetime.now().isoformat()
-                    with open(state_file, 'w', encoding='utf-8') as f:
-                        json.dump(state_data, f, ensure_ascii=False, indent=2)
-                    logger.info(f"自动更新模拟状态: {simulation_id} preparing -> ready")
-                    status = "ready"
-                except InvalidResourcePath:
-                    raise
-                except Exception as e:
-                    logger.warning(f"自动更新状态失败: {e}")
             
             logger.info(f"模拟 {simulation_id} 检测结果: 已准备完成 (status={status}, config_generated={config_generated})")
             return True, {
@@ -503,6 +611,15 @@ def prepare_simulation():
         
         # 检查是否强制重新生成
         force_regenerate = data.get('force_regenerate', False)
+        if type(force_regenerate) is not bool:
+            return jsonify(success=False, error="force_regenerate must be a JSON boolean"), 400
+        ledger = _ledger(simulation_id)
+        previous = ledger.match("prepare", data)
+        resume_archive = bool(previous and previous["delivery"] == "unsent"
+                              and previous["work"] == "reserved"
+                              and previous.get("step") in (None, "archiving", "retained"))
+        if previous and not resume_archive:
+            return _preparation_reply(previous)
         logger.info(f"开始处理 /prepare 请求: simulation_id={simulation_id}, force_regenerate={force_regenerate}")
         
         # 检查是否已经准备完成（避免重复生成）
@@ -547,6 +664,33 @@ def prepare_simulation():
         entity_types_list = data.get('entity_types')
         use_llm_for_profiles = data.get('use_llm_for_profiles', True)
         parallel_profile_count = data.get('parallel_profile_count', 5)
+        graph_generation = _project_generation(state, project, data)
+        project_id = state.project_id
+        if force_regenerate and (simulation_id in SimulationRunner._processes
+                                or ZepGraphMemoryManager.get_updater(simulation_id) is not None):
+            raise Conflict("Previous owner has not released its resources")
+        with ProjectManager.graph_owner(project_id), graph_lifecycle_lock(state.graph_id):
+            _project_generation(state, ProjectManager.get_project(project_id), data)
+            if force_regenerate and get_graph_readers(state.graph_id):
+                raise Conflict("A report or chat is still reading this simulation")
+            inputs = digest([simulation_requirement, document_text, entity_types_list])
+            if resume_archive:
+                receipt = ledger.match("prepare", data)
+                if receipt["delivery"] != "unsent" or receipt["work"] != "reserved":
+                    return _preparation_reply(receipt)
+                if (receipt.get("step") not in (None, "archiving", "retained")
+                        or receipt["input_hash"] != inputs or receipt["graph_id"] != state.graph_id
+                        or receipt["project_generation"] != graph_generation):
+                    raise Conflict("Preparation changed during replacement")
+            else:
+                receipt, admitted = ledger.claim(
+                    "prepare", data, input_hash=inputs, project_generation=graph_generation,
+                )
+                if not admitted:
+                    return _preparation_reply(receipt)
+            key = receipt["operation_id"]
+            if force_regenerate and receipt.get("step") != "retained":
+                SimulationRunner.cleanup_simulation_logs(simulation_id, ledger=ledger, record=receipt)
         
         # ========== 同步获取实体数量（在后台任务启动前） ==========
         # 这样前端在调用prepare后立即就能获取到预期Agent总数
@@ -569,20 +713,37 @@ def prepare_simulation():
             logger.warning(f"同步获取实体数量失败（将在后台任务中重试）: {e}")
             # 失败不影响后续流程，后台任务会重新获取
         
-        # 创建异步任务
-        task_manager = TaskManager()
-        task_id = task_manager.create_task(
-            task_type="simulation_prepare",
-            metadata={
-                "simulation_id": simulation_id,
-                "project_id": state.project_id
-            }
-        )
-        
-        # 更新模拟状态（包含预先获取的实体数量）
-        state.status = SimulationStatus.PREPARING
-        manager._save_simulation_state(state)
-        
+        # The preview above is read only. Re-check the durable claim while
+        # serializing the handoff. A competing replay may already have won.
+        with ProjectManager.graph_owner(project_id), graph_lifecycle_lock(state.graph_id):
+            live = ledger.match("prepare", data)
+            if live["work"] != "reserved" or live["delivery"] != "unsent":
+                return _preparation_reply(live)
+            current = ProjectManager.get_project(project_id)
+            _project_generation(state, current, data)
+            if (live["input_hash"] != digest([current.simulation_requirement,
+                    ProjectManager.get_extracted_text(project_id) or "", entity_types_list])
+                    or live["project_generation"] != graph_generation
+                    or (force_regenerate and get_graph_readers(state.graph_id))):
+                raise Conflict("Preparation authority changed before dispatch")
+            # 创建异步任务
+            task_manager = TaskManager()
+            task_id = task_manager.create_task(
+                task_type="simulation_prepare",
+                metadata={
+                    "simulation_id": simulation_id,
+                    "project_id": state.project_id
+                }
+            )
+
+            # 更新模拟状态（包含预先获取的实体数量）
+            state.status = SimulationStatus.PREPARING
+            state.config_generated = False
+            state.preparation_id = key
+            state.project_generation = graph_generation
+            ledger.update(key, task_id=task_id, work="preparing", delivery="reply_missing")
+            manager._save_simulation_state(state)
+
         # Capture locale before spawning background thread
         current_locale = get_locale()
 
@@ -662,15 +823,18 @@ def prepare_simulation():
                         progress_detail=progress_detail_data
                     )
                 
-                result_state = manager.prepare_simulation(
-                    simulation_id=simulation_id,
-                    simulation_requirement=simulation_requirement,
-                    document_text=document_text,
-                    defined_entity_types=entity_types_list,
-                    use_llm_for_profiles=use_llm_for_profiles,
-                    progress_callback=progress_callback,
-                    parallel_profile_count=parallel_profile_count
-                )
+                with ProjectManager.graph_owner(project_id):
+                    _project_generation(manager.get_simulation(simulation_id),
+                                        ProjectManager.get_project(project_id), data)
+                    result_state = manager.prepare_simulation(
+                        simulation_id=simulation_id,
+                        simulation_requirement=simulation_requirement,
+                        document_text=document_text,
+                        defined_entity_types=entity_types_list,
+                        use_llm_for_profiles=use_llm_for_profiles,
+                        progress_callback=progress_callback,
+                        parallel_profile_count=parallel_profile_count
+                    )
 
                 if result_state.status == SimulationStatus.FAILED:
                     task_manager.fail_task(
@@ -695,6 +859,9 @@ def prepare_simulation():
                     state.status = SimulationStatus.FAILED
                     state.error = str(e)
                     manager._save_simulation_state(state)
+            finally:
+                terminal = ledger.lookup(key)
+                ledger.update(key, work=terminal["work"], cleanup=terminal["cleanup"], delivery="verified")
         
         # 启动后台线程
         thread = threading.Thread(target=run_prepare, daemon=True)
@@ -705,6 +872,8 @@ def prepare_simulation():
             "data": {
                 "simulation_id": simulation_id,
                 "task_id": task_id,
+                "operation_id": key,
+                "generation": receipt["generation"],
                 "status": "preparing",
                 "message": t('api.prepareStarted'),
                 "already_prepared": False,
@@ -713,6 +882,8 @@ def prepare_simulation():
             }
         })
         
+    except (Conflict, SimulationStopPending, BlockingIOError) as error:
+        return _conflict(error)
     except ValueError as e:
         return jsonify({
             "success": False,
@@ -728,6 +899,16 @@ def prepare_simulation():
             "error": str(e),
             "traceback": traceback.format_exc()
         }), 500
+
+
+def _preparation_reply(record):
+    ready = record["work"] == "completed"
+    return jsonify(success=True, data={
+        "simulation_id": record["simulation_id"], "operation_id": record["operation_id"],
+        "generation": record["generation"], "task_id": record.get("task_id"),
+        "status": "ready" if ready else record["work"], "progress": 100 if ready else 0,
+        "already_prepared": ready, "delivery": record["delivery"], "cleanup": record["cleanup"],
+    })
 
 
 @simulation_bp.route('/prepare/status', methods=['POST'])
@@ -765,6 +946,16 @@ def get_prepare_status():
         
         task_id = data.get('task_id')
         simulation_id = data.get('simulation_id')
+        if simulation_id:
+            receipt = _ledger(simulation_id).lookup(data.get("operation_id"), kind="prepare")
+            if receipt and receipt["kind"] == "prepare":
+                if task_id and receipt.get("task_id") != task_id:
+                    return jsonify(success=False, error="Preparation task changed"), 409
+                if (not task_id or not TaskManager().get_task(task_id)
+                        or receipt["work"] in {"completed", "failed"}):
+                    return _preparation_reply(receipt)
+            elif data.get("operation_id"):
+                return jsonify(success=False, error="Preparation not found"), 404
         
         # 如果提供了simulation_id，先检查是否已准备完成
         if simulation_id:
@@ -859,6 +1050,7 @@ def get_simulation(simulation_id: str):
             }), 404
         
         result = state.to_dict()
+        result["generation"] = _ledger(simulation_id).generation()
         
         # 如果模拟已准备好，附加运行说明
         if state.status == SimulationStatus.READY:
@@ -1590,7 +1782,19 @@ def generate_profiles():
 
 # ============== 模拟运行控制接口 ==============
 
+def _start_replay(receipt):
+    run = SimulationRunner.get_run_state(receipt["simulation_id"])
+    if run and run.run_instance == receipt["run_instance"]:
+        return jsonify(success=True, data={**(receipt.get("result") or {}), **run.to_dict(),
+                                           "operation_id": receipt["operation_id"],
+                                           "recovered": True})
+    if receipt.get("result"):
+        return jsonify(success=True, data={**receipt["result"], "recovered": True})
+    return jsonify(success=False, pending=True, error="Start unconfirmed", data=receipt), 202
+
+
 @simulation_bp.route('/start', methods=['POST'])
+@_project_writer
 def start_simulation():
     """
     开始运行模拟
@@ -1601,14 +1805,12 @@ def start_simulation():
             "platform": "parallel",                // 可选: twitter / reddit / parallel (默认)
             "max_rounds": 100,                     // 可选: 最大模拟轮数，用于截断过长的模拟
             "enable_graph_memory_update": false,   // 可选: 是否将Agent活动动态更新到Zep图谱记忆
-            "force": false                         // 可选: 强制重新开始（会停止运行中的模拟并清理日志）
+            "force": false                         // 可选: 创建新一代模拟
         }
 
     关于 force 参数：
-        - 启用后，如果模拟正在运行或已完成，会先停止并清理运行日志
-        - 清理的内容包括：run_state.json, actions.jsonl, simulation.log 等
-        - 不会清理配置文件（simulation_config.json）和 profile 文件
-        - 适用于需要重新运行模拟的场景
+        - 必须提供 operation_id 和 expected_generation，并等待上一代完全退出。
+        - 保留上一代的状态、运行日志、数据库和配置文件。
 
     关于 enable_graph_memory_update：
         - 启用后，模拟中所有Agent的活动（发帖、评论、点赞等）都会实时更新到Zep图谱
@@ -1687,90 +1889,21 @@ def start_simulation():
                 "error": t('api.simulationNotFound', id=simulation_id)
             }), 404
 
-        force_restarted = False
-        
-        # 智能处理状态：如果准备工作已完成，允许重新启动
+        ledger = _ledger(simulation_id)
+        previous = ledger.match("start", data)
+        resume_archive = bool(force and previous and previous["delivery"] == "unsent"
+                              and previous["work"] == "reserved")
+        if previous and not resume_archive:
+            return _start_replay(previous)
         if state.status != SimulationStatus.READY:
-            # 检查准备工作是否已完成
-            is_prepared, prepare_info = _check_simulation_prepared(simulation_id)
+            prepared, _ = _check_simulation_prepared(simulation_id)
+            if not prepared:
+                return jsonify(success=False, error=t('api.simNotReady', status=state.status.value)), 400
+        if force and (ZepGraphMemoryManager.get_updater(simulation_id) is not None
+                      or simulation_id in SimulationRunner._processes
+                      or simulation_id in SimulationRunner._monitor_threads):
+            return _conflict("Stop the previous run and wait for owner cleanup before restarting")
 
-            if is_prepared:
-                run_state = SimulationRunner.get_run_state(simulation_id)
-                updater = ZepGraphMemoryManager.get_updater(simulation_id)
-                needs_finalization = bool(
-                    run_state
-                    and run_state.runner_status in {
-                        RunnerStatus.RUNNING,
-                        RunnerStatus.PAUSED,
-                        RunnerStatus.STOPPING,
-                        RunnerStatus.FAILED,
-                    }
-                    and (
-                        run_state.runner_status
-                        in {
-                            RunnerStatus.RUNNING,
-                            RunnerStatus.PAUSED,
-                            RunnerStatus.STOPPING,
-                        }
-                        or updater is not None
-                    )
-                )
-                if needs_finalization:
-                    if not force:
-                        return jsonify({
-                            "success": False,
-                            "error": t('api.simRunningForceHint')
-                        }), 400
-                    logger.info(f"强制模式：先完成旧模拟终止 {simulation_id}")
-                    try:
-                        stopped = SimulationRunner.stop_simulation(simulation_id)
-                    except SimulationStopPending as error:
-                        return jsonify({
-                            "success": False,
-                            "pending": True,
-                            "error": str(error),
-                        }), 409
-                    except InvalidResourcePath:
-                        raise
-                    except Exception as error:
-                        return jsonify({
-                            "success": False,
-                            "error": (
-                                "Cannot restart until the previous simulation "
-                                f"finalizes safely: {error}"
-                            ),
-                        }), 409
-                    if stopped.runner_status != RunnerStatus.STOPPED:
-                        return jsonify({
-                            "success": False,
-                            "error": "Previous simulation did not reach STOPPED",
-                        }), 409
-
-                # 如果是强制模式，清理运行日志
-                if force:
-                    logger.info(f"强制模式：清理模拟日志 {simulation_id}")
-                    cleanup_result = SimulationRunner.cleanup_simulation_logs(simulation_id)
-                    if not cleanup_result.get("success"):
-                        return jsonify({
-                            "success": False,
-                            "error": (
-                                "Failed to clean previous simulation logs: "
-                                f"{cleanup_result.get('errors')}"
-                            ),
-                        }), 500
-                    force_restarted = True
-
-                # 进程不存在或已结束，重置状态为 ready
-                logger.info(f"模拟 {simulation_id} 准备工作已完成，重置状态为 ready（原状态: {state.status.value}）")
-                state.status = SimulationStatus.READY
-                manager._save_simulation_state(state)
-            else:
-                # 准备工作未完成
-                return jsonify({
-                    "success": False,
-                    "error": t('api.simNotReady', status=state.status.value)
-                }), 400
-        
         # 获取图谱ID（用于图谱记忆更新）
         graph_id = None
         if enable_graph_memory_update:
@@ -1785,12 +1918,10 @@ def start_simulation():
                     "error": t('api.graphIdRequiredForMemory')
                 }), 400
 
-        graph_guard = (
-            graph_lifecycle_lock(graph_id)
-            if enable_graph_memory_update
-            else nullcontext()
-        )
-        with graph_guard:
+        # Even a run without graph writes can replace the evidence files a
+        # report or chat is reading. Hold its graph lock through publication.
+        evidence_graph = graph_id or state.graph_id
+        with graph_lifecycle_lock(evidence_graph) if evidence_graph else nullcontext():
             if enable_graph_memory_update:
                 # Re-read both references under the same per-graph lock used
                 # by reset/delete. Keep the lock through updater creation in
@@ -1823,17 +1954,6 @@ def start_simulation():
                             "prepare it again before enabling graph memory"
                         ),
                     }), 409
-                active_reports = get_graph_readers(graph_id)
-                if active_reports:
-                    return jsonify({
-                        "success": False,
-                        "error": (
-                            "A report is currently reading this graph; wait "
-                            "for report generation to finish before enabling "
-                            "graph memory updates"
-                        ),
-                        "active_reports": active_reports,
-                    }), 409
                 state = refreshed_state
                 logger.info(
                     "启用图谱记忆更新: simulation_id=%s, graph_id=%s",
@@ -1841,6 +1961,29 @@ def start_simulation():
                     graph_id,
                 )
 
+            active_reports = get_graph_readers(evidence_graph) if evidence_graph else []
+            if active_reports:
+                return jsonify(success=False, active_reports=active_reports,
+                               error="A report or chat is still reading this simulation"), 409
+            project = ProjectManager.get_project(state.project_id)
+            graph_generation = _project_generation(state, project, data)
+            if resume_archive:
+                previous = ledger.match("start", data)
+                if previous["delivery"] != "unsent" or previous["work"] != "reserved":
+                    return _start_replay(previous)
+                if previous["project_generation"] != graph_generation or previous["graph_id"] != state.graph_id:
+                    raise Conflict("Project changed during replacement")
+                receipt = previous
+            else:
+                receipt, admitted = ledger.claim(
+                    "start", data, platform=platform, graph_memory_update_enabled=enable_graph_memory_update,
+                    project_generation=graph_generation,
+                )
+                if not admitted:
+                    return _start_replay(receipt)
+            if force:
+                SimulationRunner.cleanup_simulation_logs(simulation_id, ledger=ledger, record=receipt)
+            ledger.update(receipt["operation_id"], delivery="reply_missing")
             # 启动模拟。启用图谱写入时仍持有 graph_guard，直到 updater
             # claim 与进程资源全部发布完成。
             run_state = SimulationRunner.start_simulation(
@@ -1848,22 +1991,29 @@ def start_simulation():
                 platform=platform,
                 max_rounds=max_rounds,
                 enable_graph_memory_update=enable_graph_memory_update,
-                graph_id=graph_id
+                graph_id=graph_id,
+                generation=receipt["generation"],
+                run_instance=receipt["run_instance"],
             )
         
         response_data = run_state.to_dict()
         if max_rounds:
             response_data['max_rounds_applied'] = max_rounds
         response_data['graph_memory_update_enabled'] = enable_graph_memory_update
-        response_data['force_restarted'] = force_restarted
+        response_data['force_restarted'] = force
+        response_data['operation_id'] = receipt["operation_id"]
         if enable_graph_memory_update:
             response_data['graph_id'] = graph_id
+        ledger.update(receipt["operation_id"], delivery="verified", work=run_state.runner_status.value,
+                      process_pid=run_state.process_pid, result=response_data)
         
         return jsonify({
             "success": True,
             "data": response_data
         })
         
+    except (Conflict, SimulationStopPending, BlockingIOError) as error:
+        return _conflict(error)
     except ValueError as e:
         return jsonify({
             "success": False,
@@ -1911,6 +2061,26 @@ def stop_simulation():
                 "error": t('api.requireSimulationId')
             }), 400
         
+        ledger = _ledger(simulation_id)
+        if os.path.isdir(ledger.directory):
+            receipt, _ = ledger.claim("stop", data)
+            key = receipt["operation_id"]
+            receipt = ledger.settle_stop(key)
+            if not receipt.get("result"):
+                # A previous HTTP worker may have recorded the intent without
+                # owning a producer or a retained updater. Only the owner can
+                # act, and only against the recorded instance and generation.
+                try:
+                    SimulationRunner.stop_simulation(
+                        simulation_id, expected_instance=receipt["run_instance"],
+                        expected_generation=receipt["generation"],
+                    )
+                except SimulationStopPending:
+                    pass
+                receipt = ledger.settle_stop(key)
+            if receipt.get("result"):
+                return jsonify(success=receipt["work"] != "failed", data=receipt["result"])
+            return jsonify(success=False, pending=True, data=receipt, error="Stop pending"), 202
         run_state = SimulationRunner.stop_simulation(simulation_id)
         
         # 更新模拟状态
@@ -1926,6 +2096,8 @@ def stop_simulation():
             "data": run_state.to_dict()
         })
 
+    except Conflict as error:
+        return _conflict(error)
     except SimulationStopPending as e:
         return jsonify({
             "success": False,
@@ -1943,14 +2115,6 @@ def stop_simulation():
         raise
     except Exception as e:
         logger.error(f"停止模拟失败: {str(e)}")
-        simulation_id = (request.get_json(silent=True) or {}).get('simulation_id')
-        if simulation_id:
-            manager = SimulationManager()
-            state = manager.get_simulation(simulation_id)
-            if state:
-                state.status = SimulationStatus.FAILED
-                state.error = str(e)
-                manager._save_simulation_state(state)
         return jsonify({
             "success": False,
             "error": str(e),
@@ -1989,12 +2153,20 @@ def get_run_status(simulation_id: str):
     try:
         run_state = SimulationRunner.get_run_state(simulation_id)
         
-        if not run_state:
+        ledger = _ledger(simulation_id)
+        generation = ledger.generation()
+        if not run_state or run_state.generation != generation:
+            launch = ledger.lookup(kind="start")
+            unconfirmed = bool(launch and launch["generation"] == generation)
             return jsonify({
                 "success": True,
                 "data": {
                     "simulation_id": simulation_id,
-                    "runner_status": "idle",
+                    "runner_status": "unknown" if unconfirmed else "idle",
+                    "generation": generation,
+                    "operation_id": launch["operation_id"] if unconfirmed else None,
+                    "resume_replacement": bool(unconfirmed and launch["delivery"] == "unsent"
+                                               and launch.get("replacement")),
                     "current_round": 0,
                     "total_rounds": 0,
                     "progress_percent": 0,
@@ -2414,6 +2586,7 @@ def get_simulation_comments(simulation_id: str):
 # ============== Interview 采访接口 ==============
 
 @simulation_bp.route('/interview', methods=['POST'])
+@_command("interview")
 def interview_agent():
     """
     采访单个Agent
@@ -2545,6 +2718,7 @@ def interview_agent():
 
 
 @simulation_bp.route('/interview/batch', methods=['POST'])
+@_command("batch")
 def interview_agents_batch():
     """
     批量采访多个Agent
@@ -2685,6 +2859,7 @@ def interview_agents_batch():
 
 
 @simulation_bp.route('/interview/all', methods=['POST'])
+@_command("all")
 def interview_all_agents():
     """
     全局采访 - 使用相同问题采访所有Agent
@@ -2931,6 +3106,7 @@ def get_env_status():
 
 
 @simulation_bp.route('/close-env', methods=['POST'])
+@_command("close")
 def close_simulation_env():
     """
     关闭模拟环境
@@ -2973,12 +3149,8 @@ def close_simulation_env():
             timeout=timeout
         )
         
-        # 更新模拟状态
-        manager = SimulationManager()
-        state = manager.get_simulation(simulation_id)
-        if state:
-            state.status = SimulationStatus.COMPLETED
-            manager._save_simulation_state(state)
+        # An IPC acknowledgement does not prove that the producer or updater
+        # exited. Only the runner's terminal barrier publishes completion.
         
         return jsonify({
             "success": result.get("success", False),

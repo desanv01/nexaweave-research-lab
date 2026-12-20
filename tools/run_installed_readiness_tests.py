@@ -25,6 +25,12 @@ MANAGED_SELECTION = "NEXAWEAVE_W81_MANAGED_READINESS"
 MANAGED_ADDRESS = "NEXAWEAVE_W81_MANAGED_TEMPORAL_ADDRESS"
 MANAGED_FIXTURE = "127.0.0.1:17233"
 MANAGED_WITNESS = "installed_managed_readiness_passed"
+MANAGED_RETAINED_NATIVE_CASE = "test_installed_managed_retained_native_shutdown"
+MANAGED_RETAINED_NATIVE_SELECTION = "NEXAWEAVE_W55_MANAGED_RETAINED_NATIVE_SHUTDOWN"
+MANAGED_RETAINED_NATIVE_WITNESS = "installed_managed_retained_native_shutdown_passed"
+MANAGED_PROTECTED_NATIVE_CASE = "test_installed_managed_protected_native_start"
+MANAGED_PROTECTED_NATIVE_SELECTION = "NEXAWEAVE_W55_MANAGED_PROTECTED_NATIVE_START"
+MANAGED_PROTECTED_NATIVE_WITNESS = "installed_managed_protected_native_start_passed"
 MANAGED_REPORT_CASE = "test_installed_managed_selected_event_report"
 MANAGED_REPORT_WITNESS = "installed_managed_selected_event_report_passed"
 MANAGED_REPORT_SELECTION = "NEXAWEAVE_W21_MANAGED_SELECTED_EVENT_REPORT"
@@ -78,16 +84,19 @@ DRIVERS = {
     ),
     "nexaweave_execution": (
         ("budget.py", 27827, "6d613d17b5cfce7323e3d015b2b82550273addc008884ceb9b3d611178d0ed7e"),
-        ("preparation_store.py", 60837, "d7a6a614cb207fb0119af047dab72da9c1cbdddb73bf6372ffb1c98882b5d8b9"),
+        ("preparation_store.py", 64524, "2530b140acc0b855f8516bbf9721af091fa0b227e07e4182d2a18b5e01c0b111"),
         ("native_run_store.py", 31736, "9be5d179d1e859250e9e1d4e8ce99675172b8e218d7a3bfbb8450bee2ed59898"),
-        ("native_launch_store.py", 51579, "d261284ac4a6c51fff0db13c26e6dc67fd65d7caf6ae583d6a0bd343d3453881"),
-        ("report_store.py", 22419, "46ab0e298dd8d47a9e223d5135e86197c8db72d3e2404f6545ffbd4bc36fab46"),
-        ("followup_store.py", 32718, "fa6447eea82da36e4870bd79ab1268bfdbb994880da619777c43bf0d654a1ea8"),
+        ("native_launch_store.py", 56797, "f64c4c4f7ef5a7dcda8436e9ed0350237b8d4fc78ac2b9ea3b6673a486f79656"),
+        ("report_store.py", 28261, "474c9090b986c0e83d0f7772dcc654614f6a564d333ce50f8748698d425c3301"),
+        ("followup_store.py", 37809, "28e2d8308143cb9434eb7e050eae51ca3598de51b3f19d79b80811ec680b2cc3"),
     ),
 }
 STARTUP = (
+    ("backend/app/operations_api.py", 2512, "5c0def45c97f26e00414abc1431c90e14f09cbe77371350e5787eec130b8b3f8"),
+    ("backend/app/services/recent_operations.py", 17907, "a3310b0d67c985855ed442b88a14bf3c0c52f458d28a21e515725455a79a505b"),
+    ("backend/app/services/managed_recovery.py", 5122, "bf8873adb98e10d9665e5605c8f8149ae378077f844c4e6358b65d0b3d58f0dd"),
     ("backend/run.py", 2562, "07e6dd51ac86f117ab9f84e8468c1c7b2ac694ea1cd9041a405f829753f6833c"),
-    ("backend/app/services/managed_research_startup.py", 21733, "3c79d5830e3073c0d5b915510caa91aa09f2f02389097ce5ed2d31bd02e79726"),
+    ("backend/app/services/managed_research_startup.py", 30302, "d4843d13a6eb7f40546af7199a268908c52c4c64f4a396ebb58e7bd087040f0e"),
     ("backend/app/config.py", 4021, "af4cc31f93e9ba5a3c2a195d7e443d36df9fcb821228067260c8737420d723e6"),
     ("backend/app/services/knowledge_read_facade.py", 8858,
      "259a6169b16a13182931776971766bde546eda3c04ab1f11d05bef9a22739039"),
@@ -191,7 +200,8 @@ def _managed_requested():
     return True
 
 
-def _child(*, managed_requested, retained_ocr=False, managed_report=False):
+def _child(*, managed_requested, retained_ocr=False, managed_report=False, managed_retained_native=False,
+           managed_protected_native=False):
     if not sys.flags.isolated:
         return 1
     from tools.run_unit_tests import LoopbackOnlySockets
@@ -209,6 +219,13 @@ def _child(*, managed_requested, retained_ocr=False, managed_report=False):
                 or managed_report and (not managed_requested or retained_ocr
                                         or not os.environ.get("KNOWLEDGE_TEST_PASSWORD"))):
             raise ValueError("managed selected event report requires owned Windows Temporal and Neo4j")
+        if (os.environ.get(MANAGED_RETAINED_NATIVE_SELECTION, "0") != ("1" if managed_retained_native else "0")
+                or managed_retained_native and (not managed_requested or retained_ocr or managed_report)):
+            raise ValueError("managed retained native shutdown selection did not reach the owned Windows child")
+        if (os.environ.get(MANAGED_PROTECTED_NATIVE_SELECTION, "0") != ("1" if managed_protected_native else "0")
+                or managed_protected_native and (not managed_requested or retained_ocr or managed_report
+                                                 or managed_retained_native)):
+            raise ValueError("managed protected native Start selection did not reach the owned Windows child")
         ready = _installed_bootstrap(retained_ocr=retained_ocr, managed_report=managed_report)
         from psycopg.conninfo import make_conninfo
         import pytest
@@ -222,6 +239,15 @@ def _child(*, managed_requested, retained_ocr=False, managed_report=False):
             ),
         )
 
+        if managed_protected_native:
+            case, witness = MANAGED_PROTECTED_NATIVE_CASE, MANAGED_PROTECTED_NATIVE_WITNESS
+        elif managed_retained_native:
+            case, witness = MANAGED_RETAINED_NATIVE_CASE, MANAGED_RETAINED_NATIVE_WITNESS
+        elif managed_report:
+            case, witness = MANAGED_REPORT_CASE, MANAGED_REPORT_WITNESS
+        else:
+            case, witness = (RETAINED_OCR_CASE if retained_ocr else CASE), MANAGED_WITNESS
+
         class Results:
             collected = 0
             passed = 0
@@ -234,7 +260,6 @@ def _child(*, managed_requested, retained_ocr=False, managed_report=False):
             def pytest_runtest_logreport(self, report):
                 if report.when == "call" and report.passed:
                     self.passed += 1
-                    witness = MANAGED_REPORT_WITNESS if managed_report else MANAGED_WITNESS
                     self.managed_passed += report.user_properties.count((witness, "passed"))
                 self.skipped += int(report.skipped)
 
@@ -242,7 +267,6 @@ def _child(*, managed_requested, retained_ocr=False, managed_report=False):
         # Pytest owns the new leaf. Its parent is exclusive even for direct
         # isolated child invocation from a directory with existing fixtures.
         case_root = Path(tempfile.mkdtemp(prefix="nexaweave-readiness-cases-"))
-        case = MANAGED_REPORT_CASE if managed_report else RETAINED_OCR_CASE if retained_ocr else CASE
         status = int(pytest.main([
             "-q", "-o", "markers=postgres: approved disposable PostgreSQL",
             "--basetemp", str(case_root / "cases"), f"{TEST}::{case}",
@@ -268,10 +292,21 @@ def main():
     parser.add_argument("--retained-ocr", action="store_true", help="qualify the ordinary Windows OCR launcher")
     parser.add_argument("--managed-selected-event-report", action="store_true",
                         help="qualify the enabled managed report for one restored event")
+    parser.add_argument("--managed-retained-native-shutdown", action="store_true",
+                        help="qualify managed shutdown with one running owned native child")
+    parser.add_argument("--managed-protected-native-start", action="store_true",
+                        help="qualify protected Start and cancellation through the installed managed launcher")
     args = parser.parse_args()
+    if args.managed_retained_native_shutdown and (args.retained_ocr or args.managed_selected_event_report):
+        parser.error("--managed-retained-native-shutdown requires its own case")
+    if args.managed_protected_native_start and (
+            args.retained_ocr or args.managed_selected_event_report or args.managed_retained_native_shutdown):
+        parser.error("--managed-protected-native-start requires its own case")
     if args.child:
         return _child(managed_requested=args.managed_child, retained_ocr=args.retained_ocr,
-                      managed_report=args.managed_selected_event_report)
+                      managed_report=args.managed_selected_event_report,
+                      managed_retained_native=args.managed_retained_native_shutdown,
+                      managed_protected_native=args.managed_protected_native_start)
     if args.managed_child:
         parser.error("managed child flag requires isolated child mode")
     try:
@@ -280,6 +315,12 @@ def main():
         parser.error(str(error))
     if args.retained_ocr and (os.name != "nt" or managed):
         parser.error("--retained-ocr requires the ordinary Windows launcher")
+    if args.managed_retained_native_shutdown and (
+            not managed or os.environ.get(MANAGED_RETAINED_NATIVE_SELECTION) != "1"):
+        parser.error("--managed-retained-native-shutdown requires owned Windows Temporal and explicit fixture selection")
+    if args.managed_protected_native_start and (
+            not managed or os.environ.get(MANAGED_PROTECTED_NATIVE_SELECTION) != "1"):
+        parser.error("--managed-protected-native-start requires owned Windows Temporal and explicit fixture selection")
 
     neo4j_password = None
     if args.managed_selected_event_report:
@@ -298,7 +339,8 @@ def main():
     env = _unit_environment(directory)
     for key in list(env):
         upper = key.upper()
-        if (upper in {MANAGED_SELECTION, MANAGED_ADDRESS, RETAINED_OCR_SELECTION, MANAGED_REPORT_SELECTION}
+        if (upper in {MANAGED_SELECTION, MANAGED_ADDRESS, RETAINED_OCR_SELECTION, MANAGED_REPORT_SELECTION,
+                      MANAGED_RETAINED_NATIVE_SELECTION, MANAGED_PROTECTED_NATIVE_SELECTION}
                 or upper.startswith(("PG", "KNOWLEDGE_", "LLM_", "OPENAI_", "DEEPSEEK_", "ZEP_", "TEMPORAL_"))):
             env.pop(key)
     if managed:
@@ -307,6 +349,10 @@ def main():
         env[RETAINED_OCR_SELECTION] = "1"
     if args.managed_selected_event_report:
         env.update({MANAGED_REPORT_SELECTION: "1", "KNOWLEDGE_TEST_PASSWORD": neo4j_password})
+    if args.managed_retained_native_shutdown:
+        env[MANAGED_RETAINED_NATIVE_SELECTION] = "1"
+    if args.managed_protected_native_start:
+        env[MANAGED_PROTECTED_NATIVE_SELECTION] = "1"
     env.update(
         PROJECT_STORE_TEST_PASSWORD=password,
         NEXAWEAVE_WORKBENCH_BACKEND_PYTHON=str(backend),
@@ -322,6 +368,10 @@ def main():
             command.append("--retained-ocr")
         if args.managed_selected_event_report:
             command.append("--managed-selected-event-report")
+        if args.managed_retained_native_shutdown:
+            command.append("--managed-retained-native-shutdown")
+        if args.managed_protected_native_start:
+            command.append("--managed-protected-native-start")
         with owned_process(command, cwd=directory, env=env, stdin=subprocess.DEVNULL) as process:
             result = process.wait(timeout=360)
     except subprocess.TimeoutExpired:
@@ -329,6 +379,10 @@ def main():
         result = 1
     if result:
         print(f"Installed readiness private diagnostics retained in {directory}", file=sys.stderr)
+    elif args.managed_protected_native_start:
+        print(MANAGED_PROTECTED_NATIVE_WITNESS, flush=True)
+    elif args.managed_retained_native_shutdown:
+        print(MANAGED_RETAINED_NATIVE_WITNESS, flush=True)
     elif managed:
         print(MANAGED_REPORT_WITNESS if args.managed_selected_event_report else MANAGED_WITNESS, flush=True)
     return result

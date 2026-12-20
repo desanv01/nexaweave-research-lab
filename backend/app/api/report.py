@@ -6,6 +6,9 @@ Report API路由
 import os
 import traceback
 import threading
+from contextlib import nullcontext
+from io import BytesIO
+from hashlib import sha256
 from flask import request, jsonify, send_file
 from . import report_bp
 from ..utils.safe_paths import InvalidResourcePath, validate_resource_id, safe_flat_report_path, safe_path
@@ -46,6 +49,8 @@ def _invalid_storage_path(_error):
 
 from ..config import Config
 from ..services.report_agent import ReportAgent, ReportManager, ReportStatus
+from ..services.legacy_report_recovery import LegacyReports, ReportConflict
+from ..services.legacy_simulation_recovery import SimulationLedger
 from ..services.simulation_manager import SimulationManager
 from ..services.simulation_runner import SimulationRunner, RunnerStatus
 from ..services.zep_graph_memory_updater import ZepGraphMemoryManager
@@ -62,6 +67,53 @@ from ..utils.zep_lifecycle import (
 logger = get_logger('nexaweave.api.report')
 
 
+def _conflict(error):
+    return jsonify(success=False, error=str(error)), 409
+
+
+def _verify_run(data, ledger, state, project, run):
+    generation = getattr(run, "generation", 0)
+    instance = getattr(run, "run_instance", None)
+    project_generation = getattr(project, "graph_generation", 0)
+    # Only a pre-ledger simulation may be opened by older clients without a
+    # generation. A newer reserved launch can precede its run_state.json.
+    if (type(generation) is not int or generation < 0 or generation != ledger.generation()
+            or getattr(run, "simulation_id", ledger.simulation_id) != ledger.simulation_id
+            or getattr(state, "project_generation", None) not in (None, project_generation)):
+        raise ReportConflict("Simulation changed. Check the current run before reporting.")
+    if generation or instance or "expected_generation" in data or "expected_run_instance" in data:
+        if (type(data.get("expected_generation")) is not int
+                or data["expected_generation"] != generation
+                or "expected_run_instance" not in data or data["expected_run_instance"] != instance):
+            raise ReportConflict("Review the current simulation generation and run instance.")
+    if generation or instance:
+        start = ledger.lookup(kind="start")
+        if (not start or not instance or start["run_instance"] != instance
+                or start["simulation_id"] != ledger.simulation_id or start["generation"] != generation
+                or start["project_id"] != state.project_id or start["graph_id"] != project.graph_id
+                or start["project_generation"] != project_generation
+                or start["work"] != run.runner_status.value):
+            raise ReportConflict("The terminal run does not match its original launch.")
+    return generation, instance, project_generation
+
+
+def _receipt_response(receipt):
+    completed = receipt["already_generated"]
+    if completed:
+        report = ReportManager.get_report(receipt["report_id"])
+        if (report is None or report.status != ReportStatus.COMPLETED
+                or not report.markdown_content or report.simulation_id != receipt["simulation_id"]):
+            raise ReportConflict("Report publication is incomplete")
+        receipt["message"] = t("api.reportAlreadyExists")
+    elif receipt["status"] == "failed":
+        receipt["message"] = t("api.reportGenerateFailed")
+    elif receipt["status"] == "unknown":
+        receipt["message"] = "Original worker status unknown"
+    else:
+        receipt["message"] = t("api.reportGenerateStarted")
+    return jsonify(success=True, data=receipt)
+
+
 # ============== 报告生成接口 ==============
 
 @report_bp.route('/generate', methods=['POST'])
@@ -70,12 +122,15 @@ def generate_report():
     生成模拟分析报告（异步任务）
     
     这是一个耗时操作，接口会立即返回task_id，
-    使用 GET /api/report/generate/status 查询进度
+    使用 POST /api/report/generate/status 查询进度
     
     请求（JSON）：
         {
             "simulation_id": "sim_xxxx",    // 必填，模拟ID
-            "force_regenerate": false        // 可选，强制重新生成
+            "expected_generation": 1,
+            "expected_run_instance": "run_1",
+            "force_regenerate": false,       // 重新生成时需提供 predecessor_report_id
+            "operation_id": "request_1"      // 重试时沿用，主动重新生成时更换
         }
     
     返回：
@@ -91,7 +146,9 @@ def generate_report():
     """
     try:
         data = request.get_json() or {}
-        
+        if not isinstance(data, dict):
+            return jsonify(success=False, error="Invalid report request"), 400
+
         simulation_id = data.get('simulation_id')
         if not simulation_id:
             return jsonify({
@@ -187,15 +244,15 @@ def generate_report():
                 "error": t('api.missingSimRequirement')
             }), 400
         
-        # 提前生成 report_id，以便立即返回给前端
-        import uuid
-        report_id = f"report_{uuid.uuid4().hex[:12]}"
-        
         # Register the background report as a graph reader under the same lock
         # used by graph deletion and updater startup. A lock itself cannot be
         # acquired in this request thread and released by the worker, so the
         # durable reader registration is the cross-thread lease.
-        with graph_lifecycle_lock(graph_id):
+        ledger = SimulationLedger(Config.OASIS_SIMULATION_DATA_DIR, simulation_id)
+        # Same ordering as start/prepare, including runs without memory updates.
+        project_guard = (ProjectManager.graph_owner(state.project_id)
+                         if os.path.isdir(ledger.directory) else nullcontext())
+        with project_guard, graph_lifecycle_lock(graph_id):
             refreshed_state = manager.get_simulation(simulation_id)
             refreshed_project = (
                 ProjectManager.get_project(refreshed_state.project_id)
@@ -243,43 +300,35 @@ def generate_report():
                     ),
                 }), 409
 
-            # Cached-report reuse is now part of the same atomic barrier, so a
-            # concurrent rerun cannot make the returned report stale between
-            # the status check and response.
-            if not force_regenerate:
-                existing_report = ReportManager.get_report_by_simulation(
-                    simulation_id
-                )
-                if (
-                    existing_report
-                    and existing_report.status == ReportStatus.COMPLETED
-                ):
-                    return jsonify({
-                        "success": True,
-                        "data": {
-                            "simulation_id": simulation_id,
-                            "report_id": existing_report.report_id,
-                            "status": "completed",
-                            "message": t('api.reportAlreadyExists'),
-                            "already_generated": True
-                        }
-                    })
-
-            task_manager = TaskManager()
-            task_id = task_manager.create_task(
-                task_type="report_generate",
-                metadata={
-                    "simulation_id": simulation_id,
-                    "graph_id": graph_id,
-                    "report_id": report_id
-                }
-            )
+            if (refreshed_state.project_id != state.project_id or
+                    refreshed_project.simulation_requirement != simulation_requirement):
+                raise ReportConflict("The project changed while reporting was starting")
+            generation, instance, project_generation = _verify_run(
+                data, ledger, refreshed_state, refreshed_project, refreshed_run_state)
             current_locale = get_locale()
-            register_graph_reader(graph_id, report_id)
+            plan = dict(simulation_id=simulation_id, project_id=state.project_id, graph_id=graph_id,
+                        generation=generation, run_instance=instance, project_generation=project_generation,
+                        requirement=simulation_requirement, locale=current_locale,
+                        started_at=getattr(refreshed_run_state, "started_at", None),
+                        completed_at=getattr(refreshed_run_state, "completed_at", None),
+                        status=refreshed_run_state.runner_status.value)
+            store = LegacyReports(ReportManager)
+            task_manager = TaskManager()
+            prior = None
+            if generation == 0 and not instance and not store.status({"simulation_id": simulation_id}):
+                prior = ReportManager.get_report_by_simulation(simulation_id)
+            receipt, owner = store.admit(
+                data, plan, prior,
+                lambda rid: task_manager.create_task(task_type="report_generate", metadata={
+                    "simulation_id": simulation_id, "graph_id": graph_id, "report_id": rid
+                }))
+            if not owner:
+                return _receipt_response(receipt)
+            report_id, task_id = receipt["report_id"], receipt["task_id"]
 
             def run_generate():
-                set_locale(current_locale)
                 try:
+                    set_locale(current_locale)
                     task_manager.update_task(
                         task_id,
                         status=TaskStatus.PROCESSING,
@@ -293,6 +342,15 @@ def generate_report():
                         simulation_requirement=simulation_requirement
                     )
 
+                    def publish(report):
+                        if (report.report_id != report_id or
+                                report.simulation_requirement != simulation_requirement):
+                            raise ReportConflict("Different report returned by worker")
+                        store.seal(report, task_id)
+                        store.recover(report_id)
+
+                    agent.legacy_publish = publish
+
                     def progress_callback(stage, progress, message):
                         task_manager.update_task(
                             task_id,
@@ -304,9 +362,10 @@ def generate_report():
                         progress_callback=progress_callback,
                         report_id=report_id
                     )
-                    ReportManager.save_report(report)
-
                     if report.status == ReportStatus.COMPLETED:
+                        # Also support adapters which return a final report directly.
+                        if store.status({"task_id": task_id})["status"] == "generating":
+                            publish(report)
                         task_manager.complete_task(
                             task_id,
                             result={
@@ -316,39 +375,33 @@ def generate_report():
                             }
                         )
                     else:
+                        store.fail(report_id, task_id)
                         task_manager.fail_task(
                             task_id,
                             report.error or t('api.reportGenerateFailed')
                         )
-                except InvalidResourcePath:
-                    raise
                 except Exception as e:
+                    store.fail(report_id, task_id)
                     logger.error(f"报告生成失败: {str(e)}")
                     task_manager.fail_task(task_id, str(e))
                 finally:
                     unregister_graph_reader(graph_id, report_id)
 
             try:
+                register_graph_reader(graph_id, report_id)
                 thread = threading.Thread(target=run_generate, daemon=True)
                 thread.start()
-            except InvalidResourcePath:
-                raise
             except Exception:
                 unregister_graph_reader(graph_id, report_id)
+                store.fail(report_id, task_id)
                 raise
         
-        return jsonify({
-            "success": True,
-            "data": {
-                "simulation_id": simulation_id,
-                "report_id": report_id,
-                "task_id": task_id,
-                "status": "generating",
-                "message": t('api.reportGenerateStarted'),
-                "already_generated": False
-            }
-        })
-        
+        return _receipt_response(receipt)
+
+    except BlockingIOError:
+        return _conflict("The project is changing. Check the current run before reporting.")
+    except ReportConflict as error:
+        return _conflict(error)
     except InvalidResourcePath:
         raise
     except Exception as e:
@@ -367,6 +420,8 @@ def get_generate_status():
     
     请求（JSON）：
         {
+            "operation_id": "request_1",    // 可选
+            "report_id": "report_xxxx",     // 可选
             "task_id": "task_xxxx",         // 可选，generate返回的task_id
             "simulation_id": "sim_xxxx"     // 可选，模拟ID
         }
@@ -384,9 +439,35 @@ def get_generate_status():
     """
     try:
         data = request.get_json() or {}
-        
+        if not isinstance(data, dict):
+            return jsonify(success=False, error="Invalid report lookup"), 400
+
         task_id = data.get('task_id')
         simulation_id = data.get('simulation_id')
+        store = LegacyReports(ReportManager)
+        receipt = store.status(data)
+        if receipt:
+            if receipt["already_generated"]:
+                receipt.update(progress=100, already_completed=True, result={
+                    "simulation_id": receipt["simulation_id"], "report_id": receipt["report_id"],
+                    "status": "completed"})
+            elif receipt["status"] == "generating":
+                task = TaskManager().get_task(receipt["task_id"])
+                receipt.update(progress=task.progress if task else None,
+                               status="processing" if task else "unknown")
+            return _receipt_response(receipt)
+        if (data.get("lookup_only") is True and set(data) == {
+                "lookup_only", "simulation_id", "expected_generation", "expected_run_instance"}):
+            return jsonify(success=True, data=None)
+        if set(data) == {"report_id"}:
+            existing = ReportManager.get_report(data["report_id"])
+            if existing:
+                return jsonify(success=True, data=dict(
+                    report_id=existing.report_id, simulation_id=existing.simulation_id,
+                    status=existing.status.value, already_generated=existing.status == ReportStatus.COMPLETED))
+        if ("operation_id" in data or "report_id" in data or (task_id and simulation_id)
+                or "expected_generation" in data or "expected_run_instance" in data):
+            return jsonify(success=False, error="No matching report request"), 404
         
         # 如果提供了simulation_id，先检查是否已有完成的报告
         if simulation_id:
@@ -424,6 +505,8 @@ def get_generate_status():
             "data": task.to_dict()
         })
         
+    except ReportConflict as error:
+        return _conflict(error)
     except InvalidResourcePath:
         raise
     except Exception as e:
@@ -464,11 +547,12 @@ def get_report(report_id: str):
                 "error": t('api.reportNotFound', id=report_id)
             }), 404
         
-        return jsonify({
-            "success": True,
-            "data": report.to_dict()
-        })
-        
+        result = report.to_dict()
+        if request.args.get("include_chat") == "true" and report.status == ReportStatus.COMPLETED:
+            result["chat_history"] = LegacyReports(ReportManager).history(report)
+        return jsonify(success=True, data=result)
+    except ReportConflict as error:
+        return _conflict(error)
     except InvalidResourcePath:
         raise
     except Exception as e:
@@ -579,27 +663,18 @@ def download_report(report_id: str):
                 "error": t('api.reportNotFound', id=report_id)
             }), 404
         
-        md_path = ReportManager._get_report_markdown_path(report_id)
-        
-        if not os.path.exists(md_path):
-            # 如果MD文件不存在，生成一个临时文件
-            import tempfile
-            with tempfile.NamedTemporaryFile(mode='w', suffix='.md', delete=False) as f:
-                f.write(report.markdown_content)
-                temp_path = f.name
-            
-            return send_file(
-                temp_path,
-                as_attachment=True,
-                download_name=f"{report_id}.md"
-            )
-        
+        if report.status != ReportStatus.COMPLETED or not report.markdown_content.strip():
+            raise ReportConflict("This report is not complete")
+        content = report.markdown_content.encode("utf-8")
         return send_file(
-            md_path,
+            BytesIO(content),
+            etag=sha256(content).hexdigest(),
             as_attachment=True,
             download_name=f"{report_id}.md"
         )
-        
+
+    except ReportConflict as error:
+        return _conflict(error)
     except InvalidResourcePath:
         raise
     except Exception as e:
@@ -615,7 +690,7 @@ def download_report(report_id: str):
 def delete_report(report_id: str):
     """删除报告"""
     try:
-        success = ReportManager.delete_report(report_id)
+        success = LegacyReports(ReportManager).delete(report_id)
         
         if not success:
             return jsonify({
@@ -628,6 +703,8 @@ def delete_report(report_id: str):
             "message": t('api.reportDeleted', id=report_id)
         })
         
+    except ReportConflict as error:
+        return _conflict(error)
     except InvalidResourcePath:
         raise
     except Exception as e:
@@ -651,6 +728,9 @@ def chat_with_report_agent():
     请求（JSON）：
         {
             "simulation_id": "sim_xxxx",        // 必填，模拟ID
+            "report_id": "report_xxxx",     // 可选，指定历史报告
+            "operation_id": "question_1",   // 可选，重试时沿用
+            "position": 0,                  // 可选，前面已完成的对话轮数
             "message": "请解释一下舆情走向",    // 必填，用户消息
             "chat_history": [                   // 可选，对话历史
                 {"role": "user", "content": "..."},
@@ -670,7 +750,9 @@ def chat_with_report_agent():
     """
     try:
         data = request.get_json() or {}
-        
+        if not isinstance(data, dict):
+            return jsonify(success=False, error="Invalid conversation request"), 400
+
         simulation_id = data.get('simulation_id')
         message = data.get('message')
         chat_history = data.get('chat_history', [])
@@ -681,7 +763,7 @@ def chat_with_report_agent():
                 "error": t('api.requireSimulationId')
             }), 400
 
-        if not message:
+        if not isinstance(message, str) or not message.strip():
             return jsonify({
                 "success": False,
                 "error": t('api.requireMessage')
@@ -713,20 +795,43 @@ def chat_with_report_agent():
         
         simulation_requirement = project.simulation_requirement or ""
         
-        # 创建Agent并进行对话
-        agent = ReportAgent(
-            graph_id=graph_id,
-            simulation_id=simulation_id,
-            simulation_requirement=simulation_requirement
-        )
-        
-        result = agent.chat(message=message, chat_history=chat_history)
+        if (not isinstance(chat_history, list)
+                or any(not isinstance(item, dict) or set(item) != {"role", "content"}
+                       or item["role"] not in ("user", "assistant")
+                       or not isinstance(item["content"], str) for item in chat_history)
+                or ("position" in data and (type(data["position"]) is not int or data["position"] < 0))):
+            return jsonify(success=False, error="Invalid conversation history"), 400
+        store = LegacyReports(ReportManager)
+        with graph_lifecycle_lock(graph_id):
+            report = (ReportManager.get_report(data["report_id"]) if "report_id" in data
+                      else ReportManager.get_report_by_simulation(simulation_id))
+            if (not report or report.status != ReportStatus.COMPLETED or not report.markdown_content
+                    or report.simulation_id != simulation_id or report.graph_id != graph_id
+                    or project.graph_id != graph_id or report.simulation_requirement != simulation_requirement):
+                raise ReportConflict("Open the matching completed report to continue")
+            key, attempt, result = store.claim_turn(data, report, get_locale())
+            if attempt is not None:
+                register_graph_reader(graph_id, attempt)
+        if attempt is not None:
+            try:
+                agent = ReportAgent(graph_id=graph_id, simulation_id=simulation_id,
+                                    simulation_requirement=simulation_requirement)
+                agent.legacy_parent = report
+                result = agent.chat(message=message, chat_history=chat_history)
+                current = ReportManager.get_report(report.report_id)
+                if not current or current.to_dict() != report.to_dict():
+                    raise ReportConflict("Report changed while answering")
+                result = store.answer(key, attempt, result)
+            finally:
+                unregister_graph_reader(graph_id, attempt)
         
         return jsonify({
             "success": True,
             "data": result
         })
         
+    except ReportConflict as error:
+        return _conflict(error)
     except InvalidResourcePath:
         raise
     except Exception as e:
@@ -809,10 +914,8 @@ def get_report_sections(report_id: str):
         }
     """
     try:
-        sections = ReportManager.get_generated_sections(report_id)
-        
-        # 获取报告状态
         report = ReportManager.get_report(report_id)
+        sections = ReportManager.get_generated_sections(report_id)
         is_complete = report is not None and report.status == ReportStatus.COMPLETED
         
         return jsonify({
@@ -851,6 +954,7 @@ def get_single_section(report_id: str, section_index: int):
         }
     """
     try:
+        LegacyReports(ReportManager).recover(report_id)
         section_path = ReportManager._get_section_path(report_id, section_index)
         
         if not os.path.exists(section_path):

@@ -49,7 +49,9 @@
       </div>
 
       <!-- Right Panel: Step Components -->
-      <div class="panel-wrapper right" :style="rightPanelStyle">
+      <div class="panel-wrapper right" :style="rightPanelStyle" :inert="viewMode === 'graph'">
+        <RecoveryPanel v-if="currentStep === 1 && currentProjectId && currentProjectId !== 'new'"
+          :key="currentProjectId" ref="recoveryPane" :project-id="currentProjectId" :locale="locale" @change="showGraphState" />
         <!-- Step 1: 图谱构建 -->
         <Step1GraphBuild 
           v-if="currentStep === 1"
@@ -76,20 +78,175 @@
   </div>
 </template>
 
+<script>
+import { defineComponent, h, shallowRef, watch as watchProject, onBeforeUnmount, nextTick as rendered } from 'vue'
+import { createGraphRecovery } from '../api/graph'
+
+const recoveryLabels = {
+  en: {
+    title: 'Graph operations', refresh: 'Check project', verify: 'Check chunk receipts', build: 'Build graph',
+    recover: 'Recover existing build', replace: 'Build isolated replacement', reset: 'Reset graph links',
+    published: 'Published graph', draft: 'Draft', generation: 'Generation', operation: 'Operation', batch: 'Batch',
+    receipts: 'Chunk receipts', confirmed: 'Verified', unconfirmed: 'Unconfirmed', unsent: 'Never sent',
+    history: 'Retained graphs', review: 'Review the exact target', confirm: 'Confirm', dismiss: 'Go back',
+    waiting: 'Choose a build action when ready. Opening this project starts no work.',
+    checking: 'Checking the saved operation…', running: 'The build is running. The published graph stays available.',
+    completed: 'The published graph is ready.', interrupted: 'Build interrupted or task unavailable. Check the saved operation before resuming.',
+    blocked: 'Submission or processing is unconfirmed. Do not resend chunks. Check the original receipts again.',
+    verified: 'The displayed receipts match the original operation.', verifyFailed: 'Could not confirm the batch. Refresh the project. No chunks were sent.',
+    stale: 'The project changed or could not be verified. Check the project before continuing.',
+    lost: 'No confirmation arrived. Check the project for the original operation. Do not submit another build.',
+    graphUnavailable: 'The published graph could not be displayed. Its link is retained.',
+    dismissed: 'Review closed. Nothing was submitted.', held: 'Awaiting confirmation of the original request',
+    explain: {
+      build: 'Start the first graph build for this project.',
+      recover: 'Resume the same operation. The server rechecks the batch and may submit only chunks never sent.',
+      replace: 'Start a separate build. The published graph stays in use until the new graph is verified. Previous graphs and drafts are retained.',
+      reset: 'Detach the current graph and draft from this project. They remain in history. No graph will be deleted or rebuilt.',
+    },
+  },
+  zh: {
+    title: '图谱操作', refresh: '检查项目', verify: '检查分块回执', build: '构建图谱',
+    recover: '恢复原构建', replace: '独立构建替代图谱', reset: '重置图谱关联',
+    published: '已发布图谱', draft: '草稿', generation: '代次', operation: '操作', batch: '批次',
+    receipts: '分块回执', confirmed: '已核实', unconfirmed: '未确认', unsent: '从未发送',
+    history: '保留的图谱', review: '核对操作目标', confirm: '确认', dismiss: '返回',
+    waiting: '准备好后请选择构建操作。打开项目不会启动构建。',
+    checking: '正在检查已保存的操作…', running: '正在构建。已发布的图谱仍可用。',
+    completed: '已发布的图谱可用。', interrupted: '构建中断或任务不可用。请先检查原操作再恢复。',
+    blocked: '尚未确认提交或处理结果。请勿重新发送分块，请再次检查原回执。',
+    verified: '所示回执与原操作相符。', verifyFailed: '无法确认批次。请刷新项目。未发送任何分块。',
+    stale: '项目已更改或无法核实。请先重新检查项目。', lost: '未收到确认。请检查项目中的原操作，切勿重复提交构建。',
+    graphUnavailable: '无法显示已发布的图谱。原关联已保留。', dismissed: '已关闭审核，未提交任何操作。', held: '正在等待原请求确认',
+    explain: {
+      build: '为当前项目启动首次图谱构建。',
+      recover: '恢复同一操作。服务器将重新核对批次，仅可提交从未发送的分块。',
+      replace: '启动独立构建。新图谱通过核实之前仍使用已发布图谱。原图谱和草稿将保留。',
+      reset: '解除当前项目与图谱及草稿的关联。历史记录将保留，不会删除或重建图谱。',
+    },
+  },
+  ms: {
+    title: 'Operasi graf', refresh: 'Semak projek', verify: 'Semak resit bahagian', build: 'Bina graf',
+    recover: 'Pulihkan binaan asal', replace: 'Bina graf pengganti berasingan', reset: 'Tetapkan semula pautan graf',
+    published: 'Graf diterbitkan', draft: 'Draf', generation: 'Generasi', operation: 'Operasi', batch: 'Kelompok',
+    receipts: 'Resit bahagian', confirmed: 'Disahkan', unconfirmed: 'Belum disahkan', unsent: 'Belum pernah dihantar',
+    history: 'Graf tersimpan', review: 'Semak sasaran operasi', confirm: 'Sahkan', dismiss: 'Kembali',
+    waiting: 'Pilih tindakan binaan apabila bersedia. Membuka projek tidak memulakan kerja.',
+    checking: 'Menyemak operasi tersimpan…', running: 'Binaan sedang berjalan. Graf yang diterbitkan masih tersedia.',
+    completed: 'Graf yang diterbitkan sudah sedia.', interrupted: 'Binaan terganggu atau tugas tidak tersedia. Semak operasi asal dahulu.',
+    blocked: 'Penghantaran atau pemprosesan belum disahkan. Jangan hantar semula bahagian. Semak resit asal lagi.',
+    verified: 'Resit yang dipaparkan sepadan dengan operasi asal.', verifyFailed: 'Kelompok tidak dapat disahkan. Muat semula projek. Tiada bahagian dihantar.',
+    stale: 'Projek berubah atau tidak dapat disahkan. Semak projek sebelum meneruskan.',
+    lost: 'Pengesahan belum diterima. Semak operasi asal dalam projek. Jangan hantar binaan lain.',
+    graphUnavailable: 'Graf yang diterbitkan tidak dapat dipaparkan. Pautan dikekalkan.',
+    dismissed: 'Semakan ditutup. Tiada permintaan dihantar.', held: 'Menunggu pengesahan permintaan asal',
+    explain: {
+      build: 'Mulakan binaan graf pertama untuk projek ini.',
+      recover: 'Sambung operasi yang sama. Pelayan menyemak kelompok dan hanya boleh menghantar bahagian yang belum pernah dihantar.',
+      replace: 'Mulakan binaan berasingan. Graf terbitan kekal digunakan sehingga graf baharu disahkan. Graf dan draf lama disimpan.',
+      reset: 'Tanggalkan pautan graf dan draf daripada projek ini. Sejarah dikekalkan. Tiada graf dipadam atau dibina semula.',
+    },
+  },
+}
+export const graphLabels = locale => recoveryLabels[locale?.split('-')[0]] || recoveryLabels.en
+
+// Shared by both inherited layouts. Only the confirmation button can submit a build action.
+export const GraphRecoveryPanel = defineComponent({
+  name: 'GraphRecoveryPanel',
+  props: { projectId: String, locale: String },
+  emits: ['change'],
+  setup(props, { emit, expose }) {
+    const view = shallowRef({}), panel = shallowRef(null), status = shallowRef(null)
+    let trigger
+    const session = createGraphRecovery(state => {
+      view.value = state
+      emit('change', state)
+    })
+    watchProject(() => props.projectId, id => { void session.open(id) }, { immediate: true, flush: 'sync' })
+    onBeforeUnmount(session.dispose)
+    expose({ refresh: session.refresh })
+    async function focusStatus(action) {
+      await action()
+      await rendered()
+      status.value?.focus()
+    }
+    function dismiss() {
+      session.dismiss()
+      rendered(() => (panel.value?.querySelector('[data-graph-action="' + trigger + '"]') || status.value)?.focus())
+    }
+    return () => {
+      const c = graphLabels(props.locale), v = view.value, s = v.snapshot?.state, proof = v.evidence
+      const button = (name, click, primary = false) => h('button', {
+        type: 'button', class: primary ? 'gr-primary' : '', disabled: !!v.pending,
+        'data-graph-action': name, onClick: click,
+      }, c[name])
+      const propose = name => button(name, () => {
+        trigger = name
+        session.propose(name)
+        rendered(() => panel.value?.querySelector('.gr-review')?.focus())
+      }, name === 'recover' || name === 'build')
+      const field = (label, value) => [h('dt', label), h('dd', String(value ?? '—'))]
+      const facts = s && h('dl', [
+        ...field(c.generation, s.generation), ...field(c.published, s.graph_id), ...field(c.draft, s.draft_id),
+        ...(s.operation_id ? field(c.operation, s.operation_id) : []),
+        ...(proof?.batch_id || s.batch_id ? field(c.batch, proof?.batch_id || s.batch_id) : []),
+      ])
+      const evidence = proof && h('div', { class: 'gr-proof' }, [
+        h('p', c.confirmed + ' · ' + proof.verified + ' / ' + proof.expected),
+        h('progress', { max: proof.expected, value: proof.verified, 'aria-label': c.confirmed }),
+        h('p', c.unconfirmed + ' · ' + proof.unconfirmed + '   /   ' + c.unsent + ' · ' + proof.unsent),
+        h('details', [h('summary', c.receipts + ' (' + proof.verified + ')'),
+          h('ol', proof.receipts.map(row => h('li', { key: row.item_id }, [
+            h('code', row.item_id), h('code', row.episode_uuid), h('code', row.chunk_sha256),
+          ]))),
+        ]),
+      ])
+      const actions = v.review ? h('section', { class: 'gr-review', tabindex: -1,
+        'aria-labelledby': 'graph-review-title', onKeydown: event => { if (event.key === 'Escape') dismiss() } }, [
+        h('h3', { id: 'graph-review-title' }, c.review + ' · ' + c[v.review.action]),
+        h('code', props.projectId),
+        v.review.payload.operation_id && h('code', v.review.payload.operation_id),
+        h('p', c.explain[v.review.action]),
+        h('div', { class: 'gr-actions' }, [button('dismiss', dismiss), button('confirm', () => focusStatus(session.confirm), true)]),
+      ]) : h('div', { class: 'gr-actions' }, [
+        button('refresh', () => focusStatus(session.refresh)),
+        v.canVerify && button('verify', () => focusStatus(session.verify)),
+        v.canBuild && propose('build'), v.canRecover && propose('recover'),
+        v.canReplace && propose('replace'), v.canReset && propose('reset'),
+      ])
+      return h('section', { ref: panel, class: 'graph-recovery', 'aria-labelledby': 'graph-recovery-title', 'aria-busy': !!v.pending }, [
+        h('h2', { id: 'graph-recovery-title' }, c.title),
+        h('p', { role: 'status', tabindex: -1, ref: status, 'aria-live': 'polite', 'aria-atomic': 'true' }, c[v.notice]),
+        v.uncertain && h('p', { class: 'gr-held' }, [c.held, h('code', v.uncertain)]),
+        s && h('details', { open: !!v.review || !!proof || !!s.draft_id || v.notice === 'interrupted' }, [
+          h('summary', c.generation + ' ' + s.generation + ' · ' + (s.draft_id ? c.draft : c.published)),
+          facts, evidence,
+          s.history.length > 0 && h('details', [h('summary', c.history),
+            h('ul', s.history.filter(item => !item.deleted).map(item =>
+              h('li', [c.generation + ' ' + item.generation + ' · ' + (item.draft ? c.draft : c.published), h('code', item.graph_id)])))]),
+        ]),
+        actions,
+      ])
+    }
+  },
+})
+</script>
+
 <script setup>
-import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import GraphPanel from '../components/GraphPanel.vue'
 import Step1GraphBuild from '../components/Step1GraphBuild.vue'
 import Step2EnvSetup from '../components/Step2EnvSetup.vue'
-import { generateOntology, getProject, buildGraph, getTaskStatus, getGraphData } from '../api/graph'
+import { generateOntology } from '../api/graph'
 import { getPendingUpload, clearPendingUpload } from '../store/pendingUpload'
 import LanguageSwitcher from '../components/LanguageSwitcher.vue'
 
 const route = useRoute()
 const router = useRouter()
-const { t, tm } = useI18n()
+const { t, tm, locale } = useI18n()
+const RecoveryPanel = GraphRecoveryPanel
 
 // Layout State
 const viewMode = ref('split') // graph | split | workbench
@@ -110,9 +267,6 @@ const ontologyProgress = ref(null)
 const buildProgress = ref(null)
 const systemLogs = ref([])
 
-// Polling timers
-let pollTimer = null
-let graphPollTimer = null
 
 // --- Computed Layout Styles ---
 const leftPanelStyle = computed(() => {
@@ -135,6 +289,7 @@ const statusClass = computed(() => {
 })
 
 const statusText = computed(() => {
+  if (operationMessage.value && currentPhase.value < 2) return recoveryText.value.title
   if (error.value) return t('common.error')
   if (currentPhase.value >= 2) return t('common.ready')
   if (currentPhase.value === 1) return t('main.statusBuildingGraph')
@@ -182,16 +337,8 @@ const handleGoBack = () => {
 
 // --- Data Logic ---
 
-const initProject = async () => {
-  addLog('Project view initialized.')
-  if (currentProjectId.value === 'new') {
-    await handleNewProject()
-  } else {
-    await loadProject()
-  }
-}
-
 const handleNewProject = async () => {
+  const life = ++uploadEpoch
   const pending = getPendingUpload()
   if (!pending.isPending || pending.files.length === 0) {
     error.value = 'No pending files found.'
@@ -210,6 +357,7 @@ const handleNewProject = async () => {
     formData.append('simulation_requirement', pending.simulationRequirement)
     
     const res = await generateOntology(formData)
+    if (life !== uploadEpoch) return
     if (res.success) {
       clearPendingUpload()
       currentProjectId.value = res.data.project_id
@@ -218,204 +366,57 @@ const handleNewProject = async () => {
       router.replace({ name: 'Process', params: { projectId: res.data.project_id } })
       ontologyProgress.value = null
       addLog(`Ontology generated successfully for project ${res.data.project_id}`)
-      await startBuildGraph()
+      // Graph creation requires a separate reviewed action.
     } else {
       error.value = res.error || 'Ontology generation failed'
       addLog(`Error generating ontology: ${error.value}`)
     }
   } catch (err) {
+    if (life !== uploadEpoch) return
     error.value = err.message
     addLog(`Exception in handleNewProject: ${err.message}`)
   } finally {
-    loading.value = false
+    if (life === uploadEpoch) loading.value = false
   }
 }
 
-const loadProject = async () => {
-  try {
-    loading.value = true
-    addLog(`Loading project ${currentProjectId.value}...`)
-    const res = await getProject(currentProjectId.value)
-    if (res.success) {
-      projectData.value = res.data
-      updatePhaseByStatus(res.data.status)
-      addLog(`Project loaded. Status: ${res.data.status}`)
-      
-      if (res.data.status === 'ontology_generated' && !res.data.graph_id) {
-        await startBuildGraph()
-      } else if (res.data.status === 'graph_building' && res.data.graph_build_task_id) {
-        currentPhase.value = 1
-        startPollingTask(res.data.graph_build_task_id)
-      } else if (res.data.status === 'graph_completed' && res.data.graph_id) {
-        currentPhase.value = 2
-        await loadGraph(res.data.graph_id)
-      }
-    } else {
-      error.value = res.error
-      addLog(`Error loading project: ${res.error}`)
-    }
-  } catch (err) {
-    error.value = err.message
-    addLog(`Exception in loadProject: ${err.message}`)
-  } finally {
-    loading.value = false
-  }
-}
+const recoveryPane = ref(null)
+const operationMessage = ref('')
+const recoveryText = computed(() => graphLabels(locale.value))
+let uploadEpoch = 0
 
-const updatePhaseByStatus = (status) => {
-  switch (status) {
-    case 'created':
-    case 'ontology_generated': currentPhase.value = 0; break;
-    case 'graph_building': currentPhase.value = 1; break;
-    case 'graph_completed': currentPhase.value = 2; break;
-    case 'failed': error.value = 'Project failed'; break;
-  }
+function showGraphState(state) {
+  const project = state.snapshot?.project
+  if (project && project.project_id !== currentProjectId.value) return
+  loading.value = false
+  graphLoading.value = state.pending
+  projectData.value = project || null
+  graphData.value = state.graph || null
+  operationMessage.value = state.notice
+  error.value = state.stale || state.notice === 'interrupted' || state.notice === 'blocked'
+    ? recoveryText.value[state.notice] : ''
+  currentPhase.value = project?.status === 'graph_completed' && !state.active && !state.uncertain &&
+    !state.stale && !state.review && !state.pending ? 2
+    : state.active || state.snapshot?.state.draft_id || project?.ontology ? 1 : 0
+  buildProgress.value = state.active ? { progress: state.progress || 0, message: recoveryText.value.running } : null
 }
+function refreshGraph() { return recoveryPane.value?.refresh() }
 
-const startBuildGraph = async () => {
-  try {
-    currentPhase.value = 1
-    buildProgress.value = { progress: 0, message: 'Starting build...' }
-    addLog('Initiating graph build...')
-    
-    const res = await buildGraph({ project_id: currentProjectId.value })
-    if (res.success) {
-      if (res.data.reused && res.data.graph_id) {
-        currentPhase.value = 2
-        buildProgress.value = null
-        const projectRes = await getProject(currentProjectId.value)
-        if (projectRes.success) {
-          projectData.value = projectRes.data
-        }
-        await loadGraph(res.data.graph_id)
-        return
-      }
-
-      addLog(`Graph build task started. Task ID: ${res.data.task_id}`)
-      startPollingTask(res.data.task_id)
-    } else {
-      error.value = res.error
-      addLog(`Error starting build: ${res.error}`)
-    }
-  } catch (err) {
-    error.value = err.message
-    addLog(`Exception in startBuildGraph: ${err.message}`)
-  }
-}
-
-const startGraphPolling = () => {
-  addLog('Started polling for graph data...')
-  fetchGraphData()
-  graphPollTimer = setInterval(fetchGraphData, 10000)
-}
-
-const fetchGraphData = async () => {
-  try {
-    // Refresh project info to check for graph_id
-    const projRes = await getProject(currentProjectId.value)
-    if (projRes.success && projRes.data.graph_id) {
-      const gRes = await getGraphData(projRes.data.graph_id)
-      if (gRes.success) {
-        graphData.value = gRes.data
-        const nodeCount = gRes.data.node_count || gRes.data.nodes?.length || 0
-        const edgeCount = gRes.data.edge_count || gRes.data.edges?.length || 0
-        addLog(`Graph data refreshed. Nodes: ${nodeCount}, Edges: ${edgeCount}`)
-      }
-    }
-  } catch (err) {
-    console.warn('Graph fetch error:', err)
-  }
-}
-
-const startPollingTask = (taskId) => {
-  pollTaskStatus(taskId)
-  pollTimer = setInterval(() => pollTaskStatus(taskId), 2000)
-}
-
-const pollTaskStatus = async (taskId) => {
-  try {
-    const res = await getTaskStatus(taskId)
-    if (res.success) {
-      const task = res.data
-      
-      // Log progress message if it changed
-      if (task.message && task.message !== buildProgress.value?.message) {
-        addLog(task.message)
-      }
-      
-      buildProgress.value = { progress: task.progress || 0, message: task.message }
-      
-      if (task.status === 'completed') {
-        addLog('Graph build task completed.')
-        stopPolling()
-        stopGraphPolling() // Stop polling, do final load
-        currentPhase.value = 2
-        
-        // Final load
-        const projRes = await getProject(currentProjectId.value)
-        if (projRes.success && projRes.data.graph_id) {
-            projectData.value = projRes.data
-            await loadGraph(projRes.data.graph_id)
-        }
-      } else if (task.status === 'failed') {
-        stopPolling()
-        error.value = task.error
-        addLog(`Graph build task failed: ${task.error}`)
-      }
-    }
-  } catch (e) {
-    console.error(e)
-  }
-}
-
-const loadGraph = async (graphId) => {
-  graphLoading.value = true
-  addLog(`Loading full graph data: ${graphId}`)
-  try {
-    const res = await getGraphData(graphId)
-    if (res.success) {
-      graphData.value = res.data
-      addLog('Graph data loaded successfully.')
-    } else {
-      addLog(`Failed to load graph data: ${res.error}`)
-    }
-  } catch (e) {
-    addLog(`Exception loading graph: ${e.message}`)
-  } finally {
-    graphLoading.value = false
-  }
-}
-
-const refreshGraph = () => {
-  if (projectData.value?.graph_id) {
-    addLog('Manual graph refresh triggered.')
-    loadGraph(projectData.value.graph_id)
-  }
-}
-
-const stopPolling = () => {
-  if (pollTimer) {
-    clearInterval(pollTimer)
-    pollTimer = null
-  }
-}
-
-const stopGraphPolling = () => {
-  if (graphPollTimer) {
-    clearInterval(graphPollTimer)
-    graphPollTimer = null
-    addLog('Graph polling stopped.')
-  }
-}
+watch(() => route.params.projectId, id => {
+  if (id === currentProjectId.value) return
+  uploadEpoch++
+  currentProjectId.value = id
+  graphData.value = projectData.value = buildProgress.value = ontologyProgress.value = null
+  currentPhase.value = -1
+  loading.value = graphLoading.value = false
+  operationMessage.value = error.value = ''
+  currentStep.value = 1
+}, { flush: 'sync' })
 
 onMounted(() => {
-  initProject()
+  if (currentProjectId.value === 'new') void handleNewProject()
 })
-
-onUnmounted(() => {
-  stopPolling()
-  stopGraphPolling()
-})
+onUnmounted(() => { uploadEpoch++ })
 </script>
 
 <style scoped>
@@ -548,7 +549,29 @@ onUnmounted(() => {
   will-change: width, opacity, transform;
 }
 
+.panel-wrapper.right { display:flex; flex-direction:column; min-height:0 }
+.panel-wrapper.right > :not(.graph-recovery) { flex:1 1 auto; min-height:0 }
 .panel-wrapper.left {
   border-right: 1px solid #EAEAEA;
 }
+</style>
+<style>
+.graph-recovery{flex:none;overflow:auto;max-height:42vh;background:#f6f6f2;color:#151d23;border-bottom:1px solid #d6deda;font:15px/1.5 system-ui,sans-serif;overflow-wrap:anywhere;padding:16px 20px;box-sizing:border-box}
+.graph-recovery h2,.graph-recovery h3{font-size:1rem;font-weight:650;line-height:1.3;margin:0 0 6px}
+.graph-recovery p{margin:6px 0}
+.graph-recovery .gr-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.graph-recovery button,.graph-recovery summary{font:inherit;cursor:pointer;min-height:44px;max-width:100%;box-sizing:border-box}
+.graph-recovery button{border:1px solid #869398;border-radius:7px;background:#fff;color:#174b90;padding:8px 14px;text-align:start}
+.graph-recovery button.gr-primary{background:#076959;color:#fff;border-color:#076959}
+.graph-recovery button:disabled{opacity:.55;cursor:default}
+.graph-recovery summary{padding:10px 0;color:#2459ae}
+.graph-recovery :focus-visible,.graph-recovery [tabindex="-1"]:focus{outline:3px solid #2459ae;outline-offset:2px}
+.graph-recovery dl{display:grid;grid-template-columns:minmax(84px,30%) minmax(0,1fr);gap:6px 12px;margin:8px 0}
+.graph-recovery dd,.graph-recovery code{display:block;font:13px/1.55 ui-monospace,monospace;overflow-wrap:anywhere;margin:0}
+.graph-recovery dt{color:#52616b}
+.graph-recovery .gr-review,.graph-recovery .gr-held{padding:12px;background:#fff0d4;color:#723e05;border-inline-start:3px solid #8f5006;margin-top:10px}
+.graph-recovery progress{width:100%;accent-color:#076959}
+.graph-recovery li{margin-bottom:10px}
+.graph-recovery ol,.graph-recovery ul{margin:6px 0;padding-inline-start:24px}
+@media(max-width:600px){.graph-recovery{padding:12px;max-height:50vh}.graph-recovery dl{grid-template-columns:1fr}}
 </style>

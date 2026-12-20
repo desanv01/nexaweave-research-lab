@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ from nexaweave_execution.native_run_coordinator import NativeRunCoordinator
 from nexaweave_execution.native_run_store import NativeRunStore, migrate_native_runs
 from nexaweave_execution.native_run_supervisor import NativeRunSupervisor
 from nexaweave_execution.native_run_contracts import RunState
+from nexaweave_execution.temporal_native_activities import NativeActivityError
 from nexaweave_execution.temporal_native_host import (NativeTemporalHostError,
     TemporalNativeHost)
 from nexaweave_execution.temporal_native_workflow import NativeExecutionWorkflow
@@ -65,19 +67,24 @@ def path_set(root: Path):
 async def test_real_native_temporal_completion_duplicate_replay_and_failure_sanitizing(factory, tmp_path):
     temporal = await client()
     request = owned(factory)
-    paths = {request.run_id: path_set(tmp_path / "complete")}
-    paths[request.run_id][0].parent.mkdir()
+    second = owned(factory)
+    paths = {request.run_id: path_set(tmp_path / "complete"),
+             second.run_id: path_set(tmp_path / "second")}
+    for started, _, _ in paths.values():
+        started.parent.mkdir()
     created = []
     construct = prepared_factory(factory, paths, created)
     queue = "mirofish-native-" + uuid4().hex
     host = TemporalNativeHost(client=temporal, task_queue=queue,
         trusted_principal="owner", supervisor_factory=construct,
-        allow_dispatch=lambda: True)
+        allow_dispatch=lambda: True, max_retained=1, max_concurrent_activities=1)
     wire = request.to_wire()
     try:
         async with host.worker():
             ref = await host.start(wire)
             await asyncio.to_thread(await_file, paths[request.run_id][0])
+            with pytest.raises(NativeActivityError, match="native_registry_full"):
+                host._activities._admit(second)
             paths[request.run_id][1].write_text("go", encoding="ascii")
             receipt = await asyncio.wait_for(host.result(wire, ref), 40)
             assert receipt.outcome == "completed" and receipt.run_id == request.run_id
@@ -98,6 +105,37 @@ async def test_real_native_temporal_completion_duplicate_replay_and_failure_sani
             local = await host.retry_cleanup(wire)
             assert not local.cleanup_pending and not local.owner_thread_alive
             assert created[0][1]._closed and created[0][1]._owned is None
+            assert host.local_cleanup_state(wire) == "closed"
+
+            # Reuse the same managed-size registry. A second real owner may
+            # enter, but neither the original ID nor a changed binding can.
+            second_ref = await host.start(second)
+            await asyncio.to_thread(await_file, paths[second.run_id][0])
+            assert len(created) == 2 and host.local_cleanup_state(second) == "active"
+            retired = await host.local_status(wire)
+            assert retired.admission_spent and not retired.supervisor_present
+            assert retired.run_state == RunState.completed and retired.receipt_present
+            assert not retired.cleanup_pending and not retired.owner_thread_alive
+            assert host.local_cleanup_state(wire) == "closed"
+            assert await host.retry_cleanup(wire) == retired
+            with pytest.raises(NativeActivityError, match="native_run_busy"):
+                host._activities._admit(request)
+            changed = replace(request, seed=request.seed + 1)
+            with pytest.raises(NativeActivityError, match="native_run_conflict"):
+                host._activities._admit(changed)
+            assert host.local_cleanup_state(changed) == "unknown"
+            with pytest.raises(NativeTemporalHostError, match="workflow_exists"):
+                await host.start(wire)
+            paths[second.run_id][1].write_text("go", encoding="ascii")
+            another = await asyncio.wait_for(host.result(second, second_ref), 40)
+            assert another.run_id == second.run_id and another.outcome == "completed"
+            assert another.instance_id != receipt.instance_id
+            assert NativeRunStore(factory).get("owner", second.run_id).receipt == another
+            assert NativeRunStore(factory).get("owner", request.run_id).receipt == receipt
+            assert not (await host.retry_cleanup(second)).cleanup_pending
+            drained = await host.drain_retained(5)
+            assert drained.complete and drained.closed_count == drained.retained_count == 1
+            assert all(driver._closed and driver._owned is None for _, driver in created)
 
         disabled = TemporalNativeHost(client=temporal, task_queue=queue,
             trusted_principal="owner", supervisor_factory=construct)
@@ -106,7 +144,7 @@ async def test_real_native_temporal_completion_duplicate_replay_and_failure_sani
         assert denied.value.code == "dispatch_disabled"
         with pytest.raises(NativeTemporalHostError) as foreign:
             await host.start({**wire, "principal": "other"})
-        assert foreign.value.code == "native_run_denied" and len(created) == 1
+        assert foreign.value.code == "native_run_denied" and len(created) == 2
 
         sentinel = "SENTINEL_PRIVATE_NATIVE_FACTORY_9a6d"
         def broken(_request):
@@ -155,7 +193,7 @@ async def test_real_native_temporal_cancel_and_uncertain_fence(factory, tmp_path
     host = TemporalNativeHost(client=temporal,
         task_queue="mirofish-native-cancel-" + uuid4().hex,
         trusted_principal="owner", supervisor_factory=construct,
-        allow_dispatch=lambda: True)
+        allow_dispatch=lambda: True, max_retained=1, max_concurrent_activities=1)
     try:
         async with host.worker():
             running_wire = running_request.to_wire()
@@ -179,6 +217,10 @@ async def test_real_native_temporal_cancel_and_uncertain_fence(factory, tmp_path
             assert not paths[uncertain_request.run_id][0].exists()
             assert NativeRunStore(factory).get("owner", uncertain_request.run_id).state == RunState.uncertain
             assert not (await host.retry_cleanup(uncertain_wire)).cleanup_pending
+            cancelled = await host.local_status(running_wire)
+            assert cancelled.run_state == RunState.cancelled and cancelled.receipt_present
+            assert not cancelled.supervisor_present and host.local_cleanup_state(running_wire) == "closed"
+            assert NativeRunStore(factory).get("owner", running_request.run_id).receipt == receipt
     finally:
         for _, release, _ in paths.values():
             release.write_text("release", encoding="ascii")

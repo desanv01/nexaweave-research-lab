@@ -90,6 +90,40 @@ def test_lost_start_never_redispatches_same_turn(tmp_path):
     assert calls==['claim','schedule','uncertain']
 
 
+def test_lost_turn_reply_uses_original_attempt_without_reserving_or_appending(tmp_path):
+    from nexaweave_execution.followup_contracts import workflow_id
+    host, row, dto, _ = file_host(tmp_path)
+    row.attempt_id, row.state, row.workflow = UUID(int=94), 'generating', None
+    calls = []
+    def lookup(wire):
+        calls.append(wire)
+        return dict(workflow_id=workflow_id(wire), run_id=str(UUID(int=95)))
+    def attach(principal, turn_id, value, *, wire):
+        assert principal == 'owner' and turn_id == row.turn_id and wire == host._dispatch(row)
+        row.workflow = value
+        return row
+    host.scheduler.recover = lookup
+    host.store.workflow = attach
+    host.store.recover_expired = lambda *_: row
+    host._dto = lambda current, *_: current.workflow
+    ref = host.status(request(dto))
+    assert ref['run_id'] == str(UUID(int=95)) and host.start(request(dto)) == ref
+    assert calls == [host._dispatch(row)]
+
+
+def test_late_turn_cannot_reopen_a_foreign_attempt(tmp_path):
+    from app.services.connected_followup_client import FollowupError
+    host, row, dto, _ = file_host(tmp_path)
+    row.attempt_id, row.cleanup = UUID(int=87), dto['cleanup']
+    def conflict(*_):
+        raise FollowupError('turn_conflict')
+    host.store.claim = conflict
+    wire = host._dispatch(row)
+    assert host.generate(wire)['receipt'] == dto['receipt']
+    with pytest.raises(FollowupError):
+        host.generate(dict(wire, attempt_id=str(UUID(int=88))))
+
+
 def parent_copy_fixture(tmp_path):
     from test_connected_report_client import public_result,fixture_context
     from app.services.connected_report_client import encoded,digest
@@ -251,6 +285,7 @@ def test_generation_reuses_verified_tuple_keeps_fresh_fences_and_checks_final_le
     dto,answer,raws=completed()
     identity={key:deepcopy(dto[key]) for key in IDENTITY}
     row=SimpleNamespace(turn_id=UUID(dto['turn_id']),plan_sha256=dto['plan_sha256'],cancel_requested=False,
+        state='generating', owner_claimed=True, attempt_id=UUID(int=99),
         frozen=dict(identity=identity,context=fixture_context()),public=lambda auth=None:dict(state='completed'))
     host=object.__new__(module.DurableFollowupHost)
     host.root,host.principal,host.model_factory=tmp_path,'owner',None
@@ -297,9 +332,17 @@ def test_generation_reuses_verified_tuple_keeps_fresh_fences_and_checks_final_le
         else:
             assert kwargs['error_code']=='timeout'
         return row
-    host.store=SimpleNamespace(claim=lambda *args:row,first_request=lambda *args:first.append(True),finish=finish)
+    staged=[]
+    host.store=SimpleNamespace(claim=lambda *args:row,first_request=lambda *args:first.append(True),
+        stage_publication=lambda *args:staged.append(args),finish=finish)
     wire=dict(schema_version=1,turn_id=dto['turn_id'],plan_sha256=dto['plan_sha256'],attempt_id=str(UUID(int=99)))
     host.generate(wire,heartbeat=lambda:None,cancelled=lambda:False)
     assert len(verified)==7 and first==[True] and len(leases)==2
     assert committed==([] if expire_final else [True])
     assert finishes==(['completed','uncertain'] if expire_final else ['completed'])
+    assert staged == [('owner', wire, dto['manifest'], dto['cleanup'])]
+    if expire_final:
+        row.state, row.manifest, row.cleanup = 'uncertain', dto['manifest'], dto['cleanup']
+        assert host._recover_publication(row) is row
+        assert committed == [True] and first == [True] and len(staged) == 1
+        assert finishes == ['completed', 'uncertain', 'completed']

@@ -87,8 +87,20 @@ def _check_rediscovery(browser, capture, ready, prefixes):
     }}
     graph = browser.prep.display_graph_id
     with browser.lock:
+        checks = [(path, data) for stage, path, data in browser.events
+                  if stage == 'paired-continue-review' and path.startswith(('/api/operations/', '/api/preparation/'))]
         replies = [(path, data) for stage, path, data in browser.events
                    if stage == 'paired-continue-review' and path.startswith('/api/native-launch/')]
+    history_path = f'/api/operations/{graph}/recent'
+    assert [path for path, _ in checks] == [history_path] * 3 + [f'/api/preparation/{graph}/status']
+    assert checks[-1][1]['receipt'] == ready['receipt']
+    for index, (kind, operation, fingerprint) in enumerate((
+            ('native', parent_id, capture['launch_sha256']),
+            ('preparation', ready['operation_id'], ready['plan_sha256'])), start=1):
+        match, = [item for item in checks[0][1]['items']
+                  if item['kind'] == kind and item['operation_id'] == operation]
+        assert match['fingerprint'] == fingerprint and match['work'] == 'completed'
+        assert checks[index][1] == {'items': [match], 'next_cursor': None}
     assert [path for path, _ in replies] == [
         f'/api/native-launch/{method}/{graph}' for method in ('history', 'reopen', 'plan')]
     history, reopened = replies[0][1], replies[1][1]
@@ -302,7 +314,9 @@ async def _paired_checkpoint_browser_journey(factory, tmp_path, monkeypatch, *, 
                         phases.end('paired-capture')
 
                         phases.start('paired-continue')
+                        before_review = len(chat.calls), len(selected.model_records)
                         reviewed = await asyncio.to_thread(browser.perform, 'paired-continue-review')
+                        assert (len(chat.calls), len(selected.model_records)) == before_review
                         if rounds == 3:
                             _check_rediscovery(browser, capture, ready, prefixes)
                             assert dispatches == [parent_id] and list(owners) == dispatches

@@ -1,5 +1,7 @@
 <script setup>
-import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { createRecentOperationsChannel } from '../api/recentOperations.js'
+import { operationsCopyFor } from '../i18n/recentOperations.js'
 import { createWorkbenchClient, WorkbenchError, awareTimestamp } from '../api/workbench.js'
 import { copyFor, safeError } from '../i18n/workbench.js'
 import EvidenceResults from '../components/workbench/EvidenceResults.vue'
@@ -34,6 +36,43 @@ const graphData = ref(null), result = ref(null), mode = ref('research'), query =
 const sections = ref([{ heading: '', query: '' }]), advanced = ref(false), topK = ref(10), validAt = ref(''), recordedBefore = ref('')
 const graphPage = ref(0), graphKind = ref('nodes'), twoHopReset = ref(0)
 const client = createWorkbenchClient()
+const RecentOperations = defineAsyncComponent(() => import('../components/workbench/RecentOperations.vue'))
+const recentCopy = computed(() => operationsCopyFor(locale.value))
+const recentOpen = ref(false), sourcePane = ref(null), recentToggle = ref(null)
+const reportsPane = ref(null), followupPane = ref(null), ingestionPane = ref(null)
+const recent = createRecentOperationsChannel({ denied(code) {
+  disconnect()
+  errorCode.value = code
+  status.value = 'denied'
+} })
+const recentMethods = Object.freeze({
+  recent: recent.recent, verify: recent.verify, cleanup: recent.cleanup, status: recent.status,
+  cancelNative: recent.cancelNative,
+  async visit(row, action, current, selection, signal) {
+    if (!connected.value || busy.value || !current()) return false
+    if (row.kind === 'source' && action === 'open') {
+      return await sourcePane.value?.visitRecent(row, current) ?? false
+    }
+    if (row.kind === 'native' && action === 'open' && selection) {
+      observationSelection.value = selection
+      await nextTick()
+      if (!current()) return false
+      const target = document.getElementById('native-observations-title')
+      if (!target) return false
+      target.tabIndex = -1
+      target.focus()
+      return true
+    }
+    const pane = { ingestion: ingestionPane, report: reportsPane, followup: followupPane }[row.kind]
+    const verify = known => recent.verifyGraph(row, signal, known, inspectedSource.value?.source.project_id)
+    return await pane?.value?.visitRecent(row, action, current, verify) ?? false
+  }
+})
+function closeRecent() {
+  recentOpen.value = false
+  recent.cancel()
+  recentToggle.value?.focus()
+}
 const sourceReset = ref(0)
 const experimentCancel = ref(0)
 const populationReset = ref(0)
@@ -155,7 +194,7 @@ const populationMethods = Object.freeze({
 let generation = 0
 const reviewReset = ref(0)
 const graphEntries = computed(() => graphData.value?.[graphKind.value] || [])
-function clearProtected() { clearNativeViews(); sourceCatalog.value = null; sourceReset.value++; populationReset.value++; preparationReset.value++; nativeReset.value++; nativeReady.value = null; inspectedSource.value = null; graphData.value = null; result.value = null; graphPage.value = 0 }
+function clearProtected() { recentOpen.value = false; recent.clear(); clearNativeViews(); sourceCatalog.value = null; sourceReset.value++; populationReset.value++; preparationReset.value++; nativeReset.value++; nativeReady.value = null; inspectedSource.value = null; graphData.value = null; result.value = null; graphPage.value = 0 }
 function disconnect() { generation++; client.disconnect(); token.value = ''; reveal.value = false; connected.value = false; busy.value = false; clearProtected(); errorCode.value = ''; ingestionRequest.value = ''; status.value = 'disconnected' }
 function cancel() { generation++; twoHopReset.value++; reviewReset.value++; experimentCancel.value++; populationReset.value++; client.ensemble.cancel(); client.cancel(); busy.value = false; status.value = 'cancelled'; errorCode.value = ''; if (!connected.value) { client.disconnect(); token.value = ''; clearProtected() } }
 async function operation(action, connecting = false, source = false, ingestion = '', population = false, preserveProtected = false, graphRefresh = false) {
@@ -179,10 +218,13 @@ async function operation(action, connecting = false, source = false, ingestion =
     if (source && !graphRefresh) throw e
   } finally { if (epoch === generation) busy.value = false }
 }
-function connect() {
+async function connect() {
   const credentials = { origin: origin.value, graph: graph.value, token: token.value }
   token.value = ''; reveal.value = false
-  return operation(() => client.connect(credentials), true)
+  const epoch = generation + 1
+  const data = await operation(() => client.connect(credentials), true)
+  if (epoch === generation && connected.value && data) recent.bind(credentials, data.graph_id)
+  return data
 }
 function refreshGraph() {
   if (!connected.value || busy.value) return
@@ -230,6 +272,18 @@ onBeforeUnmount(disconnect)
         </form><p id="connection-help" class="help">{{ copy.privacy }}</p>
         <p class="status" role="status" aria-live="polite" aria-atomic="true">{{ copy.status[status] }}<span v-if="bannerError"> · {{ bannerError }}</span><span v-if="populationStatus"> · {{ populationStatus }}</span></p><button v-if="busy" type="button" @click="cancel">{{ copy.cancel }}</button>
       </section>
+      <div v-if="connected && graphData" class="operations-entry" id="operations-entry">
+        <button ref="recentToggle" class="recent-toggle" type="button" :aria-expanded="recentOpen" aria-controls="recent-panel"
+          @click="recentOpen ? closeRecent() : (recentOpen = true)">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v6l4 2"/></svg>
+          {{ recentOpen ? recentCopy.close : recentCopy.title }}
+        </button>
+        <span class="help">{{ recentCopy.intro }}</span>
+        <div id="recent-panel">
+          <RecentOperations v-if="recentOpen" :methods="recentMethods" :graph="graphData.graph_id"
+            :locale="locale" :busy="busy" :context="graphData" :reset-version="sourceReset" @close="closeRecent" />
+        </div>
+      </div>
       <section v-if="graphData" class="graph-overview"><h2>{{ copy.graphOverview }} <span class="mono">{{ graphData.graph_id }}</span></h2><p>{{ copy.nodes }}: {{ graphData.node_count }} · {{ copy.edges }}: {{ graphData.edge_count }}</p>
         <button class="graph-refresh" type="button" :disabled="!connected || busy" aria-describedby="graph-refresh-help" @click="refreshGraph">{{ copy.refreshGraph }}</button><p id="graph-refresh-help" class="help">{{ copy.refreshGraphHint }}</p>
         <TwoHopResearch :graph-data="graphData" :read-path="readTwoHop" :disabled="!connected || busy" :reset-version="twoHopReset" :locale="locale">
@@ -264,8 +318,8 @@ onBeforeUnmount(disconnect)
           </template>
         </TwoHopResearch>
       </section>
-      <SourceLibrary :methods="sourceMethods" :connected="connected" :busy="busy" :reset-version="sourceReset" :locale="locale" @inspected="inspectedSource = $event" @catalog="sourceCatalog = $event" />
-      <SourceIngestion :methods="ingestionMethods" :inspected="inspectedSource" :connected="connected" :busy="busy" :reset-version="sourceReset" :locale="locale" />
+      <SourceLibrary ref="sourcePane" :methods="sourceMethods" :connected="connected" :busy="busy" :reset-version="sourceReset" :locale="locale" @inspected="inspectedSource = $event" @catalog="sourceCatalog = $event" />
+      <SourceIngestion ref="ingestionPane" :methods="ingestionMethods" :inspected="inspectedSource" :connected="connected" :busy="busy" :reset-version="sourceReset" :locale="locale" />
       <ExperimentComparison :methods="experimentMethods" :connected="connected" :busy="busy" :reset-version="sourceReset" :cancel-version="experimentCancel" :locale="locale" />
       <PopulationWorkbench :methods="populationMethods" :connected="connected" :busy="busy" :reset-version="populationReset" :locale="locale" :type-labels="populationTypes" />
       <SimulationPreparation :methods="preparationMethods" :connected="connected" :busy="busy" :reset-version="preparationReset" :locale="locale" :source="inspectedSource?.source || null" :inspected="inspectedSource" :source-catalog="sourceCatalog" :display-graph-id="graphData?.graph_id || ''" :type-labels="populationTypes" @ready="nativeReady = $event" @cleared="nativeReset++" />
@@ -277,8 +331,8 @@ onBeforeUnmount(disconnect)
           :connected="connected" :busy="busy" :reset-version="nativeReset" :locale="locale" />
       </details>
       <NativeObservations :methods="observationMethods" :selection="observationSelection" :connected="connected" :busy="busy" :reset-version="observationReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" />
-      <ConnectedReports :methods="reportMethods" :selection="reportSelection" :source-catalog="sourceCatalog" :connected="connected" :busy="busy" :reset-version="reportReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" @followup="followupSelection = $event" />
-      <ConnectedFollowup :methods="followupMethods" :selection="followupSelection" :connected="connected" :busy="busy" :reset-version="followupReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" />
+      <ConnectedReports ref="reportsPane" :methods="reportMethods" :selection="reportSelection" :source-catalog="sourceCatalog" :connected="connected" :busy="busy" :reset-version="reportReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" @followup="followupSelection = $event" />
+      <ConnectedFollowup ref="followupPane" :methods="followupMethods" :selection="followupSelection" :connected="connected" :busy="busy" :reset-version="followupReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" />
       <section class="query-section" aria-labelledby="query-title"><h2 id="query-title">{{ copy.research }}</h2>
         <form @submit.prevent="submit"><fieldset :disabled="!connected || busy"><legend>{{ copy.scope }}</legend><div class="choices"><label><input v-model="mode" type="radio" value="research">{{ copy.research }}</label><label><input v-model="mode" type="radio" value="dossier">{{ copy.dossier }}</label></div>
           <label v-if="mode === 'research'" for="question">{{ copy.query }}<textarea id="question" v-model="query" required rows="3" maxlength="4000"></textarea></label>
@@ -296,4 +350,7 @@ onBeforeUnmount(disconnect)
 .two-hop-node-actions [aria-pressed="true"] { background: var(--primary); color: white; }
 .ensemble-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px clamp(16px, 3vw, 24px); margin-bottom: 24px; }
 .ensemble-panel > summary { font-weight: 650; }
+.operations-entry{margin-bottom:24px;display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap}
+.operations-entry .help{margin:0}.operations-entry #recent-panel{flex-basis:100%;min-width:0}
+.recent-toggle{display:inline-flex;align-items:center;gap:10px}.recent-toggle[aria-expanded=true]{border-color:var(--primary)}
 </style>

@@ -847,8 +847,21 @@ class PreparationStore:
                 (*identity[:-1], Jsonb(alternate_frozen), Jsonb(receipt)))
             return receipt
 
+    @staticmethod
+    def _prepared_budget(conn, row, account_id, scope):
+        from .budget import BudgetLedger
+
+        account = BudgetLedger._account(conn, row.principal, account_id, lock=True)
+        prior = BudgetLedger._row(conn, account_id, row.operation_id)
+        fingerprint = hashlib.sha256(('prepared_budget_v1:' + row.plan_sha256).encode('ascii')).hexdigest()
+        if (account[2] != row.project_id or prior is None or prior.attempt_id != row.budget_attempt_id
+                or prior.fingerprint != fingerprint or prior.scope_group_id != scope.group_id
+                or prior.episode_id != scope.episode_uuid(row.operation_id) or prior.evidence_ids):
+            raise PreparationAuthorityError('conflict')
+        return prior
+
     def _lock_settled_seed_donor(self, conn, donor, account_id, scope):
-        from .budget import BudgetLedger, ReservationState
+        from .budget import ReservationState
 
         if self._get(conn, donor.principal, donor.operation_id, True) != donor:
             raise PreparationAuthorityError('conflict')
@@ -857,15 +870,10 @@ class PreparationStore:
             (donor.principal, donor.project_id)).fetchone()
         if project is None or project[0] != donor.project_revision:
             raise PreparationAuthorityError('conflict')
-        account = BudgetLedger._account(conn, donor.principal, account_id, lock=True)
-        prior = BudgetLedger._row(conn, account_id, donor.operation_id)
-        fingerprint = hashlib.sha256(('prepared_budget_v1:' + donor.plan_sha256).encode('ascii')).hexdigest()
+        prior = self._prepared_budget(conn, donor, account_id, scope)
         expected = PreparedBudgetReceipt(donor.operation_id, donor.budget_attempt_id,
-                                         fingerprint, donor.receipt['artifact_sha256'])
-        if (account[2] != donor.project_id or prior is None or prior.state != ReservationState.settled
-                or prior.attempt_id != donor.budget_attempt_id or prior.fingerprint != fingerprint
-                or prior.scope_group_id != scope.group_id or prior.episode_id != scope.episode_uuid(donor.operation_id)
-                or prior.evidence_ids or prior.receipt != expected):
+                                         prior.fingerprint, donor.receipt['artifact_sha256'])
+        if prior.state != ReservationState.settled or prior.receipt != expected:
             raise PreparationAuthorityError('conflict')
 
     def issue_seed_ensemble(self, donor, account_id, scope, payload, ensemble_id, members, publish):
@@ -950,12 +958,65 @@ class PreparationStore:
             conn.execute("UPDATE mf_preparation.plans SET state='queued',stage='queued',attempt_id=%s,budget_attempt_id=%s,updated_at=now() WHERE operation_id=%s", (attempt, identifier(budget_attempt_id), row.operation_id))
             return self._get(conn, principal, row.operation_id), True
 
-    def claim(self, principal, dispatch):
+    def _lock_dispatch_authority(self, conn, expected, scope):
+        from nexaweave_knowledge.bindings import ScopeBindingStore
+        from nexaweave_knowledge.operations import LedgerError
+
+        if (scope.project_id != expected.project_id
+                or scope.model_dump(mode='json') != expected.frozen['public']['scope']):
+            raise PreparationAuthorityError('conflict')
+        try:
+            ScopeBindingStore(self._connect).resolve_for_write(
+                conn, expected.principal, expected.display_graph_id, scope)
+        except LedgerError:
+            raise PreparationAuthorityError('conflict') from None
+        project = conn.execute(
+            'SELECT workspace_id,current_revision FROM mf_app.projects '
+            'WHERE principal=%s AND project_id=%s FOR SHARE',
+            (expected.principal, expected.project_id)).fetchone()
+        if (project != (scope.workspace_id, expected.project_revision)
+                or self._get(conn, expected.principal, expected.operation_id, True) != expected):
+            raise PreparationAuthorityError('conflict')
+
+    def recover_publication(self, expected, account_id, scope, verify):
+        """Finish only the missing READY write after the original owner settled."""
+        from .budget import ReservationState
+
+        if (expected.state not in {'preparing', 'uncertain'} or not expected.model_calls_started
+                or expected.receipt is not None or expected.attempt_id is None or expected.budget_attempt_id is None):
+            raise PreparationAuthorityError('conflict')
+        with transaction(self._connect) as conn:
+            self._lock_dispatch_authority(conn, expected, scope)
+            prior = self._prepared_budget(conn, expected, account_id, scope)
+            if prior.state != ReservationState.settled or type(prior.receipt) is not PreparedBudgetReceipt:
+                raise PreparationAuthorityError('conflict')
+            # No provider, scheduling or file writes. Validate the publication
+            # while the exact attempt and its existing settlement are fenced.
+            receipt = verify()
+            if prior.receipt != PreparedBudgetReceipt(expected.operation_id, expected.budget_attempt_id,
+                                                       prior.fingerprint, sha(receipt['artifact_sha256'])):
+                raise PreparationAuthorityError('conflict')
+            conn.execute("UPDATE mf_preparation.plans SET state='ready',stage='ready',completed=100,"
+                         "receipt=%s,error_code=NULL,updated_at=now() WHERE operation_id=%s AND attempt_id=%s",
+                         (Jsonb(receipt), expected.operation_id, expected.attempt_id))
+            return self._get(conn, expected.principal, expected.operation_id)
+
+    def claim(self, principal, dispatch, *, account_id=None, ceiling=None):
+        from nexaweave_knowledge.contracts import KnowledgeScope
+        from .budget import ReservationState
+
         dispatch = PreparationDispatch.from_wire(dispatch)
         with transaction(self._connect) as conn:
-            row = self._get(conn, principal, dispatch.operation_id, True)
-            if row.plan_sha256 != dispatch.plan_sha256 or row.attempt_id != dispatch.attempt_id or row.state != 'queued':
+            row = self._get(conn, principal, dispatch.operation_id)
+            if (row.plan_sha256 != dispatch.plan_sha256 or row.attempt_id != dispatch.attempt_id
+                    or row.state != 'queued' or row.model_calls_started or row.budget_attempt_id is None):
                 raise PreparationAuthorityError('conflict')
+            scope = KnowledgeScope.model_validate_json(json.dumps(row.frozen['public']['scope']))
+            self._lock_dispatch_authority(conn, row, scope)
+            if account_id is not None or ceiling is not None:
+                prior = self._prepared_budget(conn, row, account_id, scope)
+                if prior.state != ReservationState.reserved or prior.ceiling_microusd != ceiling:
+                    raise PreparationAuthorityError('conflict')
             conn.execute("UPDATE mf_preparation.plans SET state='preparing',stage='reading',updated_at=now() WHERE operation_id=%s", (row.operation_id,))
             return self._get(conn, principal, row.operation_id)
 

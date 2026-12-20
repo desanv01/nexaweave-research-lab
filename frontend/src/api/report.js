@@ -1,19 +1,20 @@
 import service from './index'
 
 /**
- * 开始报告生成
- * @param {Object} data - { simulation_id, force_regenerate? }
+ * The server resolves ordinary opens against the current run across tabs.
+ * Only a reviewed replacement carries a predecessor and a new operation ID.
  */
-export const generateReport = (data) => {
-  return service.post('/api/report/generate', data)
-}
+export const generateReport = (data) => service.post('/api/report/generate', data)
+
+export const currentRunReport = (identity) =>
+  service.post('/api/report/generate/status', { ...identity, lookup_only: true })
 
 /**
  * 获取报告生成状态
  * @param {string} reportId
  */
 export const getReportStatus = (reportId) => {
-  return service.get(`/api/report/generate/status`, { params: { report_id: reportId } })
+  return service.post('/api/report/generate/status', { report_id: reportId })
 }
 
 /**
@@ -38,8 +39,8 @@ export const getConsoleLog = (reportId, fromLine = 0) => {
  * 获取报告详情
  * @param {string} reportId
  */
-export const getReport = (reportId) => {
-  return service.get(`/api/report/${reportId}`)
+export const getReport = (reportId, includeChat = false) => {
+  return service.get(`/api/report/${reportId}`, includeChat ? { params: { include_chat: true } } : {})
 }
 
 /**

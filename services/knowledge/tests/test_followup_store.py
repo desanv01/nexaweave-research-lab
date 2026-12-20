@@ -119,8 +119,33 @@ def test_actual_catalog_idempotence_drift_and_quiescent_rollback(factory):
         assert conn.execute("SELECT nspname FROM pg_namespace WHERE nspname LIKE 'mf_%' ORDER BY nspname").fetchall()==namespaces
 
 
+def test_cancel_before_claim_blocks_old_turn_and_late_workflow_cannot_take_new_slot(factory,tmp_path):
+    from nexaweave_execution.followup_contracts import FollowupError, workflow_id
+    from nexaweave_execution.budget import ReservationState
+    store, prep, scope, parent, plan = seed(factory, tmp_path)
+    old, other = plan(), plan()
+    old, _ = store.queue('owner', old.turn_id, old.plan_sha256, scope, prep.account_id)
+    cancelled = store.cancel('owner', old.turn_id, old.plan_sha256)
+    assert cancelled.state == 'cancelled' and not cancelled.owner_claimed
+    next_row, won = store.queue('owner', other.turn_id, other.plan_sha256, scope, prep.account_id)
+    assert won
+    ref = dict(workflow_id=workflow_id(wire(old)), run_id=str(uuid4()))
+    late = store.workflow('owner', old.turn_id, ref, wire=wire(old))
+    assert late.state == 'cancelled' and late.workflow == ref
+    with pytest.raises(FollowupError):
+        store.claim('owner', wire(old))
+    with pytest.raises(FollowupError):
+        store.workflow('owner', next_row.turn_id, ref, wire=wire(next_row))
+    assert store.claim('owner', wire(next_row)).owner_claimed
+    with factory() as conn:
+        assert prep.budget._row(conn, prep.account_id, old.turn_id).state == ReservationState.released
+        assert conn.execute('SELECT active_turn_id FROM mf_followup.histories WHERE report_id=%s',
+                            (parent.report_id,)).fetchone() == (next_row.turn_id,)
+
+
 def test_actual_one_active_claim_same_id_replay_and_unknown_cleanup(factory,tmp_path):
-    from nexaweave_execution.followup_contracts import FollowupError
+    from nexaweave_execution.followup_contracts import FollowupError, workflow_id
+    from nexaweave_execution.report_store import _activity_execution
     from nexaweave_execution.budget import BudgetLedger,ReservationState
     store,prep,scope,parent,plan=seed(factory,tmp_path)
     row=plan()
@@ -138,7 +163,14 @@ def test_actual_one_active_claim_same_id_replay_and_unknown_cleanup(factory,tmp_
     with pytest.raises(FollowupError) as error:
         store.queue('owner',other.turn_id,other.plan_sha256,scope,prep.account_id)
     assert error.value.code=='followup_active'
-    claimed=store.claim('owner',wire(queued))
+    ref = dict(workflow_id=workflow_id(wire(queued)), run_id=str(uuid4()))
+    attached = store.workflow('owner', queued.turn_id, ref, wire=wire(queued))
+    with _activity_execution(wire(queued), dict(ref, run_id=str(uuid4()))), pytest.raises(FollowupError):
+        store.claim('owner', wire(queued))
+    assert store.get('owner', queued.turn_id) == attached and not attached.owner_claimed
+    with _activity_execution(wire(queued), ref):
+        claimed = store.claim('owner', wire(queued))
+    assert claimed.owner_claimed and claimed.workflow == ref and not claimed.first_possible_request
     store.first_request('owner',wire(claimed))
     uncertain=store.finish('owner',wire(claimed),state='uncertain',error_code='followup_uncertain',
         cleanup=dict(known=False,pending=None,owner_thread_alive=None))
@@ -233,10 +265,21 @@ def test_actual_completed_chain_budget_and_older_turn_stays_readable(factory,tmp
         history_head_sha256=identity['history']['head_sha256'],ordinal=1,
         manifest_sha256=digest(manifest),output_language='en',reference_integrity='validated',
         semantic_support_status='not_reviewed')
+    closed = dict(known=True, pending=False, owner_thread_alive=False)
+    store.stage_publication('owner', wire(claimed), manifest, closed)
+    with factory() as conn:
+        conn.execute("UPDATE mf_followup.turns SET owner_deadline=now()-interval '1 second' WHERE turn_id=%s",
+                     (row.turn_id,))
+    pending = store.recover_expired('owner', row.turn_id, row.plan_sha256)
+    assert pending.state == 'uncertain' and pending.manifest == manifest and pending.public()['manifest'] is None
+    assert store.history('owner', parent.report_id, parent.plan_sha256)['total_completed'] == 0
     completed=store.finish('owner',wire(claimed),state='completed',
         cleanup=dict(known=True,pending=False,owner_thread_alive=False),
         receipt=receipt,manifest=manifest,answer=answer,verify_output=lambda:True)
     assert completed.state=='completed' and completed.published_head_sha256
+    assert store.cancel('owner', row.turn_id, row.plan_sha256) == completed
+    assert store.finish('owner', wire(claimed), state='uncertain', cleanup=closed,
+                        error_code='followup_uncertain') == completed
     page=store.history('owner',parent.report_id,parent.plan_sha256)
     assert page['total_completed']==1 and page['pairs'][0]['answer_prefix']==answer
     with factory() as conn:

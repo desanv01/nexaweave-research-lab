@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import multiprocessing
 import queue
+import signal
 import threading
 from dataclasses import dataclass
 from time import monotonic
@@ -36,7 +37,6 @@ class _FrameReader:
         self.overflow = False
         self.thread = threading.Thread(target=self._read, daemon=True,
                                        name="native-owned-frame-reader")
-        self.thread.start()
 
     def _push(self, event):
         try:
@@ -112,30 +112,40 @@ class NativeProcessDriver:
         self._pending = None
         self._spent = False
         self._closed = False
+        self._go_fenced = threading.Event()
+        self._stop_signalled = False
+
+    def fence_execution(self):
+        """One-way local admission gate. Only the owner touches the child."""
+        self._go_fenced.set()
 
     def _stop(self, process):
+        self._stop_signalled = False
         if process is None or process.pid is None:
             return True
         process.join(0)
         if process.is_alive():
             process.terminate()
+            self._stop_signalled = True
             process.join(self._join)
         if process.is_alive():
             process.kill()
+            self._stop_signalled = True
             process.join(self._join)
         return not process.is_alive()
 
-    def _release(self, process, pipe, reader, private_pipe, private_reader):
+    def _release(self, process, pipe, reader, private_pipe, private_reader, *child_pipes):
         try:
             stopped = self._stop(process)
             if not stopped:
                 return False
-            for connection in (pipe, private_pipe):
+            for connection in (*child_pipes, pipe, private_pipe):
                 if connection is not None:
                     connection.close()
+            deadline = monotonic() + self._join
             for owned_reader in (reader, private_reader):
-                if owned_reader is not None:
-                    owned_reader.thread.join(self._join)
+                if owned_reader is not None and owned_reader.thread.ident is not None:
+                    owned_reader.thread.join(max(0, deadline - monotonic()))
                     owned_reader.drain()
             if any(owned_reader is not None and owned_reader.thread.is_alive()
                    for owned_reader in (reader, private_reader)):
@@ -176,16 +186,16 @@ class NativeProcessDriver:
             process = context.Process(target=child_main, args=args, daemon=False)
             process.start()
             failure_stage = "ready_setup"
-            try:
-                child_pipe.close()
-            except Exception:
-                if private_child is not None:
-                    raise
+            child_pipe.close()
             if private_child is not None:
                 private_child.close()
+            # Retain the reader before start, including an interrupted start
+            # that raises after the thread was actually launched.
             reader = _FrameReader(parent)
+            reader.thread.start()
             if private_parent is not None:
                 private_reader = _FrameReader(private_parent)
+                private_reader.thread.start()
             failure_stage = "ready_wait"
             event = reader.next(self._handshake)
             if event is None or event[0] != "data" or reader.overflow:
@@ -224,13 +234,8 @@ class NativeProcessDriver:
             return identity
         except BaseException as error:
             if parent is not None or process is not None:
-                self._pending = (process, parent, reader, private_parent, private_reader)
-            for connection in (child_pipe, private_child):
-                if connection is not None:
-                    try:
-                        connection.close()
-                    except Exception:
-                        pass
+                self._pending = (process, parent, reader, private_parent, private_reader,
+                                 child_pipe, private_child)
             try:
                 self.close()
             except Exception:
@@ -344,14 +349,20 @@ class NativeProcessDriver:
         except Exception:
             owned.invalid = True
 
-    def _qualified_terminal(self, owned):
-        owned.process.join(self._join if owned.terminal else 0)
-        if owned.process.exitcode is None:
-            return _observation("running")
-        owned.reader.thread.join(self._join)
-        extra = owned.reader.drain()
+    def _drain_exited(self, owned, *, deadline=None):
+        # A process can exit before its last pipe message reaches the reader
+        # queue. Join both readers against one budget before interpreting EOF.
+        end = monotonic() + self._join
+        if deadline is not None:
+            end = min(end, deadline)
+        owned.reader.thread.join(max(0, end - monotonic()))
+        if owned.reader.overflow or owned.reader.thread.is_alive():
+            owned.invalid = True
+        for event in owned.reader.drain():
+            if event[0] != "eof":
+                self._take_terminal(owned, event)
         if owned.private_reader is not None:
-            owned.private_reader.thread.join(self._join)
+            owned.private_reader.thread.join(max(0, end - monotonic()))
             if owned.private_reader.overflow or owned.private_reader.thread.is_alive():
                 owned.invalid = True
             for kind, raw in owned.private_reader.drain():
@@ -367,10 +378,9 @@ class NativeProcessDriver:
                 except (ValueError, TypeError, UnicodeError):
                     owned.invalid = True
                     break
-        if (owned.reader.overflow or owned.reader.thread.is_alive()
-                or any(kind != "eof" for kind, _ in extra)
-                or owned.invalid or owned.process.exitcode != 0
-                or owned.terminal is None):
+
+    def _qualified_terminal(self, owned):
+        if owned.invalid or owned.process.exitcode != 0 or owned.terminal is None:
             owned.invalid = True
             return _observation("unknown")
         owned.settled = _observation(owned.terminal.outcome, owned.terminal)
@@ -386,6 +396,10 @@ class NativeProcessDriver:
             owned.invalid = True
             return _observation("unknown")
         if not owned.sent_go:
+            # The durable cancellation read may have begun before a local
+            # shutdown. Admission linearizes here, immediately before GO.
+            if self._go_fenced.is_set():
+                return self.cancel(request, attempt_id, child)
             try:
                 owned.pipe.send_bytes(encode_message({
                     "kind": "go", "run_id": str(owned.request.run_id),
@@ -400,19 +414,10 @@ class NativeProcessDriver:
                 self._take_terminal(owned, owned.reader.next(self._observe_wait))
             if owned.invalid:
                 return _observation("unknown")
-            if owned.terminal is not None:
-                return self._qualified_terminal(owned)
-            owned.process.join(0)
+            owned.process.join(self._join if owned.terminal else 0)
             if owned.process.exitcode is not None:
-                owned.reader.thread.join(self._join)
-                for event in owned.reader.drain():
-                    if event[0] == "eof":
-                        continue
-                    self._take_terminal(owned, event)
-                if owned.terminal is not None and not owned.invalid:
-                    return self._qualified_terminal(owned)
-                owned.invalid = True
-                return _observation("unknown")
+                self._drain_exited(owned)
+                return self._qualified_terminal(owned)
             return _observation("running")
         except Exception:
             owned.invalid = True
@@ -434,15 +439,39 @@ class NativeProcessDriver:
             if owned.invalid:
                 self._stop(owned.process)
                 return _observation("unknown")
-            if owned.terminal is not None or (owned.sent_go and not owned.process.is_alive()):
-                return self.observe(request, attempt_id, child)
+            if owned.terminal is not None:
+                owned.process.join(self._join)
+                if owned.process.exitcode is None:
+                    # A terminal frame without exit proof cannot indefinitely
+                    # postpone cancellation. The retained owner will close it.
+                    owned.invalid = True
+                    return _observation("unknown")
+                self._drain_exited(owned)
+                return self._qualified_terminal(owned)
             if not owned.sent_go and owned.process.is_alive():
                 owned.pipe.send_bytes(encode_message({
                     "kind": "cancel", "run_id": str(owned.request.run_id),
                     "attempt_id": str(owned.attempt),
                     "instance_id": str(owned.child.instance_id)}))
                 owned.process.join(self._grace)
+            # Keep the existing grace + two joins contract, including any
+            # post-exit drain when escalation uses the last join.
+            deadline = monotonic() + 2 * self._join
             if not self._stop(owned.process):
+                owned.invalid = True
+                return _observation("unknown")
+            self._drain_exited(owned, deadline=deadline)
+            if owned.terminal is not None:
+                if not owned.sent_go:
+                    owned.invalid = True
+                return self._qualified_terminal(owned)
+            # After GO, a crash or clean exit without a receipt is ambiguous.
+            # Only an observed termination can support a cancellation receipt.
+            stopped_codes = {-signal.SIGTERM, -getattr(signal, "SIGKILL", signal.SIGTERM)}
+            cancelled_exit = self._stop_signalled and owned.process.exitcode in stopped_codes
+            unused_exit = not owned.sent_go and owned.process.exitcode == 0
+            if owned.invalid or not (cancelled_exit or unused_exit):
+                owned.invalid = True
                 return _observation("unknown")
             evidence = hashlib.sha256(
                 f"cancelled:{owned.request.fingerprint}:{owned.attempt}:"

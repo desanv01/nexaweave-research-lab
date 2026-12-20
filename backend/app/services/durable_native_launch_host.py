@@ -123,6 +123,20 @@ class DurableNativeLaunchHost:
             raise NativeLaunchError('conflict')
         self.temporal,self.temporal_call = host,call
 
+    def local_cleanup_state(self, op: UUID) -> str:
+        """One owned launch lookup and a local snapshot. Never contact Temporal."""
+        if type(op) is not UUID or self.temporal is None:
+            return 'unknown'
+        try:
+            row = self.store.get(self.principal, op)
+            identity = row.frozen['identity']
+            if (not row.dispatch_claimed or row.run_id != op or identity['scope'] != self.scope_dto
+                    or identity['display_graph_id'] != self.display_graph_id):
+                return 'unknown'
+            return self.temporal.local_cleanup_state(row.request)
+        except Exception:
+            return 'unknown'
+
     def authorization(self, row=None):
         try:
             enabled = (callable(self.authorize) and self.authorize() is True
@@ -446,13 +460,14 @@ class DurableNativeLaunchHost:
         }, payload)
 
     def _dto(self,row,method,payload):
-        if (row.frozen['identity']['schema_version'] in (4, 5) and row.dispatch_claimed
+        if (row.frozen['identity']['schema_version'] in (1, 3, 4, 5) and row.dispatch_claimed
                 and row.workflow is None and row.state not in ('failed', 'cancelled')):
             # Also cover historical completed launches with a lost reply.
             # Do not mutate their receipt or expose a usable success yet.
             row = replace(row, state='uncertain', receipt=None, error_code='native_launch_uncertain')
         cleanup = {'known':False,'pending':None,'owner_thread_alive':None}
-        if self.temporal is not None and self.temporal_call is not None and row.state!='planned':
+        if (self.temporal is not None and self.temporal_call is not None and row.state!='planned'
+                and not (row.state == 'cancelled' and row.receipt is None)):
             try:
                 local = self.temporal_call('local_status',row.request,None)
                 # Only the actual retained local registry can qualify cleanup.
@@ -562,6 +577,10 @@ class DurableNativeLaunchHost:
             reservation = self.budget.reserve_native(self.principal,self.account_id,scope,row.request,
                                                      row.launch_sha256,int(row.frozen['identity']['ceiling_microusd']))
             if reservation.state!=ReservationState.reserved:
+                current = self._row(payload)
+                if current.dispatch_claimed and current.budget_attempt_id == reservation.attempt_id:
+                    self._current(current)
+                    return self._dto(self._recover(current), 'start', payload)
                 raise NativeLaunchError('conflict')
             try:
                 row,queued = self.store.queue(self.principal,row.run_id,row.launch_sha256,reservation.attempt_id)
@@ -582,19 +601,27 @@ class DurableNativeLaunchHost:
                     self.budget.release_undispatched(self.principal,self.account_id,row.run_id,reservation.attempt_id)
                 return self._dto(self._recover(row),'start',payload)
             attempt_id = reservation.attempt_id
-        charged = False
         try:
-            # Account conservatively before the scheduler may dispatch. Even
-            # an unacknowledged scheduler call keeps the full ceiling held.
-            self.budget.start(self.principal,self.account_id,row.run_id,attempt_id)
-            charged = True
+            self._current(row)
+            if not self.authorization(row)['model_calls_enabled']:
+                raise NativeLaunchError('model_calls_disabled')
+            # Commit the budget handoff under the same launch lock as Cancel.
+            # Never turn a failed or lost handoff reply into an RPC or a retry.
+            row = self.store.begin_handoff(self.principal, row, self.account_id)
+        except Exception:
+            raise NativeLaunchError('native_launch_uncertain') from None
+        if row.state == 'cancelled':
+            return self._dto(row, 'start', payload)
+        try:
+            # No intervening policy reload or early cancellation exit once
+            # the handoff wins. A later Cancel is delivered to this execution.
             ref = self.temporal_call('start',row.request,None)
             from nexaweave_execution.temporal_native_host import NativeWorkflowRef
             if not isinstance(ref,NativeWorkflowRef):
                 raise NativeLaunchError('native_launch_uncertain')
             row = self.store.workflow(self.principal,row.run_id,row.launch_sha256,asdict(ref))
         except Exception:
-            if charged and version in (4, 5):
+            if version in (3, 4, 5) or not prep.model_calls_started:
                 # A lost acknowledgement may race the original activity's
                 # registration. Keep the one claimed queue and started ceiling
                 # intact for its existing strict dispatch gate. All public
@@ -609,12 +636,14 @@ class DurableNativeLaunchHost:
             except Exception:
                 pass
             raise NativeLaunchError('native_launch_uncertain') from None
+        if row.cancel_requested and row.receipt is None:
+            self._signal_cancel(row)
         return self._dto(self._recover(row),'start',payload)
 
     def _recover(self,row):
         from nexaweave_execution.native_run_contracts import NativeRunDenied
         from nexaweave_knowledge.contracts import KnowledgeScope
-        if row.state in {'planned','cancelled'} and row.budget_attempt_id is None:
+        if row.state in {'planned','cancelled'} and row.receipt is None:
             return row
         try:
             native = self.native.reconcile_expired(self.principal,row.run_id)
@@ -623,6 +652,11 @@ class DurableNativeLaunchHost:
             return row
         row = self.store.observe(self.principal,row.run_id,row.launch_sha256,native)
         if native.receipt is not None:
+            if (row.receipt != native.receipt.to_wire()
+                    and not (row.frozen['identity']['schema_version'] in (4, 5)
+                             and row.workflow is None and row.state == 'uncertain'
+                             and native.receipt.outcome == 'completed')):
+                raise NativeLaunchError('native_launch_uncertain')
             self.budget.settle_native(self.principal,UUID(row.frozen['configuration']['account_id']),
                 KnowledgeScope.model_validate_json(json.dumps(self.scope_dto)),row.request,
                 row.budget_attempt_id,row.launch_sha256,native.receipt)
@@ -632,9 +666,8 @@ class DurableNativeLaunchHost:
                 retire_stop(self, row)
         return row
 
-    def _recover_checkpoint_ref(self, row):
+    def _recover_workflow_ref(self, row):
         if (not row.dispatch_claimed or row.workflow is not None
-                or row.frozen['identity']['schema_version'] not in (2, 4, 5)
                 or self.temporal is None or self.temporal_call is None):
             return row
         from nexaweave_execution.temporal_native_host import NativeWorkflowRef
@@ -668,8 +701,20 @@ class DurableNativeLaunchHost:
         payload = validate_payload('status',payload)
         row = self._row(payload)
         self._current(row)
-        row = self._recover_checkpoint_ref(row)
+        if (row.dispatch_claimed and row.workflow is None
+                and not (row.state == 'cancelled' and row.receipt is None)):
+            row = self._recover_workflow_ref(row)
+            self._current(row)
         return self._dto(self._recover(row),'status',payload)
+
+    def _signal_cancel(self, row):
+        if row.workflow is not None and self.temporal_call is not None:
+            try:
+                from nexaweave_execution.temporal_native_host import NativeWorkflowRef
+                self.temporal_call('cancel',row.request,NativeWorkflowRef(**row.workflow))
+            except Exception:
+                # Persisted intent survives unavailable remote owner.
+                pass
 
     def cancel(self,payload):
         from nexaweave_execution.native_run_contracts import NativeRunDenied
@@ -677,18 +722,15 @@ class DurableNativeLaunchHost:
         row = self._row(payload)
         self._current(row)
         row = self.store.cancel(self.principal,row.run_id,row.launch_sha256)
-        if row.budget_attempt_id is not None:
+        if (row.cancel_requested and row.state != 'cancelled'
+                and row.budget_attempt_id is not None and row.receipt is None):
             try:
                 self.native.request_cancel(self.principal,row.run_id)
             except NativeRunDenied:
                 pass
-            if row.workflow is not None and self.temporal_call is not None:
-                try:
-                    from nexaweave_execution.temporal_native_host import NativeWorkflowRef
-                    self.temporal_call('cancel',row.request,NativeWorkflowRef(**row.workflow))
-                except Exception:
-                    # Persisted intent survives unavailable remote owner.
-                    pass
+            row = self._recover_workflow_ref(row)
+            if row.receipt is None:
+                self._signal_cancel(row)
         return self._dto(self._recover(row),'cancel',payload)
 
     def interview(self, payload):
@@ -807,7 +849,14 @@ class DurableNativeLaunchHost:
         from .native_prepared_host import NativePreparedHost
         request = NativeRunRequest.from_wire(request)
         row = self.store.get(self.principal,request.run_id)
-        if row.request!=request or row.state not in {'queued','uncertain'} or row.budget_attempt_id is None:
+        if (row.request!=request or row.state not in {'queued','uncertain'} or row.budget_attempt_id is None
+                or not row.dispatch_claimed):
+            raise NativeLaunchError('conflict')
+        # Temporal propagates the activity context into the owner's factory
+        # thread. If HTTP has already bound an execution, it must be this one.
+        from temporalio import activity
+        execution = activity.info().workflow_run_id if activity.in_activity() else None
+        if execution and row.workflow is not None and row.workflow['temporal_run_id'] != execution:
             raise NativeLaunchError('conflict')
         prep,ref = self._current(row)
         if row.cancel_requested or not self.authorization(row)['model_calls_enabled']:
@@ -817,6 +866,7 @@ class DurableNativeLaunchHost:
         from nexaweave_execution.native_launch_contracts import native_budget_fingerprint
         if (reservation is None or reservation.attempt_id!=row.budget_attempt_id
                 or reservation.fingerprint!=native_budget_fingerprint(row.launch_sha256)
+                or reservation.ceiling_microusd!=int(row.frozen['identity']['ceiling_microusd'])
                 or reservation.state not in {ReservationState.started,ReservationState.uncertain}):
             raise NativeLaunchError('budget_denied')
         checkpoint = row.frozen['identity'].get('checkpoint')
@@ -830,7 +880,7 @@ class DurableNativeLaunchHost:
         else:
             factory = self._checkpoint_factory(prep, ref, request, checkpoint)
         host = NativePreparedHost(principal=self.principal,request=request,session_factory=factory,
-            connection_factory=self.connect,dispatch_allowed=lambda req:self._dispatch_allowed(row,req))
+            connection_factory=self.connect,dispatch_allowed=lambda req:self._dispatch_allowed(row,req,execution))
         # Use the existing driver/coordinator; replace only the unstarted
         # supervisor with its permitted ledger-settling subclass.
         return BudgetedNativeSupervisor(request,host.supervisor.coordinator,ledger=self.budget,
@@ -838,7 +888,7 @@ class DurableNativeLaunchHost:
             budget_attempt_id=row.budget_attempt_id,launch_sha256=row.launch_sha256,
             poll_seconds=host.supervisor.poll_seconds,call_budget_seconds=host.supervisor.call_budget_seconds)
 
-    def _dispatch_allowed(self,row,request):
+    def _dispatch_allowed(self,row,request,execution=None):
         if request!=row.request or not self.authorization(row)['model_calls_enabled']:
             return False
         current=self.store.get(self.principal,request.run_id,row.launch_sha256)
@@ -847,4 +897,8 @@ class DurableNativeLaunchHost:
             self.store.verify_seed_dispatch(self.principal, current.run_id, current.launch_sha256)
         if request.source_run_id is not None:
             self._checkpoint_producer(request, current.frozen['identity']['preparation'])
-        return current.dispatch_claimed and not current.cancel_requested
+        return (current.dispatch_claimed and not current.cancel_requested
+                and current.budget_attempt_id == row.budget_attempt_id and current.request == request
+                and (not execution or current.workflow is None or current.workflow['temporal_run_id'] == execution)
+                and current.state in {'queued', 'uncertain', 'starting', 'running'}
+                and self.authorization(current)['model_calls_enabled'])

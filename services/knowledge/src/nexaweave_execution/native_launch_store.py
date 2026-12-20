@@ -238,12 +238,13 @@ def _seed_member(conn, preparation_id):
     ).fetchone()
 
 
-def _verify_current_preparation(conn, request, identity):
+def _verify_current_preparation(conn, request, identity, *, recovering=False):
     descriptor = identity['preparation']
     member = _seed_member(conn, identifier(descriptor['operation_id']))
     reddit = identity['schema_version'] == 4
     tight_checkpoint = identity['schema_version'] in (4, 5)
-    if request.intervention is not None or member is not None or tight_checkpoint:
+    verify_binding = recovering or request.intervention is not None or member is not None or tight_checkpoint
+    if verify_binding:
         from nexaweave_knowledge.bindings import ScopeBindingStore
         from nexaweave_knowledge.contracts import KnowledgeScope
         from nexaweave_knowledge.operations import LedgerError
@@ -263,7 +264,7 @@ def _verify_current_preparation(conn, request, identity):
     ).fetchone()
     prep = conn.execute(
         'SELECT state,plan_sha256,receipt,project_id,project_revision,display_graph_id,'
-        "frozen #> '{public,scope}',frozen #> '{public,options}' FROM mf_preparation.plans "
+        "frozen #> '{public,scope}',frozen #> '{public,options}',model_calls_started FROM mf_preparation.plans "
         'WHERE principal=%s AND operation_id=%s FOR UPDATE',
         (request.principal, identifier(descriptor['operation_id'])),
     ).fetchone()
@@ -275,7 +276,9 @@ def _verify_current_preparation(conn, request, identity):
                                or request.seed != member[3] or request.source_run_id is not None
                                or 'checkpoint' in identity):
         raise LaunchAuthorityError('conflict')
-    if identity['schema_version'] >= 2 or member is not None:
+    if recovering and identity['schema_version'] == 1 and not prep[8] and member is None:
+        raise LaunchAuthorityError('conflict')
+    if recovering or identity['schema_version'] >= 2 or member is not None:
         options = prep[7]
         if (prep[3] != request.project_id or prep[4] != request.project_revision
                 or prep[5] != identity['display_graph_id'] or prep[6] != identity['scope']
@@ -286,8 +289,7 @@ def _verify_current_preparation(conn, request, identity):
             raise LaunchAuthorityError('conflict')
     if reddit != (type(prep[7]) is dict and 'reddit_checkpoint' in prep[7]):
         raise LaunchAuthorityError('conflict')
-    if ((request.intervention is not None or member is not None or tight_checkpoint)
-            and project[1] != identifier(identity['scope']['workspace_id'])):
+    if verify_binding and project[1] != identifier(identity['scope']['workspace_id']):
         raise LaunchAuthorityError('conflict')
     return member
 
@@ -373,6 +375,38 @@ def _reject_occupied_checkpoint_run_id(conn, run_id):
         raise LaunchAuthorityError('conflict')
 
 
+def _handoff_reservation(conn, row, *, lock):
+    """The only reservation that can authorize this launch's scheduler handoff."""
+    from nexaweave_knowledge.contracts import KnowledgeScope
+    from .budget import BudgetLedger
+
+    account_id = identifier(row.frozen['configuration']['account_id'])
+    identity = row.frozen['identity']
+    scope = KnowledgeScope.model_validate_json(json.dumps(identity['scope']))
+    account = BudgetLedger._account(conn, row.principal, account_id, lock=lock)
+    reservation = BudgetLedger._row(conn, account_id, row.run_id)
+    if (account[2] != row.project_id or reservation is None
+            or reservation.attempt_id != row.budget_attempt_id
+            or reservation.fingerprint != native_budget_fingerprint(row.launch_sha256)
+            or reservation.scope_group_id != scope.group_id or reservation.evidence_ids
+            or reservation.episode_id != native_budget_episode(scope.group_id, row.run_id)
+            or reservation.ceiling_microusd != int(identity['ceiling_microusd'])):
+        raise LaunchAuthorityError('conflict')
+    return reservation
+
+
+def _project_unsent_cancel(conn, row):
+    # A claimed terminal SQL row requires a child receipt. Keep the immutable
+    # claim and attempt intact. Its matching release proves no child was sent.
+    if row.state == 'queued' and row.cancel_requested and row.workflow is None:
+        from .budget import ReservationState
+        if _handoff_reservation(conn, row, lock=False).state == ReservationState.released:
+            if conn.execute('SELECT 1 FROM mf_native_execution.runs WHERE run_id=%s', (row.run_id,)).fetchone():
+                raise LaunchAuthorityError('native_launch_uncertain')
+            return replace(row, state='cancelled')
+    return row
+
+
 class NativeLaunchStore:
     def __init__(self, connection_factory):
         if not callable(connection_factory):
@@ -381,8 +415,9 @@ class NativeLaunchStore:
 
     @staticmethod
     def _get(conn, principal, run_id, lock=False):
-        return _record(conn.execute(f'SELECT {_COLUMNS} FROM mf_native_launch.plans WHERE principal=%s AND run_id=%s' + (' FOR UPDATE' if lock else ''),
-                                    (principal, identifier(run_id))).fetchone())
+        row = _record(conn.execute(f'SELECT {_COLUMNS} FROM mf_native_launch.plans WHERE principal=%s AND run_id=%s' + (' FOR UPDATE' if lock else ''),
+                                   (principal, identifier(run_id))).fetchone())
+        return _project_unsent_cancel(conn, row)
 
     def get(self, principal, run_id, launch_sha256=None):
         with transaction(self._connect) as conn:
@@ -407,7 +442,7 @@ class NativeLaunchStore:
                 'ORDER BY updated_at DESC,run_id DESC LIMIT %s OFFSET %s',
                 (principal, project, limit, offset),
             ).fetchall()
-            return [_record(row) for row in rows]
+            return [_project_unsent_cancel(conn, _record(row)) for row in rows]
 
     def seed_member(self, preparation_id):
         with transaction(self._connect) as conn:
@@ -699,10 +734,34 @@ class NativeLaunchStore:
             if member[1] == 2:
                 self._verify_seed_sequence(conn, row, member)
 
+    def begin_handoff(self, principal, expected, account_id):
+        """Serialize Cancel and the one reserved → started transition before any RPC."""
+        from .budget import BudgetLedger, ReservationState
+
+        with transaction(self._connect) as conn:
+            row = self._get(conn, principal, expected.run_id, True)
+            if (not row.dispatch_claimed or row.workflow is not None or row.receipt is not None
+                    or row.launch_sha256 != expected.launch_sha256 or row.request != expected.request
+                    or row.budget_attempt_id != expected.budget_attempt_id
+                    or row.frozen['configuration']['account_id'] != str(account_id)):
+                raise LaunchAuthorityError('conflict')
+            if row.state == 'cancelled' and row.cancel_requested:
+                return row
+            if row != expected or row.state != 'queued' or row.cancel_requested:
+                raise LaunchAuthorityError('conflict')
+            _reject_occupied_checkpoint_run_id(conn, row.run_id)
+            reservation = _handoff_reservation(conn, row, lock=True)
+            if reservation.state != ReservationState.reserved:
+                raise LaunchAuthorityError('conflict')
+            BudgetLedger(lambda: nullcontext(conn)).start(
+                principal, account_id, row.run_id, row.budget_attempt_id)
+            return row
+
     def workflow(self, principal, run_id, launch_sha256, value):
         with transaction(self._connect) as conn:
             row = self._get(conn, principal, run_id, True)
             if (row.launch_sha256 != sha(launch_sha256) or not row.dispatch_claimed
+                    or row.state == 'cancelled' and row.receipt is None
                     or row.workflow is not None and row.workflow != value):
                 raise LaunchAuthorityError('conflict')
             if row.workflow is not None:
@@ -721,7 +780,7 @@ class NativeLaunchStore:
             identity = row.frozen['identity']
             request = row.request
             if (row.launch_sha256 != launch_sha256 or not row.dispatch_claimed
-                    or row.budget_attempt_id != attempt_id or identity['schema_version'] not in (2, 4, 5)
+                    or row.budget_attempt_id != attempt_id or identity['schema_version'] not in (1, 2, 3, 4, 5)
                     or type(value) is not dict or set(value) != {'workflow_id', 'native_run_id', 'temporal_run_id'}
                     or value['workflow_id'] != native_workflow_id(request)
                     or value['native_run_id'] != str(row.run_id)
@@ -732,7 +791,9 @@ class NativeLaunchStore:
                 identifier(value['temporal_run_id'])
             except ValueError:
                 raise LaunchAuthorityError('conflict') from None
-            _verify_current_preparation(conn, request, identity)
+            member = _verify_current_preparation(conn, request, identity, recovering=True)
+            if member is not None and row.frozen['configuration']['account_id'] != str(member[4]):
+                raise LaunchAuthorityError('conflict')
             if request.source_run_id is not None:
                 _verify_checkpoint_source(conn, request, identity, row.frozen['configuration'])
             # The native registration may legitimately lag scheduling. If it
@@ -775,15 +836,42 @@ class NativeLaunchStore:
             row = self._get(conn,principal,run_id,True)
             if row.launch_sha256 != sha(launch_sha256) or row.budget_attempt_id is None:
                 raise LaunchAuthorityError('conflict')
-            if row.state == 'queued':
+            if row.state == 'queued' and row.workflow is None:
                 conn.execute("UPDATE mf_native_launch.plans SET state='uncertain',error_code='native_launch_uncertain',updated_at=now() WHERE run_id=%s", (row.run_id,))
             return self._get(conn,principal,run_id)
 
     def cancel(self, principal, run_id, launch_sha256):
+        from .budget import BudgetLedger, ReservationState
+
         with transaction(self._connect) as conn:
             row = self._get(conn, principal, run_id, True)
             if row.launch_sha256 != sha(launch_sha256):
                 raise LaunchAuthorityError('conflict')
+            if row.receipt is not None or row.state == 'cancelled':
+                return row
+            if row.dispatch_claimed:
+                # Settlement may already have won even if the launch projection
+                # has not caught up. Serialize intent with native settlement.
+                if row.state == 'queued' and row.workflow is None:
+                    _lock_checkpoint_run_id(conn, row.run_id)
+                saved = conn.execute(
+                    f'SELECT {_NATIVE_COLUMNS} FROM mf_native_execution.runs WHERE run_id=%s FOR UPDATE',
+                    (row.run_id,)).fetchone()
+                if saved is not None:
+                    current = _native_record(saved)
+                    if current.request != row.request:
+                        raise LaunchAuthorityError('conflict')
+                    if current.receipt is not None:
+                        return row
+                elif row.state == 'queued' and row.workflow is None:
+                    # Absence alone says nothing about a lost scheduler reply.
+                    # Only an exact, still-reserved attempt precedes handoff.
+                    reservation = _handoff_reservation(conn, row, lock=True)
+                    if reservation.state == ReservationState.reserved:
+                        BudgetLedger(lambda: nullcontext(conn)).release_undispatched(
+                            principal, reservation.account_id, row.run_id, row.budget_attempt_id)
+            if row.cancel_requested:
+                return self._get(conn, principal, run_id)
             conn.execute("UPDATE mf_native_launch.plans SET cancel_requested=true,state=CASE WHEN state='planned' THEN 'cancelled' ELSE state END,updated_at=now() WHERE run_id=%s", (row.run_id,))
             return self._get(conn, principal, run_id)
 
@@ -824,8 +912,7 @@ class NativeLaunchStore:
             if state == 'declared':
                 return row
             receipt = native_record.receipt.to_wire() if native_record.receipt is not None else None
-            if (row.frozen['identity']['schema_version'] in (4, 5) or row.intervention is not None
-                    or _seed_member(conn, row.preparation_id) is not None):
+            if row.frozen['identity']['schema_version'] in (1, 3, 4, 5):
                 if row.receipt is not None:
                     if receipt is None:
                         return row
@@ -833,7 +920,7 @@ class NativeLaunchStore:
                         raise LaunchAuthorityError('conflict')
                     if row.cancel_requested or not native_record.cancel_requested:
                         return row
-                if receipt is None and (row.state == 'uncertain'
+                if receipt is None and ((row.state == 'uncertain' and row.workflow is None)
                         or (row.state == 'running' and state == 'starting')):
                     return row
                 authoritative = conn.execute(

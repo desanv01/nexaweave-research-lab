@@ -16,6 +16,52 @@ from .connected_report_context import validate_context, validate_references
 from .report_models import BoundedReportModelFactory
 
 
+def _pin_terminal(frozen, manifest):
+    """One private slot per spawned process. The managed Windows owner uses its own drain."""
+    slot = frozen.get('_terminal_slot')
+    if slot is not None:
+        slot.value = encoded(dict(plan_sha256=digest(frozen['identity']), manifest=manifest))
+
+
+def _terminal_manifest(slot, identity, validate):
+    """Read only after a clean exit. Never infer success from a directory listing."""
+    try:
+        raw = slot.value
+        proof = strict_json(raw)
+        if (type(proof) is dict and set(proof) == {'plan_sha256', 'manifest'}
+                and proof['plan_sha256'] == digest(identity) and encoded(proof) == raw):
+            return validate(proof['manifest'])
+    except Exception:
+        pass
+    return None
+
+
+def _track_descendants(root_process, owned):
+    import psutil
+    try:
+        for descendant in root_process.children(recursive=True) if root_process.is_running() else []:
+            try:
+                owned.setdefault(descendant.pid, descendant.create_time())
+            except psutil.NoSuchProcess:
+                continue
+    except psutil.NoSuchProcess:
+        # Exit can race this observation. Still drain the terminal pipe.
+        return
+
+
+def _signal_owned_group(pid, created, sig):
+    """Only after setsid verification. Never signal a reused group leader."""
+    import psutil
+    try:
+        if psutil.Process(pid).create_time() != created:
+            raise OSError("changed report owner")
+    except psutil.NoSuchProcess:
+        pass  # Descendants may outlive the original leader.
+    except psutil.Error:
+        raise OSError("unverified report owner") from None
+    os.killpg(pid, sig)
+
+
 @contextmanager
 def report_files(root, manifest):
     """Descriptors and every ancestor remain bound through caller publication/read."""
@@ -251,7 +297,12 @@ def _child(connection, cancelled, frozen, factory, operation, deadline):
             agent.zep_tools.restore_evidence(strict_json(content['retrieval_evidence.json']))
         model.close(); model = None
         checkpoint()
-        connection.send(('done', manifest))
+        _pin_terminal(frozen, manifest)
+        try:
+            connection.send(('done', manifest))
+        except (EOFError, OSError):
+            if '_terminal_slot' not in frozen:
+                raise
     except BaseException as error:
         try:
             code = getattr(error, 'code', 'report_failed')
@@ -298,7 +349,10 @@ class ReportProcess:
         ctx = multiprocessing.get_context('spawn')
         parent, child = ctx.Pipe(duplex=True)
         event = ctx.Event()
-        process = ctx.Process(target=_child, args=(child, event, self.frozen, self.factory, str(self.root), deadline),
+        slot = ctx.RawArray('c', 4096)
+        missing_terminal = clean_exit = False
+        process = ctx.Process(target=_child, args=(child, event, dict(self.frozen, _terminal_slot=slot),
+                              self.factory, str(self.root), deadline),
                               name='mf-report-' + self.frozen['identity']['report_id'][:8])
         state, code, manifest = 'uncertain', 'report_uncertain', None
         owned, ready, first_admitted, job, job_closed = {}, False, False, None, True
@@ -325,8 +379,7 @@ class ReportProcess:
             while time.monotonic() < deadline:
                 if heartbeat is not None:
                     heartbeat()
-                for descendant in root_process.children(recursive=True) if root_process.is_running() else []:
-                    owned.setdefault(descendant.pid, descendant.create_time())
+                _track_descendants(root_process, owned)
                 if cancelled():
                     event.set(); state, code = 'cancelled', 'report_cancelled'; break
                 checkpoint()
@@ -337,11 +390,19 @@ class ReportProcess:
                     # A terminal frame can arrive between the poll and child exit.
                     frame_ready = parent.poll(0)
                     if not frame_ready:
+                        missing_terminal = first_admitted
                         break
                     if time.monotonic() >= (deadline if ready else handshake):
                         code = 'timeout'; break
                 if frame_ready:
-                    message = parent.recv()
+                    try:
+                        message = parent.recv()
+                    except EOFError:
+                        missing_terminal = first_admitted
+                        break
+                    if time.monotonic() >= (deadline if ready else handshake):
+                        code = 'timeout'
+                        break
                     if message == ('ready',) and not ready:
                         parent.send(('checking', 'go'))
                         if os.name != 'nt' and os.getpgid(process.pid) != process.pid:
@@ -389,10 +450,11 @@ class ReportProcess:
                             pass
                 elif ready and os.name != 'nt':
                     try:
-                        os.killpg(process.pid, signal.SIGTERM)
+                        _signal_owned_group(process.pid, owned[process.pid], signal.SIGTERM)
                     except ProcessLookupError:
                         pass
                     except OSError:
+                        job_closed = False
                         state, code = 'uncertain', 'report_uncertain'
                 try:
                     current = psutil.Process(process.pid)
@@ -401,6 +463,9 @@ class ReportProcess:
                             owned.setdefault(descendant.pid, descendant.create_time())
                 except psutil.NoSuchProcess:
                     pass
+                except psutil.Error:
+                    job_closed = False
+                    state, code = 'uncertain', 'report_uncertain'
                 for pid, created in reversed(list(owned.items())):
                     try:
                         target = psutil.Process(pid)
@@ -413,10 +478,11 @@ class ReportProcess:
                 process.join(timeout=min(2, max(0, cleanup_deadline - time.monotonic())))
                 if ready and os.name != 'nt':
                     try:
-                        os.killpg(process.pid, signal.SIGKILL)
+                        _signal_owned_group(process.pid, owned[process.pid], signal.SIGKILL)
                     except ProcessLookupError:
                         pass
                     except OSError:
+                        job_closed = False
                         state, code = 'uncertain', 'report_uncertain'
                 for pid, created in reversed(list(owned.items())):
                     try:
@@ -424,7 +490,7 @@ class ReportProcess:
                         if target.create_time() == created and target.is_running():
                             target.kill()
                             remaining = cleanup_deadline - time.monotonic()
-                            if remaining > 0:
+                            if pid != process.pid and remaining > 0:
                                 target.wait(timeout=remaining)
                     except psutil.NoSuchProcess:
                         pass
@@ -453,12 +519,17 @@ class ReportProcess:
                     except (OSError, psutil.Error):
                         closed = False
             if process.pid is not None and not process.is_alive():
-                if state == 'completed' and process.exitcode != 0:
+                clean_exit = process.exitcode == 0
+                if state == 'completed' and not clean_exit:
                     state, code = 'uncertain', 'report_uncertain'
                 process.close()
         cleanup = dict(known=True, pending=not closed, owner_thread_alive=not closed)
         if not closed:
             return ProcessOutcome('uncertain', cleanup, 'report_uncertain', None)
+        if missing_terminal and clean_exit and time.monotonic() < deadline and not cancelled():
+            manifest = _terminal_manifest(slot, self.frozen['identity'], validate_manifest)
+            if manifest is not None:
+                state, code = 'completed', None
         return ProcessOutcome(state, cleanup, code, manifest if state == 'completed' else None)
 
     def _run_managed_windows(self, checkpoint, first_call, progress, cancelled, heartbeat, reauthorize, deadline):

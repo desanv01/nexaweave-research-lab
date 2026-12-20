@@ -116,6 +116,10 @@ def create_read_app(config_class, *, facade=None, evidence_facade=None, source_f
                                          event_runtime=event_runtime)
         from .connected_followup_api import register_connected_followup_routes
         register_connected_followup_routes(app, settings, followup_facade=connected_followup_facade)
+        from .operations_api import register_operation_routes
+        register_operation_routes(app, settings, preparation=preparation_facade,
+                                  native=native_launch_facade, report=connected_report_facade,
+                                  followup=connected_followup_facade)
     reader = facade or KnowledgeReadFacade(settings)
     evidence_lock = threading.Lock()
     evidence = evidence_facade

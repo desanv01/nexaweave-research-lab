@@ -270,7 +270,7 @@ def _extract_isolated(file_path, limits, timeout_seconds, *, version):
         char_limit = min(char_limit, _SCANNED_OCR_MAX_TEXT_BYTES)
     job_profile = {"job_commit_limit_bytes": _OCR_JOB_COMMIT_LIMIT_BYTES} if ocr else {}
     byte_limit = char_limit * 6 + 4096
-    deadline = None
+    deadline = time.monotonic() + timeout
     process = None
     owner = OwnedProcess()
     threads = []
@@ -281,6 +281,7 @@ def _extract_isolated(file_path, limits, timeout_seconds, *, version):
         owner.bind_private_directory(private_directory)
     except OSError:
         raise ParserFailedError() from None
+    primary = None
     try:
         directory = private_directory.name
         try:
@@ -295,9 +296,11 @@ def _extract_isolated(file_path, limits, timeout_seconds, *, version):
                 cwd=directory,
                 env=_private_environment(directory),
                 creationflags=creationflags,
+                private_session=True,
                 **job_profile,
             )
-            deadline = time.monotonic() + timeout
+            if time.monotonic() >= deadline:
+                raise ParserTimeoutError()
             writer = threading.Thread(
                 target=_send_request,
                 args=(process.stdin, payload, events),
@@ -335,28 +338,37 @@ def _extract_isolated(file_path, limits, timeout_seconds, *, version):
             if remaining <= 0:
                 raise ParserTimeoutError()
             try:
-                process.wait(timeout=remaining)
+                returncode = owner.wait_for_exit(timeout=remaining)
             except subprocess.TimeoutExpired:
                 raise ParserTimeoutError() from None
-            if process.returncode != 0:
+            if time.monotonic() >= deadline:
+                raise ParserTimeoutError()
+            if returncode != 0:
                 raise ParserFailedError()
         except (OSError, RuntimeError, subprocess.SubprocessError):
             raise ParserFailedError() from None
-        finally:
-            interrupted = isinstance(sys.exc_info()[1], (KeyboardInterrupt, SystemExit))
-            try:
-                _stop_and_reap(owner, threads)
-            except OwnedProcessError:
-                if not interrupted:
-                    raise ParserFailedError() from None
+        result = _parse_response(response_bytes, limits, version=version)
+    except BaseException as error:
+        primary = error
+        raise
     finally:
-        interrupted = isinstance(sys.exc_info()[1], (KeyboardInterrupt, SystemExit))
         try:
-            owner.cleanup_private_directory(private_directory)
-        except (OSError, OwnedProcessError):
-            if not interrupted:
-                raise ParserFailedError() from None
-    result = _parse_response(response_bytes, limits, version=version)
+            _stop_and_reap(owner, threads)
+        except OwnedProcessError:
+            if primary is None:
+                primary = ParserFailedError()
+                raise primary from None
+            primary.add_note("parser_process_cleanup_incomplete")
+        except BaseException as error:
+            primary = error
+            raise
+        finally:
+            try:
+                owner.cleanup_private_directory(private_directory)
+            except (OSError, OwnedProcessError):
+                if primary is None:
+                    raise ParserFailedError() from None
+                primary.add_note("parser_directory_cleanup_incomplete")
     if ocr:
         accounting = owner.terminal_job_memory
         if accounting is None or accounting[0] != _OCR_JOB_COMMIT_LIMIT_BYTES:

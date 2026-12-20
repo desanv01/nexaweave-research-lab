@@ -93,6 +93,11 @@ def validate_payload(method, value):
             if set(value) != {"operation_id"}:
                 raise ValueError
             _uuid(value["operation_id"])
+        elif method == "verify_graph":
+            if (set(value) != {"operation_id", "fingerprint"}
+                    or type(value["fingerprint"]) is not str or not HASH.fullmatch(value["fingerprint"])):
+                raise ValueError
+            _uuid(value["operation_id"])
         elif method in {"plan", "execute"}:
             version = value.get("schema_version")
             if type(version) is not int or version not in (1, 2, 4):
@@ -174,7 +179,7 @@ def validate_result(method, value, scope, payload):
         scope = _scope(scope)
         if scope["layer"] != "source" or scope["run_id"] is not None or scope["branch_id"] is not None:
             raise ValueError
-        version = 1 if method == "status" else payload["schema_version"]
+        version = 1 if method in {"status", "verify_graph"} else payload["schema_version"]
         common = {"schema_version", "scope", "operation_id", "episode_id", "fingerprint",
             "evidence_ids", "graph_ingestion_executed", "model_calls_made", "actual_usage_microusd"}
         extra = ({"source_revision", "source_sha256", "source_byte_length", "source_codepoint_length",
@@ -258,6 +263,9 @@ def validate_result(method, value, scope, payload):
                 raise ValueError
             if method == "execute" and (state != "completed" or budget != "settled"):
                 raise ValueError
+            if method == "verify_graph" and (state != "completed" or budget not in {"started", "uncertain", "settled"}
+                                              or value["fingerprint"] != payload["fingerprint"]):
+                raise ValueError
             if version == 4 and value["fingerprint"] != payload["execution_fingerprint"]:
                 raise ValueError
         if len(encoded(value)) > MAX_BYTES:
@@ -278,6 +286,14 @@ class KnowledgeIngestionProcessClient(KnowledgeProcessClient):
         child = {key: settings.child_environment[key] for key in CHILD_KEYS}
         if method == "execute":
             child.update({key: value for key, value in (execution_environment or {}).items() if key in EXECUTION_KEYS})
+        elif method == "verify_graph":
+            # Proof-only child uses the bound read host. No execution ceiling,
+            # model endpoint, API key or model-call authorization is forwarded.
+            child.update({key: settings.child_environment[key] for key in (
+                "KNOWLEDGE_NEO4J_URI", "KNOWLEDGE_NEO4J_USER", "KNOWLEDGE_NEO4J_PASSWORD")})
+            child.update({key: value for key, value in (execution_environment or {}).items()
+                          if key in {"KNOWLEDGE_INGESTION_ENABLED", "KNOWLEDGE_INGESTION_ACCOUNT_ID",
+                                     "KNOWLEDGE_OPERATING_PROFILE"}})
         elif method == "status" and execution_environment and "KNOWLEDGE_INGESTION_ACCOUNT_ID" in execution_environment:
             child["KNOWLEDGE_INGESTION_ACCOUNT_ID"] = execution_environment["KNOWLEDGE_INGESTION_ACCOUNT_ID"]
         super().__init__(settings.python, str(script), timeout_seconds=120, child_environment=child)

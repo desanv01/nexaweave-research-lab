@@ -112,6 +112,51 @@ async function request(method, target) {
   } catch (e) { handleError(e, life, method) }
   finally { if (life === epoch) { pending.value = false; await announce() } }
 }
+// A history handoff can inspect an existing operation, never review or start it.
+async function visitRecent(row, action, current) {
+  if (locked.value || !current() || row.kind !== 'report' || row.schema_version !== 1 ||
+      !row.fingerprint || !row.actions.includes(action) || !['open', 'reconcile', 'cancel'].includes(action)) return false
+  const payload = { schema_version: 1, report_id: row.operation_id, plan_sha256: row.fingerprint }
+  const known = records.value.find(r => r.value.report_id === row.operation_id)?.value
+  if (known && known.plan_sha256 !== row.fingerprint) return false
+  const life = epoch, valid = () => life === epoch && props.connected && current()
+  const context = { graph: props.displayGraphId, payload, known: known ? clone(known) : null }
+  pending.value = true
+  try {
+    const reply = await props.methods.status(clone(payload), context.known)
+    const record = await validateConnectedReportResult(reply, context)
+    if (!valid()) return false
+    let result = null
+    if (action === 'open') {
+      if (record.state !== 'completed') return false
+      const read = await props.methods.read(clone(payload), clone(record))
+      result = await validateConnectedReportRead(read, { ...context, known: record })
+      if (!valid()) return false
+    }
+    if (action === 'cancel' && (record.receipt || record.cancel_requested || !['queued', 'generating'].includes(record.state))) return false
+    discardArtifacts()
+    attempted.add(row.operation_id)
+    if (plan.value?.report_id === row.operation_id) plan.value = null
+    retain(record)
+    content.value = result
+    error.value = ''
+    notice.value = result ? 'readReady' : 'recovered'
+    pending.value = false
+    await nextTick()
+    if (!valid()) return false
+    const root = feedback.value?.closest('.connected-reports')
+    const target = root?.querySelector(result ? '.narrative' : '[data-report-id="' + row.operation_id + '"]' +
+      (action === 'cancel' ? ' .report-cancel' : ''))
+    if (!target || target.matches(':disabled')) return false
+    if (action !== 'cancel') target.tabIndex = -1
+    target.focus()
+    return true
+  } catch (e) {
+    if (valid()) handleError(e, life)
+    throw e
+  } finally { if (life === epoch) pending.value = false }
+}
+defineExpose({ visitRecent })
 async function recover() {
   if (locked.value) return
   const payload = { schema_version: 1, report_id: recoveryId.value, plan_sha256: recoveryHash.value }

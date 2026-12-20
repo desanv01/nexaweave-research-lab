@@ -48,7 +48,7 @@
               
               <div class="section-body" v-show="!collapsedSections.has(idx)">
                 <!-- Completed Content -->
-                <div v-if="generatedSections[idx + 1]" class="generated-content" v-html="renderSafeMarkdown(generatedSections[idx + 1], { stripLeadingSectionHeading: true })"></div>
+                <div v-if="generatedSections[idx + 1]" class="generated-content" v-html="renderSafeMarkdown(generatedSections[idx + 1], { stripLeadingSectionHeading: !report || !isComplete })"></div>
                 
                 <!-- Loading State -->
                 <div v-else-if="currentSectionIndex === idx + 1" class="loading-state">
@@ -65,8 +65,11 @@
           </div>
         </div>
 
+        <div v-else-if="savedMarkdown" class="report-content-wrapper">
+          <div class="generated-content" v-html="renderSafeMarkdown(savedMarkdown)"></div>
+        </div>
         <!-- Waiting State -->
-        <div v-if="!reportOutline" class="waiting-placeholder">
+        <div v-else class="waiting-placeholder">
           <div class="waiting-animation">
             <div class="waiting-ring"></div>
             <div class="waiting-ring"></div>
@@ -86,11 +89,11 @@
         </div>
 
         <!-- Workflow Overview (flat, status-based palette) -->
-        <div class="workflow-overview" v-if="agentLogs.length > 0 || reportOutline">
+        <div class="workflow-overview" v-if="displayLogs.length > 0 || reportOutline || isComplete">
           <div class="workflow-metrics">
             <div class="metric">
               <span class="metric-label">{{ progressCopy.sections }}</span>
-              <span class="metric-value mono">{{ completedSections }}/{{ totalSections }}</span>
+              <span class="metric-value mono">{{ savedMarkdown ? '—' : completedSections + '/' + totalSections }}</span>
             </div>
             <div class="metric">
               <span class="metric-label">{{ progressCopy.elapsed }}</span>
@@ -98,7 +101,7 @@
             </div>
             <div class="metric">
               <span class="metric-label">{{ progressCopy.tools }}</span>
-              <span class="metric-value mono">{{ totalToolCalls }}</span>
+              <span class="metric-value mono">{{ isComplete && !hasTerminalLog ? '—' : totalToolCalls }}</span>
             </div>
             <div class="metric metric-right">
               <span class="metric-pill" :class="`pill--${statusClass}`">{{ statusText }}</span>
@@ -366,7 +369,7 @@
           </TransitionGroup>
 
           <!-- Empty State -->
-          <div v-if="agentLogs.length === 0 && !isComplete" class="workflow-empty">
+          <div v-if="displayLogs.length === 0 && !isComplete" class="workflow-empty">
             <div class="empty-pulse"></div>
             <span>{{ progressCopy.waitingForActivity }}</span>
           </div>
@@ -390,7 +393,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted, nextTick, h, reactive } from 'vue'
+import { ref, computed, watch, onBeforeUnmount, nextTick, h, reactive } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { getAgentLog, getConsoleLog } from '../api/report'
@@ -404,6 +407,7 @@ const progressCopy = computed(() => reportProgressCopyFor(locale.value))
 const props = defineProps({
   reportId: String,
   simulationId: String,
+  report: Object,
   systemLogs: Array
 })
 
@@ -411,7 +415,7 @@ const emit = defineEmits(['add-log', 'update-status'])
 
 // Navigation
 const goToInteraction = () => {
-  if (props.reportId) {
+  if (props.reportId && isComplete.value) {
     router.push({ name: 'Interaction', params: { reportId: props.reportId } })
   }
 }
@@ -422,6 +426,7 @@ const consoleLogs = ref([])
 const agentLogLine = ref(0)
 const consoleLogLine = ref(0)
 const reportOutline = ref(null)
+const savedMarkdown = ref('')
 const currentSectionIndex = ref(null)
 const generatedSections = ref({})
 const expandedContent = ref(new Set())
@@ -1732,7 +1737,9 @@ const totalToolCalls = computed(() => {
   return agentLogs.value.filter(l => l.action === 'tool_call').length
 })
 
+const hasTerminalLog = computed(() => agentLogs.value.some(log => log.action === 'report_complete'))
 const formatElapsedTime = computed(() => {
+  if (isComplete.value && (!hasTerminalLog.value || !startTime.value)) return '—'
   if (!startTime.value) return progressCopy.value.elapsedSeconds(0)
   const lastLog = agentLogs.value[agentLogs.value.length - 1]
   const elapsed = lastLog?.elapsed_seconds || 0
@@ -1743,6 +1750,7 @@ const formatElapsedTime = computed(() => {
 })
 
 const displayLogs = computed(() => {
+  if (props.report && !isComplete.value) return agentLogs.value.filter(log => log.action !== 'report_complete')
   return agentLogs.value
 })
 
@@ -1785,7 +1793,7 @@ const workflowSteps = computed(() => {
   const steps = []
 
   // Planning / Outline
-  const planningStatus = isPlanningDone.value ? 'done' : (isPlanningStarted.value ? 'active' : 'todo')
+  const planningStatus = isPlanningDone.value || isComplete.value ? 'done' : (isPlanningStarted.value ? 'active' : 'todo')
   steps.push({
     key: 'planning',
     noLabel: 'PL',
@@ -1912,19 +1920,57 @@ const getLogLevelClass = (log) => {
 // Polling
 let agentLogTimer = null
 let consoleLogTimer = null
+let logGeneration = 0
+let readingAgent = null
+let readingConsole = null
+
+const completeReport = () => {
+  isComplete.value = true
+  currentSectionIndex.value = null
+  stopPolling()
+  emit('update-status', 'completed')
+  nextTick(() => {
+    if (isComplete.value && rightPanel.value) rightPanel.value.scrollTop = 0
+  })
+}
+
+// A historical bundle may have been sealed before the final log was written.
+// Replace the entire draft projection, including any earlier section text.
+const readSavedReport = report => {
+  if (report?.status !== 'completed' || report.report_id !== props.reportId ||
+      report.simulation_id !== props.simulationId) return
+  const sections = report.outline?.sections
+  if (Array.isArray(sections) && sections.length && sections.every(section =>
+    typeof section?.title === 'string' && typeof section.content === 'string' && section.content.trim())) {
+    reportOutline.value = report.outline
+    generatedSections.value = Object.fromEntries(sections.map((section, index) => [index + 1, section.content]))
+    savedMarkdown.value = ''
+  } else if (typeof report.markdown_content === 'string' && report.markdown_content.trim()) {
+    reportOutline.value = null
+    generatedSections.value = {}
+    savedMarkdown.value = report.markdown_content
+  } else return
+  collapsedSections.value = new Set()
+  completeReport()
+}
 
 const fetchAgentLog = async () => {
-  if (!props.reportId) return
+  if (!props.reportId || readingAgent === logGeneration || isComplete.value) return
+  const generation = logGeneration
+  readingAgent = generation
   
   try {
     const res = await getAgentLog(props.reportId, agentLogLine.value)
-    
-    if (res.success && res.data) {
+    if (generation !== logGeneration) return
+    if (res.success && res.data?.from_line === agentLogLine.value && Array.isArray(res.data.logs)) {
       const newLogs = res.data.logs || []
+      if (newLogs.some(log => !log || (log.report_id != null && log.report_id !== props.reportId))) return
       
       if (newLogs.length > 0) {
         newLogs.forEach(log => {
           agentLogs.value.push(log)
+          if (log.action === 'report_start') startTime.value = new Date(log.timestamp)
+          if (isComplete.value) return
           
           if (log.action === 'planning_complete' && log.details?.outline) {
             reportOutline.value = log.details.outline
@@ -1944,23 +1990,15 @@ const fetchAgentLog = async () => {
             }
           }
           
-          if (log.action === 'report_complete') {
-            isComplete.value = true
-            currentSectionIndex.value = null  // 确保清除 loading 状态
-            emit('update-status', 'completed')
-            stopPolling()
-            // 滚动逻辑统一在循环结束后的 nextTick 中处理
-          }
-          
-          if (log.action === 'report_start') {
-            startTime.value = new Date(log.timestamp)
-          }
+          // Standalone log playback has no receipt reader. The routed view
+          // always supplies its report and waits for authoritative completion.
+          if (log.action === 'report_complete' && props.report === undefined) completeReport()
         })
         
         agentLogLine.value = res.data.from_line + newLogs.length
         
         nextTick(() => {
-          if (rightPanel.value) {
+          if (generation === logGeneration && rightPanel.value) {
             // 如果任务已完成，滚动到顶部；否则滚动到底部跟随最新日志
             if (isComplete.value) {
               rightPanel.value.scrollTop = 0
@@ -1971,8 +2009,10 @@ const fetchAgentLog = async () => {
         })
       }
     }
-  } catch (err) {
-    console.warn('Failed to fetch agent log:', err)
+  } catch {
+    // Logs are optional. Their availability never decides report status.
+  } finally {
+    if (generation === logGeneration) readingAgent = null
   }
 }
 
@@ -2022,12 +2062,14 @@ const extractFinalContent = (response) => {
 }
 
 const fetchConsoleLog = async () => {
-  if (!props.reportId) return
+  if (!props.reportId || readingConsole === logGeneration || isComplete.value) return
+  const generation = logGeneration
+  readingConsole = generation
   
   try {
     const res = await getConsoleLog(props.reportId, consoleLogLine.value)
-    
-    if (res.success && res.data) {
+    if (generation !== logGeneration) return
+    if (res.success && res.data?.from_line === consoleLogLine.value && Array.isArray(res.data.logs)) {
       const newLogs = res.data.logs || []
       
       if (newLogs.length > 0) {
@@ -2035,14 +2077,16 @@ const fetchConsoleLog = async () => {
         consoleLogLine.value = res.data.from_line + newLogs.length
         
         nextTick(() => {
-          if (logContent.value) {
+          if (generation === logGeneration && logContent.value) {
             logContent.value.scrollTop = logContent.value.scrollHeight
           }
         })
       }
     }
-  } catch (err) {
-    console.warn('Failed to fetch console log:', err)
+  } catch {
+    // The saved report remains readable without a console log.
+  } finally {
+    if (generation === logGeneration) readingConsole = null
   }
 }
 
@@ -2068,35 +2112,32 @@ const stopPolling = () => {
 }
 
 // Lifecycle
-onMounted(() => {
-  if (props.reportId) {
-    addLog(`Report Agent initialized: ${props.reportId}`)
-    startPolling()
-  }
-})
-
-onUnmounted(() => {
+onBeforeUnmount(() => {
+  logGeneration++
   stopPolling()
 })
 
-watch(() => props.reportId, (newId) => {
-  if (newId) {
-    agentLogs.value = []
-    consoleLogs.value = []
-    agentLogLine.value = 0
-    consoleLogLine.value = 0
-    reportOutline.value = null
-    currentSectionIndex.value = null
-    generatedSections.value = {}
-    expandedContent.value = new Set()
-    expandedLogs.value = new Set()
-    collapsedSections.value = new Set()
-    isComplete.value = false
-    startTime.value = null
-    
-    startPolling()
-  }
+watch(() => props.reportId, newId => {
+  logGeneration++
+  stopPolling()
+  agentLogs.value = []
+  consoleLogs.value = []
+  agentLogLine.value = 0
+  consoleLogLine.value = 0
+  reportOutline.value = null
+  savedMarkdown.value = ''
+  currentSectionIndex.value = null
+  generatedSections.value = {}
+  expandedContent.value = new Set()
+  expandedLogs.value = new Set()
+  collapsedSections.value = new Set()
+  for (const key of Object.keys(showRawResult)) delete showRawResult[key]
+  isComplete.value = false
+  startTime.value = null
+  if (newId) startPolling()
 }, { immediate: true })
+
+watch(() => props.report, readSavedReport, { immediate: true })
 </script>
 
 <style scoped>

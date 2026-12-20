@@ -58,6 +58,39 @@ def frame(host, method, payload, scope):
     return json.loads(host.dispatch(raw))
 
 
+def test_graph_acknowledgement_proof_requires_one_exact_episode_and_marker():
+    from nexaweave_knowledge.ingestion_recovery import verified_completion
+    from nexaweave_knowledge.provider_errors import ReconciliationRequired
+
+    _, plan, _ = configured()
+    scope, source = plan.scope, plan.source
+    evidence = source.evidence_ids + (uuid4(),)
+    receipt = CompletionReceipt(scope.group_id, scope.episode_uuid(source.operation_id),
+                                plan.request_fingerprint, evidence)
+    row = {"episode_group": scope.group_id, "marker_group": scope.group_id,
+           "episode_sha256": source.source_sha256, "marker_sha256": source.source_sha256,
+           "content": source.content, "status": "complete", "fingerprint": receipt.fingerprint,
+           "evidence_ids": [str(item) for item in evidence]}
+    assert verified_completion([row], receipt, source.content, source.source_sha256) == receipt
+    for rows in ([], [row, row], [dict(row, status="pending")], [dict(row, episode_group="other")],
+                 [dict(row, marker_group="other")], [dict(row, content="other")],
+                 [dict(row, marker_sha256="b" * 64)], [dict(row, episode_sha256="b" * 64)],
+                 [dict(row, fingerprint="c" * 64)], [dict(row, evidence_ids=row["evidence_ids"][::-1])],
+                 [dict(row, evidence_ids=None)]):
+        with pytest.raises(ReconciliationRequired):
+            verified_completion(rows, receipt, source.content, source.source_sha256)
+
+
+def test_verify_graph_frame_cannot_replace_original_request():
+    _, plan, payload = configured()
+    selector = {"operation_id": payload["operation_id"], "fingerprint": plan.request_fingerprint}
+    assert validate_payload("verify_graph", selector) == (plan.source.operation_id, None, None)
+    for invalid in (payload, {"operation_id": selector["operation_id"]}, dict(selector, attempt_id=str(uuid4())),
+                    dict(selector, fingerprint="a" * 63), dict(selector, source_revision=payload["source_revision"])):
+        with pytest.raises(ValueError):
+            validate_payload("verify_graph", invalid)
+
+
 def test_plan_cold_and_no_mutation(monkeypatch):
     settings, plan, payload = configured()
     host = pure_host(replace(settings, enabled=False, account_id=None), plan)

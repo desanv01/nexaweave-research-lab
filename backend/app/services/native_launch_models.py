@@ -6,6 +6,7 @@ and a non-streaming maximum-token policy. Paid mode remains disabled here.
 import asyncio
 from dataclasses import dataclass
 import json
+import re
 import threading
 import time
 from urllib.parse import urlsplit
@@ -14,11 +15,152 @@ from .native_launch_client import validate_limits
 
 _INTERVIEW_CLEANUP_SECONDS = 3
 _INTERVIEW_OUTPUT_BYTES = 4096
+_LOCAL_RESPONSE_BYTES = 2097152
 
 
 class NativeModelBoundExceeded(RuntimeError):
     def __init__(self):
         super().__init__('native_model_bound_exceeded')
+
+
+@dataclass(frozen=True)
+class ManagedLocalNativeBackend:
+    """Spawn-picklable identity for the explicitly enabled loopback model."""
+
+    port: int
+    model: str
+
+    def configured(self):
+        return (type(self.port) is int and 1 <= self.port <= 65535
+                and type(self.model) is str
+                and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,127}', self.model) is not None)
+
+    def __call__(self, *, timeout_seconds, max_tokens, max_retries, deadline, max_input_bytes,
+                 platforms=('twitter',)):
+        if not self.configured() or type(max_retries) is not int or max_retries != 0:
+            raise NativeModelBoundExceeded()
+        from camel.models import BaseModelBackend
+        from camel.utils.token_counting import BaseTokenCounter
+
+        endpoint = f'http://127.0.0.1:{self.port}/v1'
+        model_name = self.model
+
+        class ByteTokenCounter(BaseTokenCounter):
+            # Conservative local byte count with no tokenizer download.
+            def count_tokens_from_messages(self, messages):
+                return len(_local_json(messages))
+
+            def encode(self, value):
+                return list(value.encode('utf-8'))
+
+            def decode(self, values):
+                return bytes(values).decode('utf-8', errors='replace')
+
+        class LoopbackModel(BaseModelBackend):
+            def __init__(self):
+                super().__init__(model_type='gpt-4o-mini', model_config_dict={
+                    'max_tokens': max_tokens, 'stream': False,
+                })
+                self._timeout, self._max_retries, self._url = timeout_seconds, max_retries, endpoint
+                self._counter = ByteTokenCounter()
+
+            @property
+            def token_counter(self):
+                return self._counter
+
+            def _run(self, messages, response_format=None, tools=None):
+                try:
+                    asyncio.get_running_loop()
+                except RuntimeError:
+                    return asyncio.run(self._arun(messages, response_format, tools))
+                raise NativeModelBoundExceeded()
+
+            async def _arun(self, messages, response_format=None, tools=None):
+                request = dict(model=model_name, messages=messages, max_tokens=max_tokens, stream=False)
+                if response_format is not None:
+                    request['response_format'] = response_format
+                if tools is not None:
+                    request['tools'] = tools
+                raw = _local_json(request)
+                remaining = min(timeout_seconds, deadline - time.monotonic())
+                if len(raw) > max_input_bytes or remaining <= 0:
+                    raise NativeModelBoundExceeded()
+                return await _completion(endpoint, model_name, raw, remaining)
+
+        return {platform: LoopbackModel() for platform in platforms}
+
+
+async def _completion(endpoint, model_name, raw, remaining):
+    import httpx
+    from openai.types.chat.chat_completion import ChatCompletion
+
+    try:
+        async with asyncio.timeout(remaining):
+            transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
+            async with httpx.AsyncClient(transport=transport, timeout=remaining,
+                                         trust_env=False, follow_redirects=False) as client:
+                async with client.stream('POST', endpoint + '/chat/completions', content=raw, headers={
+                    'Authorization': 'Bearer local',
+                    'Content-Type': 'application/json',
+                    'Accept-Encoding': 'identity',
+                }) as reply:
+                    if (reply.status_code != 200
+                            or reply.headers.get('content-encoding', 'identity') != 'identity'
+                            or reply.headers.get('content-type', '').split(';', 1)[0] != 'application/json'):
+                        raise NativeModelBoundExceeded()
+                    body = bytearray()
+                    async for chunk in reply.aiter_raw(chunk_size=16384):
+                        if len(body) + len(chunk) > _LOCAL_RESPONSE_BYTES:
+                            raise NativeModelBoundExceeded()
+                        body.extend(chunk)
+        result = ChatCompletion.model_validate_json(body)
+        if result.model != model_name or not result.choices:
+            raise NativeModelBoundExceeded()
+        return result
+    except (httpx.HTTPError, TimeoutError, ValueError):
+        raise NativeModelBoundExceeded() from None
+
+
+class ManagedPreparationChat:
+    """Synchronous BoundedChat transport. Each request owns and closes its socket."""
+
+    def __init__(self, port, model, authorize):
+        from types import SimpleNamespace
+        if not ManagedLocalNativeBackend(port, model).configured() or not callable(authorize):
+            raise NativeModelBoundExceeded()
+        self.chat = SimpleNamespace(completions=self)
+        self._endpoint = f"http://127.0.0.1:{port}/v1"
+        self._model, self._allow = model, authorize
+        self._closed = threading.Event()
+
+    def create(self, *, model, messages, max_tokens, timeout, response_format=None, temperature=None):
+        if (model != self._model or type(max_tokens) is not int or not 1 <= max_tokens <= 4096
+                or type(timeout) not in (int, float) or not 0 < timeout <= 15
+                or self._closed.is_set() or self._allow() is not True):
+            raise NativeModelBoundExceeded()
+        request = dict(model=model, messages=messages, max_tokens=max_tokens, stream=False)
+        if response_format is not None:
+            request["response_format"] = response_format
+        if temperature is not None:
+            request["temperature"] = temperature
+        raw = _local_json(request)
+        if len(raw) > 262144 + 4096:
+            raise NativeModelBoundExceeded()
+        result = asyncio.run(_completion(self._endpoint, model, raw, timeout))
+        used = getattr(result.usage, 'completion_tokens', None)
+        if used is not None and (type(used) is not int or not 0 <= used <= max_tokens):
+            raise NativeModelBoundExceeded()
+        return result
+
+    def close(self):
+        self._closed.set()
+
+
+def _local_json(value):
+    try:
+        return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
+    except (ValueError, TypeError, UnicodeError, RecursionError):
+        raise NativeModelBoundExceeded() from None
 
 
 def validate_transport(backend, *, mode, timeout_seconds, max_tokens):
@@ -187,8 +329,12 @@ class BoundedNativeModelFactory:
         from camel.models import BaseModelBackend
         from camel.utils.token_counting import BaseTokenCounter
         boundary = SharedCallBoundary(self.limits)
-        models = self.backend_factory(timeout_seconds=min(self.transport_timeout_seconds,self.limits['max_run_seconds']),
-                                      max_tokens=self.limits['max_output_tokens'],max_retries=0)
+        transport = dict(timeout_seconds=min(self.transport_timeout_seconds, self.limits['max_run_seconds']),
+                         max_tokens=self.limits['max_output_tokens'], max_retries=0)
+        if type(self.backend_factory) is ManagedLocalNativeBackend:
+            transport.update(deadline=boundary.deadline, max_input_bytes=boundary.limits['max_input_bytes'],
+                             platforms=self.platforms)
+        models = self.backend_factory(**transport)
         if type(models) is not dict or set(models) != set(self.platforms):
             raise NativeModelBoundExceeded()
 

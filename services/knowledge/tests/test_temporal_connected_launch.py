@@ -170,7 +170,8 @@ async def test_real_temporal_pg_completion_exact_recovery_and_owner_cleanup(fact
     host=launch_host(prep,factory)
     created=[]
     native=TemporalNativeHost(client=temporal,task_queue='mf-connected-'+uuid4().hex,trusted_principal='owner',
-        supervisor_factory=gate_constructor(host,factory,scope,tmp_path,created),allow_dispatch=lambda:True)
+        supervisor_factory=gate_constructor(host,factory,scope,tmp_path,created),allow_dispatch=lambda:True,
+        max_retained=1,max_concurrent_activities=1)
     loop=asyncio.get_running_loop();host.attach_temporal(native,temporal_bridge(native,loop))
     try:
         async with native.worker():
@@ -189,8 +190,11 @@ async def test_real_temporal_pg_completion_exact_recovery_and_owner_cleanup(fact
             assert 'PRIVATE_SOURCE_SENTINEL' not in history.to_json() and str(tmp_path) not in history.to_json()
             local=await native.retry_cleanup(row.request)
             assert not local.cleanup_pending and not local.owner_thread_alive
+            assert native.local_cleanup_state(row.request)=='closed'
             status=await asyncio.to_thread(host.status,reference(dto))
             assert status['cleanup']=={'known':True,'pending':False,'owner_thread_alive':False}
+            assert (await asyncio.to_thread(host.start,reference(dto)))['workflow']==row.workflow
+            assert len(created)==1 and host.budget.status('owner',host.account_id).accounted_ceiling_microusd==8
     finally:
         (tmp_path/'release').write_text('release',encoding='ascii')
         for supervisor in created:assert await asyncio.to_thread(supervisor.close,10)
@@ -198,6 +202,7 @@ async def test_real_temporal_pg_completion_exact_recovery_and_owner_cleanup(fact
 
 @pytest.mark.asyncio
 async def test_real_lost_ack_has_no_second_run_and_durable_cancel_receipt(factory,tmp_path):
+    from dataclasses import asdict
     from nexaweave_execution.temporal_native_host import TemporalNativeHost
     from nexaweave_execution.native_launch_contracts import LaunchAuthorityError
     from test_native_launch_store import ready_host,launch_host,declaration
@@ -205,7 +210,8 @@ async def test_real_lost_ack_has_no_second_run_and_durable_cancel_receipt(factor
     temporal=await loopback_client();prep,scope,plan=await asyncio.to_thread(ready_host,factory,tmp_path)
     host=launch_host(prep,factory);created=[]
     native=TemporalNativeHost(client=temporal,task_queue='mf-connected-lost-'+uuid4().hex,trusted_principal='owner',
-        supervisor_factory=gate_constructor(host,factory,scope,tmp_path,created),allow_dispatch=lambda:True)
+        supervisor_factory=gate_constructor(host,factory,scope,tmp_path,created),allow_dispatch=lambda:True,
+        max_retained=1,max_concurrent_activities=1)
     host.attach_temporal(native,temporal_bridge(native,asyncio.get_running_loop(),lost_start=True))
     try:
         async with native.worker():
@@ -215,17 +221,26 @@ async def test_real_lost_ack_has_no_second_run_and_durable_cancel_receipt(factor
             await asyncio.to_thread(await_gate_file,tmp_path/'started',created)
             # Recover exact PG/native authority although workflow acknowledgement
             # was deliberately lost. No second schedule to discover the run.
+            row=host.store.get('owner',dto['request']['run_id'])
+            assert row.workflow is None and row.dispatch_claimed
+            original=await native.recover(row.request)
             status=await asyncio.to_thread(host.status,reference(dto))
-            assert status['state']=='running' and status['workflow'] is None
-            await asyncio.to_thread(host.start,reference(dto))
+            assert status['state']=='running' and status['workflow']==asdict(original)
+            assert (await asyncio.to_thread(host.start,reference(dto)))['workflow']==asdict(original)
             alternate=await asyncio.to_thread(host.plan,declaration(plan))
             with pytest.raises(LaunchAuthorityError):await asyncio.to_thread(host.start,reference(alternate))
             cancelled=await asyncio.to_thread(host.cancel,reference(dto))
             assert cancelled['cancel_requested'] and len(created)==1
             outcome=await asyncio.to_thread(created[0].wait,20)
             assert outcome.receipt.outcome=='cancelled'
+            assert await asyncio.wait_for(native.result(row.request, original), 30)==outcome.receipt
+            local=await native.retry_cleanup(row.request)
+            assert not local.owner_thread_alive and not local.cleanup_pending
+            assert native.local_cleanup_state(row.request)=='closed'
             final=await asyncio.to_thread(host.status,reference(dto))
             assert final['state']=='cancelled' and final['receipt']['outcome']=='cancelled'
+            assert final['workflow']==asdict(original) and len(created)==1
+            assert host.store.get('owner',row.run_id).budget_attempt_id==row.budget_attempt_id
             assert host.budget.status('owner',host.account_id).accounted_ceiling_microusd==8
     finally:
         (tmp_path/'release').write_text('release',encoding='ascii')

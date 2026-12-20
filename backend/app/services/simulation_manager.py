@@ -82,6 +82,8 @@ class SimulationState:
     
     # 错误信息
     error: Optional[str] = None
+    preparation_id: Optional[str] = None
+    project_generation: Optional[int] = None
     
     def to_dict(self) -> Dict[str, Any]:
         """完整状态字典（内部使用）"""
@@ -104,6 +106,8 @@ class SimulationState:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "error": self.error,
+            **({"preparation_id": self.preparation_id} if self.preparation_id else {}),
+            **({"project_generation": self.project_generation} if self.project_generation is not None else {}),
         }
     
     def get_default_platform(self) -> str:
@@ -169,8 +173,9 @@ class SimulationManager:
         
         state.updated_at = datetime.now().isoformat()
         
-        with open(state_file, 'w', encoding='utf-8') as f:
-            json.dump(state.to_dict(), f, ensure_ascii=False, indent=2)
+        from .simulation_ipc import _atomic_write
+        _atomic_write(os.path.dirname(state_file), ("state.json",),
+                      json.dumps(state.to_dict(), ensure_ascii=False, indent=2).encode())
         
         self._simulations[state.simulation_id] = state
     
@@ -210,6 +215,8 @@ class SimulationManager:
             created_at=data.get("created_at", datetime.now().isoformat()),
             updated_at=data.get("updated_at", datetime.now().isoformat()),
             error=data.get("error"),
+            preparation_id=data.get("preparation_id"),
+            project_generation=data.get("project_generation"),
         )
         
         self._simulations[simulation_id] = state

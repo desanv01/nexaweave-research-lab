@@ -8,6 +8,7 @@ import re
 import traceback
 import threading
 import time
+import uuid
 from contextlib import ExitStack, nullcontext
 from flask import request, jsonify
 from werkzeug.exceptions import RequestEntityTooLarge
@@ -16,7 +17,9 @@ from zep_cloud import NotFoundError
 from . import graph_bp
 from ..config import Config
 from ..services.ontology_generator import OntologyGenerator
-from ..services.graph_builder import BatchSubmission, GraphBuilderService
+from ..services.graph_builder import GraphBuilderService
+from ..services import graph_recovery as recovery
+from ..services.graph_recovery import GraphConflict, require
 from ..services.text_processor import TextProcessor
 from ..utils import parser_process
 from ..utils.file_parser import (
@@ -40,6 +43,7 @@ from ..services.simulation_manager import SimulationManager
 from ..services.simulation_runner import SimulationRunner, RunnerStatus
 from ..services.zep_graph_memory_updater import ZepGraphMemoryManager
 from ..utils.llm_client import LLMResponseError
+from ..utils.zep import call_zep_read_with_retry
 from ..utils.safe_paths import InvalidResourcePath, validate_resource_id, safe_path
 
 
@@ -76,7 +80,14 @@ class GraphInUseError(RuntimeError):
     pass
 
 
-def _active_graph_consumers(graph_id: str) -> list[str]:
+@graph_bp.errorhandler(GraphConflict)
+@graph_bp.errorhandler(BlockingIOError)
+def _graph_conflict(error):
+    reason = str(error) if isinstance(error, GraphConflict) else "Graph operation in progress"
+    return jsonify(success=False, error=reason, recoverable=True), 409
+
+
+def _active_graph_consumers(graph_id: str, *, deleting=False) -> list[str]:
     active = {
         f"report:{reader_id}"
         for reader_id in get_graph_readers(graph_id)
@@ -88,9 +99,8 @@ def _active_graph_consumers(graph_id: str) -> list[str]:
             continue
         try:
             run_state = SimulationRunner.get_run_state(simulation_id)
-            if run_state and run_state.runner_status == RunnerStatus.FAILED:
-                # reset/delete is the explicit recovery path for an incomplete,
-                # non-replayable write. Serialize it against a retry drain.
+            if deleting and run_state and run_state.runner_status == RunnerStatus.FAILED:
+                # Only explicit deletion can discard an inactive updater.
                 ZepGraphMemoryManager.discard_inactive_updater(simulation_id)
                 SimulationRunner._graph_memory_enabled.pop(simulation_id, None)
                 continue
@@ -121,7 +131,7 @@ def _delete_cloud_graph_if_present(graph_id: str | None) -> None:
     # callers that also clear local references hold this re-entrant lock around
     # both operations.
     with graph_lifecycle_lock(graph_id):
-        active_simulations = _active_graph_consumers(graph_id)
+        active_simulations = _active_graph_consumers(graph_id, deleting=True)
         if active_simulations:
             raise GraphInUseError(
                 f"Graph {graph_id} is in use by active consumer(s): "
@@ -138,7 +148,65 @@ def _clear_project_graph_reference(project) -> None:
     project.graph_build_task_id = None
     project.zep_batch_id = None
     project.zep_batch_operation_id = None
+    project.graph_receipt = None
+    project.graph_draft = None
     project.error = None
+
+
+def _retain(project, *, draft=False):
+    state = project.graph_draft if draft else project.graph_receipt
+    graph_id = state["graph_id"] if state else project.graph_id
+    if graph_id:
+        generation = (state["generation"] if state else
+                      (project.graph_draft or {}).get("prior_generation", project.graph_generation))
+        if draft:
+            for action in project.graph_actions:
+                if action["mode"] == "replace" and action["generation"] == generation:
+                    action["state"] = "retained"
+        project.graph_history.append(dict(
+            graph_id=graph_id, generation=generation,
+            batch_id=state["batch_id"] if state else project.zep_batch_id,
+            operation_id=state["operation_id"] if state else project.zep_batch_operation_id,
+            draft=draft, receipt=state, deleted=False,
+        ))
+
+
+def _review(project, data, mode):
+    require(type(data) is dict and type(data.get("expected_generation")) is int
+            and "expected_graph_id" in data and "expected_draft_id" in data,
+            "Review the current graph and generation first")
+    operation_id = data.get("operation_id")
+    require(type(operation_id) is str and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", operation_id),
+            "A distinct operation ID is required")
+    intent = recovery.fingerprint([mode, data])
+    for receipt in project.graph_actions:
+        if receipt["operation_id"] == operation_id:
+            require(receipt["fingerprint"] == intent, "Graph operation identity conflict")
+            return receipt, True
+    require(operation_id != project.zep_batch_operation_id
+            and operation_id != (project.graph_draft or {}).get("operation_id")
+            and all(item["operation_id"] != operation_id for item in project.graph_history),
+            "Use a new operation ID for a reset or replacement")
+    require(data["expected_generation"] == project.graph_generation
+            and data["expected_graph_id"] == project.graph_id
+            and data["expected_draft_id"] == (project.graph_draft or {}).get("graph_id"),
+            "The reviewed graph generation has changed")
+    return dict(operation_id=operation_id, fingerprint=intent, mode=mode,
+                previous_graph_id=project.graph_id, previous_draft_id=data["expected_draft_id"],
+                expected_generation=project.graph_generation, generation=project.graph_generation + 1), False
+
+
+def _graph_state(project):
+    draft = project.graph_draft
+    return dict(generation=project.graph_generation, graph_id=project.graph_id,
+                draft_id=draft["graph_id"] if draft else None,
+                phase=draft["phase"] if draft else None,
+                operation_id=draft["operation_id"] if draft else project.zep_batch_operation_id,
+                batch_id=draft["batch_id"] if draft else project.zep_batch_id,
+                verified=len(draft["receipts"]) if draft else None,
+                expected=len(draft["chunk_hashes"]) if draft else None,
+                history=[{k: entry[k] for k in ("generation", "graph_id", "draft", "deleted")}
+                         for entry in project.graph_history])
 
 
 def _project_build_lock(project_id: str) -> threading.Lock:
@@ -183,7 +251,8 @@ def get_project(project_id: str):
 
     return jsonify({
         "success": True,
-        "data": project.to_dict()
+        "data": project.to_dict(),
+        "graph_recovery": _graph_state(project)
     })
 
 
@@ -204,7 +273,7 @@ def list_projects():
 
 @graph_bp.route('/project/<project_id>', methods=['DELETE'])
 def delete_project(project_id: str):
-    with _project_build_lock(project_id):
+    with _project_build_lock(project_id), ProjectManager.graph_owner(project_id):
         return _delete_project_impl(project_id)
 
 
@@ -218,7 +287,9 @@ def _delete_project_impl(project_id: str):
             "success": False,
             "error": t('api.projectNotFound', id=project_id)
         }), 404
-    if _project_has_active_build(project):
+    if project.graph_draft or any(not item["deleted"] for item in project.graph_history):
+        return jsonify(success=False, error="Resolve or explicitly delete retained graphs first"), 409
+    if project.status == ProjectStatus.GRAPH_BUILDING or (project.graph_id and project.status == ProjectStatus.FAILED):
         return jsonify({
             "success": False,
             "error": t('api.graphBuilding')
@@ -251,8 +322,11 @@ def _delete_project_impl(project_id: str):
 
 @graph_bp.route('/project/<project_id>/reset', methods=['POST'])
 def reset_project(project_id: str):
-    with _project_build_lock(project_id):
-        return _reset_project_impl(project_id)
+    try:
+        with _project_build_lock(project_id), ProjectManager.graph_owner(project_id):
+            return _reset_project_impl(project_id)
+    except (GraphConflict, BlockingIOError) as error:
+        return _graph_conflict(error)
 
 
 def _reset_project_impl(project_id: str):
@@ -267,36 +341,25 @@ def _reset_project_impl(project_id: str):
             "error": t('api.projectNotFound', id=project_id)
         }), 404
 
-    if _project_has_active_build(project):
-        return jsonify({
-            "success": False,
-            "error": t('api.graphBuilding')
-        }), 409
-
+    data = request.get_json(silent=True)
+    receipt, replay = _review(project, data, "reset")
+    if replay:
+        return jsonify(success=True, data=receipt, reused=True)
+    require(not _project_has_active_build(project), "Graph operation in progress")
     graph_id = project.graph_id
-    graph_guard = (
-        graph_lifecycle_lock(graph_id) if graph_id else nullcontext()
-    )
-    with graph_guard:
-        try:
-            _delete_cloud_graph_if_present(graph_id)
-        except GraphInUseError as error:
-            return jsonify({"success": False, "error": str(error)}), 409
-
-        # 重置到本体已生成状态
-        if project.ontology:
-            project.status = ProjectStatus.ONTOLOGY_GENERATED
-        else:
-            project.status = ProjectStatus.CREATED
-
+    with graph_lifecycle_lock(graph_id) if graph_id else nullcontext():
+        active = _active_graph_consumers(graph_id) if graph_id else []
+        require(not active, "Graph in use: " + ", ".join(active))
+        _retain(project)
+        if project.graph_draft:
+            _retain(project, draft=True)
         _clear_project_graph_reference(project)
+        project.graph_generation = receipt["generation"]
+        project.status = ProjectStatus.ONTOLOGY_GENERATED if project.ontology else ProjectStatus.CREATED
+        receipt.update(state="completed", retained=True, graph_id=None)
+        project.graph_actions.append(receipt)
         ProjectManager.save_project(project)
-    
-    return jsonify({
-        "success": True,
-        "message": t('api.projectReset', id=project_id),
-        "data": project.to_dict()
-    })
+    return jsonify(success=True, message=t('api.projectReset', id=project_id), data=receipt, reused=False)
 
 
 # ============== 接口1：上传文件并生成本体 ==============
@@ -571,400 +634,280 @@ def generate_ontology():
 
 @graph_bp.route('/build', methods=['POST'])
 def build_graph():
-    """Serialize build claims for the same project within this process."""
-
-    data = request.get_json(silent=True) or {}
-    project_id = data.get("project_id")
-    if not project_id:
-        return _build_graph_impl()
-    with _project_build_lock(project_id):
-        return _build_graph_impl()
-
-
-def _build_graph_impl():
-    """
-    接口2：根据project_id构建图谱
-    
-    请求（JSON）：
-        {
-            "project_id": "proj_xxxx",  // 必填，来自接口1
-            "graph_name": "图谱名称",    // 可选
-            "chunk_size": 500,          // 可选，默认500
-            "chunk_overlap": 50         // 可选，默认50
-        }
-        
-    返回：
-        {
-            "success": true,
-            "data": {
-                "project_id": "proj_xxxx",
-                "task_id": "task_xxxx",
-                "message": "图谱构建任务已启动"
-            }
-        }
-    """
+    """Initial build, read-only verification, explicit recovery or reviewed replacement."""
+    data = request.get_json(silent=True)
+    if type(data) is not dict or not data.get("project_id"):
+        return jsonify(success=False, error=t("api.requireProjectId")), 400
+    project_id = validate_resource_id(data["project_id"])
+    if type(data.get("force", False)) is not bool:
+        return jsonify(success=False, error="force must be a JSON boolean"), 400
+    action = data.get("action", "build")
+    if action not in ("build", "verify", "recover", "replace"):
+        return jsonify(success=False, error="Invalid graph action"), 400
+    if not Config.ZEP_API_KEY:
+        return jsonify(success=False, error=t("api.zepApiKeyMissing")), 500
     try:
-        logger.info("=== 开始构建图谱 ===")
-        
-        # 检查配置
-        errors = []
-        if not Config.ZEP_API_KEY:
-            errors.append(t('api.zepApiKeyMissing'))
-        if errors:
-            logger.error(f"配置错误: {errors}")
-            return jsonify({
-                "success": False,
-                "error": t('api.configError', details="; ".join(errors))
-            }), 500
-        
-        # 解析请求
-        data = request.get_json() or {}
-        project_id = data.get('project_id')
-        logger.debug(f"请求参数: project_id={project_id}")
-        
-        if not project_id:
-            return jsonify({
-                "success": False,
-                "error": t('api.requireProjectId')
-            }), 400
-        
-        # 获取项目
-        project = ProjectManager.get_project(project_id)
-        if not project:
-            return jsonify({
-                "success": False,
-                "error": t('api.projectNotFound', id=project_id)
-            }), 404
-
-        # 检查项目状态
-        force = data.get('force', False)  # 强制重新构建
-        if not isinstance(force, bool):
-            return jsonify({
-                "success": False,
-                "error": "force must be a JSON boolean"
-            }), 400
-        
-        if project.status == ProjectStatus.CREATED:
-            return jsonify({
-                "success": False,
-                "error": t('api.ontologyNotGenerated')
-            }), 400
-        
-        resume_existing_batch = False
-        if project.status == ProjectStatus.GRAPH_BUILDING:
-            if _project_has_active_build(project):
-                return jsonify({
-                    "success": True,
-                    "data": {
-                        "project_id": project_id,
-                        "task_id": project.graph_build_task_id,
-                        "graph_id": project.graph_id,
-                        "reused": True,
-                        "message": t('api.graphBuilding')
-                    }
-                })
-
-            if (
-                not force
-                and project.graph_id
-                and project.zep_batch_id
-                and project.zep_batch_operation_id
-            ):
-                builder = GraphBuilderService(api_key=Config.ZEP_API_KEY)
-                batch_summary = builder.get_batch_summary(project.zep_batch_id)
-                if getattr(batch_summary, "status", None) in {
-                    "queued",
-                    "processing",
-                    "succeeded",
-                }:
-                    resume_existing_batch = True
-
-            if not resume_existing_batch:
-                project.status = ProjectStatus.FAILED
-                project.error = (
-                    "Graph build task is no longer present; the persisted Zep "
-                    "batch cannot be resumed automatically"
-                )
-                ProjectManager.save_project(project)
-                if not force:
-                    return jsonify({
-                        "success": False,
-                        "error": project.error,
-                        "task_id": project.graph_build_task_id,
-                        "recoverable": True,
-                    }), 409
-
-        if project.status == ProjectStatus.GRAPH_COMPLETED and not force:
-            return jsonify({
-                "success": True,
-                "data": {
-                    "project_id": project_id,
-                    "task_id": project.graph_build_task_id,
-                    "graph_id": project.graph_id,
-                    "reused": True,
-                    "message": t('progress.graphBuildComplete')
-                }
-            })
-        
-        # 获取配置
-        graph_name = data.get('graph_name', project.name or 'NexaWeave Graph')
-        chunk_size = data.get('chunk_size', project.chunk_size or Config.DEFAULT_CHUNK_SIZE)
-        chunk_overlap = data.get('chunk_overlap', project.chunk_overlap or Config.DEFAULT_CHUNK_OVERLAP)
-        if not isinstance(chunk_size, int) or chunk_size <= 0:
-            return jsonify({"success": False, "error": "chunk_size must be a positive integer"}), 400
-        if (
-            not isinstance(chunk_overlap, int)
-            or chunk_overlap < 0
-            or chunk_overlap >= chunk_size
-        ):
-            return jsonify({
-                "success": False,
-                "error": "chunk_overlap must satisfy 0 <= chunk_overlap < chunk_size"
-            }), 400
-        
-        # 更新项目配置
-        project.chunk_size = chunk_size
-        project.chunk_overlap = chunk_overlap
-        
-        # 获取提取的文本
-        text = ProjectManager.get_extracted_text(project_id)
-        if not text:
-            return jsonify({
-                "success": False,
-                "error": t('api.textNotFound')
-            }), 400
-        
-        # 获取本体
-        ontology = project.ontology
-        if not ontology:
-            return jsonify({
-                "success": False,
-                "error": t('api.ontologyNotFound')
-            }), 400
-
-        # Only mutate Cloud state after the complete rebuild request validates.
-        if project.status == ProjectStatus.FAILED or (
-            force and project.status == ProjectStatus.GRAPH_COMPLETED
-        ):
-            graph_id_to_delete = project.graph_id
-            graph_guard = (
-                graph_lifecycle_lock(graph_id_to_delete)
-                if graph_id_to_delete
-                else nullcontext()
-            )
-            with graph_guard:
-                _delete_cloud_graph_if_present(graph_id_to_delete)
-                project.status = ProjectStatus.ONTOLOGY_GENERATED
-                _clear_project_graph_reference(project)
-                ProjectManager.save_project(project)
-        
-        # 创建异步任务
-        task_manager = TaskManager()
-        task_id = task_manager.create_task(f"构建图谱: {graph_name}")
-        logger.info(f"创建图谱构建任务: task_id={task_id}, project_id={project_id}")
-        
-        # 更新项目状态
-        project.status = ProjectStatus.GRAPH_BUILDING
-        project.graph_build_task_id = task_id
-        ProjectManager.save_project(project)
-        
-        # Capture locale before spawning background thread
-        current_locale = get_locale()
-
-        # 启动后台任务
-        def build_task():
-            set_locale(current_locale)
-            build_logger = get_logger('nexaweave.build')
-            try:
-                build_logger.info(f"[{task_id}] 开始构建图谱...")
-                task_manager.update_task(
-                    task_id, 
-                    status=TaskStatus.PROCESSING,
-                    message=t('progress.initGraphService')
-                )
-                
-                # 创建图谱构建服务
-                builder = GraphBuilderService(api_key=Config.ZEP_API_KEY)
-                
-                # 分块
-                task_manager.update_task(
-                    task_id,
-                    message=t('progress.textChunking'),
-                    progress=5
-                )
-                chunks = TextProcessor.split_text(
-                    text, 
-                    chunk_size=chunk_size, 
-                    overlap=chunk_overlap
-                )
-                builder.validate_batch_chunks(chunks, batch_size=350)
-                total_chunks = len(chunks)
-                
-                if resume_existing_batch:
-                    graph_id = project.graph_id
-                    operation_id = builder.build_operation_id(graph_id, chunks)
-                    if operation_id != project.zep_batch_operation_id:
-                        raise RuntimeError(
-                            "Persisted Zep batch does not match the current graph input"
-                        )
-                    submission = BatchSubmission(
-                        batch_id=project.zep_batch_id,
-                        operation_id=operation_id,
-                        episode_uuids=[],
-                        item_count=total_chunks,
-                    )
-                    task_manager.update_task(
-                        task_id,
-                        message=t('progress.waitingZepProcess'),
-                        progress=55,
-                    )
-                else:
-                    # 创建图谱
-                    task_manager.update_task(
-                        task_id,
-                        message=t('progress.creatingZepGraph'),
-                        progress=10
-                    )
-
-                    def remember_graph(graph_id):
-                        project.graph_id = graph_id
-                        ProjectManager.save_project(project)
-
-                    graph_id = builder.create_graph(
-                        name=graph_name,
-                        graph_id_callback=remember_graph,
-                    )
-
-                    # 设置本体
-                    task_manager.update_task(
-                        task_id,
-                        message=t('progress.settingOntology'),
-                        progress=15
-                    )
-                    builder.set_ontology(graph_id, ontology)
-
-                    # 添加文本（progress_callback 签名是 (msg, progress_ratio)）
-                    def add_progress_callback(msg, progress_ratio):
-                        progress = 15 + int(progress_ratio * 40)  # 15% - 55%
-                        task_manager.update_task(
-                            task_id,
-                            message=msg,
-                            progress=progress
-                        )
-
-                    task_manager.update_task(
-                        task_id,
-                        message=t('progress.addingChunks', count=total_chunks),
-                        progress=15
-                    )
-
-                    def remember_batch(batch_id, operation_id):
-                        project.zep_batch_id = batch_id
-                        project.zep_batch_operation_id = operation_id
-                        ProjectManager.save_project(project)
-
-                    submission = builder.add_text_batches(
-                        graph_id,
-                        chunks,
-                        batch_size=350,
-                        progress_callback=add_progress_callback,
-                        batch_created_callback=remember_batch,
-                    )
-                
-                # 等待Zep处理完成（查询每个episode的processed状态）
-                task_manager.update_task(
-                    task_id,
-                    message=t('progress.waitingZepProcess'),
-                    progress=55
-                )
-                
-                def wait_progress_callback(msg, progress_ratio):
-                    progress = 55 + int(progress_ratio * 35)  # 55% - 90%
-                    task_manager.update_task(
-                        task_id,
-                        message=msg,
-                        progress=progress
-                    )
-                
-                builder._wait_for_batch(submission, wait_progress_callback)
-                
-                # 获取图谱数据
-                task_manager.update_task(
-                    task_id,
-                    message=t('progress.fetchingGraphData'),
-                    progress=95
-                )
-                graph_data = builder.get_graph_data(graph_id)
-                
-                node_count = graph_data.get("node_count", 0)
-                edge_count = graph_data.get("edge_count", 0)
-                build_logger.info(f"[{task_id}] 图谱构建完成: graph_id={graph_id}, 节点={node_count}, 边={edge_count}")
-
-                # Publish local project/task terminal state under the same
-                # lifecycle lock used by reset/delete/build claims. This
-                # prevents a deletion from interleaving between the two saves.
-                with _project_build_lock(project_id):
-                    project.status = ProjectStatus.GRAPH_COMPLETED
-                    project.error = None
-                    ProjectManager.save_project(project)
-                    task_manager.update_task(
-                        task_id,
-                        status=TaskStatus.COMPLETED,
-                        message=t('progress.graphBuildComplete'),
-                        progress=100,
-                        result={
-                            "project_id": project_id,
-                            "graph_id": graph_id,
-                            "node_count": node_count,
-                            "edge_count": edge_count,
-                            "chunk_count": total_chunks,
-                            "zep_batch_id": submission.batch_id,
-                        }
-                    )
-                
-            except InvalidResourcePath:
-                raise
-            except Exception as e:
-                # 更新项目状态为失败
-                build_logger.error(f"[{task_id}] 图谱构建失败: {str(e)}")
-                build_logger.debug(traceback.format_exc())
-                
-                with _project_build_lock(project_id):
-                    project.status = ProjectStatus.FAILED
-                    project.error = str(e)
-                    ProjectManager.save_project(project)
-
-                    task_manager.update_task(
-                        task_id,
-                        status=TaskStatus.FAILED,
-                        message=t('progress.buildFailed', error=str(e)),
-                        error=traceback.format_exc()
-                    )
-        
-        # 启动后台线程
-        thread = threading.Thread(target=build_task, daemon=True)
-        thread.start()
-        
-        return jsonify({
-            "success": True,
-            "data": {
-                "project_id": project_id,
-                "task_id": task_id,
-                "resumed": resume_existing_batch,
-                "message": t('api.graphBuildStarted', taskId=task_id)
-            }
-        })
-        
-    except GraphInUseError as e:
-        return jsonify({"success": False, "error": str(e)}), 409
+        with _project_build_lock(project_id):
+            project = ProjectManager.get_project(project_id)
+            if not project:
+                return jsonify(success=False, error=t("api.projectNotFound", id=project_id)), 404
+            if _project_has_active_build(project) and action == "build":
+                return _existing_build(project)
+            with ProjectManager.graph_owner(project_id):
+                project = ProjectManager.get_project(project_id)
+                require(project is not None and project.project_id == project_id)
+                result, worker = _claim_graph(project, data, action)
+            if worker:
+                try:
+                    threading.Thread(target=worker, daemon=True).start()
+                except Exception:
+                    # The durable draft is still held. Do not let an in-memory
+                    # pending task prevent the next explicit recovery.
+                    TaskManager().update_task(project.graph_build_task_id, status=TaskStatus.FAILED,
+                                              error="Graph worker startup is unconfirmed")
+                    raise
+            return result
+    except (GraphConflict, BlockingIOError) as error:
+        return _graph_conflict(error)
     except InvalidResourcePath:
         raise
-    except Exception as e:
-        return jsonify({
-            "success": False,
-            "error": str(e),
-            "traceback": traceback.format_exc()
-        }), 500
+    except Exception:
+        return jsonify(success=False, error="Graph operation could not be verified", recoverable=True), 503
+
+
+def _existing_build(project):
+    return jsonify(success=True, data=dict(project_id=project.project_id, task_id=project.graph_build_task_id,
+                   graph_id=project.graph_id, reused=True, generation=project.graph_generation,
+                   state="completed" if project.status == ProjectStatus.GRAPH_COMPLETED else "running"))
+
+
+def _claim_graph(project, data, action):
+    project_id = project.project_id
+    replacement = action == "replace"
+    if replacement:
+        receipt, replay = _review(project, data, action)
+        if replay:
+            return jsonify(success=True, data=dict(receipt, reused=True, draft_id=receipt["graph_id"])), None
+    if (action == "recover" and project.status == ProjectStatus.GRAPH_COMPLETED
+            and (project.graph_receipt or {}).get("recovery_request") == recovery.fingerprint(data)):
+        return _existing_build(project), None
+    require(not _project_has_active_build(project), "Graph operation in progress")
+    require(not data.get("force") or replacement, "Review a separate replacement operation first")
+    if action == "build" and project.status == ProjectStatus.GRAPH_COMPLETED:
+        return _existing_build(project), None
+    if project.status == ProjectStatus.CREATED or not project.ontology:
+        return (jsonify(success=False, error=t('api.ontologyNotGenerated')), 400), None
+
+    draft = project.graph_draft
+    interrupted = bool(draft or project.graph_id or project.graph_build_task_id
+                       or project.zep_batch_id or project.zep_batch_operation_id
+                       or project.status in (ProjectStatus.GRAPH_BUILDING, ProjectStatus.FAILED))
+    if action == "build" and not interrupted:
+        require(not project.graph_generation and not project.graph_actions and not project.graph_history,
+                "Review the new graph generation before building after a reset")
+    if action in ("verify", "recover"):
+        require(type(data.get("expected_generation")) is int
+                and data["expected_generation"] == project.graph_generation
+                and data.get("expected_graph_id", object()) == project.graph_id
+                and data.get("expected_draft_id", object()) == (draft or {}).get("graph_id")
+                and data.get("operation_id") == (draft or {}).get("operation_id", project.zep_batch_operation_id),
+                "The reviewed graph operation has changed")
+        require(interrupted, "No graph operation to recover")
+        if project.status == ProjectStatus.GRAPH_COMPLETED and action == "recover":
+            return _existing_build(project), None
+    if interrupted and not replacement and not draft:
+        require(project.graph_id and project.zep_batch_operation_id,
+                "Previous graph retained. Review a separate replacement")
+    if draft and action == "build":
+        require(draft["phase"] in ("processing", "verified"),
+                "Previous graph retained. Verify the draft or explicitly request recovery")
+
+    size = data.get("chunk_size", project.chunk_size)
+    overlap = data.get("chunk_overlap", project.chunk_overlap)
+    name = data.get("graph_name", project.name or "NexaWeave Graph")
+    if (type(size) is not int or type(overlap) is not int or not 0 <= overlap < size
+            or type(name) is not str or not name.strip() or len(name) > 512):
+        return (jsonify(success=False, error="Invalid graph name or chunk settings"), 400), None
+    text = ProjectManager.get_extracted_text(project_id)
+    if not text:
+        return (jsonify(success=False, error=t("api.textNotFound")), 400), None
+    chunks = TextProcessor.split_text(text, chunk_size=size, overlap=overlap)
+    GraphBuilderService.validate_batch_chunks(chunks)
+    resume = interrupted and not replacement
+    if resume:
+        require((size, overlap) == (project.chunk_size, project.chunk_overlap))
+        revision = recovery.source_revision(project, text)
+        if draft is None:
+            # Old snapshots did not record the last add intent. No missing
+            # item can be inferred unsent, even if the draft looks empty.
+            draft = project.graph_receipt or recovery.new_draft(
+                project.graph_id, project.zep_batch_operation_id, chunks, revision, project.graph_generation)
+            if not project.graph_receipt:
+                draft.update(legacy=True, batch_id=project.zep_batch_id, sent_through=len(chunks),
+                             phase="processing")
+            else:
+                require((draft["graph_id"], draft["batch_id"], draft["operation_id"]) ==
+                        (project.graph_id, project.zep_batch_id, project.zep_batch_operation_id))
+        elif not draft.get("legacy"):
+            require(draft["prior_graph_id"] == project.graph_id)
+        recovery.verify_input(GraphBuilderService, draft, chunks, revision, project.graph_generation)
+        builder = GraphBuilderService(api_key=Config.ZEP_API_KEY)
+        if not draft["batch_id"] and (draft.get("legacy") or draft["phase"] == "creating_batch"):
+            match = builder._find_batch_by_operation_id(draft["graph_id"], draft["operation_id"])
+            require(match is not None and recovery.valid_id(match.batch_id), "Batch creation is unconfirmed")
+            draft["batch_id"] = match.batch_id
+            recovery.verify_summary(match, draft)
+            if draft["phase"] == "creating_batch":
+                draft["phase"] = "draft"
+        if action == "verify":
+            require(draft["batch_id"] is not None, "No confirmed batch. Review the saved operation")
+            status, verified = recovery.inspect_batch(builder, draft)
+            return jsonify(success=True, data=dict(generation=project.graph_generation,
+                operation_id=draft["operation_id"], graph_id=draft["graph_id"], batch_id=draft["batch_id"],
+                phase=status, verified=len(verified), expected=len(chunks),
+                unconfirmed=draft["sent_through"] - len(verified), unsent=len(chunks) - draft["sent_through"],
+                receipts=verified)), None
+        if action == "build" or draft["batch_id"]:
+            status, verified = recovery.inspect_batch(builder, draft)
+            if status == "draft":
+                require(action == "recover" and draft["phase"] in ("draft", "adding"),
+                        "Processing is unconfirmed. The draft was retained")
+                require(len(verified) == draft["sent_through"], "Outstanding submissions may still arrive")
+        if action == "recover":
+            require(draft["phase"] != "setting_ontology", "Ontology update is unconfirmed")
+            draft["recovery_request"] = recovery.fingerprint(data)
+    else:
+        if project.graph_draft:
+            _retain(project, draft=True)
+        prior_generation = (draft or {}).get("prior_generation", project.graph_generation)
+        project.chunk_size, project.chunk_overlap = size, overlap
+        project.graph_generation += 1
+        graph_id = "mirofish_" + uuid.uuid4().hex[:16]
+        draft = recovery.new_draft(graph_id, GraphBuilderService.build_operation_id(graph_id, chunks),
+                                   chunks, recovery.source_revision(project, text), project.graph_generation)
+        draft["name"] = name
+        draft["prior_generation"] = prior_generation
+        draft["prior_graph_id"] = project.graph_id
+    tasks = TaskManager()
+    task_id = tasks.create_task("Graph build")
+    project.graph_draft = draft
+    project.graph_build_task_id = task_id
+    project.status = ProjectStatus.GRAPH_BUILDING
+    project.error = None
+    if replacement:
+        receipt.update(task_id=task_id, project_id=project_id, graph_id=draft["graph_id"],
+                       batch_operation_id=draft["operation_id"], state="claimed")
+        project.graph_actions.append(receipt)
+    ProjectManager.save_project(project)
+    locale = get_locale()
+    if replacement:
+        result = jsonify(success=True, data=dict(receipt, reused=False, draft_id=draft["graph_id"]))
+    else:
+        result = jsonify(success=True, data=dict(project_id=project_id, task_id=task_id, resumed=resume,
+            generation=project.graph_generation, operation_id=draft["operation_id"], draft_id=draft["graph_id"],
+            message=t("api.graphBuildStarted", taskId=task_id)))
+    return result, lambda: _run_graph_build(project, tasks, chunks, locale)
+
+
+def _run_graph_build(project, tasks, chunks, locale):
+    set_locale(locale)
+    project_id, task_id = project.project_id, project.graph_build_task_id
+    draft = project.graph_draft
+    graph_id = draft["graph_id"]
+    generation = project.graph_generation
+    saved_fingerprint = recovery.fingerprint(draft)
+
+    def owned():
+        current = ProjectManager.get_project(project_id)
+        require(current is not None and current.project_id == project_id
+                and current.graph_generation == generation and current.graph_build_task_id == task_id
+                and current.status == ProjectStatus.GRAPH_BUILDING
+                and current.graph_id == project.graph_id and current.graph_draft
+                and current.graph_draft["operation_id"] == draft["operation_id"]
+                and current.graph_draft["graph_id"] == graph_id
+                and recovery.fingerprint(current.graph_draft) == saved_fingerprint,
+                "Graph attempt is no longer current")
+        return current
+
+    def save():
+        nonlocal saved_fingerprint
+        current = owned()
+        require(recovery.source_revision(current, ProjectManager.get_extracted_text(project_id))
+                == draft["source_revision"], "The graph source has changed")
+        current.graph_draft = draft
+        ProjectManager.save_project(current)
+        saved_fingerprint = recovery.fingerprint(draft)
+
+    try:
+        with ProjectManager.graph_owner(project_id):
+            try:
+                save()
+                tasks.update_task(task_id, status=TaskStatus.PROCESSING, progress=5,
+                                  message=t("progress.initGraphService"))
+                builder = GraphBuilderService(api_key=Config.ZEP_API_KEY)
+                if draft["phase"] == "planned":
+                    draft["phase"] = "creating_graph"
+                    save()
+                    builder.create_graph(draft["name"], graph_id=graph_id)
+                    draft["phase"] = "graph_created"
+                    save()
+                elif draft["phase"] == "creating_graph":
+                    existing = call_zep_read_with_retry(lambda: builder.client.graph.get(graph_id),
+                                                        operation_name="verify graph creation")
+                    require(existing.graph_id == graph_id)
+                    draft["phase"] = "graph_created"
+                    save()
+                if draft["phase"] == "graph_created":
+                    draft["phase"] = "setting_ontology"
+                    save()
+                    builder.set_ontology(graph_id, project.ontology)
+                    draft["phase"] = "initialized"
+                    save()
+                require(draft["phase"] != "setting_ontology", "Ontology update is unconfirmed")
+                submission = builder.add_text_batches(
+                    graph_id, chunks, draft=draft, save_draft=save,
+                    # Retain a recoverable checkpoint even for small documents.
+                    batch_size=min(350, (len(chunks) + 1) // 2),
+                    progress_callback=lambda ratio: tasks.update_task(task_id, progress=15 + int(40 * ratio)))
+                builder._wait_for_batch(submission, lambda msg, ratio: tasks.update_task(
+                    task_id, message=msg, progress=55 + int(35 * ratio)))
+                draft["phase"] = "verified"
+                save()
+                graph_data = builder.get_graph_data(graph_id)
+                require(graph_data["graph_id"] == graph_id)
+                prior = project.graph_id
+                with graph_lifecycle_lock(prior) if prior else nullcontext():
+                    if prior and prior != graph_id:
+                        require(not _active_graph_consumers(prior), "Previous graph is still in use")
+                    save()
+                    current = owned()
+                    if prior and prior != graph_id:
+                        _retain(current)
+                    current.graph_id = graph_id
+                    current.zep_batch_id = draft["batch_id"]
+                    current.zep_batch_operation_id = draft["operation_id"]
+                    current.graph_receipt = draft
+                    current.graph_draft = None
+                    current.status = ProjectStatus.GRAPH_COMPLETED
+                    current.error = None
+                    for action in current.graph_actions:
+                        if action["mode"] == "replace" and action["generation"] == generation:
+                            action.update(state="completed", task_id=task_id)
+                    ProjectManager.save_project(current)
+                tasks.update_task(task_id, status=TaskStatus.COMPLETED,
+                    message=t("progress.graphBuildComplete"), progress=100,
+                    result=dict(project_id=project_id, graph_id=graph_id, node_count=graph_data["node_count"],
+                                edge_count=graph_data["edge_count"], chunk_count=len(chunks),
+                                zep_batch_id=submission.batch_id))
+            except Exception:
+                current = owned()
+                current.status = ProjectStatus.FAILED
+                current.error = "Graph build unconfirmed. Verify the retained operation before recovery."
+                ProjectManager.save_project(current)
+                raise
+    except Exception:
+        tasks.update_task(task_id, status=TaskStatus.FAILED, message="Graph operation requires verification",
+                          error="Graph operation requires verification")
 
 
 # ============== 任务查询接口 ==============
@@ -1056,12 +999,15 @@ def delete_graph(graph_id: str):
         with ExitStack() as stack:
             for project_id in project_ids:
                 stack.enter_context(_project_build_lock(project_id))
+                stack.enter_context(ProjectManager.graph_owner(project_id))
             stack.enter_context(graph_lifecycle_lock(graph_id))
 
             # Re-read under all owning project locks so a concurrent build
             # claim cannot appear between validation and Cloud deletion.
             projects = ProjectManager.find_projects_by_graph_id(graph_id)
-            if any(_project_has_active_build(project) for project in projects):
+            require(sorted({p.project_id for p in projects}) == project_ids, "Graph ownership changed")
+            if any(p.graph_draft or p.status == ProjectStatus.GRAPH_BUILDING or
+                   (p.graph_id == graph_id and p.status == ProjectStatus.FAILED) for p in projects):
                 return jsonify({
                     "success": False,
                     "error": t('api.graphBuilding')
@@ -1070,12 +1016,18 @@ def delete_graph(graph_id: str):
             _delete_cloud_graph_if_present(graph_id)
 
             for project in projects:
-                _clear_project_graph_reference(project)
-                project.status = (
-                    ProjectStatus.ONTOLOGY_GENERATED
-                    if project.ontology
-                    else ProjectStatus.CREATED
-                )
+                if project.graph_id == graph_id:
+                    _retain(project)
+                    _clear_project_graph_reference(project)
+                    project.graph_generation += 1
+                    project.status = (
+                        ProjectStatus.ONTOLOGY_GENERATED
+                        if project.ontology
+                        else ProjectStatus.CREATED
+                    )
+                for entry in project.graph_history:
+                    if entry["graph_id"] == graph_id:
+                        entry["deleted"] = True
                 ProjectManager.save_project(project)
         
         return jsonify({
@@ -1085,11 +1037,9 @@ def delete_graph(graph_id: str):
         
     except GraphInUseError as e:
         return jsonify({"success": False, "error": str(e)}), 409
+    except (GraphConflict, BlockingIOError) as error:
+        return _graph_conflict(error)
     except InvalidResourcePath:
         raise
-    except Exception as e:
-        return jsonify({
-            "success": False,
-            "error": str(e),
-            "traceback": traceback.format_exc()
-        }), 500
+    except Exception:
+        return jsonify(success=False, error="Graph deletion is unconfirmed"), 503

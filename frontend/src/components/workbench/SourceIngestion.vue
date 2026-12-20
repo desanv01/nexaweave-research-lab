@@ -311,6 +311,29 @@ function statusKnown() {
   const saved = attempt.value
   return request(() => props.methods.status({ operation_id: saved.known.operation_id }, saved.known), data => { outcome.value = data; phase.value = 'returned' })
 }
+const recentOutcome = ref(null)
+async function visitRecent(row, action, current, verify) {
+  if (unavailable.value || !current() || row.kind !== 'ingestion' || row.schema_version !== 1 ||
+      !row.fingerprint || !row.actions.includes(action) || !['open', 'verify_graph', 'reconcile'].includes(action)) return false
+  const id = operationId(row.operation_id)
+  const known = attempt.value?.known.operation_id === id ? attempt.value.known : undefined
+  if (known && (known.execution_fingerprint || known.fingerprint) !== row.fingerprint) return false
+  const epoch = ++generation
+  pending.value = true
+  try {
+    const value = action === 'verify_graph' ? await verify(known) : await props.methods.status({ operation_id: id }, known)
+    if (!current() || generation !== epoch || !props.connected || value.operation_id !== id ||
+        value.fingerprint !== row.fingerprint || action === 'open' && !value.receipt) return false
+    outcome.value = value
+    error.value = ''
+    phase.value = 'returned'
+    await nextTick()
+    if (generation !== epoch || !current()) return false
+    recentOutcome.value?.focus()
+    return true
+  } finally { if (generation === epoch) pending.value = false }
+}
+defineExpose({ visitRecent })
 function statusManual() {
   if (unavailable.value) return
   try {
@@ -412,7 +435,13 @@ async function dismissPlan() { if (locked.value) return; plan.value = null; snap
       <p>{{ copy.charge }}</p><label class="acknowledgement"><input v-model="reviewed" type="checkbox" :disabled="locked || (plan.schema_version === 4 && !savedReviewCurrent)">{{ copy.acknowledge }}</label><div class="actions"><button type="button" class="primary" :disabled="executeDisabled" @click="execute">{{ copy.execute }}</button><button type="button" :disabled="locked" @click="dismissPlan">{{ copy.dismiss }}</button></div>
     </article>
     <div v-if="attempt" class="attempt"><h3>{{ copy.submitted }}</h3><p class="operation-id">{{ attempt.known.operation_id }}</p><p>{{ copy.noRetry }}</p><button type="button" :disabled="unavailable" @click="statusKnown">{{ copy.checkStatus }}</button></div>
-    <article v-if="outcome" class="outcome"><h3>{{ copy.outcome }}</h3><p class="operation-id">{{ outcome.operation_id }}</p><dl><dt>{{ copy.graphState }}</dt><dd>{{ copy.graphStates[outcome.state] }}</dd><dt>{{ copy.budgetState }}</dt><dd>{{ copy.budgetStates[outcome.budget_state] }}</dd><dt>{{ copy.ceiling }}</dt><dd>{{ outcome.ceiling_microusd ?? copy.unknown }}</dd><dt>{{ copy.actualCharge }}</dt><dd>{{ copy.unknown }}</dd><dt>{{ copy.modelCalls }}</dt><dd>{{ copy.unknown }}</dd></dl><p>{{ copy.separate }}</p></article>
+    <article v-if="outcome" ref="recentOutcome" tabindex="-1" class="outcome"><h3>{{ copy.outcome }}</h3><p class="operation-id">{{ outcome.operation_id }}</p><dl><dt>{{ copy.graphState }}</dt><dd>{{ copy.graphStates[outcome.state] }}</dd><dt>{{ copy.budgetState }}</dt><dd>{{ copy.budgetStates[outcome.budget_state] }}</dd><dt>{{ copy.ceiling }}</dt><dd>{{ outcome.ceiling_microusd ?? copy.unknown }}</dd><dt>{{ copy.actualCharge }}</dt><dd>{{ copy.unknown }}</dd><dt>{{ copy.modelCalls }}</dt><dd>{{ copy.unknown }}</dd></dl><p>{{ copy.separate }}</p>
+      <details v-if="outcome.receipt?.evidence_ids?.length">
+        <summary>{{ copy.evidence }} · {{ outcome.receipt.evidence_ids.length }}</summary>
+        <dl><dt>{{ copy.episode }}</dt><dd>{{ outcome.receipt.episode_id }}</dd><dt>{{ copy.fingerprint }}</dt><dd>{{ outcome.receipt.fingerprint }}</dd></dl>
+        <ul><li v-for="id in outcome.receipt.evidence_ids" :key="id">{{ id }}</li></ul>
+      </details>
+    </article>
     <form class="manual-recovery" @submit.prevent="statusManual"><h3>{{ copy.manual }}</h3><p>{{ copy.manualHint }}</p><label for="ingestion-operation">{{ copy.operation }}<input id="ingestion-operation" v-model="manual" :disabled="unavailable" required maxlength="36" spellcheck="false" autocomplete="off"></label><button type="submit" :disabled="unavailable">{{ copy.recover }}</button></form>
   </section>
 </template>

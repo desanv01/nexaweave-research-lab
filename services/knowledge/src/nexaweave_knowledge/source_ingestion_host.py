@@ -33,6 +33,12 @@ def validate_payload(method, value):
         if set(value) != {"operation_id"}:
             raise ValueError
         return uuid_value(value["operation_id"]), None, None
+    if method == "verify_graph":
+        if (set(value) != {"operation_id", "fingerprint"}
+                or type(value["fingerprint"]) is not str
+                or not re.fullmatch(r"[0-9a-f]{64}", value["fingerprint"])):
+            raise ValueError
+        return uuid_value(value["operation_id"]), None, None
     version = value.get("schema_version")
     if method not in {"plan", "execute"} or type(version) is not int or version not in (1, 2, 3, 4):
         raise ValueError
@@ -372,6 +378,9 @@ class SourceIngestionHost:
         scope = self.authority.authorize()
         if method == "status":
             return self.status(operation)
+        if method == "verify_graph":
+            from .ingestion_recovery import verify_graph
+            return verify_graph(self, scope, operation, payload["fingerprint"])
         saved_execution = {}
         version = payload.get("schema_version")
         if version in (3, 4):

@@ -10,7 +10,7 @@ import threading
 from typing import Dict, Any, List, Optional, Callable
 from dataclasses import dataclass
 
-from zep_cloud import BatchAddItem, EntityEdgeSourceTarget, NotFoundError
+from zep_cloud import EntityEdgeSourceTarget, NotFoundError
 
 from ..config import Config
 from ..models.task import TaskManager, TaskStatus
@@ -28,6 +28,7 @@ from ..utils.zep import (
     is_retryable_zep_error,
 )
 from .text_processor import TextProcessor
+from . import graph_recovery
 from ..utils.locale import t, get_locale, set_locale
 
 
@@ -56,6 +57,8 @@ class BatchSubmission:
     operation_id: str
     episode_uuids: List[str]
     item_count: int
+    draft: dict | None = None
+    verification_pending: bool = False
 
 
 class GraphBuilderService:
@@ -242,10 +245,11 @@ class GraphBuilderService:
             reconciliation_error = None
             for attempt in range(3):
                 try:
-                    call_zep_read_with_retry(
+                    existing = call_zep_read_with_retry(
                         lambda: self.client.graph.get(graph_id),
                         operation_name=f"reconcile graph create {graph_id}",
                     )
+                    graph_recovery.require(getattr(existing, "graph_id", None) == graph_id)
                     reconciliation_error = None
                     break
                 except NotFoundError as not_found:
@@ -295,15 +299,13 @@ class GraphBuilderService:
                 next_cursor = getattr(page, "next_cursor", None)
                 if next_cursor is None:
                     break
-                if next_cursor == cursor or next_cursor in seen_cursors:
+                if len(seen_cursors) >= 500 or next_cursor == cursor or next_cursor in seen_cursors:
                     raise RuntimeError("Zep batch list cursor did not advance")
                 seen_cursors.add(next_cursor)
                 cursor = next_cursor
 
             if len(matches) > 1:
-                raise RuntimeError(
-                    f"Multiple Zep batches match operation {operation_id}; refusing ambiguity"
-                )
+                raise graph_recovery.GraphConflict("Multiple graph batches match this operation")
             if matches:
                 return matches[0]
             if attempt < max_attempts:
@@ -411,6 +413,9 @@ class GraphBuilderService:
         batch_size: int = 350,
         progress_callback: Optional[Callable] = None,
         batch_created_callback: Optional[Callable[[str | None, str], None]] = None,
+        *,
+        draft: dict | None = None,
+        save_draft: Optional[Callable[[], None]] = None,
     ) -> BatchSubmission:
         """Submit document chunks through Zep's current Batch API.
 
@@ -426,6 +431,13 @@ class GraphBuilderService:
 
         total_chunks = len(chunks)
         operation_id = self.build_operation_id(graph_id, chunks)
+        if draft is not None:
+            graph_recovery.require(callable(save_draft) and graph_id == draft["graph_id"])
+            graph_recovery.verify_input(self, draft, chunks, draft["source_revision"], draft["generation"])
+            graph_recovery.submit_draft(self, draft, chunks, save_draft, batch_size=batch_size,
+                                        progress=progress_callback)
+            return BatchSubmission(draft["batch_id"], operation_id,
+                                   [item["episode_uuid"] for item in draft["receipts"]], total_chunks, draft)
         if batch_created_callback:
             # Journal the deterministic operation before the server-generated
             # batch ID POST. This leaves enough identity for later diagnosis
@@ -455,6 +467,9 @@ class GraphBuilderService:
             batch_created_callback(batch_id, operation_id)
 
         episode_uuids: List[str] = []
+        seen = set()
+        expected = graph_recovery.new_draft(graph_id, operation_id, chunks, None, 0)
+        expected["batch_id"] = batch_id
         for i in range(0, total_chunks, batch_size):
             batch_chunks = chunks[i:i + batch_size]
             batch_num = i // batch_size + 1
@@ -467,80 +482,42 @@ class GraphBuilderService:
                     progress
                 )
             
-            items = [
-                BatchAddItem(
-                    type="graph_episode",
-                    graph_id=graph_id,
-                    data=chunk,
-                    data_type="text",
-                    source_description="NexaWeave source document chunk",
-                    metadata={
-                        "mirofish_operation_id": operation_id,
-                        "chunk_index": i + offset,
-                        "chunk_sha256": hashlib.sha256(
-                            chunk.encode("utf-8")
-                        ).hexdigest(),
-                    },
-                )
-                for offset, chunk in enumerate(batch_chunks)
-            ]
-
-            expected_item_count = i + len(items)
+            stop = i + len(batch_chunks)
+            items = graph_recovery.batch_items(expected, chunks, i, stop)
+            expected["sent_through"] = stop
             try:
-                item_details = self.client.batch.add(
-                    batch_id=batch_id,
-                    items=items,
-                )
-            except Exception as e:
-                if progress_callback:
-                    progress_callback(t('progress.batchFailed', batch=batch_num, error=str(e)), 0)
-                if is_retryable_zep_error(e):
-                    recovered_items = self._reconcile_batch_item_count(
-                        batch_id,
-                        expected_item_count,
-                    )
-                    recovered_indexes = {
-                        getattr(item, "sequence_index", None)
-                        for item in recovered_items
-                    }
-                    if (
-                        len(recovered_items) == expected_item_count
-                        and recovered_indexes == set(range(expected_item_count))
-                    ):
-                        item_details = recovered_items[i:expected_item_count]
-                    else:
-                        raise RuntimeError(
-                            f"Zep batch {batch_id} item submission is unconfirmed; "
-                            "the draft was not processed or replayed"
-                        ) from e
-                else:
-                    raise RuntimeError(
-                        f"Zep batch {batch_id} item submission failed"
-                    ) from e
+                item_details = self.client.batch.add(batch_id=batch_id, items=items)
+            except Exception as error:
+                if not is_retryable_zep_error(error):
+                    raise RuntimeError("Graph item submission failed") from None
+                item_details = None
 
             if len(item_details or []) != len(items):
-                recovered_items = self._reconcile_batch_item_count(
-                    batch_id,
-                    expected_item_count,
-                )
-                recovered_indexes = {
-                    getattr(item, "sequence_index", None)
-                    for item in recovered_items
-                }
-                if (
-                    len(recovered_items) == expected_item_count
-                    and recovered_indexes == set(range(expected_item_count))
-                ):
-                    item_details = recovered_items[i:expected_item_count]
-                else:
-                    raise RuntimeError(
-                        f"Zep batch {batch_id} acknowledged {len(item_details or [])} "
-                        f"of {len(items)} items"
-                    )
-            for item in item_details:
-                episode_uuid = getattr(item, "episode_uuid", None)
-                if episode_uuid:
-                    episode_uuids.append(episode_uuid)
+                recovered = self._reconcile_batch_item_count(batch_id, stop)
+                graph_recovery.require(len(recovered) == stop, "Graph submission is unconfirmed")
+                if any(getattr(item, "item_id", None) is None for item in recovered):
+                    # Older Cloud summaries can contain positions and episode
+                    # IDs alone. Preserve the handle for inspection but never
+                    # process or publish on the strength of such a summary.
+                    return BatchSubmission(batch_id, operation_id, episode_uuids, total_chunks,
+                                           verification_pending=True)
+                expected["receipts"] = graph_recovery.verify_items(self, expected, recovered)
+                recovered_ids = [row["episode_uuid"] for row in expected["receipts"]]
+                graph_recovery.require(recovered_ids[:i] == episode_uuids)
+                episode_uuids = recovered_ids
+            else:
+                # The synchronous API acknowledges the ordered request. Reject
+                # conflicting optional fields even on a full-length response.
+                for index, item in enumerate(item_details, i):
+                    episode = getattr(item, "episode_uuid", None)
+                    graph_recovery.require(graph_recovery.valid_id(episode) and episode not in seen)
+                    graph_recovery.require(getattr(item, "sequence_index", index) == index
+                                           and getattr(item, "graph_id", None) in (None, graph_id)
+                                           and getattr(item, "source_uuid", None) in (None, episode))
+                    graph_recovery.check_content(item, expected, index)
+                    seen.add(episode)
+                    episode_uuids.append(episode)
+            seen.update(episode_uuids)
 
         try:
             self.client.batch.process(batch_id=batch_id)
@@ -569,10 +546,12 @@ class GraphBuilderService:
 
         if not chunks:
             raise ValueError("At least one text chunk is required")
-        if not 1 <= batch_size <= 350:
+        if type(batch_size) is not int or not 1 <= batch_size <= 350:
             raise ValueError("batch_size must be between 1 and 350")
         if len(chunks) > 50_000:
             raise ValueError("A Zep batch cannot contain more than 50,000 items")
+        if any(type(chunk) is not str or "\0" in chunk for chunk in chunks):
+            raise ValueError("Invalid graph chunk")
         oversized = [index for index, chunk in enumerate(chunks) if len(chunk) > 10_000]
         if oversized:
             raise ValueError(
@@ -592,11 +571,14 @@ class GraphBuilderService:
                 ),
                 operation_name=f"list batch items {batch_id}",
             )
-            items.extend(getattr(page, "items", None) or [])
+            values = getattr(page, "items", None)
+            if type(values) is not list or len(values) > 100 or len(items) + len(values) > 50000:
+                raise RuntimeError("Invalid Zep batch item page")
+            items.extend(values)
             next_cursor = getattr(page, "next_cursor", None)
             if next_cursor is None:
                 break
-            if next_cursor == cursor or next_cursor in seen_cursors:
+            if len(seen_cursors) >= 500 or next_cursor == cursor or next_cursor in seen_cursors:
                 raise RuntimeError(f"Zep batch {batch_id} item cursor did not advance")
             seen_cursors.add(next_cursor)
             cursor = next_cursor
@@ -636,6 +618,7 @@ class GraphBuilderService:
     ) -> List[str]:
         """Wait for a Batch API terminal state and validate every item."""
 
+        graph_recovery.require(not submission.verification_pending, "Graph item receipts are unconfirmed")
         timeout = timeout or ZEP_INGESTION_WAIT_TIMEOUT_SECONDS
         start_time = time.time()
         terminal_states = {"succeeded", "partial", "failed", "invalid", "canceled"}
@@ -651,6 +634,9 @@ class GraphBuilderService:
                 operation_name=f"poll batch {submission.batch_id}",
             )
             status = getattr(summary, "status", None)
+            if submission.draft is not None:
+                graph_recovery.verify_summary(summary, submission.draft)
+                graph_recovery.require(status != "draft" and summary.item_count == submission.item_count)
             progress = getattr(summary, "progress", None)
             percent = float(getattr(progress, "percent_complete", 0) or 0) / 100
             if progress_callback:
@@ -687,12 +673,19 @@ class GraphBuilderService:
                 f"expected {submission.item_count}"
             )
 
+        if submission.draft is not None:
+            verified = graph_recovery.verify_items(self, submission.draft, items, terminal=True)
+            return [entry["episode_uuid"] for entry in verified]
+
         ordered_items = sorted(
             items,
             key=lambda item: getattr(item, "sequence_index", 0) or 0,
         )
         episode_uuids: List[str] = []
-        for item in ordered_items:
+        seen = set()
+        for index, item in enumerate(ordered_items):
+            if type(item.sequence_index) is not int or item.sequence_index != index:
+                raise RuntimeError("Zep batch returned an invalid item index")
             item_status = getattr(item, "status", None)
             episode_uuid = getattr(item, "episode_uuid", None)
             source_uuid = getattr(item, "source_uuid", None)
@@ -704,6 +697,12 @@ class GraphBuilderService:
                 raise RuntimeError(
                     f"Zep batch {submission.batch_id} returned mismatched episode UUIDs"
                 )
+            if episode_uuid in seen or (
+                len(submission.episode_uuids) == submission.item_count
+                and submission.episode_uuids[index] != episode_uuid
+            ):
+                raise RuntimeError("Zep batch returned a conflicting episode identity")
+            seen.add(episode_uuid)
             episode_uuids.append(episode_uuid)
 
         if progress_callback:

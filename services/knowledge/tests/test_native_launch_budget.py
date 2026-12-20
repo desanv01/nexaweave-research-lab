@@ -43,14 +43,40 @@ def test_ready_binding_one_shot_cancellation_and_configuration_freeze(tmp_path):
     with pytest.raises(PreparationError):
         host.status(reference(planned))
 
+    early = tmp_path / 'pre-handoff'
+    early.mkdir()
+    host, payload, calls, _ = host_fixture(early)
+    selector = reference(host.plan(payload))
+    queue = host.store.queue
+    def cancel_queued(*args):
+        queued, won = queue(*args)
+        assert won and host.cancel(selector)['state'] == 'cancelled'
+        return queued, won
+    host.store.queue = cancel_queued
+    cancelled = host.start(selector)
+    assert cancelled['state'] == 'cancelled' and cancelled['cancel_requested']
+    assert cancelled['workflow'] is cancelled['receipt'] is None
+    assert host.cancel(selector) == host.status(selector) == host.start(selector) == cancelled
+    assert not calls and host.budget.rows[UUID(payload['launch_id'])].state == ReservationState.released
+
 
 def test_lost_ack_recovery_cannot_reschedule_or_release(tmp_path):
+    from dataclasses import asdict
     host,payload,calls,_=host_fixture(tmp_path)
     planned=host.plan(payload)
     original=host.temporal_call
+    accepted, lookups, signals = [], [], []
     def lost(method,request,ref):
+        if method == 'recover':
+            lookups.append(request)
+            return replace(accepted[0], native_run_id=str(uuid4())) if len(lookups) == 1 else accepted[0]
+        if method == 'cancel':
+            assert host.store.get('owner', request.run_id).cancel_requested
+            signals.append(ref)
+            return
         value=original(method,request,ref)
         if method=='start':
+            accepted.append(value)
             raise RuntimeError('PRIVATE_LOST_ACK')
         return value
     host.temporal_call=lost
@@ -64,6 +90,17 @@ def test_lost_ack_recovery_cannot_reschedule_or_release(tmp_path):
     alternate=host.plan(dict(payload,launch_id=str(uuid4())))
     with pytest.raises(LaunchAuthorityError):host.start(reference(alternate))
     assert len(calls)==1
+    run = UUID(payload['launch_id'])
+    attempt = host.budget.rows[run].attempt_id
+    def repair(principal, run_id, launch_sha, claimed, value):
+        assert claimed == attempt and value == asdict(accepted[0])
+        return host.store.workflow(principal, run_id, launch_sha, value)
+    host.store.recover_workflow = repair
+    assert host.status(reference(planned))['workflow'] == asdict(accepted[0])
+    assert host.start(reference(planned))['workflow'] == asdict(accepted[0])
+    assert host.cancel(reference(planned))['cancel_requested']
+    assert len(calls) == 1 and lookups == [calls[0], calls[0]] and signals == accepted
+    assert host.budget.rows[run].attempt_id == attempt
 
 
 def test_paired_lost_start_keeps_original_claim_and_only_status_repairs(tmp_path, monkeypatch):
@@ -163,6 +200,20 @@ async def test_recover_binds_the_first_execution_and_exact_workflow_input(tmp_pa
                                   supervisor_factory=lambda _: pytest.fail('unexpected dispatch'))
     assert await temporal.recover(request, None) == NativeWorkflowRef(workflow, execution, str(request.run_id))
     assert reads == [(workflow, None), (workflow, execution)]
+    # Local cleanup snapshots must not query or signal a workflow. Closing a
+    # factory without a child still requires every drain fence to be proven.
+    row = host.store.get('owner', request.run_id)
+    host.store.save(replace(row, state='queued', dispatch_claimed=True, budget_attempt_id=uuid4()))
+    host.temporal = temporal
+    assert host.local_cleanup_state(request.run_id) == 'unknown'
+    entry = temporal._activities._admit(request)
+    assert host.local_cleanup_state(request.run_id) == 'active'
+    entry.stop_requested = True
+    assert host.local_cleanup_state(request.run_id) == 'pending'
+    entry.factory_failed_without_owner = entry.factory_processed = entry.activity_finalized = True
+    assert host.local_cleanup_state(request.run_id) == 'closed'
+    assert host.local_cleanup_state(uuid4()) == 'unknown'
+    assert reads == [(workflow, None), (workflow, execution)]
     for key in ('first_execution_run_id', 'original_execution_run_id', 'continued_execution_run_id'):
         previous = getattr(start, key)
         setattr(start, key, str(uuid4()))
@@ -173,6 +224,26 @@ async def test_recover_binds_the_first_execution_and_exact_workflow_input(tmp_pa
     start.input.payloads.extend(await client.data_converter.encode([dict(request.to_wire(), seed=99)]))
     with pytest.raises(NativeTemporalHostError, match='workflow_identity_unavailable'):
         await temporal.recover(request)
+
+    from nexaweave_execution.preparation_contracts import PreparationAuthorityError, PreparationDispatch
+    from nexaweave_execution.temporal_preparation_host import TemporalPreparationHost, PreparationWorkflowRef
+    dispatch = PreparationDispatch(uuid4(), uuid4(), 'a' * 64)
+    preparation = TemporalPreparationHost(client=client, task_queue=description.task_queue,
+        trusted_host=SimpleNamespace(generate=lambda *_: pytest.fail('unexpected generation')))
+    description.id = dispatch.workflow_id
+    description.workflow_type = start.workflow_type.name = 'mirofish_preparation_v1'
+    for change in ({'attempt_id': str(uuid4())}, {'plan_sha256': 'b' * 64}, {'schema_version': True}, {}):
+        del start.input.payloads[:]
+        start.input.payloads.extend(await client.data_converter.encode([dict(dispatch.to_wire(), **change)]))
+        if change:
+            with pytest.raises(PreparationAuthorityError):
+                await preparation.recover(dispatch.to_wire())
+        else:
+            assert await preparation.recover(dispatch.to_wire()) == PreparationWorkflowRef(
+                dispatch, dispatch.workflow_id, execution, 'COMPLETED')
+    start.attempt = 2
+    with pytest.raises(PreparationAuthorityError):
+        await preparation.recover(dispatch.to_wire())
     client.start_workflow.assert_not_called()
 
 

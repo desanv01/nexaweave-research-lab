@@ -62,6 +62,128 @@ def wire(row):
     return dict(schema_version=1, report_id=str(row.report_id), plan_sha256=row.plan_sha256, attempt_id=str(row.attempt_id))
 
 
+def test_first_execution_lookup_pins_queue_input_and_attempt_for_both_owners(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace as NS
+    from nexaweave_execution.temporal_report import TemporalReportHost, workflow_id as report_key
+    from nexaweave_execution.temporal_followup import TemporalFollowupHost, workflow_id as turn_key
+    from nexaweave_execution.report_contracts import ReportError
+    from nexaweave_execution.followup_contracts import FollowupError
+    from nexaweave_execution.report_store import _ACTIVITY_EXECUTION
+    from temporalio import activity
+    from temporalio.exceptions import ApplicationError
+
+    async def check(host_type, key, kind, field, error):
+        wire = dict(schema_version=1, plan_sha256='a' * 64, attempt_id=str(uuid4()), **{field: str(uuid4())})
+        expected, run = key(wire), str(uuid4())
+        history = []
+        payload = dict(wire)
+        start = NS(first_execution_run_id=run, original_execution_run_id=run, continued_execution_run_id='',
+                   workflow_type=NS(name=kind), task_queue=NS(name='owned'), attempt=1,
+                   HasField=lambda _: False, input=NS(payloads=[payload]))
+        status = NS(name='RUNNING')
+        async def describe():
+            return NS(id=expected, run_id=run, workflow_type=kind, task_queue='owned', status=status)
+        async def events(*, page_size):
+            assert page_size == 1
+            yield NS(event_id=1, HasField=lambda _: True, workflow_execution_started_event_attributes=start)
+        def handle(workflow_id, *, run_id=None):
+            assert workflow_id == expected and run_id in (None, run)
+            history.append(run_id)
+            return NS(describe=describe) if run_id is None else NS(fetch_history_events=events)
+        async def decode(items):
+            return items
+        host = object.__new__(host_type)
+        host.queue = 'owned'
+        host.client = NS(namespace='test', get_workflow_handle=handle, data_converter=NS(decode=decode))
+        assert await host.recover(wire) == dict(workflow_id=expected, run_id=run)
+        assert history == [None, run]
+        for change in ({'attempt_id': str(uuid4())}, {'schema_version': True}, {'plan_sha256': 'b' * 64}):
+            start.input.payloads = [dict(wire, **change)]
+            with pytest.raises(error):
+                await host.recover(wire)
+        start.input.payloads = [wire]
+        start.original_execution_run_id = str(uuid4())
+        with pytest.raises(error):
+            await host.recover(wire)
+        start.original_execution_run_id = run
+        start.task_queue.name = 'other'
+        with pytest.raises(error):
+            await host.recover(wire)
+        start.task_queue.name = 'owned'
+
+        # Simulate delivery before the scheduler's Start reply. Only the exact
+        # first running execution may reach the generation/claim boundary.
+        method = 'report' if field == 'report_id' else 'followup'
+        invoke = getattr(host, method)
+        info = NS(namespace='test', is_local=False, activity_type=f'mf-connected-{method}-v1',
+                  workflow_id=expected, workflow_run_id=run, task_queue='owned', workflow_type=kind, attempt=1)
+        calls = []
+        def generate(value, *, heartbeat, cancelled):
+            calls.append(_ACTIVITY_EXECUTION.get())
+            return dict(value, state='completed')
+        host.host = NS(generate=generate)
+        host._loop = asyncio.get_running_loop()
+        host.allow = lambda: True
+        monkeypatch.setattr(activity, 'info', lambda: info)
+        monkeypatch.setattr(activity, 'is_cancelled', lambda: False)
+        monkeypatch.setattr(activity, 'heartbeat', lambda: None)
+        for attribute, invalid in (('attempt', 2), ('attempt', True), ('workflow_run_id', str(uuid4())),
+                                   ('task_queue', 'wrong'), ('workflow_id', 'wrong'),
+                                   ('workflow_type', 'wrong'), ('activity_type', 'wrong'),
+                                   ('namespace', 'wrong'), ('is_local', True)):
+            previous = getattr(info, attribute)
+            setattr(info, attribute, invalid)
+            with pytest.raises(ApplicationError):
+                await asyncio.to_thread(invoke, wire)
+            setattr(info, attribute, previous)
+        status.name = 'COMPLETED'
+        assert (await host.recover(wire))['run_id'] == run
+        with pytest.raises(ApplicationError):
+            await asyncio.to_thread(invoke, wire)
+        status.name = 'RUNNING'
+        start.original_execution_run_id = str(uuid4())
+        with pytest.raises(ApplicationError):
+            await asyncio.to_thread(invoke, wire)
+        start.original_execution_run_id = run
+        start.input.payloads = [dict(wire, attempt_id=str(uuid4()))]
+        with pytest.raises(ApplicationError):
+            await asyncio.to_thread(invoke, wire)
+        assert not calls
+        start.input.payloads = [wire]
+        def deliver():
+            result = invoke(wire)
+            assert _ACTIVITY_EXECUTION.get() is None
+            return result
+        assert (await asyncio.to_thread(deliver))['state'] == 'completed'
+        assert calls == [(wire, dict(workflow_id=expected, run_id=run))]
+
+    asyncio.run(check(TemporalReportHost, report_key, 'ConnectedReportWorkflow', 'report_id', ReportError))
+    asyncio.run(check(TemporalFollowupHost, turn_key, 'ConnectedFollowupWorkflow', 'turn_id', FollowupError))
+
+
+def test_queued_cancel_fences_late_activity_and_releases_only_unsent(factory, tmp_path):
+    from nexaweave_execution.report_contracts import ReportError, workflow_id
+    from nexaweave_execution.budget import ReservationState
+    store, prep, scope, review = journal_fixture(factory, tmp_path)
+    plan = review()
+    row, _ = store.queue('owner', plan.report_id, plan.plan_sha256, scope, prep.account_id)
+    ref = dict(workflow_id=workflow_id(wire(row)), run_id=str(uuid4()))
+    with pytest.raises(ReportError):
+        store.workflow('owner', row.report_id, ref, wire=dict(wire(row), attempt_id=str(uuid4())))
+    attached = store.workflow('owner', row.report_id, ref, wire=wire(row))
+    assert attached.workflow == ref
+    with pytest.raises(ReportError):
+        store.workflow('owner', row.report_id, dict(ref, run_id=str(uuid4())), wire=wire(row))
+    cancelled = store.cancel('owner', row.report_id, row.plan_sha256)
+    assert cancelled.state == 'cancelled' and cancelled.cancel_requested and not cancelled.owner_claimed
+    assert store.cancel('owner', row.report_id, row.plan_sha256) == cancelled
+    with pytest.raises(ReportError):
+        store.claim('owner', wire(row))
+    with factory() as conn:
+        assert prep.budget._row(conn, prep.account_id, row.report_id).state == ReservationState.released
+
+
 def test_actual_planned_cancel_has_safe_code_without_dispatch_or_budget(factory, tmp_path):
     store, prep, scope, review = journal_fixture(factory, tmp_path)
     planned = review()
@@ -84,8 +206,8 @@ def test_actual_planned_cancel_has_safe_code_without_dispatch_or_budget(factory,
 
 
 def test_real_pg_same_id_race_and_lost_reply_one_dispatch(factory, tmp_path):
-    from nexaweave_execution.report_store import ReportStore
-    from nexaweave_execution.report_contracts import ReportError
+    from nexaweave_execution.report_store import ReportStore, _activity_execution
+    from nexaweave_execution.report_contracts import ReportError, workflow_id
     from nexaweave_execution.budget import ReservationState
     store, prep, scope, review = journal_fixture(factory, tmp_path)
     row = review()
@@ -96,7 +218,17 @@ def test_real_pg_same_id_race_and_lost_reply_one_dispatch(factory, tmp_path):
     assert sum(won for _, won in replies) == 1
     queued = ReportStore(factory).get('owner', row.report_id)
     assert queued.dispatch_claimed and queued.state == 'queued'
-    claimed = store.claim('owner', wire(queued))
+    ref = dict(workflow_id=workflow_id(wire(queued)), run_id=str(uuid4()))
+    assert queued.workflow is None
+    with _activity_execution(dict(wire(queued), attempt_id=str(uuid4())), ref), pytest.raises(ReportError):
+        store.claim('owner', wire(queued))
+    assert store.get('owner', row.report_id) == queued
+    with _activity_execution(wire(queued), ref):
+        claimed = store.claim('owner', wire(queued))
+    assert claimed.workflow == ref and claimed.owner_claimed and not claimed.first_possible_request
+    assert store.workflow('owner', row.report_id, ref, wire=wire(queued)) == claimed
+    with pytest.raises(ReportError):
+        store.workflow('owner', row.report_id, dict(ref, run_id=str(uuid4())), wire=wire(queued))
     with pytest.raises(ReportError):
         store.claim('owner', wire(claimed))
     with pytest.raises(ReportError):
@@ -216,11 +348,22 @@ def test_actual_completed_report_settles_typed_proof_on_same_twelve_cap(factory,
     assert won and prep.budget.status('owner', prep.account_id).remaining_microusd == 0
     row = store.claim('owner', wire(row)); store.first_request('owner', wire(row))
     root, manifest, receipt, verify = completed_artifact_proof(row, tmp_path)
+    closed = dict(known=True, pending=False, owner_thread_alive=False)
+    store.stage_publication('owner', wire(row), manifest, closed)
+    held = store.finish('owner', wire(row), state='uncertain', error_code='report_uncertain',
+                        cleanup=dict(known=False, pending=None, owner_thread_alive=None))
+    assert held.state == 'uncertain' and held.cleanup == closed and held.manifest == manifest
+    assert held.public()['manifest'] is None and held.receipt is None
+    changed = deepcopy(manifest)
+    changed['files'][0]['sha256'] = '0' * 64
+    with pytest.raises(ReportError):
+        store.stage_publication('owner', wire(row), changed, closed)
     completed = store.finish('owner', wire(row), state='completed', cleanup=dict(known=True, pending=False, owner_thread_alive=False),
         receipt=receipt, manifest=manifest, verify_output=verify)
     with factory() as conn:
         saved = prep.budget._row(conn, prep.account_id, row.report_id)
     assert saved.state == ReservationState.settled and type(saved.receipt) is ReportBudgetReceipt
+    assert store.cancel('owner', row.report_id, row.plan_sha256) == completed
     assert saved.receipt.operation_id == row.report_id and saved.receipt.attempt_id == row.attempt_id
     assert saved.receipt.fingerprint == budget_fingerprint(row.plan_sha256)
     assert saved.receipt.plan_sha256 == completed.plan_sha256

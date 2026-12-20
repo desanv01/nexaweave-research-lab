@@ -20,11 +20,95 @@ export function pairedCheckpointStages({
     return { refresh, article: page.locator('.native-launch article.plan').filter({ has: refresh }) }
   }
 
+  async function recoverRecent(page) {
+    const { graph, origin, preparation } = state()
+    const history = '/api/operations/' + graph + '/recent'
+    const status = '/api/preparation/' + graph + '/status'
+    const runId = capture.request.run_id, prepId = preparation.operation_id
+    const toggle = page.locator('.recent-toggle'), panel = page.locator('#recent-panel .recent-operations')
+    const viewport = page.viewportSize()
+    // Open rechecks permission before reading the artifact. Count that request
+    // too, and refuse any extra traffic to the API, including Plan or Start.
+    const reads = [history, history, history, status]
+    let count = 0, unexpected = false, permission
+    const observe = request => {
+      if (request.method() === 'OPTIONS' || !request.url().startsWith(origin + '/api/')) return
+      if (request.method() !== 'POST' || request.url() !== origin + reads[count]) unexpected = true
+      count++
+      if (count === 3 && !unexpected) permission = request.postData()
+    }
+    const response = reply => {
+      if (reply.url() === origin + history && reply.request().method() === 'POST' &&
+          (reply.status() !== 200 || reply.headers()['cache-control'] !== 'no-store')) unexpected = true
+    }
+    async function select(id) {
+      const row = panel.locator(`.operation-row[aria-label*="${id}"]`)
+      await enabled(row)
+      await row.press('Enter')
+      await panel.locator('#operation-detail-title:focus').waitFor({ state: 'visible' })
+      requireTrue(await panel.locator('.op-history').isHidden() &&
+        await panel.locator('.op-body > .pin').textContent() === id)
+    }
+    async function back() {
+      await panel.locator('#operation-detail-title').press('Escape')
+      await panel.locator('.operation-row[aria-current=true]:focus').waitFor({ state: 'visible' })
+    }
+    page.on('request', observe)
+    page.on('response', response)
+    try {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await enabled(toggle)
+      const listed = await exchange(page, history, 'POST', () => toggle.press('Enter'), 131072)
+      requireTrue(same(listed.request, { filter: 'all', limit: 20 }))
+      const completed = (kind, id, fingerprint, version) => {
+        const matches = listed.value.items.filter(item => item.kind === kind && item.operation_id === id)
+        const row = matches[0]
+        requireTrue(matches.length === 1 && row.fingerprint === fingerprint && row.schema_version === version &&
+          row.work === 'completed' && row.delivery === 'verified' && row.charge === 'settled' &&
+          row.actions.includes('check') && row.actions.includes('open'))
+        return row
+      }
+      const run = completed('native', runId, capture.launch_sha256, 5)
+      completed('preparation', prepId, preparation.plan_sha256, 2)
+      await select(runId)
+      const check = panel.locator('[data-action=check]')
+      await enabled(check)
+      const checked = await exchange(page, history, 'POST', () => check.press('Enter'), 131072)
+      requireTrue(same(checked.request, { operation_id: runId }) &&
+        same(checked.value, { items: [run], next_cursor: null }) && run.cleanup === 'closed')
+      await panel.locator('#operation-feedback').filter({ hasText: 'Status checked.' }).waitFor({ state: 'visible' })
+      for (const [field, label] of Object.entries({ work: 'Completed', delivery: 'Verified', charge: 'Settled', cleanup: 'Closed' })) {
+        requireTrue(await panel.locator(`[data-field="${field}"] dd`).filter({ hasText: label }).isVisible())
+      }
+      await back()
+      await select(prepId)
+      const open = panel.locator('[data-action=open]')
+      await enabled(open)
+      const opened = await exchange(page, status, 'POST', () => open.press('Enter'), 263168)
+      requireTrue(same(opened.request, { schema_version: 1, ...prepReference(preparation) }) &&
+        same(opened.value, preparation) && typeof permission === 'string' && Buffer.byteLength(permission) <= 2048 &&
+        same(JSON.parse(permission), { operation_id: prepId }))
+      const proof = panel.locator('.proof')
+      await proof.waitFor({ state: 'visible' })
+      requireTrue(await panel.locator('.proof > .pin').textContent() === preparation.receipt.artifact_sha256 &&
+        same(await proof.locator('li .pin').allTextContents(), preparation.receipt.files.map(file => file.sha256)))
+      await back()
+      await page.keyboard.press('Escape')
+      await panel.waitFor({ state: 'detached' })
+      requireTrue(await toggle.evaluate(node => document.activeElement === node) && !unexpected && count === reads.length)
+    } finally {
+      page.off('request', observe)
+      page.off('response', response)
+      await page.setViewportSize(viewport)
+    }
+  }
+
   async function rediscover(page) {
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 15000 })
     await page.locator('#workbench-language').selectOption('en')
     requireTrue(await controls(page, capture).article.count() === 0)
     await reconnect()
+    await recoverRecent(page)
     const history = page.locator('.checkpoint-history')
     const refresh = history.locator('.checkpoint-refresh')
     await enabled(refresh)

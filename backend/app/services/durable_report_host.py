@@ -121,33 +121,74 @@ class DurableReportHost:
         payload = validate_payload('start', payload)
         row = self._reauthorize(self._row(payload))
         if row.state != 'planned':
-            return self._dto(row, payload, 'start')
+            return self._dto(self._recover_workflow(row), payload, 'start')
         if not self.authorization(row)['model_calls_enabled']:
             raise ReportError('model_calls_disabled')
         from nexaweave_knowledge.contracts import KnowledgeScope
         row, claimed = self.store.queue(self.principal, row.report_id, row.plan_sha256,
             KnowledgeScope.model_validate_json(json.dumps(self.scope_dto)), self.account_id)
         if claimed:
-            wire = dict(schema_version=1, report_id=str(row.report_id), plan_sha256=row.plan_sha256, attempt_id=str(row.attempt_id))
+            wire = self._dispatch(row)
             try:
-                workflow = self.scheduler(wire)
-                row = self.store.workflow(self.principal, row.report_id, workflow)
+                workflow = self.scheduler(dict(wire))
+                row = self.store.workflow(self.principal, row.report_id, workflow, wire=wire)
             except Exception:
-                # An unacknowledged schedule may already own the child. Never
-                # release capacity or schedule this report a second time.
-                try:
-                    self.store.finish(self.principal, wire, state='uncertain', error_code='report_uncertain',
-                        cleanup=dict(known=False, pending=None, owner_thread_alive=None))
-                except Exception:
-                    pass
-                raise ReportError('report_uncertain') from None
+                # The original activity may already have claimed or completed.
+                # Keep its queue open for a delayed first claim, never a retry.
+                if callable(getattr(self.scheduler, 'recover', None)):
+                    row = self._recover_workflow(self._row(wire))
+                    if row.workflow is None and row.state == 'queued':
+                        raise ReportError('report_uncertain') from None
+                else:
+                    try:
+                        self.store.finish(self.principal, wire, state='uncertain', dispatch_lost=True,
+                            error_code='report_uncertain', cleanup=dict(known=False, pending=None, owner_thread_alive=None))
+                    except Exception:
+                        pass
+                    raise ReportError('report_uncertain') from None
         return self._dto(row, payload, 'start')
+
+    @staticmethod
+    def _dispatch(row):
+        return dict(schema_version=1, report_id=str(row.report_id), plan_sha256=row.plan_sha256,
+                    attempt_id=str(row.attempt_id))
+
+    def _recover_workflow(self, row):
+        recover = getattr(self.scheduler, 'recover', None)
+        if not callable(recover) or row.attempt_id is None or row.workflow is not None:
+            return row
+        wire = self._dispatch(row)
+        try:
+            ref = recover(dict(wire))
+        except Exception:
+            # A missing history or a successor proves nothing about the owner.
+            return self._row(wire)
+        return self.store.workflow(self.principal, row.report_id, ref, wire=wire)
 
     def status(self, payload):
         payload = validate_payload('status', payload)
-        row = self._reauthorize(self._row(payload))
+        row = self._recover_workflow(self._reauthorize(self._row(payload)))
         row = self.store.recover_expired(self.principal, row.report_id, row.plan_sha256)
+        if row.state == 'uncertain' and row.manifest is not None and not row.cancel_requested:
+            row = self._recover_publication(row)
         return self._dto(row, payload, 'status')
+
+    def _recover_publication(self, row):
+        """Only a closed owner's pinned manifest can be rechecked without generation."""
+        from .report_process import ProcessOutcome
+        wire = self._dispatch(row)
+        deadline = time.monotonic() + min(20, row.frozen['identity']['limits']['max_run_seconds'])
+
+        def tick():
+            if time.monotonic() >= deadline:
+                raise ReportError('timeout')
+
+        outcome = ProcessOutcome('completed', row.cleanup, None, row.manifest)
+        try:
+            return self._publish(row, wire, outcome, deadline, tick, tick)
+        except Exception:
+            # Preserve a competing completion, or keep the original held proof.
+            return self._reauthorize(self._row(wire))
 
     def cancel(self, payload):
         payload = validate_payload('cancel', payload)
@@ -161,10 +202,20 @@ class DurableReportHost:
     def generate(self, wire, *, heartbeat=None, cancelled=None):
         """Trusted Temporal activity: claim once, never resume a partial child."""
         from nexaweave_execution.report_contracts import dispatch
-        from .report_process import ReportProcess, report_files
+        from .report_process import ReportProcess
         from ..utils.safe_paths import ensure_directory
         dispatch(wire)
-        row = self.store.claim(self.principal, wire)
+        try:
+            row = self.store.claim(self.principal, wire)
+        except ReportError as error:
+            if error.code != 'conflict':
+                raise
+            row = self._row(wire)
+            if (str(row.attempt_id) != wire['attempt_id'] or row.state not in ('completed', 'cancelled', 'failed')
+                    or row.cleanup != dict(known=True, pending=False, owner_thread_alive=False)):
+                raise
+            # A delayed activity gets the winning terminal receipt, never another owner.
+            return self._reauthorize(row).public(self.authorization(row))
         deadline = time.monotonic() + row.frozen['identity']['limits']['max_run_seconds']
         try:
             def checkpoint():
@@ -175,6 +226,9 @@ class DurableReportHost:
                     raise ReportError('report_cancelled')
                 if not self.authorization(current)['model_calls_enabled']:
                     raise ReportError('model_calls_disabled')
+                if (current.state != 'generating' or str(current.attempt_id) != wire['attempt_id']
+                        or not current.owner_claimed):
+                    raise ReportError('report_uncertain')
                 if time.monotonic() >= deadline:
                     raise ReportError('timeout')
             def tick():
@@ -199,35 +253,8 @@ class DurableReportHost:
             if outcome.state != 'completed':
                 return self.store.finish(self.principal, wire, state=outcome.state, cleanup=outcome.cleanup,
                     error_code=outcome.error_code).public(self.authorization(row))
-            checkpoint()
-            self._reauthorize(self._row(wire), deadline=deadline, tick=tick)
-            with report_files(self._output_root(row), outcome.manifest) as content:
-                validate_references(content['full_report.md'].decode('utf-8'), row.frozen['context'])
-                for name in content:
-                    if name.startswith('section_'):
-                        validate_references(content[name].decode('utf-8'), row.frozen['context'], require_native=False)
-                checkpoint()
-                receipt = dict(schema_version=1, report_id=str(row.report_id), plan_sha256=row.plan_sha256,
-                    context_sha256=row.frozen['identity']['context_sha256'], manifest_sha256=digest(outcome.manifest),
-                    output_language=row.frozen['identity']['options']['output_language'],
-                    reference_integrity='validated', semantic_support_status='not_reviewed')
-            # The lease's final descriptor/path checks must succeed before a
-            # completed journal transition can commit. A changed output cannot
-            # raise after completion has already been persisted.
-            checkpoint()
-            self._reauthorize(self._row(wire), deadline=deadline, tick=tick)
-            def verify_output():
-                if time.monotonic() >= deadline:
-                    raise ReportError('timeout')
-                with report_files(self._output_root(row), outcome.manifest) as final_content:
-                    validate_references(final_content['full_report.md'].decode('utf-8'), row.frozen['context'])
-                    for name in final_content:
-                        if name.startswith('section_'):
-                            validate_references(final_content[name].decode('utf-8'), row.frozen['context'], require_native=False)
-                if time.monotonic() >= deadline:
-                    raise ReportError('timeout')
-            completed = self.store.finish(self.principal, wire, state='completed', cleanup=outcome.cleanup,
-                receipt=receipt, manifest=outcome.manifest, verify_output=verify_output)
+            self.store.stage_publication(self.principal, wire, outcome.manifest, outcome.cleanup)
+            completed = self._publish(row, wire, outcome, deadline, checkpoint, tick)
             return completed.public(self.authorization(completed))
         except Exception as error:
             code = getattr(error, 'code', 'report_uncertain')
@@ -237,11 +264,45 @@ class DurableReportHost:
             known = 'outcome' in locals()
             no_process = 'operation' not in locals()
             cleanup = outcome.cleanup if known else (dict(known=True, pending=False, owner_thread_alive=False) if no_process else dict(known=False, pending=None, owner_thread_alive=None))
-            if cleanup['known'] and not cleanup['pending'] and code not in ('report_uncertain', 'timeout'):
+            if (cleanup['known'] and not cleanup['pending'] and code not in ('report_uncertain', 'timeout')
+                    and not (known and outcome.state == 'completed')):
                 state = 'cancelled' if code == 'report_cancelled' else 'failed'
             final = self.store.finish(self.principal, wire, state=state, cleanup=cleanup,
                 error_code=code if code in ('report_cancelled', 'conflict', 'model_calls_disabled', 'unauthorized', 'result_too_large', 'timeout') else 'report_uncertain')
             return final.public(self.authorization(final))
+
+    def _publish(self, row, wire, outcome, deadline, checkpoint, tick):
+        from .report_process import report_files
+        checkpoint()
+        self._reauthorize(self._row(wire), deadline=deadline, tick=tick)
+        with report_files(self._output_root(row), outcome.manifest) as content:
+            validate_references(content['full_report.md'].decode('utf-8'), row.frozen['context'])
+            for name in content:
+                if name.startswith('section_'):
+                    validate_references(content[name].decode('utf-8'), row.frozen['context'], require_native=False)
+            checkpoint()
+            receipt = dict(schema_version=1, report_id=str(row.report_id), plan_sha256=row.plan_sha256,
+                context_sha256=row.frozen['identity']['context_sha256'], manifest_sha256=digest(outcome.manifest),
+                output_language=row.frozen['identity']['options']['output_language'],
+                reference_integrity='validated', semantic_support_status='not_reviewed')
+        # The lease's final descriptor/path checks must succeed before a
+        # completed journal transition can commit. A changed output cannot
+        # raise after completion has already been persisted.
+        checkpoint()
+        self._reauthorize(self._row(wire), deadline=deadline, tick=tick)
+        def verify_output():
+            if time.monotonic() >= deadline:
+                raise ReportError('timeout')
+            with report_files(self._output_root(row), outcome.manifest) as final_content:
+                validate_references(final_content['full_report.md'].decode('utf-8'), row.frozen['context'])
+                for name in final_content:
+                    if name.startswith('section_'):
+                        validate_references(final_content[name].decode('utf-8'), row.frozen['context'], require_native=False)
+            if time.monotonic() >= deadline:
+                raise ReportError('timeout')
+        completed = self.store.finish(self.principal, wire, state='completed', cleanup=outcome.cleanup,
+            receipt=receipt, manifest=outcome.manifest, verify_output=verify_output)
+        return completed
 
     def read(self, payload):
         payload = validate_payload('read', payload)
