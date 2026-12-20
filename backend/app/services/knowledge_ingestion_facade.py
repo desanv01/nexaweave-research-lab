@@ -11,7 +11,14 @@ from .knowledge_reader import KnowledgeReadError
 
 def execution_settings():
     """Snapshot only operator configuration, never request-selected credentials."""
-    return {key: os.environ[key] for key in EXECUTION_KEYS if key in os.environ}
+    values = {key: os.environ[key] for key in EXECUTION_KEYS if key in os.environ
+              and not key.startswith("KNOWLEDGE_METER_")}
+    if os.environ.get("NEXAWEAVE_HOSTED_ALLOWED") == "1" and values.get("KNOWLEDGE_OPERATING_PROFILE") == "hybrid":
+        for name in ("HOSTED_ALLOWED", "HOSTED_EXPIRES_UTC", "PRICE_GENERATION",
+                     "PRICE_EMBEDDING", "PRICE_RERANKING"):
+            if "NEXAWEAVE_" + name in os.environ:
+                values["KNOWLEDGE_METER_" + name] = os.environ["NEXAWEAVE_" + name]
+    return values
 
 
 def verification_settings():

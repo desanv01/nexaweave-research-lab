@@ -187,18 +187,68 @@ class BudgetedIngestion:
         if reservation.state == ReservationState.settled:
             return _receipt(reservation.receipt, plan.scope, operation, plan.request_fingerprint)
         return await self._finish(principal, account_id, plan, reservation, plan.source.source_revision,
-                                  operation, plan.ontology, {})
+                                  operation, plan.ontology, {}, authorize_admission=authorize_admission)
 
-    async def _finish(self, principal, account_id, plan, reservation, source_revision, operation_id, ontology, selector):
+    def _request_meter(self, principal, account_id, plan, reservation, selector, authorize_admission):
+        from .metering import RequestMeter
+
+        operation = plan.source.operation_id
+        knowledge = self._coordinator._ledger
+        knowledge_attempt = None
+
+        def allowed():
+            # RequestMeter invokes this outside its spending transactions. A
+            # changed binding, source, reviewed ontology or write claim fences
+            # later hidden calls, even when the parent reservation still exists.
+            nonlocal knowledge_attempt
+            fresh = self._bridge.plan(principal, plan.display_graph_id, plan.source.source_revision,
+                                      operation, plan.ontology, **selector)
+            if not self._same_plan(plan, fresh):
+                return False
+            with _transaction(self._ledger._connect) as conn:
+                knowledge._scope(conn, plan.scope)
+                if authorize_admission is not None:
+                    authorize_admission(conn)
+                record = knowledge._operation(conn, plan.scope, operation)
+                if (record.state != OperationState.running or record.current_attempt is None
+                        or record.fingerprint != plan.request_fingerprint):
+                    return False
+                if knowledge_attempt is None:
+                    knowledge_attempt = record.current_attempt
+                knowledge._matching_attempt(conn, plan.scope, record, knowledge_attempt)
+                account = self._ledger._account(conn, principal, account_id)
+                parent = self._ledger._row(conn, account_id, operation)
+                return (account[2] == plan.scope.project_id and parent is not None
+                        and parent.state == ReservationState.started
+                        and parent.attempt_id == reservation.attempt_id
+                        and parent.ceiling_microusd == reservation.ceiling_microusd
+                        and parent.scope_group_id == plan.scope.group_id
+                        and parent.episode_id == plan.scope.episode_uuid(operation)
+                        and parent.fingerprint == plan.request_fingerprint
+                        and parent.evidence_ids == plan.source.evidence_ids)
+
+        # The knowledge write claim and the financial attempt are distinct.
+        return RequestMeter(self._ledger._connect, principal, account_id, operation,
+                            reservation.attempt_id, domain="ingestion", allowed=allowed)
+
+    async def _finish(self, principal, account_id, plan, reservation, source_revision,
+                      operation_id, ontology, selector, *, authorize_admission=None):
         try:
-            receipt = await self._bridge.dispatch(principal, plan.display_graph_id,
-                                                  source_revision, operation_id, ontology,
-                                                  self._coordinator,
-                                                  authorize_model_call=lambda fresh: self._same_plan(plan, fresh),
-                                                  **selector)
+            from nexaweave_knowledge.provider_metering import metered_requests
+            meter = self._request_meter(principal, account_id, plan, reservation,
+                                        selector, authorize_admission)
+            with metered_requests(meter, plan.scope, fingerprint=plan.request_fingerprint):
+                receipt = await self._bridge.dispatch(
+                    principal, plan.display_graph_id, source_revision, operation_id, ontology,
+                    self._coordinator, authorize_model_call=lambda fresh: self._same_plan(plan, fresh),
+                    **selector,
+                )
             await asyncio.to_thread(self._ledger.settle, principal, account_id, plan.scope,
                                     plan.source.operation_id, reservation.attempt_id,
                                     plan.request_fingerprint, plan.source.evidence_ids, receipt)
+            # All child requests are fenced by the closed window. A pending
+            # sent request still retains its own maximum until reconciled.
+            await asyncio.to_thread(meter.finish_paid, plan.request_fingerprint)
             return receipt
         except asyncio.CancelledError:
             self._quarantine(principal, account_id, plan.source.operation_id,

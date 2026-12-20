@@ -237,7 +237,8 @@ class OntologyGenerator:
             temperature=0.3,
             # Structured ontology responses can exceed 4096 completion tokens,
             # especially when a compatible provider counts hidden reasoning in
-            # the same budget. Let the provider use its model-specific limit.
+            # the same budget. The paid boundary enforces the reviewed limit
+            # independently on each attempt.
             max_tokens=None,
             max_attempts=2,
         )

@@ -1,4 +1,5 @@
 <script setup>
+import AllowanceReview from './AllowanceReview.js'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { preparationInteger } from '../../api/simulationPreparation.js'
 import { ensembleCanStart, ensembleReviewedToStart } from '../../api/nativeEnsemble.js'
@@ -144,6 +145,8 @@ const statusText = computed(() => {
               </template>
             </template>
           </dl>
+          <AllowanceReview v-if="member.launch?.state === 'planned' && !member.attempted" kind="native" :ceiling="member.launch.ceiling_microusd" :model="member.launch.model_label" />
+          <AllowanceReview v-else-if="member.launch" :operation-id="member.launch_id" />
           <p v-if="member.launch?.state === 'planned' && !member.attempted">
             {{ launchHint(index) }}
           </p>

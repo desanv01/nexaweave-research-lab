@@ -18,7 +18,8 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 import httpx
 
-from .local_transport import LocalPolicyViolation, LocalTransport, local_endpoint
+from .local_transport import LocalPolicyViolation, local_endpoint
+from .provider_metering import MeteredTransport, QueryAdmission, check_ingestion, query_requests
 
 from .contracts import FactResult, GraphPage, GraphPageRequest, IngestResult, KnowledgeScope, OntologySpec, SearchQuery, SearchResult, SourceEnvelope
 from .operations import CompletionReceipt, request_fingerprint
@@ -35,6 +36,7 @@ from graphiti_core.cross_encoder.openai_reranker_client import OpenAIRerankerCli
 from graphiti_core.nodes import EpisodicNode, EpisodeType
 from graphiti_core.search.search_config_recipes import COMBINED_HYBRID_SEARCH_RRF, COMBINED_HYBRID_SEARCH_CROSS_ENCODER
 from graphiti_core.search.search_filters import ComparisonOperator, DateFilter, SearchFilters
+import openai
 from openai import AsyncOpenAI
 
 
@@ -64,7 +66,9 @@ class ProviderConfig(BaseModel):
     neo4j_user: str
     neo4j_password: SecretStr = Field(repr=False)
     llm: Endpoint
+    explicit_generation: bool = Field(default=True, exclude=True, repr=False)
     embedding: Endpoint
+    local_embedding: bool = False
     embedding_dimension: int = Field(ge=1, le=4096)
     reranker: Endpoint | None = None
     search_recipe: str = "hybrid_rrf"
@@ -76,6 +80,8 @@ class ProviderConfig(BaseModel):
 
     @model_validator(mode="after")
     def local_admission(self):
+        if self.local_embedding:
+            local_endpoint(self.embedding.base_url)
         if self.operating_profile == "local_only":
             local_endpoint(self.neo4j_uri, bolt=True)
             for endpoint in (self.llm, self.embedding, self.reranker):
@@ -96,33 +102,43 @@ class ProviderConfig(BaseModel):
 
     @classmethod
     def from_env(cls) -> "ProviderConfig":
+        return cls.from_mapping(os.environ)
+
+    @classmethod
+    def from_mapping(cls, values: Mapping[str, str]) -> "ProviderConfig":
         def required(name: str) -> str:
-            value = os.environ.get(name)
+            value = values.get(name)
             if not value:
                 raise ValueError(f"{name} is required; no implicit provider fallback")
             return value
         def setting(name: str, default: str, cast):
-            raw = os.getenv(name, default)
+            raw = values.get(name, default)
             try:
                 return cast(raw)
             except ValueError as exc:
                 raise ValueError(f"{name} must be a valid {cast.__name__}") from exc
 
-        profile = os.getenv("KNOWLEDGE_OPERATING_PROFILE", "hybrid")
+        profile = values.get("KNOWLEDGE_OPERATING_PROFILE", "hybrid")
         if profile not in {"hybrid", "local_only"}:
             raise ValueError("unsupported knowledge operating profile")
+        local_embedding = values.get("KNOWLEDGE_LOCAL_EMBEDDING", "false")
+        if local_embedding not in {"true", "false"}:
+            raise ValueError("invalid knowledge embedding profile")
         local = profile == "local_only"
         return cls(
             operating_profile=profile,
             neo4j_uri=required("KNOWLEDGE_NEO4J_URI"),
             neo4j_user=required("KNOWLEDGE_NEO4J_USER"),
             neo4j_password=required("KNOWLEDGE_NEO4J_PASSWORD"),
-            llm=Endpoint(base_url=required("KNOWLEDGE_LLM_BASE_URL") if local else os.getenv("KNOWLEDGE_LLM_BASE_URL", "https://api.deepseek.com"), model=required("KNOWLEDGE_LLM_MODEL") if local else os.getenv("KNOWLEDGE_LLM_MODEL", "deepseek-flash"), api_key=required("KNOWLEDGE_LLM_API_KEY")),
+            # Preserve the historic display defaults. Neither is a dispatch grant.
+            explicit_generation=bool(values.get("KNOWLEDGE_LLM_BASE_URL") and values.get("KNOWLEDGE_LLM_MODEL")),
+            llm=Endpoint(base_url=required("KNOWLEDGE_LLM_BASE_URL") if local else values.get("KNOWLEDGE_LLM_BASE_URL", "https://api.deepseek.com"), model=required("KNOWLEDGE_LLM_MODEL") if local else values.get("KNOWLEDGE_LLM_MODEL", "deepseek-flash"), api_key=required("KNOWLEDGE_LLM_API_KEY")),
             embedding=Endpoint(base_url=required("KNOWLEDGE_EMBEDDING_BASE_URL"), model=required("KNOWLEDGE_EMBEDDING_MODEL"), api_key=required("KNOWLEDGE_EMBEDDING_API_KEY")),
+            local_embedding=local_embedding == "true",
             embedding_dimension=int(required("KNOWLEDGE_EMBEDDING_DIMENSION")),
-            reranker=Endpoint(base_url=required("KNOWLEDGE_RERANKER_BASE_URL"), model=required("KNOWLEDGE_RERANKER_MODEL"), api_key=required("KNOWLEDGE_RERANKER_API_KEY")) if os.getenv("KNOWLEDGE_SEARCH_RECIPE") == "hybrid_cross_encoder" else None,
-            search_recipe=os.getenv("KNOWLEDGE_SEARCH_RECIPE", "hybrid_rrf"),
-            structured_output_mode=os.getenv("KNOWLEDGE_STRUCTURED_OUTPUT_MODE", "json_object"),
+            reranker=Endpoint(base_url=required("KNOWLEDGE_RERANKER_BASE_URL"), model=required("KNOWLEDGE_RERANKER_MODEL"), api_key=required("KNOWLEDGE_RERANKER_API_KEY")) if values.get("KNOWLEDGE_SEARCH_RECIPE") == "hybrid_cross_encoder" else None,
+            search_recipe=values.get("KNOWLEDGE_SEARCH_RECIPE", "hybrid_rrf"),
+            structured_output_mode=values.get("KNOWLEDGE_STRUCTURED_OUTPUT_MODE", "json_object"),
             call_timeout_seconds=setting("KNOWLEDGE_CALL_TIMEOUT_SECONDS", "30", float),
             max_tokens=setting("KNOWLEDGE_MAX_TOKENS", "4096", int),
             max_coroutines=setting("KNOWLEDGE_MAX_COROUTINES", "4", int),
@@ -134,11 +150,19 @@ class BoundedGenericClient(OpenAIGenericClient):
     """One SDK attempt per Graphiti call, with parsed-schema validation and budget."""
 
     def __init__(self, *, budget: int, **kwargs: Any):
+        client = kwargs.get("client")
+        if client is None or (
+            isinstance(client, openai.AsyncOpenAI)
+            and not isinstance(getattr(client._client, "_transport", None), MeteredTransport)
+        ):
+            raise ValueError("explicit metered or scripted generation client required")
         super().__init__(**kwargs)
         self._remaining = budget
         self._budget_lock = asyncio.Lock()
 
     async def _generate_response_with_retry(self, messages, response_model=None, max_tokens=None, model_size=None):
+        # Graphiti's edge extractor supplies its own, potentially larger, limit.
+        max_tokens = self.max_tokens if max_tokens is None else min(max_tokens, self.max_tokens)
         async with self._budget_lock:
             if self._remaining <= 0:
                 raise RuntimeError("LLM call budget exhausted")
@@ -201,11 +225,19 @@ class GraphitiKnowledgeProvider(GraphPageProvider):
         self.graphiti = graphiti
         self._owned_clients: list[AsyncOpenAI] = []
         self._owned_http_clients: list[httpx.AsyncClient] = []
-        self._owned_transports: list[LocalTransport] = []
+        self._owned_transports: list[MeteredTransport] = []
         self._closed = False
         self._owned_driver: Any = None
         if graphiti is not None and config is not None and config.operating_profile == "local_only":
             raise LocalPolicyViolation("injected graph client denied in local knowledge profile")
+        if graphiti is not None:
+            # Only deterministic adapters are supported at this constructor
+            # seam. A prebuilt Graphiti can otherwise carry default SDK clients.
+            clients = getattr(graphiti, "clients", None)
+            for name in ("llm_client", "embedder", "cross_encoder"):
+                client = getattr(clients, name, None)
+                if isinstance(getattr(client, "client", None), openai.AsyncOpenAI):
+                    raise ValueError("injected model transport denied")
 
     async def initialize(self) -> None:
         if self._closed:
@@ -235,34 +267,36 @@ class GraphitiKnowledgeProvider(GraphPageProvider):
         if config.search_recipe == "hybrid_cross_encoder" and config.reranker is None:
             raise ValueError("reranker endpoint required for cross encoder recipe")
 
-        def client(endpoint: Endpoint) -> AsyncOpenAI:
-            options = {}
-            if config.operating_profile == "local_only":
-                transport = LocalTransport(endpoint.base_url)
-                self._owned_transports.append(transport)
-                http_client = httpx.AsyncClient(transport=transport, trust_env=False,
-                                               follow_redirects=False, timeout=config.call_timeout_seconds)
-                self._owned_http_clients.append(http_client)
-                options["http_client"] = http_client
-            instance = AsyncOpenAI(api_key=endpoint.api_key.get_secret_value(), base_url=endpoint.base_url, timeout=config.call_timeout_seconds, max_retries=0, **options)
+        local = config.operating_profile == "local_only"
+
+        def client(role: str, endpoint: Endpoint, *, enabled=True) -> AsyncOpenAI:
+            unbilled = local or (role == "embedding" and config.local_embedding)
+            transport = MeteredTransport(role, endpoint, local=unbilled, enabled=enabled,
+                                         max_tokens=1 if role == "reranking" else config.max_tokens)
+            self._owned_transports.append(transport)
+            http_client = httpx.AsyncClient(transport=transport, trust_env=False,
+                                           follow_redirects=False, timeout=config.call_timeout_seconds)
+            self._owned_http_clients.append(http_client)
+            instance = AsyncOpenAI(api_key=endpoint.api_key.get_secret_value(), base_url=endpoint.base_url,
+                                   timeout=config.call_timeout_seconds, max_retries=0, http_client=http_client)
             self._owned_clients.append(instance)
             return instance
 
         llm = BoundedGenericClient(
-            config=LLMConfig(api_key=config.llm.api_key.get_secret_value(), base_url=config.llm.base_url, model=config.llm.model, small_model=config.llm.model if config.operating_profile == "local_only" else None, temperature=0, max_tokens=config.max_tokens),
-            client=client(config.llm), max_tokens=config.max_tokens,
+            config=LLMConfig(api_key=config.llm.api_key.get_secret_value(), base_url=config.llm.base_url, model=config.llm.model, small_model=config.llm.model, temperature=0, max_tokens=config.max_tokens),
+            client=client("generation", config.llm, enabled=config.explicit_generation), max_tokens=config.max_tokens,
             structured_output_mode=config.structured_output_mode, budget=config.total_llm_call_budget,
         )
         embedder = OpenAIEmbedder(
             config=OpenAIEmbedderConfig(api_key=config.embedding.api_key.get_secret_value(), base_url=config.embedding.base_url, embedding_model=config.embedding.model, embedding_dim=config.embedding_dimension),
-            client=client(config.embedding),
+            client=client("embedding", config.embedding),
         )
-        # Graphiti constructs an OpenAI reranker if omitted. Give it an explicitly
-        # configured route even with RRF, so no hidden default client can escape.
+        # Omission creates a default OpenAI client. Preserve the local RRF
+        # compatibility client, but never lend a hosted generation route to it.
         rerank_endpoint = config.reranker or config.llm
         reranker = OpenAIRerankerClient(
             config=LLMConfig(api_key=rerank_endpoint.api_key.get_secret_value(), base_url=rerank_endpoint.base_url, model=rerank_endpoint.model, small_model=rerank_endpoint.model if config.operating_profile == "local_only" else None),
-            client=client(rerank_endpoint),
+            client=client("reranking", rerank_endpoint, enabled=local or config.reranker is not None),
         )
         graph_options = {}
         if config.operating_profile == "local_only":
@@ -317,6 +351,13 @@ class GraphitiKnowledgeProvider(GraphPageProvider):
         if marker:
             raise ReconciliationRequired("completion marker exists without its episode")
 
+        # Check the active source and prices before precreating the episode.
+        # A completed replay above still works when provider access is disabled.
+        check_ingestion(scope, fingerprint)
+        for transport in self._owned_transports:
+            if transport.role != "reranking" or transport.enabled:
+                transport.policy()
+
         # Pinned Graphiti add_episode(uuid=...) looks up an existing episode first.
         # Precreate that exact episode, then mark success separately. A failure
         # after this mutation is deliberately classified as uncertain.
@@ -340,6 +381,7 @@ class GraphitiKnowledgeProvider(GraphPageProvider):
                 entity_types=entity_types, edge_types=edge_types, edge_type_map=edge_type_map,
                 update_communities=False,
             )
+            check_ingestion(scope, fingerprint)
             if result.episode.uuid != episode_id or result.episode.group_id != scope.group_id:
                 raise ScopeViolation("Graphiti returned an unexpected episode identity or scope")
             raw_facts = ([_fact(scope, "episode", result.episode)]
@@ -388,9 +430,18 @@ class GraphitiKnowledgeProvider(GraphPageProvider):
         rows = await self._rows(COMPLETION_QUERY, uuid=str(expected.episode_id))
         return verified_completion(rows, expected, source.content, source.source_sha256)
 
-    async def search(self, scope: KnowledgeScope, query: SearchQuery) -> SearchResult:
+    async def search(self, scope: KnowledgeScope, query: SearchQuery, *,
+                     admission: QueryAdmission | None = None) -> SearchResult:
         if query.recorded_before is not None:
             raise UnsupportedCapability("recorded_before requires retained evidence research")
+        async with query_requests(admission, scope, query, self.config):
+            for transport in self._owned_transports:
+                if (transport.role == "embedding" or
+                        (transport.role == "reranking" and self.config.search_recipe == "hybrid_cross_encoder")):
+                    transport.policy()
+            return await self._search(scope, query)
+
+    async def _search(self, scope: KnowledgeScope, query: SearchQuery) -> SearchResult:
         config = self.config
         recipe = COMBINED_HYBRID_SEARCH_CROSS_ENCODER if config and config.search_recipe == "hybrid_cross_encoder" else COMBINED_HYBRID_SEARCH_RRF
         cutoff = query.valid_at

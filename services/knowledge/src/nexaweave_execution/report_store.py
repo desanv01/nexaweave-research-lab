@@ -379,7 +379,7 @@ class ReportStore:
                          (Jsonb(manifest), Jsonb(cleanup), row.report_id))
 
     def finish(self, principal, wire, *, state, cleanup, error_code=None, receipt=None, manifest=None,
-               verify_output=None, dispatch_lost=False, _conn=None):
+               verify_output=None, dispatch_lost=False, _conn=None, price_refused=False):
         """Publish only after owned cleanup; model-spent failures retain full capacity."""
         from .budget import BudgetLedger, ReservationState
         from nexaweave_knowledge.contracts import KnowledgeScope
@@ -429,7 +429,15 @@ class ReportStore:
             closed = cleanup == dict(known=True, pending=False, owner_thread_alive=False)
             # Fourth-purpose proof settles the full ceiling without forging
             # knowledge/preparation/native evidence or changing shared SQL.
-            budget_state = 'settled' if state == 'completed' else ('released' if closed and not row.first_possible_request and state != 'uncertain' else 'uncertain')
+            # Exclusive parent saw the very first reservation denied and
+            # fenced and joined the sender. Confirm no competing inventory
+            # under the account lock before freeing the reservation.
+            refused = (price_refused is True and closed and state in ('failed', 'cancelled')
+                       and row.owner_claimed and reservation.state == ReservationState.started
+                       and not conn.execute("SELECT 1 FROM mf_spending.operations "
+                           "WHERE account_id=%s AND operation_id=%s",
+                           (account_id, row.report_id)).fetchone())
+            budget_state = 'settled' if state == 'completed' else ('released' if closed and (refused or not row.first_possible_request) and state != 'uncertain' else 'uncertain')
             budget_receipt = None
             if state == 'completed':
                 budget_receipt = ReportBudgetReceipt.from_wire(dict(kind='connected_report_budget_v1', operation_id=str(row.report_id),

@@ -1,7 +1,7 @@
 """Spawn three independently owned native Reddit lanes for one existing node."""
 
 import asyncio
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
@@ -28,15 +28,78 @@ def _json(value):
     return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("ascii")
 
 
-_CONTROL_SITES = {
-    235: "engine_import", 236: "seed_import", 238: "prepared_inputs",
-    239: "private_directory", 242: "agent_graph", 243: "pre_database_deadline",
-    244: "directory_create", 246: "database_create", 247: "platform_construct",
-    248: "platform_construct", 250: "clock_install", 251: "sqlite_progress",
-    253: "reset_deadline", 254: "reset_signup", 255: "first_idle",
-    257: "seed", 258: "seed_idle", 259: "prefix", 261: "seed_ack",
-    263: "advance", 266: "writer_close", 268: "database_close", 270: "capture",
-}
+# Resolve against the installed producer. Fixed source line numbers become
+# incorrect as soon as imports or validation are added above this coroutine.
+_CONTROL_ANCHORS = (
+    ("import oasis", "engine_import"),
+    ("from scripts.native_seed_posts import", "seed_import"),
+    ("root, config, config_digest,", "prepared_inputs"),
+    ("producer = _new_native_directory(", "private_directory"),
+    ("graph = _agent_graph(", "agent_graph"),
+    ("_remaining(deadline)", "pre_database_deadline"),
+    ("producer.mkdir(", "directory_create"),
+    ("_write_new(path,", "database_create"),
+    ("env = oasis.make(", "platform_construct"),
+    ("database_path=str(path)", "platform_construct"),
+    ("_install_clock(", "clock_install"),
+    ("env.platform.db.set_progress_handler(", "sqlite_progress"),
+    ("async with asyncio.timeout(", "reset_timeout_scope"),
+    ("await env.reset(", "reset_signup"),
+    ("await _idle(", "first_idle"),
+    ("seeded = await apply_native_seed_posts(", "seed"),
+    ("await _idle(", "seed_idle"),
+    ("cursor = _prefix(", "prefix"),
+    ('raise ValueError("invalid Reddit seed acknowledgement', "seed_ack"),
+    ("result = await _advance(", "advance"),
+    ("await _close(", "writer_close"),
+    ("env.platform.db.close(", "database_close"),
+    ("raw, artifact = _owned_database(", "capture"),
+)
+
+
+def _control_sites(code):
+    import inspect
+
+    lines, first = inspect.getsourcelines(code)
+    sites = {}
+    start = 0
+    for prefix, label in _CONTROL_ANCHORS:
+        for index in range(start, len(lines)):
+            if lines[index].strip().startswith(prefix):
+                sites[first + index] = label
+                start = index + 1
+                break
+        else:
+            raise AssertionError("Reddit control diagnostic anchor changed: " + label)
+    return sites
+
+
+@contextmanager
+def _control_timing(code, deadline, timings):
+    # Local line events for one owned child only. No prompts, paths or
+    # exception strings. Do not displace an existing profiler or debugger.
+    sites = _control_sites(code)
+    monitor = getattr(sys, "monitoring", None)
+    if monitor is None or monitor.get_tool(3) is not None:
+        yield
+        return
+
+    def entered(_code, line):
+        label = sites.get(line)
+        if label is not None and label not in timings:
+            timings[label] = min(120000, max(0, int((monotonic() - (deadline - 25)) * 1000)))
+
+    monitor.use_tool_id(3, "reddit-control-timing")
+    try:
+        monitor.register_callback(3, monitor.events.LINE, entered)
+        monitor.set_local_events(3, code, monitor.events.LINE)
+        yield
+    finally:
+        monitor.set_local_events(3, code, 0)
+        monitor.register_callback(3, monitor.events.LINE, None)
+        monitor.free_tool_id(3)
+
+
 _CONTROL_ERROR_KINDS = {
     TimeoutError: "timeout", asyncio.CancelledError: "cancelled", OSError: "os",
     FileNotFoundError: "os", PermissionError: "os", sqlite3.OperationalError: "sqlite_operation",
@@ -56,14 +119,16 @@ def _control_cause(error, source, boundary):
         code = trace.tb_frame.f_code
         line = trace.tb_lineno
         if code.co_filename == source and code.co_name == "produce_reddit_checkpoint":
-            site = _CONTROL_SITES.get(line, "control_coroutine")
+            site = _control_sites(code).get(line, "control_coroutine")
+        elif code.co_filename == source and code.co_name == "_remaining" and site == "reset_timeout_scope":
+            site = "reset_deadline"
         elif code.co_filename == database and code.co_name == "create_db":
             site = "sqlite_connect" if line == 94 else "sqlite_schema" if 95 <= line <= 201 else "sqlite_other"
         trace = trace.tb_next
     return {"site": site, "kind": _CONTROL_ERROR_KINDS.get(type(error), "other")}
 
 
-def _emit_control_failure(error, boundary, source=None, deadline=None):
+def _emit_control_failure(error, boundary, source=None, deadline=None, timings=None):
     try:
         result = {"failure": _control_cause(error, source, boundary)}
         cause = error.__cause__ or error.__context__
@@ -71,6 +136,7 @@ def _emit_control_failure(error, boundary, source=None, deadline=None):
             result["cause"] = _control_cause(cause, source, boundary)
         if deadline is not None:
             now = monotonic()
+            result["phase_start_ms"] = timings or {}
             result["deadline_elapsed"] = now >= deadline
             result["elapsed_ms"] = int(min(25, max(0, now - (deadline - 25))) * 1000)
         print("NEXAWEAVE_REDDIT_CONTROL_CAUSE " + _json(result).decode("ascii"), file=sys.stderr, flush=True)
@@ -131,6 +197,7 @@ class _Session:
     def start(self):
         job = self.factory
         deadline = source = None
+        timings = {}
         boundary = "checkpoint_import"
         try:
             from app.services.native_reddit_checkpoint import produce_reddit_checkpoint, restore_reddit_checkpoint
@@ -145,9 +212,12 @@ class _Session:
                     checkpoint_dir=job.checkpoint, child_dir=job.output, deadline=deadline,
                 ))
             else:
-                proof = asyncio.run(produce_reddit_checkpoint(
-                    job.prepared, self.request, job.output, checkpoint_dir=job.checkpoint or None, deadline=deadline,
-                ))
+                timing = (_control_timing(produce_reddit_checkpoint.__code__, deadline, timings)
+                          if job.role == "control" else nullcontext())
+                with timing:
+                    proof = asyncio.run(produce_reddit_checkpoint(
+                        job.prepared, self.request, job.output, checkpoint_dir=job.checkpoint or None, deadline=deadline,
+                    ))
                 if job.role == "producer":
                     assert proof == job.evidence(self.request)
                     return
@@ -158,7 +228,7 @@ class _Session:
                 assert output.write(data) == len(data)
         except Exception as error:
             if job.role == "control":
-                _emit_control_failure(error, boundary, source, deadline)
+                _emit_control_failure(error, boundary, source, deadline, timings)
             raise
 
     def close(self):

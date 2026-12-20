@@ -17,6 +17,7 @@ from typing import Dict, Any, List, Optional, TYPE_CHECKING
 
 from ..config import Config
 from ..utils.logger import get_logger
+from ..utils.legacy_allowance import LegacyAllowanceError, LegacyChat, bind_profile_worker
 from ..utils.locale import get_language_instruction, get_locale, set_locale, t
 from ..utils.openai_chat_compat import create_chat_completion, extract_chat_completion_text
 from .profile_loader_row import (
@@ -109,8 +110,7 @@ class OasisProfileGenerator:
         elif not self.api_key:
             raise ValueError("LLM_API_KEY 未配置")
         else:
-            from openai import OpenAI
-            self.client = OpenAI(api_key=self.api_key, base_url=self.base_url)
+            self.client = LegacyChat(api_key=self.api_key, base_url=self.base_url)
         
         # Zep客户端用于检索丰富上下文
         self.zep_api_key = None if self.neutral_mode else zep_api_key or Config.ZEP_API_KEY
@@ -458,7 +458,6 @@ class OasisProfileGenerator:
                     ],
                     response_format={"type": "json_object"},
                     temperature=0.7 - (attempt * 0.1),  # 每次重试降低温度
-                    # 不设置max_tokens，让LLM自由发挥
                 )
                 
                 content = extract_chat_completion_text(response)
@@ -502,6 +501,8 @@ class OasisProfileGenerator:
                     
                     last_error = je
                     
+            except LegacyAllowanceError:
+                raise
             except Exception as e:
                 if getattr(self, "strict_generation", False):
                     raise RuntimeError("persona_generation_failed") from None
@@ -880,6 +881,8 @@ class OasisProfileGenerator:
                 
                 return idx, profile, None
                 
+            except LegacyAllowanceError:
+                raise
             except Exception as e:
                 if getattr(self, "strict_generation", False):
                     raise
@@ -902,10 +905,11 @@ class OasisProfileGenerator:
         print(f"{'='*60}\n")
         
         # 使用线程池并行执行
+        worker = bind_profile_worker(generate_single_profile)
         with concurrent.futures.ThreadPoolExecutor(max_workers=parallel_count) as executor:
             # 提交所有任务
             future_to_entity = {
-                executor.submit(generate_single_profile, idx, entity): (idx, entity)
+                executor.submit(worker, idx, entity): (idx, entity)
                 for idx, entity in enumerate(entities)
             }
             
@@ -937,6 +941,8 @@ class OasisProfileGenerator:
                     else:
                         logger.info(f"[{current}/{total}] 成功生成人设: {entity.name} ({entity_type})")
                         
+                except LegacyAllowanceError:
+                    raise
                 except Exception as e:
                     if getattr(self, "strict_generation", False):
                         raise

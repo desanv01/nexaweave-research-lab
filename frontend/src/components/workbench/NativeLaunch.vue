@@ -1,4 +1,5 @@
 <script setup>
+import AllowanceReview from './AllowanceReview.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { checkpointVersion, completedCapture, nativeLaunchIdentity, nativeReadyPreparation, newNativeLaunchId, observableNativeLaunch, validateNativeForkPreviewResult, validateNativeLaunchResult } from '../../api/nativeLaunch.js'
 import { nativeLaunchCopyFor, nativeLaunchError } from '../../i18n/nativeLaunch.js'
@@ -401,6 +402,8 @@ async function request(method, record) {
       <h4>{{ copy.cleanup }}</h4><p class="cleanup">{{ !record.value.cleanup.known ? copy.unknown : record.value.cleanup.pending ? copy.pendingCleanup : copy.observedCleanup }}<span v-if="record.value.cleanup.known"> · {{ record.value.cleanup.owner_thread_alive ? copy.alive : copy.stopped }}</span></p>
       <template v-if="record.value.workflow"><dl><dt>{{ copy.workflow }}</dt><dd class="mono">{{ record.value.workflow.workflow_id }}</dd><dt>{{ copy.temporal }}</dt><dd class="mono">{{ record.value.workflow.temporal_run_id }}</dd></dl></template>
       <template v-if="record.value.receipt"><h4>{{ copy.receipt }}</h4><dl class="receipt"><dt>{{ copy.attempt }}</dt><dd class="mono">{{ record.value.receipt.attempt_id }}</dd><dt>{{ copy.instance }}</dt><dd class="mono">{{ record.value.receipt.instance_id }}</dd><dt>{{ copy.requestDigest }}</dt><dd class="mono">{{ record.value.receipt.request_fingerprint }}</dd><dt>{{ completedCapture(record.value, record.value.schema_version) ? copy.lineage : ['continue', 'fork'].includes(record.value.checkpoint?.mode) ? copy.restoredEvidence : copy.evidence }}</dt><dd class="mono">{{ record.value.receipt.evidence_sha256 }}</dd></dl></template><p v-else class="no-receipt">{{ copy.noReceipt }}</p>
+      <AllowanceReview v-if="record.key === 'plan' && record.value.state === 'planned' && !attempted" kind="native" :ceiling="record.value.ceiling_microusd" :model="record.value.model_label" />
+      <AllowanceReview v-else :operation-id="record.value.request.run_id" />
       <p v-if="!record.value.authorization.model_calls_enabled || !record.value.ceiling_microusd" class="limitations">{{ copy.disabled }}</p>
       <p v-if="monitor?.key === monitorKey(record.value)" class="native-monitor-status" role="status" aria-live="polite" aria-atomic="true">
         {{ copy.states[record.value.state] }} · {{ copy.monitor[monitor.phase] }}

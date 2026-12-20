@@ -196,6 +196,19 @@ def test_actual_closed_no_call_failure_releases_only_active_claim(factory,tmp_pa
     other=plan(); next_row,dispatched=store.queue('owner',other.turn_id,other.plan_sha256,scope,prep.account_id)
     assert dispatched and next_row.state=='queued'
 
+    refused_path = tmp_path / 'price-refusal'
+    refused_path.mkdir()
+    store, prep, scope, parent, plan = seed(factory, refused_path)
+    row = plan()
+    queued, _ = store.queue('owner', row.turn_id, row.plan_sha256, scope, prep.account_id)
+    claimed = store.claim('owner', wire(queued))
+    store.first_request('owner', wire(claimed))
+    refused = store.finish('owner', wire(claimed), state='failed', error_code='budget_denied',
+        price_refused=True, cleanup=dict(known=True, pending=False, owner_thread_alive=False))
+    assert refused.state == 'failed' and refused.first_possible_request
+    with factory() as conn:
+        assert BudgetLedger._row(conn, prep.account_id, row.turn_id).state == ReservationState.released
+
     cancel_path = tmp_path / 'closed-cancellation'
     cancel_path.mkdir()
     store, prep, scope, parent, plan = seed(factory, cancel_path)

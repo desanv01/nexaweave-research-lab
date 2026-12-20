@@ -377,3 +377,48 @@ def recent(settings, facades, payload, *, cleanup=False, connect=None):
             raise RecoveryError("unavailable")
         return recent(settings, facades, {"operation_id": str(operation)}, connect=connect)
     return dict(items=items, next_cursor=_cursor(settings, last, view, operation) if more else None)
+
+
+def spending_summary(settings, facades, body, *, connect=None):
+    """Read one bound project. A graph ID alone never authorizes an account."""
+    from contextlib import nullcontext
+    from nexaweave_execution.budget import BudgetDenied, BudgetError, BudgetUncertain
+    from nexaweave_execution.spending import SpendingLedger
+
+    if type(body) is not dict or set(body) - {"operation_id"}:
+        raise RecoveryError("invalid_request")
+    try:
+        operation = _identifier(body["operation_id"]) if body else None
+    except (ValueError, TypeError):
+        raise RecoveryError("invalid_request") from None
+
+    try:
+        with (connect() if connect else _connect(settings)) as conn:
+            # Same snapshot for access and monetary evidence. The ledger takes
+            # a shared account lock, so this transaction cannot be READ ONLY.
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            params = _authority(conn, settings)
+            summary = SpendingLedger(lambda: nullcontext(conn)).summary(
+                params["principal"], params["project"], operation_id=operation)
+    except BudgetDenied:
+        raise RecoveryError("not_found" if operation else "unavailable") from None
+    except BudgetUncertain:
+        raise RecoveryError("conflict") from None
+    except BudgetError:
+        raise RecoveryError("unavailable") from None
+    # Only expose a reviewed route for an installed, bound model factory.
+    routes = set()
+    for host in _hosts(settings, facades).values():
+        model = getattr(host, "model_factory", None)
+        transport = getattr(model, "transport_factory", None)
+        if transport is None:
+            continue
+        from .report_gateway import HostedReportTransportFactory
+        from .managed_research_startup import _LocalReportTransportFactory
+        if type(transport) is HostedReportTransportFactory:
+            routes.add(("hosted", model.model_name))
+        elif type(transport) is _LocalReportTransportFactory:
+            routes.add(("loopback", model.model_name))
+    route, model = next(iter(routes)) if len(routes) == 1 else ("mixed" if routes else "unknown", None)
+    summary["routing"] = dict(destination=route, model=model)
+    return summary

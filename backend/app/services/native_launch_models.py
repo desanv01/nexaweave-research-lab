@@ -1,11 +1,12 @@
 """Spawn-picklable parameters; CAMEL backends are constructed in owned child.
 
 Transport is cooperative and MUST have finite timeout, disabled SDK retries,
-and a non-streaming maximum-token policy. Paid mode remains disabled here.
+and a non-streaming maximum-token policy. Hosted I/O is parent-only.
 """
 import asyncio
 from dataclasses import dataclass
 import json
+import logging
 import re
 import threading
 import time
@@ -23,26 +24,34 @@ class NativeModelBoundExceeded(RuntimeError):
         super().__init__('native_model_bound_exceeded')
 
 
-@dataclass(frozen=True)
-class ManagedLocalNativeBackend:
-    """Spawn-picklable identity for the explicitly enabled loopback model."""
+def _unexpected_model_error(error):
+    """Record code symbols only. Never format an exception, traceback or frame."""
+    if isinstance(error, (NativeModelBoundExceeded, asyncio.CancelledError, EOFError)):
+        return
+    trace = error.__traceback__
+    while trace is not None and trace.tb_next is not None:
+        trace = trace.tb_next
+    function = trace.tb_frame.f_code.co_name if trace is not None else "unknown"
+    kind = type(error).__name__
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,63}", function):
+        function = "unknown"
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,63}", kind):
+        kind = "unknown"
+    logging.getLogger(__name__).warning("native_model_failure class=%s function=%s", kind, function)
 
-    port: int
-    model: str
 
-    def configured(self):
-        return (type(self.port) is int and 1 <= self.port <= 65535
-                and type(self.model) is str
-                and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,127}', self.model) is not None)
-
+class _ManagedNativeBackend:
     def __call__(self, *, timeout_seconds, max_tokens, max_retries, deadline, max_input_bytes,
-                 platforms=('twitter',)):
+                 platforms=('twitter',), channel=None):
         if not self.configured() or type(max_retries) is not int or max_retries != 0:
+            raise NativeModelBoundExceeded()
+        hosted = type(self) is ManagedHostedNativeBackend
+        if hosted and channel is None:
             raise NativeModelBoundExceeded()
         from camel.models import BaseModelBackend
         from camel.utils.token_counting import BaseTokenCounter
 
-        endpoint = f'http://127.0.0.1:{self.port}/v1'
+        endpoint = None if hosted else f'http://127.0.0.1:{self.port}/v1'
         model_name = self.model
 
         class ByteTokenCounter(BaseTokenCounter):
@@ -56,7 +65,7 @@ class ManagedLocalNativeBackend:
             def decode(self, values):
                 return bytes(values).decode('utf-8', errors='replace')
 
-        class LoopbackModel(BaseModelBackend):
+        class ManagedModel(BaseModelBackend):
             def __init__(self):
                 super().__init__(model_type='gpt-4o-mini', model_config_dict={
                     'max_tokens': max_tokens, 'stream': False,
@@ -85,22 +94,64 @@ class ManagedLocalNativeBackend:
                 remaining = min(timeout_seconds, deadline - time.monotonic())
                 if len(raw) > max_input_bytes or remaining <= 0:
                     raise NativeModelBoundExceeded()
+                if channel is not None:
+                    return await channel.complete(raw, min(deadline, time.monotonic() + remaining))
+                # Standalone adapters may exercise an in-memory HTTP transport.
+                # Real loopback I/O requires admission in the owning parent.
                 return await _completion(endpoint, model_name, raw, remaining)
 
-        return {platform: LoopbackModel() for platform in platforms}
+        return {platform: ManagedModel() for platform in platforms}
 
 
-async def _completion(endpoint, model_name, raw, remaining):
+@dataclass(frozen=True)
+class ManagedLocalNativeBackend(_ManagedNativeBackend):
+    """Keep the original fields and pickled configuration fingerprint."""
+
+    port: int
+    model: str
+
+    def configured(self):
+        return (type(self.port) is int and 1 <= self.port <= 65535
+                and type(self.model) is str
+                and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,127}', self.model) is not None)
+
+
+@dataclass(frozen=True)
+class ManagedHostedNativeBackend(_ManagedNativeBackend):
+    """Explicit parent-only Flash route. No endpoint, key or lookup in the child."""
+
+    model: str
+    terms_sha256: str
+
+    def configured(self):
+        return (type(self.model) is str and self.model == 'deepseek-flash'
+                and type(self.terms_sha256) is str
+                and re.fullmatch(r'[0-9a-f]{64}', self.terms_sha256) is not None)
+
+
+async def _completion(endpoint, model_name, raw, remaining, *, requests=None, return_wire=False):
     import httpx
-    from openai.types.chat.chat_completion import ChatCompletion
+    from .research_transport import _json
 
+    deadline = time.monotonic() + remaining
+    if requests is not None:
+        from .native_metering import GenerationRequests
+        if type(requests) is not GenerationRequests:
+            raise NativeModelBoundExceeded()
+        admission, raw = requests.begin(endpoint, model_name, raw, deadline)
     try:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise NativeModelBoundExceeded()
         async with asyncio.timeout(remaining):
             transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
             async with httpx.AsyncClient(transport=transport, timeout=remaining,
                                          trust_env=False, follow_redirects=False) as client:
+                if requests is None and type(transport) is not httpx.MockTransport:
+                    raise NativeModelBoundExceeded()
+                key = 'local' if requests is None else requests.credential(deadline)
                 async with client.stream('POST', endpoint + '/chat/completions', content=raw, headers={
-                    'Authorization': 'Bearer local',
+                    'Authorization': 'Bearer ' + key,
                     'Content-Type': 'application/json',
                     'Accept-Encoding': 'identity',
                 }) as reply:
@@ -113,30 +164,65 @@ async def _completion(endpoint, model_name, raw, remaining):
                         if len(body) + len(chunk) > _LOCAL_RESPONSE_BYTES:
                             raise NativeModelBoundExceeded()
                         body.extend(chunk)
-        result = ChatCompletion.model_validate_json(body)
-        if result.model != model_name or not result.choices:
+        # The managed native parent must not import any provider SDK. Meter
+        # the same strict JSON that the child validates as a ChatCompletion.
+        data = _json(body)
+        if (type(data.get('model')) is not str or not data['model']
+                or type(data.get('choices')) is not list
+                or requests is not None and requests.hosted and (
+                    type(data.get('id')) is not str or not 0 < len(data['id']) <= 512)):
             raise NativeModelBoundExceeded()
-        return result
-    except (httpx.HTTPError, TimeoutError, ValueError):
-        raise NativeModelBoundExceeded() from None
+        if not return_wire:
+            from openai.types.chat.chat_completion import ChatCompletion
+            result = ChatCompletion.model_validate(data)
+    except BaseException as error:
+        if requests is not None:
+            requests.failure(admission)
+        if isinstance(error, Exception):
+            _unexpected_model_error(error)
+            raise NativeModelBoundExceeded() from None
+        raise
+    if requests is not None:
+        requests.success(admission, data)
+    if data['model'] != model_name or not data['choices']:
+        raise NativeModelBoundExceeded()
+    return bytes(body) if return_wire else result
 
 
 class ManagedPreparationChat:
     """Synchronous BoundedChat transport. Each request owns and closes its socket."""
 
-    def __init__(self, port, model, authorize):
+    def __init__(self, port, model, authorize, *, terms_sha256=None):
         from types import SimpleNamespace
-        if not ManagedLocalNativeBackend(port, model).configured() or not callable(authorize):
+        if not callable(authorize):
             raise NativeModelBoundExceeded()
+        self.terms_sha256 = terms_sha256
+        if terms_sha256 is not None:
+            from .research_transport import FLASH_URL
+            if port is not None or not ManagedHostedNativeBackend(model, terms_sha256).configured():
+                raise NativeModelBoundExceeded()
+            self._endpoint = FLASH_URL.removesuffix('/chat/completions')
+        else:
+            if not ManagedLocalNativeBackend(port, model).configured():
+                raise NativeModelBoundExceeded()
+            self._endpoint = f"http://127.0.0.1:{port}/v1"
         self.chat = SimpleNamespace(completions=self)
-        self._endpoint = f"http://127.0.0.1:{port}/v1"
         self._model, self._allow = model, authorize
         self._closed = threading.Event()
+        self._requests = None
+
+    def bind_requests(self, requests):
+        if (self._requests is not None or self._closed.is_set()
+                or requests.endpoint != self._endpoint or requests.model != self._model
+                or requests.terms_sha256 != self.terms_sha256):
+            raise NativeModelBoundExceeded()
+        self._requests = requests
 
     def create(self, *, model, messages, max_tokens, timeout, response_format=None, temperature=None):
         if (model != self._model or type(max_tokens) is not int or not 1 <= max_tokens <= 4096
                 or type(timeout) not in (int, float) or not 0 < timeout <= 15
-                or self._closed.is_set() or self._allow() is not True):
+                or self._closed.is_set() or self._allow() is not True
+                or self.terms_sha256 is not None and self._requests is None):
             raise NativeModelBoundExceeded()
         request = dict(model=model, messages=messages, max_tokens=max_tokens, stream=False)
         if response_format is not None:
@@ -146,7 +232,8 @@ class ManagedPreparationChat:
         raw = _local_json(request)
         if len(raw) > 262144 + 4096:
             raise NativeModelBoundExceeded()
-        result = asyncio.run(_completion(self._endpoint, model, raw, timeout))
+        options = {} if self._requests is None else {'requests': self._requests}
+        result = asyncio.run(_completion(self._endpoint, model, raw, timeout, **options))
         used = getattr(result.usage, 'completion_tokens', None)
         if used is not None and (type(used) is not int or not 0 <= used <= max_tokens):
             raise NativeModelBoundExceeded()
@@ -174,7 +261,7 @@ def validate_transport(backend, *, mode, timeout_seconds, max_tokens):
             or config.get('stream',False) is not False):
         raise NativeModelBoundExceeded()
     endpoints=[getattr(backend,name,None) for name in ('_url','_base_url')]
-    if mode=='scripted':
+    if mode in ('scripted', 'hosted'):
         if (any(value is not None for value in endpoints)
                 or any(getattr(backend,name,None) is not None for name in ('_client','_async_client','_api_key'))):
             raise NativeModelBoundExceeded()
@@ -313,13 +400,18 @@ class BoundedNativeModelFactory:
         try:
             validate_limits(self.limits)
             return (self.platforms in (('twitter',),('reddit',),('twitter','reddit'))
-                and callable(self.backend_factory) and self.mode in {'scripted','local'}
+                and callable(self.backend_factory)
+                and ((self.mode == 'scripted' and not isinstance(self.backend_factory, _ManagedNativeBackend))
+                     or (self.mode == 'local' and type(self.backend_factory) is ManagedLocalNativeBackend
+                         and self.backend_factory.configured())
+                     or (self.mode == 'hosted' and type(self.backend_factory) is ManagedHostedNativeBackend
+                         and self.backend_factory.configured()))
                 and type(self.transport_timeout_seconds) is int and 1 <= self.transport_timeout_seconds <= 15
                 and type(self.sdk_retries) is int and self.sdk_retries == 0 and self.cooperative_transport is True)
         except (ValueError,TypeError):
             return False
 
-    def __call__(self, *, audited_scripted_interview=None):
+    def __call__(self, *, audited_scripted_interview=None, channel=None):
         if not self.configured():
             raise NativeModelBoundExceeded()
         if audited_scripted_interview is not None:
@@ -331,9 +423,9 @@ class BoundedNativeModelFactory:
         boundary = SharedCallBoundary(self.limits)
         transport = dict(timeout_seconds=min(self.transport_timeout_seconds, self.limits['max_run_seconds']),
                          max_tokens=self.limits['max_output_tokens'], max_retries=0)
-        if type(self.backend_factory) is ManagedLocalNativeBackend:
+        if self.mode in ('local', 'hosted'):
             transport.update(deadline=boundary.deadline, max_input_bytes=boundary.limits['max_input_bytes'],
-                             platforms=self.platforms)
+                             platforms=self.platforms, channel=channel)
         models = self.backend_factory(**transport)
         if type(models) is not dict or set(models) != set(self.platforms):
             raise NativeModelBoundExceeded()

@@ -170,6 +170,7 @@ class DurablePreparationHost(PreparationReadAuthority):
         if read_facade._settings.principal != self.principal or read_facade._settings.scope != self.scope_dto or read_facade._settings.display_graph_id != self.display_graph_id:
             raise PreparationError('preparation_unavailable')
         self.store, self.budget = PreparationStore(connection_factory), BudgetLedger(connection_factory)
+        self.connect = connection_factory
         self.bindings, self.projects, self.sources = ScopeBindingStore(connection_factory), ProjectStore(connection_factory), SourceStore(connection_factory)
         self.reader, self.root = read_facade, Path(artifact_root)
         self.account_id, self.ceiling = account_id, ceiling_microusd
@@ -179,6 +180,30 @@ class DurablePreparationHost(PreparationReadAuthority):
         self._cleanup_lock = threading.Lock()
         self._pending_cleanup = {}
         self._transport_owners = set()
+
+    def _hosted_pin(self, plan_sha256):
+        from .research_transport import FLASH_URL, hosted_terms
+        if self.base_url != FLASH_URL.removesuffix('/chat/completions'):
+            return None
+        values = [plan_sha256, str(self.account_id), self.ceiling, self.model_name,
+                  hosted_terms("PREPARATION", self.model_name)]
+        return hashlib.sha256(json.dumps(values, separators=(',', ':')).encode()).hexdigest()
+
+    def _put_plan(self, frozen):
+        pin = self._hosted_pin(frozen['public']['plan_sha256'])
+        if pin is None:
+            return self.store.put(self.principal, frozen)
+        return self.store.put(self.principal, frozen, hosted_terms=pin)
+
+    def _route_matches(self, row):
+        try:
+            expected = self._hosted_pin(row.plan_sha256)
+            lookup = getattr(self.store, "preparation_terms", None)
+            if lookup is None:
+                return expected is None
+            return lookup(self.principal, row.operation_id, row.plan_sha256) == expected
+        except Exception:
+            return False
 
     def _new_client(self, attempt_id):
         with self._cleanup_lock:
@@ -191,6 +216,36 @@ class DurablePreparationHost(PreparationReadAuthority):
             with self._cleanup_lock:
                 self._transport_owners.discard(attempt_id)
             raise
+
+    def _bind_requests(self, client, row, bounded, cancelled):
+        from .native_launch_models import ManagedPreparationChat
+        from .native_metering import GenerationRequests
+
+        if type(client) is not ManagedPreparationChat:
+            # Existing operator-injected offline fixtures have no provider.
+            # Do not turn arbitrary SDK clients into zero-price routes.
+            if (self.model_name == 'scripted' and self.base_url == 'injected://fixture'
+                    and getattr(getattr(client, 'chat', None), 'completions', None) is client
+                    and all(getattr(client, name, None) is None for name in
+                            ('_client', '_async_client', 'api_key', '_api_key', 'base_url', '_base_url'))):
+                return
+            raise PreparationError('model_calls_disabled')
+
+        def active():
+            return (not cancelled() and time.monotonic() < bounded.deadline
+                    and self.authorization()['model_calls_enabled'])
+
+        def allowed():
+            bounded.checkpoint()
+            self._owned_row(row, expected_revision=row.project_revision, deadline=bounded.deadline)
+            return active() and self._route_matches(row)
+
+        client.bind_requests(GenerationRequests(
+            self.connect, self.principal, self.account_id, row.operation_id, row.budget_attempt_id,
+            domain='preparation', endpoint=self.base_url, model=self.model_name,
+            max_calls=bounded.max_calls, max_input_bytes=262144 + 4096,
+            output_tokens=bounded.max_tokens, allowed=allowed, active=active, terms_sha256=client.terms_sha256,
+        ))
 
     def _close_client(self, attempt_id, client):
         with self._cleanup_lock:
@@ -262,6 +317,8 @@ class DurablePreparationHost(PreparationReadAuthority):
                     authorization=self.authorization() if origin is None else
                     {'model_calls_enabled': False, 'ceiling_microusd': None},
                     graph_snapshot_atomic=False, model_calls_started=row.model_calls_started, simulation_executed=False)
+        if row.state == 'planned' and hasattr(row, 'operation_id') and not self._route_matches(row):
+            data['authorization']['model_calls_enabled'] = False
         return validate_result(data, self.display_graph_id, self.scope_dto, payload, method)
 
     def _whole_plan_sources(self, payload, check):
@@ -390,7 +447,7 @@ class DurablePreparationHost(PreparationReadAuthority):
         self._owned_row(candidate, expected_revision=project_revision, check=check)
         self._dto(candidate, 'plan', payload)
         self._owned_row(candidate, expected_revision=project_revision, check=check)
-        row = self.store.put(self.principal, frozen)
+        row = self._put_plan(frozen)
         self._owned_row(row, expected_revision=project_revision, check=check)
         result = self._dto(row, 'plan', payload)
         self._owned_row(row, expected_revision=project_revision, check=check)
@@ -433,7 +490,7 @@ class DurablePreparationHost(PreparationReadAuthority):
         # inaccessible durable operation merely because PG can hold its input.
         self._dto(SimpleNamespace(frozen=frozen, state='planned', stage='planned', completed=0,
                    model_calls_started=False, receipt=None, error_code=None), 'plan', payload)
-        row = self.store.put(self.principal, frozen)
+        row = self._put_plan(frozen)
         return self._dto(row, 'plan', payload)
 
     def start(self, payload):
@@ -447,7 +504,7 @@ class DurablePreparationHost(PreparationReadAuthority):
             self._verify_generated_ready(row)
             return self._dto(row, 'start', payload)
         self._check_selected_model_context(row.frozen)
-        if not self.authorization()['model_calls_enabled']:
+        if not self.authorization()['model_calls_enabled'] or not self._route_matches(row):
             raise PreparationError('model_calls_disabled')
         if not callable(self.scheduler):
             raise PreparationError('preparation_unavailable')
@@ -877,7 +934,7 @@ class DurablePreparationHost(PreparationReadAuthority):
 
         def first_call():
             nonlocal started
-            if not self.authorization()['model_calls_enabled']:
+            if not self.authorization()['model_calls_enabled'] or not self._route_matches(row):
                 raise PreparationError('model_calls_disabled')
             self._owned_row(row, expected_revision=row.project_revision, deadline=deadline)
             checkpoint()
@@ -890,7 +947,7 @@ class DurablePreparationHost(PreparationReadAuthority):
         try:
             scope, _, retained = self._owned_row(row, expected_revision=row.project_revision, deadline=deadline)
             if (row.frozen['public']['schema_version'] == 1 and retained.text != row.frozen['source_text']
-                    or not self.authorization()['model_calls_enabled']):
+                    or not self.authorization()['model_calls_enabled'] or not self._route_matches(row)):
                 raise PreparationError('model_calls_disabled')
             self._check_selected_model_context(row.frozen)
             checkpoint()
@@ -910,6 +967,7 @@ class DurablePreparationHost(PreparationReadAuthority):
             client = self._new_client(dispatch.attempt_id)
             bounded = BoundedChat(client, checkpoint=checkpoint, first_call=first_call,
                                   deadline=deadline, max_calls=len(row.frozen['public']['actors']) * 3 + 4)
+            self._bind_requests(client, row, bounded, cancelled)
             dependencies = create_knowledge_preparation(self.reader, self.display_graph_id,
                 chat_client=bounded, model_name=self.model_name, base_url=self.base_url,
                 frozen_graph=validate_graph(row.frozen['graph'], self.display_graph_id),
@@ -951,6 +1009,7 @@ class DurablePreparationHost(PreparationReadAuthority):
                 raise PreparationError('preparation_uncertain')
             checkpoint()
             # Close the transport before READY; failure quarantines the result.
+            requests = getattr(client, "_requests", None)
             closed = self._close_client(dispatch.attempt_id, client)
             client = None
             if not closed:
@@ -963,6 +1022,9 @@ class DurablePreparationHost(PreparationReadAuthority):
             self._owned_row(row, expected_revision=row.project_revision, deadline=deadline)
             checkpoint()
             self.store.update(self.principal, dispatch, state='ready', stage='ready', completed=100, receipt=receipt)
+            from .native_metering import GenerationRequests
+            if type(requests) is GenerationRequests:
+                requests.finish_paid(receipt['artifact_sha256'])
             return {'schema_version': 1, 'operation_id': str(row.operation_id),
                     'plan_sha256': row.plan_sha256, 'state': 'ready', 'artifact_sha256': receipt['artifact_sha256']}
         except BaseException:
