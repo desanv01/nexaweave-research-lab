@@ -280,7 +280,7 @@ def _child(connection,cancelled,frozen,factory,operation,parent_bundle,prior,dea
         answer=result['response']
         if type(answer) is not str or not answer.strip() or len(answer.encode('utf-8'))>16384:
             raise FollowupError('followup_failed')
-        validate_references(answer,context,require_native=False)
+        validate_references(answer,context,require_native='activity' in context['binding'])
         trace=result.get('executed_trace')
         if type(trace) is not list or len(trace)>2 or any(type(item) is not dict
                 or set(item)!= {'tool','parameters','observation'}
@@ -290,6 +290,9 @@ def _child(connection,cancelled,frozen,factory,operation,parent_bundle,prior,dea
             raise FollowupError('followup_failed')
         if challenge:
             verify_challenge(identity,context,prose,answer,trace)
+        else:
+            from .activity_report import require_activity_lookup
+            require_activity_lookup(context, trace)
         if len(encoded(trace))>FILE_BYTES:
             raise FollowupError('result_too_large')
         answer_sha=hashlib.sha256(answer.encode('utf-8')).hexdigest()

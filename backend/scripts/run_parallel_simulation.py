@@ -58,6 +58,7 @@ sys.path.insert(0, _backend_dir)
 # Prefer an installed execution package; retain trusted legacy source fallback.
 sys.path.append(os.path.join(_project_root, "services", "knowledge", "src"))
 
+from native_activity import RoundActivity
 from native_seed_posts import (
     INFORMATION_BRIDGE, SEED_BRIDGE_DELAY, apply_delayed_seed_transfer, apply_native_seed_posts,
     delayed_seed_destination, validate_information_bridge_clock, validate_native_seed_plan,
@@ -560,7 +561,7 @@ def get_active_agents_for_round(
     config: Dict[str, Any],
     current_hour: int,
     round_num: int,
-    *, simulated_minutes=None, native_dependencies=None
+    *, simulated_minutes=None, native_dependencies=None, activity=None
 ) -> List:
     """根据时间和配置决定本轮激活哪些Agent"""
     time_config = config.get("time_config", {})
@@ -572,14 +573,27 @@ def get_active_agents_for_round(
     peak_hours = time_config.get("peak_hours", [9, 10, 11, 14, 15, 20, 21, 22])
     off_peak_hours = time_config.get("off_peak_hours", [0, 1, 2, 3, 4, 5])
     
+    version = config.get("feed_policy_version")
+    extended = type(version) is int and version == 1
     if current_hour in peak_hours:
+        period = "peak"
         multiplier = time_config.get("peak_activity_multiplier", 1.5)
     elif current_hour in off_peak_hours:
+        period = "off_peak"
         multiplier = time_config.get("off_peak_activity_multiplier", 0.3)
+    elif extended and current_hour in time_config.get("morning_hours", []):
+        period = "morning"
+        multiplier = time_config.get("morning_activity_multiplier", 1.0)
+    elif extended and current_hour in time_config.get("work_hours", []):
+        period = "work"
+        multiplier = time_config.get("work_activity_multiplier", 1.0)
     else:
+        period = "normal"
         multiplier = 1.0
     
-    target_count = int(random.uniform(base_min, base_max) * multiplier)
+    base_draw = random.uniform(base_min, base_max)
+    target_count = int(base_draw * multiplier)
+    observations = []
     
     candidates = []
     for cfg in agent_configs:
@@ -592,11 +606,11 @@ def get_active_agents_for_round(
                 cfg, simulated_minutes if simulated_minutes is not None else current_hour * 60,
                 current_hour)
         
-        if eligibility_hour not in active_hours:
-            continue
-        
-        if random.random() < activity_level:
+        draw = random.random() if eligibility_hour in active_hours else None
+        if draw is not None and draw < activity_level:
             candidates.append(agent_id)
+        if activity is not None:
+            observations.append((agent_id, eligibility_hour, active_hours, activity_level, draw))
     
     selected_ids = random.sample(
         candidates, 
@@ -607,10 +621,31 @@ def get_active_agents_for_round(
     for agent_id in selected_ids:
         try:
             agent = env.agent_graph.get_agent(agent_id)
-            active_agents.append((agent_id, agent))
+            if agent is not None:
+                active_agents.append((agent_id, agent))
         except Exception:
             pass
     
+    if activity is not None:
+        offsets = {item[0]: item[1] for item in getattr(
+            getattr(native_dependencies, "_controls", None), "activity", ())}
+        active_ids = {item[0] for item in active_agents}
+        for actor, local, hours, probability, draw in observations:
+            if draw is None:
+                outcome, reason = "ineligible", "outside_hours"
+            elif draw >= probability:
+                outcome, reason = "unselected", "probability"
+            elif actor not in selected_ids:
+                outcome, reason = "unselected", "sample"
+            elif actor not in active_ids:
+                outcome, reason = "failed", "missing_actor"
+            else:
+                outcome, reason = "selected", "sample"
+            activity.emit("selection", outcome, actor, reason=reason, global_hour=current_hour,
+                          local_hour=local, active_hours=list(hours), timezone_offset_minutes=offsets.get(actor, 0),
+                          activity_probability=str(probability), probability_draw=None if draw is None else str(draw),
+                          period=period, multiplier=str(multiplier), base_draw=str(base_draw),
+                          target_count=target_count, candidate_count=len(candidates), selected_count=len(active_agents))
     return active_agents
 
 
@@ -642,9 +677,11 @@ async def step_native_round(platform, result, config, db_path, action_logger,
     round_num = round_index + 1
     simulated_minutes = round_index * minutes_per_round
     simulated_hour = (simulated_minutes // 60) % 24
+    activity = RoundActivity(result.env, platform, round_num, simulated_minutes, agent_names)
+    activity.start()
     active_agents = get_active_agents_for_round(
         result.env, config, simulated_hour, round_index,
-        simulated_minutes=simulated_minutes, native_dependencies=native_dependencies,
+        simulated_minutes=simulated_minutes, native_dependencies=native_dependencies, activity=activity,
     )
     if action_logger:
         action_logger.log_round_start(round_num, simulated_hour)
@@ -654,13 +691,15 @@ async def step_native_round(platform, result, config, db_path, action_logger,
     if 'dynamic_bridge' in config:
         if live is None or action_logger is None or getattr(native_dependencies, 'paired_rounds', None) is None:
             raise ValueError('live propagation requires a coordinated native session')
-        cursor, delivered = await live.before_round(
-            platform, result, round_num, cursor, action_logger, agent_names)
+        with activity.deliveries(action_logger):
+            cursor, delivered = await live.before_round(
+                platform, result, round_num, cursor, action_logger, agent_names)
         round_action_count += delivered
         total_actions += delivered
     prior_cursor = cursor
     if delayed_seed_destination(config, platform):
-        seed = await apply_delayed_seed_transfer(result.env, config, round_num, cursor, action_logger, agent_names)
+        with activity.deliveries(action_logger):
+            seed = await apply_delayed_seed_transfer(result.env, config, round_num, cursor, action_logger, agent_names)
         cursor = seed.trace_cursor  # The curated seed record already accounts for this native trace.
         round_action_count = seed.successful_count
         total_actions += round_action_count
@@ -674,6 +713,7 @@ async def step_native_round(platform, result, config, db_path, action_logger,
             live.after_round(platform, result, round_num, prior_cursor, cursor, action_logger)
         if action_logger:
             action_logger.log_round_end(round_num, round_action_count)
+        activity.finish()
         return cursor, total_actions, False
 
     if "LLMAction" not in globals():
@@ -681,20 +721,21 @@ async def step_native_round(platform, result, config, db_path, action_logger,
     actions = {agent: LLMAction() for _, agent in active_agents}
     if hasattr(native_dependencies, "startup_stage") and round_num == 1:
         native_dependencies.startup_stage = "first_action"
-    await result.env.step(actions)
+    await activity.step(actions, TWITTER_ACTIONS if platform == "twitter" else REDDIT_ACTIONS)
     if INFORMATION_BRIDGE in config:
         from native_seed_posts import record_bridge_feeds
         record_bridge_feeds(result.env, platform, round_num, cursor, action_logger)
 
+    receipt_options = {"receipts": activity.receipts} if activity.native else {}
     if platform == "twitter":
         capture_deadline = None
         if twitter_capture and hasattr(native_dependencies, "check_capture_projection"):
             capture_deadline = native_dependencies.check_capture_projection(result, round_num)
         actual_actions, cursor = fetch_new_actions_from_db(
-            db_path, cursor, agent_names, capture_deadline=capture_deadline,
+            db_path, cursor, agent_names, capture_deadline=capture_deadline, **receipt_options,
         )
     else:
-        actual_actions, cursor = fetch_new_actions_from_db(db_path, cursor, agent_names)
+        actual_actions, cursor = fetch_new_actions_from_db(db_path, cursor, agent_names, **receipt_options)
 
     for action_data in actual_actions:
         if action_logger:
@@ -707,6 +748,7 @@ async def step_native_round(platform, result, config, db_path, action_logger,
                 agent_name=action_data['agent_name'],
                 action_type=action_data['action_type'],
                 action_args=action_data['action_args'],
+                **{key: action_data[key] for key in ("success", "result") if key in action_data},
             )
             total_actions += 1
             round_action_count += 1
@@ -725,6 +767,7 @@ async def step_native_round(platform, result, config, db_path, action_logger,
             result, round_num, cursor, getattr(action_logger, "log_path", None),
             agent_names, **capture_options,
         )
+    activity.finish()
     return cursor, total_actions, True
 
 
@@ -823,15 +866,18 @@ async def run_twitter_simulation(
     if action_logger:
         action_logger.log_round_start(0, 0)  # round 0, simulated_hour 0
     
+    setup = RoundActivity(result.env, "twitter", 0, 0, agent_names)
+    setup.start()
     initial_action_count = 0
-    if native_dependencies is not None:
-        initial_action_count = await native_dependencies.apply_initial_network(
-            "twitter", result.env, action_logger, agent_names)
-        total_actions += initial_action_count
-    if hasattr(native_dependencies, "startup_stage"):
-        native_dependencies.startup_stage = "twitter_seed"
-    seed_result = await apply_native_seed_posts(
-        result.env, config, "twitter", action_logger, agent_names)
+    with setup.deliveries(action_logger):
+        if native_dependencies is not None:
+            initial_action_count = await native_dependencies.apply_initial_network(
+                "twitter", result.env, action_logger, agent_names)
+            total_actions += initial_action_count
+        if hasattr(native_dependencies, "startup_stage"):
+            native_dependencies.startup_stage = "twitter_seed"
+        seed_result = await apply_native_seed_posts(
+            result.env, config, "twitter", action_logger, agent_names)
     total_actions += seed_result.successful_count
     initial_action_count += seed_result.successful_count
     last_rowid = seed_result.trace_cursor
@@ -842,6 +888,7 @@ async def run_twitter_simulation(
         action_logger.log_round_end(0, initial_action_count)
     if native_dependencies is not None:
         last_rowid = native_dependencies.initial_trace_cursor(result.env)
+    setup.finish()
     
     # 主模拟循环
     time_config = config.get("time_config", {})
@@ -1000,15 +1047,18 @@ async def run_reddit_simulation(
     if action_logger:
         action_logger.log_round_start(0, 0)  # round 0, simulated_hour 0
     
+    setup = RoundActivity(result.env, "reddit", 0, 0, agent_names)
+    setup.start()
     initial_action_count = 0
-    if native_dependencies is not None:
-        initial_action_count = await native_dependencies.apply_initial_network(
-            "reddit", result.env, action_logger, agent_names)
-        total_actions += initial_action_count
-    if hasattr(native_dependencies, "startup_stage"):
-        native_dependencies.startup_stage = "reddit_seed"
-    seed_result = await apply_native_seed_posts(
-        result.env, config, "reddit", action_logger, agent_names)
+    with setup.deliveries(action_logger):
+        if native_dependencies is not None:
+            initial_action_count = await native_dependencies.apply_initial_network(
+                "reddit", result.env, action_logger, agent_names)
+            total_actions += initial_action_count
+        if hasattr(native_dependencies, "startup_stage"):
+            native_dependencies.startup_stage = "reddit_seed"
+        seed_result = await apply_native_seed_posts(
+            result.env, config, "reddit", action_logger, agent_names)
     total_actions += seed_result.successful_count
     initial_action_count += seed_result.successful_count
     last_rowid = seed_result.trace_cursor
@@ -1019,6 +1069,7 @@ async def run_reddit_simulation(
         action_logger.log_round_end(0, initial_action_count)
     if native_dependencies is not None:
         last_rowid = native_dependencies.initial_trace_cursor(result.env)
+    setup.finish()
     
     # 主模拟循环
     time_config = config.get("time_config", {})

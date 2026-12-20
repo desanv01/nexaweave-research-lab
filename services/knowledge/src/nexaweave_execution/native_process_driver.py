@@ -186,8 +186,13 @@ class NativeProcessDriver:
             actor = getattr(self, 'actor_endpoint', None)
             if actor is not None:
                 args += (None, actor.open(context, attempt, instance))
+            activity = getattr(self, 'activity_endpoint', None)
+            if activity is not None:
+                args += (None,) * (8 - len(args)) + (activity.open(context, attempt, instance),)
             process = context.Process(target=child_main, args=args, daemon=False)
             process.start()
+            if activity is not None:
+                activity.spawned()
             if actor is not None:
                 actor.spawned()
             failure_stage = "ready_setup"
@@ -507,5 +512,8 @@ class NativeProcessDriver:
             if not self._release(*pending):
                 return False
             self._pending = None
+        activity = getattr(self, 'activity_endpoint', None)
+        if activity is not None and not activity.close():
+            return False
         self._closed = True
         return True

@@ -15,10 +15,13 @@ from tools.run_unit_tests import LoopbackOnlySockets, _unit_environment
 
 UNIT_TARGETS = tuple(ROOT / 'backend/tests' / name for name in (
     'test_native_observations_api.py', 'test_native_observations_host.py',
-    'test_native_observation_reader.py'))
+    'test_native_observation_reader.py', 'test_group07_activity.py')) + (
+    ROOT / 'services/knowledge/tests/test_activity_graph.py',)
+JOURNAL_TARGET = ROOT / 'services/knowledge/tests/test_activity_journal.py'
 ENGINE_TARGET = ROOT / 'backend/engine_tests/test_connected_native_observations.py'
 PG_TARGET = ROOT / 'services/knowledge/tests/test_native_observations_authority.py'
 MARKERS = ('postgres: approved disposable PostgreSQL authority\n'
+           'neo4j: separate installed graph integration fixture\n'
            'native_observations_engine: freshly generated real native receipt-bound observations\n'
            'native_launch_temporal: inherited actual connected Temporal native launch\n'
            'native_launch_engine: inherited actual generated-preparation owned OASIS native launch')
@@ -41,7 +44,7 @@ def child(mode: str) -> int:
             passed = 0
             skipped = 0
             paths = {}
-            targets = {path.name: 0 for path in (*UNIT_TARGETS, PG_TARGET, ENGINE_TARGET)}
+            targets = {path.name: 0 for path in (*UNIT_TARGETS, PG_TARGET, JOURNAL_TARGET, ENGINE_TARGET)}
             def pytest_collection_finish(self, session):
                 self.collected = len(session.items)
                 self.paths = {item.nodeid: Path(item.path).name for item in session.items}
@@ -59,9 +62,9 @@ def child(mode: str) -> int:
             selection = 'native_observations_engine'
             required = (ENGINE_TARGET.name,)
         elif mode == 'integration':
-            targets = (PG_TARGET,)
-            selection = 'postgres and not native_observations_engine'
-            required = (PG_TARGET.name,)
+            targets = (PG_TARGET, JOURNAL_TARGET)
+            selection = 'postgres and not native_observations_engine and not neo4j'
+            required = (PG_TARGET.name, JOURNAL_TARGET.name)
         else:
             targets = UNIT_TARGETS
             selection = 'not postgres and not native_observations_engine'
@@ -76,7 +79,8 @@ def child(mode: str) -> int:
         ], plugins=[accounting]))
         complete = (result == 0 and accounting.collected > 0 and
                     accounting.collected == accounting.passed and accounting.skipped == 0 and
-                    all(accounting.targets[name] > 0 for name in required))
+                    all(accounting.targets[name] > 0 for name in required) and
+                    (mode != 'integration' or accounting.targets[JOURNAL_TARGET.name] == 4))
         print(json.dumps(dict(native_observations_mode=mode, collected=accounting.collected,
             passed=accounting.passed, skipped=accounting.skipped, targets=accounting.targets,
             complete=complete), sort_keys=True))

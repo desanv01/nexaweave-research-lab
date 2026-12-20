@@ -53,7 +53,8 @@ def validate_context(value, binding=None, *, tick=None):
         exact(value, ('schema_version', 'binding', 'graph', 'native_records', 'native_manifest') +
               (('sources',) if version == 2 else ('source_text', 'passages')))
         restored_event = 'native_event' in value['binding']
-        if version == 2 or restored_event:
+        activity = 'activity' in value['binding']
+        if version == 2 or restored_event or activity:
             refusal_deadline = time.monotonic() + 15
             def check():
                 if tick is not None:
@@ -136,9 +137,14 @@ def validate_context(value, binding=None, *, tick=None):
         from .native_observations_client import output_names, LOG_BYTES, OUTPUT_BYTES, AGGREGATE_BYTES
         platforms = value['binding']['native']['platforms']
         exact(value['native_records'], platforms)
-        manifest = exact(value['native_manifest'], ('schema_version', 'files'))
-        integer(manifest['schema_version'], 1, 1)
-        names = output_names(platforms, restored=True) if restored_event else output_names(platforms)
+        if activity:
+            from .activity_report import validate_archive
+            validate_archive(value['binding'], value['native_manifest'], value['native_records'])
+            manifest, names = {'files': []}, ()
+        else:
+            manifest = exact(value['native_manifest'], ('schema_version', 'files'))
+            integer(manifest['schema_version'], 1, 1)
+            names = output_names(platforms, restored=True) if restored_event else output_names(platforms)
         if type(manifest['files']) is not list or len(manifest['files']) != len(names):
             raise ValueError
         for file, name in zip(manifest['files'], names):
@@ -149,7 +155,7 @@ def validate_context(value, binding=None, *, tick=None):
             if file['name'] != name:
                 raise ValueError
         if (sum(f['size'] for f in manifest['files']) > AGGREGATE_BYTES
-                or digest(manifest) != value['binding']['native']['evidence_sha256']):
+                or (not activity and digest(manifest) != value['binding']['native']['evidence_sha256'])):
             raise ValueError
         for platform, coverage in zip(platforms, value['binding']['coverage']):
             check()
@@ -164,7 +170,8 @@ def validate_context(value, binding=None, *, tick=None):
                 if record['index'] != index or type(record['raw_json']) is not str:
                     raise ValueError
                 raw = record['raw_json'].encode('utf-8')
-                parse_record(raw)
+                if not activity:
+                    parse_record(raw)
                 if sha(record['record_sha256']) != hashlib.sha256(raw).hexdigest():
                     raise ValueError
                 refs.append('native:%s:%d:%s' % (platform, index, record['record_sha256']))
@@ -220,7 +227,8 @@ def freeze_context(observations, read_facade, payload, *, deadline=None, tick=No
     """Keep native file and selected event leases through final snapshot comparison."""
     multiple = type(payload) is dict and payload.get('schema_version') == 2
     selected_event = type(payload) is dict and 'native_event' in payload
-    if multiple or selected_event:
+    activity = type(payload) is dict and 'activity' in payload
+    if multiple or selected_event or activity:
         refusal_deadline = time.monotonic() + 15
         deadline = refusal_deadline if deadline is None else min(deadline, refusal_deadline)
         caller_tick = tick
@@ -236,7 +244,8 @@ def freeze_context(observations, read_facade, payload, *, deadline=None, tick=No
         raise ReportError('report_unavailable')
     if tick is not None:
         tick()
-    reference = dict(schema_version=2 if selected_event else 1, launch_id=payload['launch_id'], launch_sha256=payload['launch_sha256'],
+    reference = dict(schema_version=payload['activity']['launch_version'] if activity else 2 if selected_event else 1,
+                     launch_id=payload['launch_id'], launch_sha256=payload['launch_sha256'],
                      platform='twitter', offset=0, limit=1)
     # Platform membership is validated by existing authority. Select the first
     # requested platform from the authoritative row before accessing any files.
@@ -245,9 +254,15 @@ def freeze_context(observations, read_facade, payload, *, deadline=None, tick=No
     if tick is not None:
         tick()
     row, prep, native, launch = observations._authority(reference)
+    if not activity and not selected_event:
+        from .activity_report import full_barrier
+        full_barrier(observations.launch, row)
     if selected_event and (launch['schema_version'] != 2 or tuple(row.request.platforms) != ('twitter',)):
         raise ReportError('conflict')
     if prep.frozen['public'].get('schema_version', 1) == 2:
+        # A revision list alone cannot confer access to the unselected text.
+        if activity and prep.frozen['public']['options'].get('source_context') is not None:
+            raise ReportError('conflict')
         declared = [source['source_revision'] for source in prep.frozen['public']['sources']]
         if not multiple or payload['source_revisions'] != declared:
             raise ReportError('conflict')
@@ -295,7 +310,7 @@ def freeze_context(observations, read_facade, payload, *, deadline=None, tick=No
             if time.monotonic() >= deadline:
                 raise ReportError('timeout')
             return validate_graph(graph, observations.display_graph_id)
-        if selected_event and type(read_facade) is KnowledgeReadFacade and read_facade._client_factory is None:
+        if (selected_event or activity) and type(read_facade) is KnowledgeReadFacade and read_facade._client_factory is None:
             from .knowledge_transport import KnowledgeCooperativeAbort, KnowledgeTransportFailure
             try:
                 with read_facade.parent_verification_session(deadline=deadline, tick=tick):
@@ -345,7 +360,11 @@ def freeze_context(observations, read_facade, payload, *, deadline=None, tick=No
         raise ReportError('conflict')
     if tick is not None:
         tick()
-    if selected_event:
+    if activity:
+        from contextlib import nullcontext
+        from .activity_report import selected_record
+        recording = nullcontext(selected_record(observations, reference, row, payload['activity']))
+    elif selected_event:
         output = root.parent / ('native_child_' + row.run_id.hex)
         # Reuse the restored layout and the full connected manifest lease.
         recording = observations.reader._read(
@@ -404,10 +423,12 @@ def freeze_context(observations, read_facade, payload, *, deadline=None, tick=No
             binding['source_set'] = dict(schema_version=1, source_revisions=list(payload['source_revisions']))
         if proof is not None:
             binding['native_event'] = proof
+        if activity:
+            binding['activity'] = observed['activity']
         body = dict(binding=binding, graph=graph, native_records=observed['records'], native_manifest=observed['manifest'])
         context = (validate_context(dict(body, schema_version=2, sources=sources), tick=tick) if multiple else
                    validate_context(dict(body, schema_version=1, source_text=retained.text, passages=passages),
-                                    tick=tick if proof is not None else None))
+                                    tick=tick if proof is not None or activity else None))
         if tick is not None:
             tick()
         after, current, native_after, final_launch = observations._authority(reference)
@@ -430,6 +451,8 @@ def freeze_context(observations, read_facade, payload, *, deadline=None, tick=No
             raise ReportError('conflict')
         if tick is not None:
             tick()
+        if activity and selected_record(observations, reference, row, payload['activity']) != observed:
+            raise ReportError('conflict')
         yield context
 
 

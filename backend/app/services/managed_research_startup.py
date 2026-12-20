@@ -652,6 +652,9 @@ async def _run_workers(config_class, settings, host, port, connect, account, roo
     address, namespace, queue = temporal_config
     report_facade = followup_facade = None
     async with recovery.workers(AsyncExitStack()) as workers:
+        from .run_activity import managed_activity
+        observations = workers.enter_context(managed_activity(
+            launch, settings, report_settings[3] if report_settings is not None else None))
         async def drain_native(_exc_type, primary_error, _traceback):
             try:
                 await recovery.drain_native(native_worker)
@@ -720,6 +723,7 @@ async def _run_workers(config_class, settings, host, port, connect, account, roo
             config_class, read_facade=reader,
             preparation_facade=KnowledgePreparationFacade(settings, host=preparation),
             native_launch_facade=NativeLaunchFacade(settings, host=launch),
+            native_observations_facade=observations,
             connected_report_facade=report_facade,
             connected_followup_facade=followup_facade,
         )

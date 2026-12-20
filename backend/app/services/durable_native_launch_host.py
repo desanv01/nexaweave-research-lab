@@ -110,6 +110,7 @@ class DurableNativeLaunchHost:
         self._interview_reply = audited_scripted_interview
         from .actor_owner import OwnerRegistry
         self.actor_owners = OwnerRegistry()
+        self.activity = None
         self.account_id,self.ceiling,self.authorize = account_id,ceiling_microusd,authorize
         self.connect = connection_factory
         self.store,self.native,self.budget = NativeLaunchStore(connection_factory),NativeRunStore(connection_factory),BudgetLedger(connection_factory)
@@ -901,6 +902,9 @@ class DurableNativeLaunchHost:
         host = NativePreparedHost(principal=self.principal,request=request,session_factory=factory,
             connection_factory=self.connect,dispatch_allowed=lambda req:self._dispatch_allowed(row,req,execution))
         coordinator = host.supervisor.coordinator
+        if self.activity is not None:
+            from .activity_channel import ActivityEndpoint
+            coordinator.driver.activity_endpoint = ActivityEndpoint(self.activity.journal, request)
         if row.frozen['identity'].get('retain_actors'):
             coordinator.driver.actor_endpoint = self.actor_owners.allocate(request)
             coordinator.driver.actor_endpoint.owner_id = coordinator.owner_id

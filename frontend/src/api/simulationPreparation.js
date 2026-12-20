@@ -113,6 +113,36 @@ export function pairedCheckpointRound(options, actorCount) {
   const cut = selected ? options.paired_checkpoint_round : 1
   return Number.isSafeInteger(cut) && cut >= 1 && cut < rounds ? cut : null
 }
+export function validateExecutionControls(c, platforms, count) {
+  fields(c, 'schema_version ranked recommendation_presets initial_follows agent_activity')
+  if (c.schema_version !== 1 || typeof c.ranked !== 'boolean') bad()
+  const presets = { twitter: ['balanced_random', 'following_only'], reddit: ['compact_popularity', 'broad_popularity'] }
+  for (const obj of [c.recommendation_presets, c.initial_follows]) {
+    if (!obj || Object.getPrototypeOf(obj) !== Object.prototype || Object.keys(obj).some(k => !platforms.includes(k))) bad()
+  }
+  for (const [p, preset] of Object.entries(c.recommendation_presets)) if (!presets[p].includes(preset)) bad()
+  for (const edges of Object.values(c.initial_follows)) {
+    const seen = new Set()
+    list(edges, 1000, edge => {
+      fields(edge, 'follower_agent_id followee_agent_id')
+      const { follower_agent_id: from, followee_agent_id: to } = edge
+      int(from, count - 1); int(to, count - 1)
+      if (from === to || seen.has(from + '/' + to)) bad()
+      seen.add(from + '/' + to)
+    })
+  }
+  const seen = new Set()
+  list(c.agent_activity, count, actor => {
+    fields(actor, 'agent_id timezone_offset_minutes active_hours probability_percent')
+    int(actor.agent_id, count - 1); int(actor.timezone_offset_minutes, 840, -720)
+    int(actor.probability_percent, 100)
+    list(actor.active_hours, 24, h => int(h, 23))
+    if (seen.has(actor.agent_id) || new Set(actor.active_hours).size !== actor.active_hours.length) bad()
+    seen.add(actor.agent_id)
+  })
+  return c
+}
+
 export function preparationOptions(v, version = 1, revisions) {
   const checkpoint = version === 2 && v && Object.hasOwn(v, 'reddit_checkpoint')
   const selected = version === 2 && v && Object.hasOwn(v, 'source_context')
@@ -124,12 +154,17 @@ export function preparationOptions(v, version = 1, revisions) {
   fields(v, 'types max_agents seed platforms max_rounds simulation_requirement' + (checkpoint ? ' reddit_checkpoint' : '') +
     (selected ? ' source_context' : '') + (seedTransfer ? ' twitter_to_reddit_seed_index' : '') +
     (seedDelay ? ' twitter_to_reddit_seed_delay_rounds' : '') + (controlled ? ' information_bridge' : '') +
-    (live ? ' dynamic_bridge' : '') + (pairedCut ? ' paired_checkpoint_round' : ''))
+    (live ? ' dynamic_bridge' : '') + (pairedCut ? ' paired_checkpoint_round' : '') +
+    (Object.hasOwn(v, 'execution_controls') ? ' execution_controls' : ''))
   if (selected) selectedContext(v.source_context, revisions)
   if (v.types !== null) { list(v.types, 50, label); if (new Set(v.types).size !== v.types.length) bad() }
   int(v.max_agents, 100, 1); int(v.seed, 4294967295); int(v.max_rounds, 24, 1)
   if (![['twitter'], ['reddit'], ['twitter', 'reddit']].some(p => equal(p, v.platforms))) bad()
   if (live) validateDynamicBridge(v, v.max_agents)
+  if (Object.hasOwn(v, 'execution_controls')) {
+    if (pairedCut || checkpoint) bad()
+    validateExecutionControls(v.execution_controls, v.platforms, v.max_agents)
+  }
   if (pairedCut && pairedCheckpointRound(v) === null) bad()
   if (controlled) {
     if (checkpoint || seedTransfer || seedDelay || !equal(v.platforms, ['twitter', 'reddit'])) bad()
@@ -319,6 +354,7 @@ export async function validatePreparationResult(value, { graph, payload, source,
       if (new Set(actor.labels).size !== actor.labels.length || index && value.actors[index - 1].source_entity_uuid >= actor.source_entity_uuid || value.options.types?.length && !actor.labels.some(l => value.options.types.includes(l))) bad()
     }, 1)
     if (value.options.dynamic_bridge) validateDynamicBridge(value.options, value.actors.length)
+    if (value.options.execution_controls) validateExecutionControls(value.options.execution_controls, value.options.platforms, value.actors.length)
     if (Object.hasOwn(value.options, 'paired_checkpoint_round') &&
         pairedCheckpointRound(value.options, value.actors.length) === null) bad()
     if (value.options.reddit_checkpoint && (value.actors.length < 2 ||

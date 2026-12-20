@@ -14,15 +14,15 @@ const bool = v => { if (typeof v !== 'boolean') fail() }
 function text(v, max = 262144, min = 0) {
   if (typeof v !== 'string' || v.length > max * 2 || [...v].length > max || [...v].length < min || /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(v)) fail()
 }
-function detach(v, depth = 0) {
+function detach(v, depth = 0, key = '') {
   if (depth > 16) fail()
   if (v === null || typeof v === 'boolean') return v
-  if (typeof v === 'number') { int(v, Number.MAX_SAFE_INTEGER); return v }
+  if (typeof v === 'number') { int(v, Number.MAX_SAFE_INTEGER, key === 'timezone_offset_minutes' ? -720 : 0); return v }
   if (typeof v === 'bigint') { if (v < 0n || v > 9223372036854775807n) fail(); return v }
   if (typeof v === 'string') { text(v, 4194304); return v }
   if (Array.isArray(v)) { if (v.length > 2048) fail(); return Array.from(v, x => detach(x, depth + 1)) }
   if (!v || Object.getPrototypeOf(v) !== Object.prototype || Object.keys(v).length > 100) fail()
-  return Object.fromEntries(Object.entries(v).map(([k, x]) => { text(k, 256); return [k, detach(x, depth + 1)] }))
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => { text(k, 256); return [k, detach(x, depth + 1, k)] }))
 }
 function wireJson(v) {
   if (typeof v === 'bigint') return v.toString()
@@ -39,6 +39,39 @@ const immutable = 'schema_version report_id binding options context_sha256 sourc
 const pickIdentity = v => Object.fromEntries(immutable.map(k => [k, v[k]]))
 export const REPORT_ERROR_STATUS = Object.freeze({ invalid_request: 400, invalid_reply: 502, unauthorized: 401, origin_denied: 403, not_found: 404, conflict: 409, tombstoned: 410, busy: 409, result_too_large: 413, report_unavailable: 503, model_calls_disabled: 409, budget_denied: 409, report_failed: 409, report_cancelled: 409, report_uncertain: 409, timeout: 503, transport_failure: 503, internal_error: 500 })
 export const reportIdentity = v => ({ schema_version: 1, report_id: v.report_id, plan_sha256: v.plan_sha256 })
+
+function activityWindow(a) {
+  fields(a, 'launch_version seq platform_index platform round event_id sha256')
+  int(a.launch_version, 5, 1)
+  if (a.launch_version === 3 || !['twitter', 'reddit'].includes(a.platform)) fail()
+  int(a.seq, 2147483647, 1)
+  int(a.round, 2147483647)
+  int(a.platform_index, Math.min(9999, a.seq - 1))
+  uuid(a.event_id)
+  hash(a.sha256)
+  return [{ platform: a.platform, offset: a.platform_index, count: 1 }]
+}
+
+export function validateActivityBinding(b) {
+  if (!Object.hasOwn(b, 'activity')) return
+  const a = b.activity
+  fields(a, 'selection episode_id fingerprint graph_sha256 record_sha256 dependency_sha256')
+  uuid(a.episode_id)
+  for (const key of ['fingerprint', 'graph_sha256', 'record_sha256', 'dependency_sha256']) hash(a[key])
+  const [w] = activityWindow(a.selection)
+  const expected = 'native:' + w.platform + ':' + w.offset + ':' + a.record_sha256
+  if (!same(b.reference_keys.filter(k => k.startsWith('native:')), [expected])) fail()
+}
+
+export async function reportSelection(input, graph) {
+  if (!Object.hasOwn(input, 'activity')) return nativeObservationSelection(input, graph)
+  const { activity, ...rest } = detach(input)
+  const selected = await nativeObservationSelection(rest, graph)
+  if (!selected.launch.request.platforms.includes(activity.platform)) fail()
+  const a = { ...activity, launch_version: selected.launch.schema_version }
+  activityWindow(a)
+  return { ...selected, activity: a }
+}
 export function newReportId() { if (!globalThis.crypto?.randomUUID) fail('invalid_request'); return globalThis.crypto.randomUUID() }
 function windows(v, platforms = ['twitter', 'reddit']) {
   if (v === null) return
@@ -60,10 +93,10 @@ export function connectedReportPayload(value, method = 'status') {
   try {
     const v = detach(value)
     const multiple = method === 'plan' && v.schema_version === 2
-    fields(v, method === 'plan' ? 'schema_version report_id launch_id launch_sha256 requirement output_language native_windows' + (multiple ? ' source_revisions' : '') : method === 'download' ? 'schema_version report_id plan_sha256 kind section_index' : 'schema_version report_id plan_sha256')
+    fields(v, method === 'plan' ? 'schema_version report_id launch_id launch_sha256 requirement output_language native_windows' + (Object.hasOwn(v, 'activity') ? ' activity' : '') + (multiple ? ' source_revisions' : '') : method === 'download' ? 'schema_version report_id plan_sha256 kind section_index' : 'schema_version report_id plan_sha256')
     if (!['plan', 'start', 'status', 'cancel', 'read', 'download'].includes(method) || (v.schema_version !== 1 && !multiple)) fail()
     uuid(v.report_id)
-    if (method === 'plan') { uuid(v.launch_id); hash(v.launch_sha256); options({ requirement: v.requirement, output_language: v.output_language, native_windows: v.native_windows }) }
+    if (method === 'plan') { uuid(v.launch_id); hash(v.launch_sha256); options({ requirement: v.requirement, output_language: v.output_language, native_windows: v.native_windows }); if (Object.hasOwn(v, 'activity') && !same(activityWindow(v.activity), v.native_windows)) fail() }
     else hash(v.plan_sha256)
     if (multiple) sourceRevisions(v.source_revisions)
     if (method === 'download') reportArtifactName(v)
@@ -78,7 +111,7 @@ export function reportArtifactName({ kind, section_index }) {
   return names[kind]
 }
 function binding(v, opts, graph) {
-  fields(v, 'display_graph_id principal scope project_revision source preparation native coverage reference_keys' + (v && Object.hasOwn(v, 'source_set') ? ' source_set' : ''))
+  fields(v, 'display_graph_id principal scope project_revision source preparation native coverage reference_keys' + (v && Object.hasOwn(v, 'activity') ? ' activity' : '') + (v && Object.hasOwn(v, 'source_set') ? ' source_set' : ''))
   if (typeof graph !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(graph) || v.display_graph_id !== graph || typeof v.principal !== 'string' || !/^[\x20-\x7e]{1,128}$/.test(v.principal) || !v.principal.trim()) fail()
   fields(v.scope, 'schema_version workspace_id project_id graph_id run_id branch_id layer')
   if (v.scope.schema_version !== 1 || v.scope.layer !== 'source' || v.scope.run_id !== null || v.scope.branch_id !== null) fail()
@@ -119,6 +152,7 @@ function binding(v, opts, graph) {
   })
   const expectedKeys = v.coverage.flatMap(c => c.windows.flatMap(w => Array.from({ length: w.count }, (_, i) => `${c.platform}:${w.offset + i}`)))
   if (!same(nativeKeys, expectedKeys)) fail()
+  validateActivityBinding(v)
 }
 function manifest(v) {
   fields(v, 'schema_version files')
@@ -167,12 +201,14 @@ export async function validateConnectedReportResult(value, { graph, payload, sel
     if (value.plan_sha256 !== await digest(pickIdentity(value))) fail()
     if (planning) {
       if (!selection || value.state !== 'planned' || value.binding.native.run_id !== payload.launch_id || value.binding.native.launch_sha256 !== payload.launch_sha256 || !same(value.options, { requirement: payload.requirement, output_language: payload.output_language, native_windows: payload.native_windows })) fail()
+      if (!same(value.binding.activity?.selection ?? null, payload.activity ?? null)) fail()
       if (payload.schema_version === 2) {
         if (!Object.hasOwn(value.binding, 'source_set') || !same(value.binding.source_set, { schema_version: 1, source_revisions: payload.source_revisions })) fail()
       } else if (Object.hasOwn(value.binding, 'source_set')) fail()
     } else if (value.plan_sha256 !== payload.plan_sha256) fail()
     if (selection) {
-      const selected = await nativeObservationSelection(selection, graph), launch = selected.launch, prep = selected.preparation, b = value.binding
+      const selected = await reportSelection(selection, graph), launch = selected.launch, prep = selected.preparation, b = value.binding
+      if (!same(b.activity?.selection ?? null, selected.activity ?? null)) fail()
       if (b.principal !== launch.request.principal || !same(b.scope, launch.scope) || b.project_revision !== launch.request.project_revision || !same(b.source, prep.source) || !same(b.preparation, launch.preparation) || !same(b.native, { run_id: launch.request.run_id, launch_sha256: launch.launch_sha256, request_fingerprint: launch.receipt.request_fingerprint, evidence_sha256: launch.receipt.evidence_sha256, platforms: launch.request.platforms })) fail()
       if (prep.schema_version === 2 && (!same(b.source_set, { schema_version: 1, source_revisions: prep.sources.map(source => source.source_revision) }) || planning && (payload.schema_version !== 2 || !same(payload.source_revisions, prep.sources.map(source => source.source_revision))))) fail()
     }
@@ -290,7 +326,8 @@ export function createConnectedReportsChannel({ fetchImpl, deadlineMs, connectio
     })
     try {
       if (method === 'plan') {
-        selection = await guarded(nativeObservationSelection(selection, current.graph)); owned()
+        selection = await guarded(reportSelection(selection, current.graph)); owned()
+        if (!same(payload.activity ?? null, selection.activity ?? null)) fail('invalid_request')
         if (selection.launch.request.run_id !== payload.launch_id || selection.launch.launch_sha256 !== payload.launch_sha256) fail('invalid_request')
         const prep = selection.preparation
         if (prep.schema_version === 2 && (payload.schema_version !== 2 || !same(payload.source_revisions, prep.sources.map(source => source.source_revision)))) fail('invalid_request')

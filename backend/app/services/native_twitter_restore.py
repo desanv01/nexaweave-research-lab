@@ -897,8 +897,17 @@ def _read_acknowledged_twitter_action(native, database, manifest, result, names,
             raise RecordingError()
     elif logged_content != content:
         raise RecordingError()
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0)) as connection:
+        connection.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+        trace = connection.execute(
+            "SELECT rowid, user_id FROM trace WHERE rowid > ? AND rowid <= ? AND action = 'create_post' LIMIT 2",
+            (manifest["cursor"], cursor),
+        ).fetchall()
+    if (len(trace) != 1 or trace[0][1] != agent_id
+            or _identity(_round_file_stat(_safe(database))) != identity):
+        raise RecordingError()
     _remaining(deadline)
-    return action
+    return action, trace[0][0]
 
 
 def _append_restored_twitter_log(log_path, manifest, position, action, deadline):
@@ -1058,12 +1067,17 @@ async def _run_fresh_restored_twitter(
             os.environ.pop("OASIS_DB_PATH", None)
         else:
             os.environ["OASIS_DB_PATH"] = previous_path
-    action = _read_acknowledged_twitter_action(native, database, manifest, result, names, content, deadline)
+    action, trace = _read_acknowledged_twitter_action(native, database, manifest, result, names, content, deadline)
     _append_restored_twitter_log(child / "actions.jsonl", manifest, position, action, deadline)
     if (_round_inventory(checkpoint, deadline) != inventory
             or _retained_twitter_inventory(prepared_root, deadline) != producer_inventory):
         raise RecordingError()
     _remaining(deadline)
+    from .activity_channel import publish
+    publish(dict(platform='twitter', round=position[0] + 1, actor_id=action['agent_id'],
+                 kind='action', action='CREATE_POST', outcome='committed',
+                 native_id=trace, simulated_minutes=position[3] + position[2],
+                 data=dict(action['action_args'], actor_name=action['agent_name'])))
     return result
 
 

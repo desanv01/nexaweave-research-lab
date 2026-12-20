@@ -1,6 +1,6 @@
 // Protected follow-up wire boundary. Browser history is never generation authority.
 import { WorkbenchError } from './workbench.js'
-import { parseConnectedReportJson, reportIdentity, reportSnapshot, validateConnectedReportResult } from './connectedReports.js'
+import { validateActivityBinding, parseConnectedReportJson, reportIdentity, reportSnapshot, validateConnectedReportResult } from './connectedReports.js'
 import { sha256 } from './sourceLibrary.js'
 
 const enc = new TextEncoder()
@@ -80,7 +80,7 @@ function parentBinding(v, graph) {
   fields(v.report, 'report_id plan_sha256 receipt_sha256 manifest_sha256 full_report_sha256')
   uuid(v.report.report_id); for (const k of ['plan_sha256', 'receipt_sha256', 'manifest_sha256', 'full_report_sha256']) hash(v.report[k])
   const b = v.native_binding
-  fields(b, 'display_graph_id principal scope project_revision source preparation native coverage reference_keys' + (b && Object.hasOwn(b, 'source_set') ? ' source_set' : ''))
+  fields(b, 'display_graph_id principal scope project_revision source preparation native coverage reference_keys' + (b && Object.hasOwn(b, 'activity') ? ' activity' : '') + (b && Object.hasOwn(b, 'source_set') ? ' source_set' : ''))
   if (b.display_graph_id !== graph || b.principal !== v.principal || !same(b.scope, v.scope)) fail()
   integer(b.project_revision, 2147483647, 1)
   fields(b.source, 'source_revision source_name source_sha256'); uuid(b.source.source_revision); scalar(b.source.source_name, 256, 1); hash(b.source.source_sha256)
@@ -102,6 +102,7 @@ function parentBinding(v, graph) {
   b.reference_keys.forEach(k => { scalar(k, 160, 1); if (/^source:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(k)) return; const m = k.match(/^native:(twitter|reddit):(0|[1-9][0-9]{0,3}):[0-9a-f]{64}$/); if (!m || !b.coverage.find(c => c.platform === m[1])?.windows.some(w => Number(m[2]) >= w.offset && Number(m[2]) < w.offset + w.count)) fail(); nativeKeys.push(`${m[1]}:${m[2]}`) })
   const expectedKeys = b.coverage.flatMap(c => c.windows.flatMap(w => Array.from({ length: w.count }, (_, i) => `${c.platform}:${w.offset + i}`)))
   if (!same(nativeKeys, expectedKeys)) fail()
+  validateActivityBinding(b)
 }
 async function frozenHistory(v, binding) {
   fields(v, 'head_sha256 total_completed window_start pairs'); hash(v.head_sha256); integer(v.total_completed, 1000); integer(v.window_start, 1000, 1)
@@ -163,6 +164,7 @@ export async function validateConnectedFollowupResult(input, { graph, payload, p
 }
 function references(content, turn) {
   const admitted = new Set(turn.binding.native_binding.reference_keys); let count = 0
+  if (turn.binding.native_binding.activity && !content.includes('[[native:')) fail()
   for (const match of content.matchAll(/(?<!\[)\[\[([^\[\]]+)\]\](?!\])/g)) { if (!admitted.has(match[1])) fail(); count++ }
   const remainder = content.replace(/(?<!\[)\[\[([^\[\]]+)\]\](?!\])/g, '')
   if (!count || remainder.includes('[[') || remainder.includes(']]')) fail()

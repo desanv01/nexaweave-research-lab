@@ -187,6 +187,16 @@ async def _idle(platform):
         raise ValueError("pending Reddit writer work")
 
 
+def _observe_seed(seed, cursor, producer=None):
+    from .activity_channel import publish
+    data = dict(content=seed.content, post_id=1)
+    if producer is not None:
+        data.update(inherited=True, origin_run_id=str(producer.run_id))
+    publish(dict(platform='reddit', kind='seed', actor_id=seed.actor_id, round=0,
+                 action='CREATE_POST', outcome='committed', native_id=cursor,
+                 simulated_minutes=1, data=data))
+
+
 async def _advance(env, clock, cursor, actor_id, content):
     platform = env.platform
     await _idle(platform)
@@ -209,6 +219,11 @@ async def _advance(env, clock, cursor, actor_id, content):
             or trace[0][:3] != (cursor + 1, actor_id, "create_comment") or trace[0][-1] != tick
             or json.loads(trace[0][3]) != {"comment_id": 1, "content": content}):
         raise ValueError("invalid Reddit continuation suffix")
+    from .activity_channel import publish
+    publish(dict(platform='reddit', kind='action', actor_id=actor_id, round=1,
+                 action='CREATE_COMMENT', outcome='committed', native_id=cursor + 1,
+                 simulated_minutes=clock.elapsed_seconds // 60,
+                 data=dict(post_id=1, comment_id=1, content=content)))
     return {"trace_cursor": cursor + 1, "actor_id": actor_id, "post_id": 1, "comment_id": 1,
             "clock": clock.wire()}
 
@@ -261,6 +276,7 @@ async def produce_reddit_checkpoint(prepared, request, producer_dir, *, checkpoi
             cursor = _prefix(env.platform.db, profiles, seed, clock, deadline)
             if (seeded.successful_count, seeded.trace_cursor) != (1, cursor):
                 raise ValueError("invalid Reddit seed acknowledgement")
+            _observe_seed(seed, cursor)
             if checkpoint is None:
                 result = await _advance(env, clock, cursor, actor_id, content)
     finally:
@@ -346,6 +362,7 @@ async def restore_reddit_checkpoint(prepared, request, *, producer_request, prod
             raise ValueError("invalid Reddit checkpoint journal mode")
         _bound_schema(db, deadline)
         cursor = _prefix(db, profiles, seed, clock, deadline)
+        _observe_seed(seed, cursor, producer_request)
         if (cursor != manifest["trace_cursor"] or _child_file_identity(_child_stat(path)) != identity):
             raise ValueError("changed Reddit restore input")
         _child_no_sidecars(path)

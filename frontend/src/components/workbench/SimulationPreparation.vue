@@ -19,6 +19,27 @@ const bridge = ref(bridgeDefaults())
 const transferCopy = computed(() => controlled.value ? copy.value.bridge : copy.value.seedTransfer)
 const canTransferSeed = computed(() => !redditCheckpoint.value && twitter.value && reddit.value)
 const pairedCut = ref('')
+const freshControls = () => ({ enabled: false, ranked: false, twitter: '', reddit: '', follows: [], actors: [] })
+const controls = ref(freshControls())
+const controlLabels = computed(() => ({
+  en: ['Feed and activity settings', 'Customize this run. Checkpoint capture will be unavailable.', 'Native defaults', 'Balanced random', 'Following only', 'Compact popularity', 'Broad popularity', 'Apply feed weights and morning and work periods', 'Initial follow', 'Actor schedule', 'Account ID (from 0)', 'Follows account', 'Local hours (0–23, comma-separated)', 'UTC offset in minutes', 'Chance of activity (%)', 'Remove', 'Add', 'After native sampling, order posts by creation order, engagement relative to the viral threshold, topic overlap and follows.'],
+  zh: ['动态与活跃设置', '使用自定义设置。此模式不支持保存检查点。', '原生默认值', '均衡随机', '仅关注', '精简热度', '广泛热度', '按建议权重排列帖子并启用早间与工作时段', '初始关注', '角色时间表', '账号编号（从 0 开始）', '关注的账号', '当地小时（0–23，逗号分隔）', 'UTC 偏移分钟', '活跃概率（%）', '移除', '添加', '原生采样后，按发布时间、互动与传播阈值、话题匹配及关注关系排序。'],
+  ms: ['Tetapan suapan dan aktiviti', 'Sesuaikan simulasi ini. Simpanan titik semak tidak tersedia.', 'Lalai asal', 'Rawak seimbang', 'Mengikuti sahaja', 'Populariti terhad', 'Populariti luas', 'Susun ikut pemberat dan gunakan waktu pagi serta bekerja', 'Ikutan awal', 'Jadual pelaku', 'ID akaun (dari 0)', 'Mengikuti akaun', 'Jam tempatan (0–23, pisahkan dengan koma)', 'Ofset UTC dalam minit', 'Kebarangkalian aktif (%)', 'Buang', 'Tambah', 'Selepas pensampelan, susun mengikut urutan masa, interaksi relatif kepada ambang tular, topik dan ikutan.']
+})[props.locale] || [])
+function executionOptions(platforms) {
+  const c = controls.value
+  const recommendation_presets = {}, initial_follows = {}
+  for (const p of platforms) if (c[p]) recommendation_presets[p] = c[p]
+  for (const edge of c.follows) {
+    const links = initial_follows[edge.platform] ||= []
+    links.push({ follower_agent_id: edge.from, followee_agent_id: edge.to })
+  }
+  const agent_activity = c.actors.map(a => ({
+    agent_id: a.id, timezone_offset_minutes: a.offset, probability_percent: a.probability,
+    active_hours: a.hours.trim() ? a.hours.split(',').map(h => preparationInteger(h.trim(), 23)) : []
+  }))
+  return { schema_version: 1, ranked: c.ranked, recommendation_presets, initial_follows, agent_activity }
+}
 const pairedLimit = computed(() => {
   if (!canTransferSeed.value || seedTransfer.value) return 0
   try {
@@ -177,6 +198,7 @@ watch(canTransferSeed, available => {
   if (!available) { seedTransfer.value = false; liveMode.value = false; pairedCut.value = '' }
 }, { flush: 'sync' })
 watch(pairedCut, changed, { flush: 'sync' })
+watch(controls, changed, { deep: true, flush: 'sync' })
 watch(liveMode, () => {
   liveReviewed.value = false
   live.value = liveDefaults()
@@ -244,6 +266,7 @@ function clear() {
   seedTransfer.value = false; seedOrdinal.value = ''; seedTransferReviewed.value = false
   liveMode.value = false
   pairedCut.value = ''
+  controls.value = freshControls()
   passageOwner = null; passageChoices.value = {}; extraPassages.value = {}; sourceMode.value = 'whole'; passageReviewed.value = false
   if (passageDisclosure.value) passageDisclosure.value.open = false
   error.value = ''; notice.value = ''; suggestion.value = ''
@@ -279,6 +302,7 @@ function options(version, sourceContext, revisions) {
     comment: comment.value,
   }
   if (sourceContext) draft.source_context = sourceContext
+  if (controls.value.enabled && !checkpoint && !pairedCut.value) draft.execution_controls = executionOptions(draft.platforms)
   if (pairedCut.value) draft.paired_checkpoint_round = preparationInteger(pairedCut.value, pairedLimit.value, 1)
   if (liveMode.value) draft.dynamic_bridge = liveDraft.value.policy
   if (canTransferSeed.value && seedTransfer.value) {
@@ -593,6 +617,37 @@ async function inspectConfiguration(event) {
             <span v-if="seedDelayError" id="seed-delay-error" class="feedback">{{ copy.seedTransfer.delayError }}</span>
           </label>
         </div>
+        <fieldset v-if="!redditCheckpoint && !pairedCut" class="run-controls">
+          <legend>{{ controlLabels[0] }}</legend>
+          <label class="check"><input type="checkbox" v-model="controls.enabled">{{ controlLabels[1] }}</label>
+          <template v-if="controls.enabled">
+            <div class="fields">
+              <label v-if="twitter">Twitter<select v-model="controls.twitter">
+                <option value="">{{ controlLabels[2] }}</option><option value="balanced_random">{{ controlLabels[3] }}</option><option value="following_only">{{ controlLabels[4] }}</option>
+              </select></label>
+              <label v-if="reddit">Reddit<select v-model="controls.reddit">
+                <option value="">{{ controlLabels[2] }}</option><option value="compact_popularity">{{ controlLabels[5] }}</option><option value="broad_popularity">{{ controlLabels[6] }}</option>
+              </select></label>
+            </div>
+            <label class="check"><input type="checkbox" v-model="controls.ranked">{{ controlLabels[7] }}</label>
+            <p v-if="controls.ranked">{{ controlLabels[17] }}</p>
+            <fieldset v-for="(edge, i) in controls.follows" :key="'follow-'+i"><legend>{{ controlLabels[8] }} {{ i + 1 }}</legend>
+              <label>{{ copy.platforms }}<select v-model="edge.platform" required><option v-if="twitter" value="twitter">Twitter</option><option v-if="reddit" value="reddit">Reddit</option></select></label>
+              <label>{{ controlLabels[10] }}<input type="number" min="0" :max="Number(maximum)-1" required v-model.number="edge.from"></label>
+              <label>{{ controlLabels[11] }}<input type="number" min="0" :max="Number(maximum)-1" required v-model.number="edge.to"></label>
+              <button type="button" @click="controls.follows.splice(i, 1)">{{ controlLabels[15] }}</button>
+            </fieldset>
+            <button type="button" :disabled="Number(maximum)<2 || controls.follows.length>=1000" @click="controls.follows.push({platform:twitter?'twitter':'reddit',from:0,to:1})">{{ controlLabels[16] }} · {{ controlLabels[8] }}</button>
+            <fieldset v-for="(a, i) in controls.actors" :key="'schedule-'+i"><legend>{{ controlLabels[9] }} {{ i + 1 }}</legend>
+              <label>{{ controlLabels[10] }}<input type="number" min="0" :max="Number(maximum)-1" required v-model.number="a.id"></label>
+              <label>{{ controlLabels[12] }}<input type="text" maxlength="96" v-model="a.hours"></label>
+              <label>{{ controlLabels[13] }}<input type="number" min="-720" max="840" required v-model.number="a.offset"></label>
+              <label>{{ controlLabels[14] }}<input type="number" min="0" max="100" required v-model.number="a.probability"></label>
+              <button type="button" @click="controls.actors.splice(i, 1)">{{ controlLabels[15] }}</button>
+            </fieldset>
+            <button type="button" :disabled="controls.actors.length>=Number(maximum)" @click="controls.actors.push({id:controls.actors.length,hours:'8,9,10,11,12,13,14,15,16,17,18,19,20,21,22',offset:0,probability:50})">{{ controlLabels[16] }} · {{ controlLabels[9] }}</button>
+          </template>
+        </fieldset>
         <label for="preparation-requirement">{{ copy.requirement }}<textarea id="preparation-requirement" v-model="requirement" rows="3" required maxlength="16384" aria-describedby="preparation-assumptions"></textarea></label>
         <div class="actions"><button class="primary review" type="submit">{{ copy.review }}</button><button v-if="!redditCheckpoint" class="suggest" type="button" :disabled="!requirement.trim()" @click="suggest">{{ copy.suggest }}</button></div>
       </fieldset>
@@ -657,6 +712,12 @@ async function inspectConfiguration(event) {
             <dt>{{ copy.platforms }}</dt><dd>{{ configurationResult.effective_controls.platforms.map(platformName).join(', ') }}</dd>
             <dt>{{ copy.seed }}</dt><dd>{{ configurationResult.effective_controls.seed }}</dd>
             <dt>{{ copy.rounds }}</dt><dd>{{ configurationResult.effective_controls.max_rounds }}</dd>
+            <template v-if="record.value.options.execution_controls">
+              <dt>{{ controlLabels[0] }}</dt><dd>{{ Object.values(record.value.options.execution_controls.recommendation_presets).join(' · ') || controlLabels[2] }}</dd>
+              <dt>{{ controlLabels[9] }}</dt><dd>{{ record.value.options.execution_controls.agent_activity.length }}</dd>
+              <dt>{{ controlLabels[8] }}</dt><dd>{{ Object.values(record.value.options.execution_controls.initial_follows).flat().length }}</dd>
+              <dt v-if="record.value.options.execution_controls.ranked">{{ controlLabels[7] }}</dt><dd v-if="record.value.options.execution_controls.ranked">{{ controlLabels[17] }}</dd>
+            </template>
           </dl>
           <h5>{{ copy.configuration.proposals }}</h5>
           <h6>{{ copy.configuration.time }}</h6>

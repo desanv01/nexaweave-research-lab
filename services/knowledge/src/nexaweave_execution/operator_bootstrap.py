@@ -16,6 +16,7 @@ from nexaweave_storage.store import ProjectStore, migrate as migrate_app
 from nexaweave_storage.validation import principal_id, uuid_value
 
 from .actor_store import migrate as migrate_actor
+from .activity_journal import migrate as migrate_activity
 from .budget import migrate as migrate_budget
 from .followup_store import migrate as migrate_followup
 from .native_launch_store import migrate as migrate_native_launch
@@ -32,6 +33,7 @@ _DRIVERS = (
     ("mf_native_execution", migrate_native_runs),
     ("mf_native_launch", migrate_native_launch),
     ("mf_actor", migrate_actor),
+    ("mf_activity", migrate_activity),
     ("mf_report", migrate_report),
     ("mf_followup", migrate_followup),
 )

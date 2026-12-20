@@ -5,6 +5,9 @@ from .native_observations_client import (NativeObservationsError, CODES, validat
                                          validate_event_status_payload)
 
 TRANSLATIONS = {'native_run_denied': 'unauthorized', 'native_run_conflict': 'conflict',
+    'activity_denied': 'unauthorized', 'activity_conflict': 'conflict', 'activity_busy': 'busy',
+    'activity_unavailable': 'observations_unavailable', 'activity_not_found': 'not_found',
+    'activity_not_verified': 'conflict', 'activity_migration_mismatch': 'observations_unavailable',
     'native_run_busy': 'busy', 'native_run_uncertain': 'conflict',
     'native_run_unavailable': 'observations_unavailable', 'native_run_migration_mismatch': 'observations_unavailable',
     'native_launch_unavailable': 'observations_unavailable', 'preparation_unavailable': 'observations_unavailable',
@@ -20,6 +23,10 @@ class NativeObservationsFacade:
 
     def execute(self, graph_id, payload):
         return self._execute(graph_id, validate_payload(payload))
+
+    def activity(self, graph_id, payload):
+        from .run_activity import validate_activity
+        return self._execute(graph_id, validate_activity(payload), operation='activity')
 
     def stage_event(self, graph_id, payload):
         return self._execute(graph_id, validate_stage_payload(payload), operation='stage_event')

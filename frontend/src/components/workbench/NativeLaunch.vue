@@ -1,13 +1,29 @@
 <script setup>
 import AllowanceReview from './AllowanceReview.js'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { activityCopyFor } from '../../i18n/runActivity.js'
 import { checkpointVersion, completedCapture, nativeLaunchIdentity, nativeReadyPreparation, newNativeLaunchId, observableNativeLaunch, validateNativeForkPreviewResult, validateNativeLaunchResult } from '../../api/nativeLaunch.js'
 import { nativeLaunchCopyFor, nativeLaunchError } from '../../i18n/nativeLaunch.js'
 import { checkpointHistoryCopy } from '../../i18n/checkpointHistory.js'
 import { actorCopyFor } from '../../i18n/actorInteractions.js'
 import { startNativeLaunchMonitor } from './nativeLaunchMonitor.js'
 const props = defineProps({ methods: { type: Object, required: true }, ready: { type: Object, default: null }, displayGraphId: { type: String, default: '' }, connected: Boolean, busy: Boolean, resetVersion: { type: Number, default: 0 }, locale: { type: String, default: 'en' } })
-const emit = defineEmits(['inspect', 'report', 'actors', 'cleared'])
+const emit = defineEmits(['inspect', 'report', 'actors', 'cleared', 'activity-open', 'activity-invalidated'])
+const RunActivity = defineAsyncComponent(() => import('./RunActivity.vue'))
+const activityCopy = computed(() => activityCopyFor(props.locale))
+const activityKey = ref('')
+function closeActivity() { activityKey.value = '' }
+defineExpose({ closeActivity })
+function toggleActivity(record) {
+  const key = monitorKey(record.value)
+  if (activityKey.value === key) return closeActivity()
+  emit('activity-open')
+  activityKey.value = key
+}
+function selectEvent(record, activity) {
+  if (locked.value || monitorKey(record.value) !== activityKey.value || !observableNativeLaunch(record.value)) return
+  emit('report', { launch: record.value, preparation: record.preparation, activity })
+}
 const retainActors = ref(false)
 const actorCopy = computed(() => actorCopyFor(props.locale))
 const copy = computed(() => nativeLaunchCopyFor(props.locale))
@@ -17,6 +33,7 @@ const historyCopy = computed(() => checkpointHistoryCopy(props.locale))
 const effectiveReady = computed(() => loadedReady.value || props.ready)
 const readyCheckpointVersion = computed(() => checkpointVersion(effectiveReady.value))
 function forgetCheckpoints() {
+  closeActivity()
   saved.value = null
   loadedReady.value = null
   captureProfile.value = null
@@ -106,6 +123,7 @@ function retain(value, preparation) {
 }
 function clear() { forgetCheckpoints(); stopMonitoring(); lifetime++; reviewEpoch++; declaration = null; forkDeclaration = null; started.clear(); unconfirmedCancels.value.clear(); plan.value = null; binding.value = null; history.value = []; attempted.value = false; pending.value = false; error.value = ''; notice.value = ''; props.methods.clear?.(); emit('cleared') }
 watch(() => props.resetVersion, clear, { flush: 'sync' })
+watch(() => props.ready, closeActivity, { deep: true, flush: 'sync' })
 watch([() => props.resetVersion, () => props.connected, () => props.displayGraphId, () => props.ready], () => {
   retainActors.value = false
 }, { flush: 'sync' })
@@ -429,6 +447,9 @@ async function request(method, record) {
         <button :id="'native-refresh-' + record.value.request.run_id" class="refresh" type="button" :disabled="locked" :aria-describedby="unconfirmedCancels.has(record.value.request.run_id) ? 'native-cancel-unconfirmed-' + record.value.request.run_id : undefined" @click="request('status', record)">{{ copy.refresh }}</button>
         <button v-if="typeof methods.monitorStatus === 'function' && (canFollow(record.value) || following(record.value))" :id="'native-follow-' + record.value.request.run_id" class="native-monitor-toggle" type="button" :disabled="(locked || monitorPending) && !following(record.value)" @click="toggleMonitoring(record.value)">{{ following(record.value) ? copy.monitor.stop : copy.monitor.start }}</button>
         <button class="cancel" type="button" :disabled="!canCancel(record.value)" @click="request('cancel', record)">{{ copy.cancel }}</button>
+        <button v-if="typeof methods.activity === 'function' && record.value.state !== 'planned'"
+          class="native-activity-toggle" type="button" :aria-expanded="activityKey === monitorKey(record.value)"
+          @click="toggleActivity(record)">{{ activityKey === monitorKey(record.value) ? activityCopy.close : activityCopy.open }}</button>
         <button v-if="canContinue(record)" class="review-continuation" type="button" :disabled="locked" @click="review(false, record)">{{ continuationReviewLabel(record.value.schema_version) }}</button>
         <button v-if="readyCheckpointVersion === 2 && canContinue(record, true) && typeof methods.forkPreview === 'function'" class="review-fork" type="button" :disabled="locked" @click="reviewFork(record)">{{ copy.reviewFork }}</button>
         <button v-if="observableNativeLaunch(record.value)" class="inspect" type="button" :disabled="locked" @click="inspect(record)">{{ copy.inspect }}</button>
@@ -436,6 +457,10 @@ async function request(method, record) {
           @click="emit('actors', { source: nativeLaunchIdentity(record.value), mode: record.value.retain_actors ? 'live' : 'restored' })">{{ actorCopy.open }}</button>
         <button v-if="record.value.schema_version === 1 && observableNativeLaunch(record.value)" class="use-report" type="button" :disabled="locked" @click="inspect(record, 'report')">{{ copy.useReport }}</button>
       </div>
+      <RunActivity v-if="activityKey === monitorKey(record.value) && connected"
+        :launch="record.value" :read="methods.activity" :locale="locale" :busy="locked"
+        :reportable="record.value.schema_version === 1 || record.value.checkpoint?.mode === 'continue'"
+        @report="selectEvent(record, $event)" @invalidated="emit('activity-invalidated')" />
     </article>
     <div class="actions"><button class="clear" type="button" @click="clear">{{ copy.clear }}</button></div>
   </section>

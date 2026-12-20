@@ -65,7 +65,8 @@ export function allowsVisit(row, action) {
   if (!row || !digest(row.fingerprint) || !row.actions.includes(action)) return false
   if (action === 'retry_cleanup') return row.kind === 'preparation' && row.cleanup === 'pending'
   if (action === 'reconcile') return ['native', 'preparation', 'ingestion', 'report', 'followup'].includes(row.kind) &&
-    ['queued', 'starting', 'running', 'cancel_requested', 'unknown'].includes(row.work)
+    (['queued', 'starting', 'running', 'cancel_requested', 'unknown'].includes(row.work) ||
+      row.kind === 'native' && ['failed', 'cancelled'].includes(row.work))
   if (action === 'verify_graph') return row.kind === 'ingestion' && ['unknown', 'running'].includes(row.work)
   if (action === 'open') return row.work === 'completed'
   return action === 'cancel' && ['native', 'report', 'followup'].includes(row.kind) &&

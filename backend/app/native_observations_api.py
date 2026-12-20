@@ -44,7 +44,11 @@ def register_native_observations_routes(app, settings, *, native_observations_fa
             if len(raw) != request.content_length or len(raw) > REQUEST_BYTES:
                 raise NativeObservationsError('invalid_request')
             value = _json_object(raw)
-            if operation == 'event-status':
+            if operation == 'activity':
+                from .services.run_activity import validate_activity
+                payload = validate_activity(value)
+                data = facade.activity(graph_id, payload)
+            elif operation == 'event-status':
                 payload = validate_event_status_payload(value)
                 data = validate_event_status_result(facade.event_status(graph_id, payload), settings.scope, payload)
             elif operation == 'dispatch':
@@ -70,6 +74,10 @@ def register_native_observations_routes(app, settings, *, native_observations_fa
     @app.post('/api/native-observations/page/<graph_id>')
     def observations_page(graph_id):
         return run(graph_id)
+
+    @app.post('/api/native-observations/activity/<graph_id>')
+    def observations_activity(graph_id):
+        return run(graph_id, operation='activity')
 
     @app.post('/api/native-observations/stage-event/<graph_id>')
     def observations_stage_event(graph_id):
