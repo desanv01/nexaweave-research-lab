@@ -44,6 +44,19 @@ def scoped_allowance(summary, turn_id):
 class AllowanceBrowserSession(FollowupBrowserSession):
     """Keep the original server witness and permit only the two explicit allowance actions."""
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.allowance_events = {'OPTIONS': 0, 'POST': 0}
+
+    def _count_event(self, method, path):
+        if path != self.allowance_path:
+            return super()._count_event(method, path)
+        # Two plan reviews, two initial reads and two recovered reads.
+        # Preflights can be cached. They never count as account observations.
+        require(method in self.allowance_events and self.allowance_events[method] < 6,
+                'followup_browser_allowance_bound')
+        self.allowance_events[method] += 1
+
     @property
     def allowance_path(self):
         return '/api/operations/' + self.prep.display_graph_id + '/allowance'
@@ -71,6 +84,8 @@ class AllowanceBrowserSession(FollowupBrowserSession):
         return app
 
     def _verify(self, stage, payload, proof, events):
+        if stage == 'close':
+            require(self.allowance_events['POST'] == 6, 'followup_browser_missing_allowance')
         if stage in ('followup-plan', 'followup-read'):
             matches = [e for e in events if e['method'] == 'POST' and e['path'] == self.allowance_path]
             require(len(matches) == 1)

@@ -140,6 +140,10 @@ class FollowupBrowserSession:
     def _route(self, family, method):
         return '/api/connected-' + family + '/' + method + '/' + self.prep.display_graph_id
 
+    def _count_event(self, method, path):
+        require(self.event_count < EVENTS, 'followup_browser_witness_bound')
+        self.event_count += 1
+
     def _allowed(self, stage, payload):
         graph = '/api/graph/data/' + self.prep.display_graph_id
         library = '/api/source/library/' + self.prep.display_graph_id
@@ -359,9 +363,8 @@ class FollowupBrowserSession:
                     response_sha256=sha(raw), response_bytes=len(raw))
                 cost = len(raw) + len(encoded(metadata))
                 with self.lock:
-                    require(self.event_count < EVENTS and self.event_bytes + cost <= EVENT_BYTES,
-                            'followup_browser_witness_bound')
-                    self.event_count += 1
+                    require(self.event_bytes + cost <= EVENT_BYTES, 'followup_browser_witness_bound')
+                    self._count_event(method, request.path)
                     self.event_bytes += cost
                     if method == 'POST' and request.path in {
                             self._route('followup', 'plan'), self._route('followup', 'start')}:
