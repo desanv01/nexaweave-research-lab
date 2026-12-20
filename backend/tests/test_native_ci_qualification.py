@@ -637,7 +637,8 @@ def test_generated_plans_have_exact_stage_membership_and_command_parity(tmp_path
     assert len(connected) == 1 and connected[0].name == 'fixture'
     assert connected[0].expected == (
         'postgres-start', 'temporal-start', 'report-integration',
-        'followup-integration', 'native-launch-restored', 'temporal-stop', 'postgres-stop')
+        'followup-integration', 'native-launch-controls', 'native-launch-restored',
+        'temporal-stop', 'postgres-stop')
     assert not (connected_dir / 'offline.py').exists()
     connected_fixture = (connected_dir / 'fixture.ps1').read_text(encoding='utf-8')
     assert invoked_gates(connected_fixture) == list(connected[0].expected)
@@ -647,7 +648,8 @@ def test_generated_plans_have_exact_stage_membership_and_command_parity(tmp_path
         assert expected in connected_fixture
     assert 'run_native_store_tests.py' not in connected_fixture
     assert 'run_native_temporal_tests.py' not in connected_fixture
-    assert connected_fixture.count('run_native_launch_tests.py') == 1
+    assert connected_fixture.count('run_native_launch_tests.py') == 2
+    assert '--engine-controls' in connected_fixture and '--engine-controls' not in core_fixture
     assert '--engine-restored' in connected_fixture and '--engine-core' not in connected_fixture
     assert '--engine-core' in core_fixture and '--engine-restored' not in core_fixture
     with pytest.raises(ValueError):
@@ -658,10 +660,11 @@ def test_engine_membership_is_complete_disjoint_and_rejects_drift():
     from tools import run_native_launch_tests as launch
 
     inventory = sorted(set().union(*launch.ENGINE_PARTS.values()))
-    core = launch.engine_membership('engine-core', inventory)
-    restored = launch.engine_membership('engine-restored', inventory)
-    assert sum(core) == 8 and sum(restored) == 3
-    assert all(a != b for a, b in zip(core, restored, strict=True))
+    parts = {mode: launch.engine_membership(mode, inventory) for mode in launch.ENGINE_PARTS}
+    assert {mode: sum(flags) for mode, flags in parts.items()} == {
+        'engine-core': 6, 'engine-controls': 3, 'engine-restored': 2,
+    }
+    assert all(sum(flags) == 1 for flags in zip(*parts.values(), strict=True))
     for wrong in (inventory[1:], inventory + inventory[:1], inventory[:-1] + inventory[:1],
                   inventory[:-1] + [(launch.ENGINE_TARGET, 'unassigned')]):
         for mode in launch.ENGINE_PARTS:

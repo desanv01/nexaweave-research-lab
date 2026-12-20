@@ -36,6 +36,9 @@ ENGINE_PARTS = {
     'engine-core': frozenset({
         *((ENGINE_TARGET, f'{_INHERITED}[{label}]') for label in
           ('paired', 'twitter-interview', 'actors', 'live-twitter', 'live-reddit')),
+        (PAIRED_CHECKPOINT_TARGET, 'test_protected_paired_capture_and_continuation'),
+    }),
+    'engine-controls': frozenset({
         (ENGINE_TARGET, _TWITTER + '[cancelled]'),
         (ENSEMBLE_TARGET, 'test_protected_seed_ensemble_settles_in_order_and_replays'),
         (ENSEMBLE_TARGET, 'test_protected_round_limit_pair_preserves_missing_member_and_shared_cap'),
@@ -43,15 +46,14 @@ ENGINE_PARTS = {
     'engine-restored': frozenset({
         (ENGINE_TARGET, _TWITTER + '[completed]'),
         (REDDIT_CHECKPOINT_TARGET, 'test_protected_reddit_capture_and_fresh_continuation'),
-        (PAIRED_CHECKPOINT_TARGET, 'test_protected_paired_capture_and_continuation'),
     }),
 }
 
 
 def engine_membership(mode, collected):
-    core, restored = ENGINE_PARTS['engine-core'], ENGINE_PARTS['engine-restored']
-    if (core & restored or len(collected) != len(core) + len(restored)
-            or set(collected) != core | restored):
+    expected = set().union(*ENGINE_PARTS.values())
+    if (len(expected) != sum(map(len, ENGINE_PARTS.values()))
+            or len(collected) != len(expected) or set(collected) != expected):
         raise ValueError('native launch engine inventory mismatch')
     return [key in ENGINE_PARTS[mode] for key in collected]
 
