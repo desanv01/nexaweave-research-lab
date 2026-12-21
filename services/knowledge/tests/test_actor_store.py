@@ -78,7 +78,7 @@ def test_migration_reentry_rollback_and_private_schema_fence(factory):
         migrate(conn)
         migrate(conn)
         with conn.transaction(force_rollback=True):
-            conn.execute("INSERT INTO mf_native_launch.schema_migrations VALUES(6,'private','hold')")
+            conn.execute("INSERT INTO mf_native_launch.schema_migrations VALUES(7,'private','hold')")
             with pytest.raises(ActorError, match='actor_launch_schema_mismatch'):
                 migrate(conn)
         with conn.transaction(force_rollback=True):

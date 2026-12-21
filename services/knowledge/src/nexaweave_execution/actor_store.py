@@ -47,7 +47,7 @@ def migrate(connection):
             if connection.execute("SELECT to_regnamespace('mf_native_launch') IS NOT NULL").fetchone()[0]:
                 versions = connection.execute(
                     'SELECT version FROM mf_native_launch.schema_migrations ORDER BY version').fetchall()
-                require(versions == [(1,), (2,), (3,), (4,), (5,)], 'actor_launch_schema_mismatch')
+                require(versions == [(1,), (2,), (3,), (4,), (5,), (6,)], 'actor_launch_schema_mismatch')
             exists = connection.execute("SELECT to_regnamespace('mf_actor') IS NOT NULL").fetchone()[0]
             if not exists:
                 connection.execute(sql)
