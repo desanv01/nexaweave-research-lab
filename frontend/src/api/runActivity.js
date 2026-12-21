@@ -32,7 +32,7 @@ function canonical(value) {
 function timestamp(value) {
   try { awareTimestamp(value) } catch { fail() }
 }
-async function validateEvent(row, seq, allowed) {
+export async function validateActivityEvent(row, seq, allowed) {
   const timing = plain(row) && Object.hasOwn(row, 'graph_completed_at')
   if (!exact(row, [...(timing ? ['graph_completed_at'] : []), 'seq', 'event_id', 'platform_index', 'recorded_at', 'graph_state', 'sha256', 'platform', 'round', 'actor_id',
     'kind', 'action', 'outcome', 'native_id', 'simulated_minutes', 'data'])) fail()
@@ -80,7 +80,7 @@ export async function validateActivityPage(page, query, allowed) {
     }
   }
   if (total !== page.latest) fail()
-  await Promise.all(page.events.map((row, i) => validateEvent(row, query.after + i + 1, allowed)))
+  await Promise.all(page.events.map((row, i) => validateActivityEvent(row, query.after + i + 1, allowed)))
   const observed = { twitter: {}, reddit: {} }, disposition = { verified: 0, pending: 0, blocked: 0, excluded: 0 }
   for (const row of page.events) {
     if (seen.has(row.event_id)) fail()

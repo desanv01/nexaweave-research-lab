@@ -142,6 +142,30 @@ def _serve_interview(control, private_pipe, request, attempt, instance, factory,
     private_pipe.send_bytes(raw)
 
 
+def _check_intervention(request, factory, session, base, activity_pipe):
+    """Protected hosts persist the decision through the acknowledged activity channel."""
+    if request.schema_version not in (4, 5) or request.intervention is None:
+        return
+    event = session.intervention_event
+    change = request.intervention
+    if (event["data"]["intervention"] != change.to_wire()
+            or event["actor_id"] != change.actor_id
+            or event["platform"] != getattr(change, "platform", "reddit")
+            or event["round"] != getattr(change, "round", 1)):
+        raise ValueError("missing or mismatched native intervention")
+    if activity_pipe is None:
+        # Direct native witnesses have no journal. Keep their local diagnostic
+        # outside the original DB/log evidence and never alter the checkpoint.
+        from app.services.native_recordings import _root
+
+        receipt = encode_message(dict(schema_version=1, **base, event=event,
+                                      request_fingerprint=request.fingerprint,
+                                      checkpoint_sha256=request.checkpoint_sha256))
+        with (_root(factory.output_dir) / "intervention.json").open("xb") as stream:
+            if stream.write(receipt) != len(receipt):
+                raise OSError("incomplete native intervention receipt")
+
+
 def child_main(connection, request_bytes: bytes, attempt_text: str,
                instance_text: str, factory, go_timeout: float, private_pipe=None, actor_pipe=None,
                activity_pipe=None) -> None:
@@ -182,6 +206,7 @@ def child_main(connection, request_bytes: bytes, attempt_text: str,
                 from app.services.activity_channel import attached
                 with attached(activity_pipe):
                     session.start()
+            _check_intervention(request, factory, session, base, activity_pipe)
             if actor_pipe is not None:
                 stage = 'actor_boundary'
                 from app.services.actor_owner import serve_live

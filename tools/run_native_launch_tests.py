@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.run_unit_tests import LoopbackOnlySockets, _unit_environment
 
+SIBLING_TARGET = ROOT / 'backend/engine_tests/test_experiment_siblings11.py'
+FORK_TARGET = ROOT / 'services/knowledge/tests/test_fork_plans11.py'
 NEW_TARGETS = (
     ROOT / 'backend/tests/test_native_launch_api.py',
     ROOT / 'backend/tests/test_durable_native_launch.py',
@@ -94,7 +96,7 @@ def child(mode: str) -> int:
             passed = 0
             skipped = 0
             node_paths = {}
-            targets = {p.name: 0 for p in (*NEW_TARGETS, ENGINE_TARGET, ENSEMBLE_TARGET, REDDIT_CHECKPOINT_TARGET, PAIRED_CHECKPOINT_TARGET)}
+            targets = {p.name: 0 for p in (*NEW_TARGETS, SIBLING_TARGET, FORK_TARGET, ENGINE_TARGET, ENSEMBLE_TARGET, REDDIT_CHECKPOINT_TARGET, PAIRED_CHECKPOINT_TARGET)}
             passed_nodes = set()
             verified_inventory = False
 
@@ -144,6 +146,10 @@ def child(mode: str) -> int:
             targets = (NEW_TARGETS[-1],)
             selection = 'native_launch_temporal'
             required = ('test_temporal_connected_launch.py',)
+        elif mode == 'siblings':
+            targets = (SIBLING_TARGET,)
+            selection = 'native_launch_engine'
+            required = (SIBLING_TARGET.name,)
         elif mode == 'paired-recovery':
             targets = (PAIRED_CHECKPOINT_TARGET,)
             selection = 'native_launch_engine'
@@ -159,9 +165,9 @@ def child(mode: str) -> int:
             required = ('test_actor_store.py', 'test_native_launch_store.py', 'test_native_launch_budget.py',
                         'test_temporal_connected_launch.py')
         else:
-            targets = NEW_TARGETS + UNIT_REGRESSIONS
+            targets = NEW_TARGETS + UNIT_REGRESSIONS + (FORK_TARGET,)
             selection = 'not postgres and not native_launch_temporal and not native_launch_engine'
-            required = ('test_native_launch_api.py', 'test_durable_native_launch.py',
+            required = (FORK_TARGET.name, 'test_native_launch_api.py', 'test_durable_native_launch.py',
                         'test_native_launch_budget.py')
         if not all(path.is_file() for path in targets):
             print('native_launch_fixture_missing', file=sys.stderr)
@@ -172,6 +178,8 @@ def child(mode: str) -> int:
             '-k' if mode == 'fixture' else '-m', selection, *map(str, targets),
         ], plugins=[proof]))
         complete = proof.collected > 0 and proof.skipped == 0 and all(proof.targets[n] > 0 for n in required)
+        if mode == 'siblings':
+            complete = complete and result == 0 and proof.passed == proof.collected == 6
         if mode == 'paired-recovery':
             complete = complete and result == 0 and proof.passed == proof.collected == 1
         if mode in ENGINE_PARTS:
@@ -204,7 +212,7 @@ def child(mode: str) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
-    for mode in ('unit', 'fixture', 'integration', 'temporal', 'engine', 'paired-recovery', *ENGINE_PARTS):
+    for mode in ('unit', 'fixture', 'integration', 'temporal', 'engine', 'paired-recovery', 'siblings', *ENGINE_PARTS):
         group.add_argument('--' + mode, dest='mode', action='store_const', const=mode)
     group.add_argument('--hosted-integration', dest='mode', action='store_const',
                        const='hosted-integration', help=argparse.SUPPRESS)
@@ -234,6 +242,11 @@ def main() -> int:
             str(ROOT / 'services/knowledge/tests')))
         env.update(HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', HF_HUB_DISABLE_TELEMETRY='1',
                    DO_NOT_TRACK='1', NEXAWEAVE_NATIVE_TEST_OFFLINE='1')
+        if mode == 'siblings':
+            if not os.environ.get('KNOWLEDGE_TEST_PASSWORD') or os.environ.get('KNOWLEDGE_INTEGRATION') != '1':
+                parser.error('explicit disposable Neo4j fixture required')
+            env.update(KNOWLEDGE_INTEGRATION='1', KNOWLEDGE_TEST_PASSWORD=os.environ['KNOWLEDGE_TEST_PASSWORD'],
+                       KNOWLEDGE_NEO4J_URI='bolt://127.0.0.1:17687', KNOWLEDGE_NEO4J_USER='neo4j')
         if mode not in ('unit', 'fixture'):
             from psycopg.conninfo import make_conninfo
             env.update(PROJECT_STORE_POSTGRES_INTEGRATION='1', KNOWLEDGE_POSTGRES_INTEGRATION='1',
@@ -247,7 +260,8 @@ def main() -> int:
             cwd=directory.name, env=env, stdin=subprocess.DEVNULL, shell=False, close_fds=True,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         try:
-            return process.wait(timeout=180 if mode in ('unit', 'fixture') else 600)
+            # The separate sibling target runs six complete capture/control/fork journeys.
+            return process.wait(timeout=180 if mode in ('unit', 'fixture') else 6 * 600 if mode == 'siblings' else 600)
         except subprocess.TimeoutExpired:
             print('native_launch_qualification_timeout', file=sys.stderr)
             return 1

@@ -33,9 +33,9 @@ def validate_payload(value):
         version = integer(value['schema_version'], 1, PAIRED_OBSERVATION_VERSION)
         uuid_string(value['launch_id']); sha(value['launch_sha256'])
         reddit = version == REDDIT_OBSERVATION_VERSION
-        if (version not in (1, 2, REDDIT_OBSERVATION_VERSION, PAIRED_OBSERVATION_VERSION)
+        if (version not in (1, 2, 3, REDDIT_OBSERVATION_VERSION, PAIRED_OBSERVATION_VERSION)
                 or type(value['platform']) is not str or value['platform'] not in {'twitter', 'reddit'}
-                or (version == 2 and value['platform'] != 'twitter') or (reddit and value['platform'] != 'reddit')):
+                or (version in (2, 3) and value['platform'] != 'twitter') or (reddit and value['platform'] != 'reddit')):
             raise ValueError
         integer(value['offset'], 0, REDDIT_TRACE_RECORDS if reddit else RECORDS)
         integer(value['limit'], 1, 20)
@@ -226,7 +226,7 @@ def _validate_reddit_page(value, graph_id, scope, payload, principal):
     launch = validate_launch(value['launch'], graph_id, scope, launch_reference(payload), 'status')
     if (launch['state'] != 'completed' or launch['receipt'] is None or launch['cancel_requested']
             or launch['request']['principal'] != principal or launch['request']['platforms'] != ['reddit']
-            or launch['checkpoint']['mode'] != 'continue'):
+            or launch['checkpoint']['mode'] not in ('continue', 'fork')):
         raise ValueError
     evidence = value['evidence']
     if type(evidence) is not dict or set(evidence) != {'kind', 'file'} or evidence['kind'] != 'reddit_sqlite_trace_v1':
@@ -250,7 +250,7 @@ def _validate_reddit_page(value, graph_id, scope, payload, principal):
     elif value['next_offset'] is not None:
         raise ValueError
     for index, record in enumerate(records, offset):
-        validate_reddit_trace_record(record, index, total, launch['request']['seed'])
+        validate_reddit_trace_record(record, index, total, launch['checkpoint'].get('intervention', {}).get('actor_id', launch['request']['seed']))
     return json.loads(encoded(value))
 
 
@@ -362,14 +362,14 @@ def validate_result(value, graph_id, scope, payload, principal):
         if len(encoded(value)) > RESULT_BYTES:
             raise NativeObservationsError('result_too_large')
         version = integer(value['schema_version'], 1, PAIRED_OBSERVATION_VERSION)
-        if (version not in (1, 2, PAIRED_OBSERVATION_VERSION)
+        if (version not in (1, 2, 3, PAIRED_OBSERVATION_VERSION)
                 or version != integer(payload['schema_version'], 1, PAIRED_OBSERVATION_VERSION)):
             raise ValueError
         launch = validate_launch(value['launch'], graph_id, scope, launch_reference(payload), 'status')
         if launch['state'] != 'completed' or launch['receipt'] is None or launch['request']['principal'] != principal:
             raise ValueError
         platforms = launch['request']['platforms']
-        restored = version == 2
+        restored = version in (2, 3)
         if 'propagation' in value:
             if version not in (1, PAIRED_OBSERVATION_VERSION) or 'bridge_evidence' in value:
                 raise ValueError
@@ -385,8 +385,8 @@ def validate_result(value, graph_id, scope, payload, principal):
                 raise ValueError
             _bridge_view(value['bridge_evidence'], launch['request'])
         if (payload['platform'] not in platforms
-                or (version in (2, PAIRED_OBSERVATION_VERSION)
-                    and (launch['checkpoint']['mode'] != 'continue' or launch['cancel_requested']))):
+                or (version in (2, 3, PAIRED_OBSERVATION_VERSION)
+                    and (launch['checkpoint']['mode'] not in ('continue', 'fork') or launch['cancel_requested']))):
             raise ValueError
         manifest = value['manifest']
         if type(manifest) is not dict or set(manifest) != {'schema_version', 'files'}:

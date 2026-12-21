@@ -114,6 +114,78 @@ class SwapActiveActorV1:
 
 
 @dataclass(frozen=True)
+class SelectedEvent:
+    """A recorded occurrence chosen for inspection, never the restart cursor."""
+
+    platform: str
+    index: int
+    sha256: str
+
+    def to_wire(self):
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class ReplaceCommenterV1:
+    kind: str
+    actor_id: int
+    selected_event: SelectedEvent | None = None
+
+    def to_wire(self):
+        return _intervention_wire(self, 4)
+
+
+@dataclass(frozen=True)
+class WithholdTurnV1:
+    kind: str
+    actor_id: int
+    platform: str
+    round: int
+    selected_event: SelectedEvent | None = None
+
+    def to_wire(self):
+        return _intervention_wire(self, 5)
+
+
+def _intervention_wire(change, version):
+    wire = asdict(change)
+    if wire['selected_event'] is None:
+        del wire['selected_event']
+    fork_intervention(version, wire)
+    return wire
+
+
+def fork_intervention(version, value):
+    if version == 3:
+        return SwapActiveActorV1.from_wire(value)
+    if version not in (4, 5) or type(value) is not dict:
+        raise InvalidNativeRun()
+    fields = {'kind', 'actor_id'}
+    if version == 5:
+        fields |= {'platform', 'round'}
+    event = None
+    if 'selected_event' in value:
+        fields.add('selected_event')
+        item = value['selected_event']
+        allowed = ('reddit',) if version == 4 else ('twitter', 'reddit')
+        if (type(item) is not dict or set(item) != {'platform', 'index', 'sha256'}
+                or type(item['platform']) is not str or item['platform'] not in allowed
+                or type(item['index']) is not int or not 0 <= item['index'] <= 2_147_483_647):
+            raise InvalidNativeRun()
+        event = SelectedEvent(item['platform'], item['index'], sha256(item['sha256']))
+    kind = 'replace_commenter_v1' if version == 4 else 'withhold_turn_v1'
+    if (set(value) != fields or type(value['kind']) is not str or value['kind'] != kind
+            or type(value['actor_id']) is not int or not 0 <= value['actor_id'] < 8):
+        raise InvalidNativeRun()
+    if version == 4:
+        return ReplaceCommenterV1(kind, value['actor_id'], event)
+    if (type(value['platform']) is not str or value['platform'] not in ('twitter', 'reddit')
+            or type(value['round']) is not int or not 2 <= value['round'] <= 24):
+        raise InvalidNativeRun()
+    return WithholdTurnV1(kind, value['actor_id'], value['platform'], value['round'], event)
+
+
+@dataclass(frozen=True)
 class NativeRunRequest:
     schema_version: int
     principal: str
@@ -128,12 +200,15 @@ class NativeRunRequest:
     max_rounds: int
     source_run_id: UUID | None = None
     checkpoint_sha256: str | None = None
-    intervention: SwapActiveActorV1 | None = None
+    intervention: SwapActiveActorV1 | ReplaceCommenterV1 | WithholdTurnV1 | None = None
 
     @classmethod
     def from_wire(cls, value: object) -> NativeRunRequest:
         if isinstance(value, cls):
+            change = value.intervention
             value = asdict(value)
+            if isinstance(change, (ReplaceCommenterV1, WithholdTurnV1)):
+                value['intervention'] = change.to_wire()
             if value["schema_version"] in (1, 2, 4, 5) and value["intervention"] is None:
                 del value["intervention"]
             if value["schema_version"] == 1 and all(value[key] is None for key in _CONTINUATION_KEYS):
@@ -148,7 +223,7 @@ class NativeRunRequest:
             expected_keys = _REQUEST_KEYS
             if version >= 2:
                 expected_keys |= _CONTINUATION_KEYS
-            if version == 3:
+            if version == 3 or (version in (4, 5) and 'intervention' in value):
                 expected_keys |= _FORK_KEYS
             if set(value) != expected_keys:
                 raise InvalidNativeRun()
@@ -176,8 +251,10 @@ class NativeRunRequest:
                     profile_matches = tuple(platforms) == (platform,) and rounds == 1
                 if source_run_id == run_id or not profile_matches:
                     raise InvalidNativeRun()
-            if version == 3:
-                intervention = SwapActiveActorV1.from_wire(value["intervention"])
+            if 'intervention' in value:
+                intervention = fork_intervention(version, value['intervention'])
+                if version == 5 and intervention.round > rounds:
+                    raise InvalidNativeRun()
             return cls(version, principal_id(value["principal"]), canonical_uuid(value["project_id"]),
                        value["project_revision"], value["simulation_id"], run_id,
                        sha256(value["artifact_sha256"]), sha256(value["runtime_sha256"]),
@@ -187,7 +264,8 @@ class NativeRunRequest:
             raise InvalidNativeRun() from None
 
     def to_wire(self) -> dict[str, object]:
-        value = asdict(self.from_wire(self))
+        normalized = self.from_wire(self)
+        value = asdict(normalized)
         value["project_id"] = str(self.project_id)
         value["run_id"] = str(self.run_id)
         value["platforms"] = list(self.platforms)
@@ -196,8 +274,10 @@ class NativeRunRequest:
                 del value[key]
         else:
             value["source_run_id"] = str(value["source_run_id"])
-        if value["schema_version"] != 3:
+        if normalized.intervention is None:
             del value["intervention"]
+        else:
+            value["intervention"] = normalized.intervention.to_wire()
         return value
 
     @property

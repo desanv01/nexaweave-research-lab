@@ -39,7 +39,8 @@ class _Sender:
                 self.flush()
             self.batch.append(raw)
             self.size += len(raw)
-            if (len(self.batch) >= 32 or event['kind'] in ('round_start', 'round_end')
+            if (len(self.batch) >= 32 or 'intervention' in event.get('data', {})
+                    or event['kind'] in ('round_start', 'round_end')
                     or event.get('native_id') is not None or event.get('outcome') in ('committed', 'uncertain')):
                 self.flush()
 

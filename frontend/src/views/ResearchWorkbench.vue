@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch }
 import { createRecentOperationsChannel } from '../api/recentOperations.js'
 import { createRunActivityChannel } from '../api/runActivity.js'
 import { observableNativeLaunch } from '../api/nativeLaunch.js'
+import { labCopy } from '../i18n/experimentLab.js'
 import { activityCopyFor } from '../i18n/runActivity.js'
 import { createActorChannel } from '../api/actorInteractions.js'
 import { actorCopyFor } from '../i18n/actorInteractions.js'
@@ -108,9 +109,16 @@ function denied(code) {
 const recent = createRecentOperationsChannel({ denied })
 const activityChannel = createRunActivityChannel({ denied })
 const RunActivity = defineAsyncComponent(() => import('../components/workbench/RunActivity.vue'))
+const ExperimentLab = defineAsyncComponent(() => import('../components/workbench/ExperimentLab.vue'))
+const recoveredLabOpen = ref(false)
 const activityCopy = computed(() => activityCopyFor(locale.value))
 const launchPane = ref(null), recovered = ref(null), viewingRecovered = ref(false)
-function clearRecovered() { recovered.value = null; viewingRecovered.value = false }
+function clearRecovered() {
+  client.clearRecoveredLab()
+  recoveredLabOpen.value = false
+  recovered.value = null
+  viewingRecovered.value = false
+}
 function toggleRecovered() {
   launchPane.value?.closeActivity()
   viewingRecovered.value = !viewingRecovered.value
@@ -216,9 +224,26 @@ const observationMethods = Object.freeze({
   },
   clear: () => client.clearNativeObservations()
 })
+function protectedLabRead(read) {
+  return async payload => {
+    try { return await read(payload) }
+    catch (e) {
+      if (['unauthorized', 'origin_denied', 'disconnected', 'tombstoned'].includes(e?.code)) denied(e.code)
+      throw e
+    }
+  }
+}
 watch([inspectedSource, nativeReady, nativeReset], clearNativeViews, { deep: true, flush: 'sync' })
+const recoveredLabMethods = Object.freeze({
+  recording: protectedLabRead(payload => client.recoveredRecording(payload, recovered.value)),
+  clearLab: client.clearRecoveredLab
+})
 const nativeMethods = Object.freeze({
   activity: activityChannel.page,
+  recording: protectedLabRead(client.nativeRecording),
+  compare: protectedLabRead(client.nativeCompare),
+  report: protectedLabRead(client.experimentReport),
+  clearLab: client.clearLab,
   checkpointHistory: payload => operation(() => client.nativeLaunchHistory(payload), false, true),
   reopen: payload => operation(() => client.nativeLaunchReopen(payload), false, true),
   checkpointCut: payload => operation(() => client.nativeLaunchCut(payload), false, true),
@@ -400,6 +425,12 @@ onBeforeUnmount(disconnect)
         <button class="recovered-activity-toggle" type="button" :aria-expanded="viewingRecovered" @click="toggleRecovered">
           {{ viewingRecovered ? activityCopy.close : activityCopy.open }}
         </button>
+        <button v-if="recovered.launch.schema_version === 1 && observableNativeLaunch(recovered.launch)"
+          class="recovered-lab-toggle" type="button" :aria-expanded="recoveredLabOpen"
+          @click="recoveredLabOpen = !recoveredLabOpen">{{ labCopy(locale).title }}</button>
+        <ExperimentLab v-if="recoveredLabOpen" :key="recovered.launch.launch_sha256"
+          :record="{ value: recovered.launch, preparation: recovered.preparation }"
+          :methods="recoveredLabMethods" :locale="locale" :locked="busy" @close="recoveredLabOpen = false" />
         <RunActivity v-if="viewingRecovered" :launch="recovered.launch" :read="activityChannel.page" :locale="locale"
           :reportable="observableNativeLaunch(recovered.launch)" :busy="busy"
           @report="selectReport({ ...recovered, activity: $event })" @invalidated="clearReports" />

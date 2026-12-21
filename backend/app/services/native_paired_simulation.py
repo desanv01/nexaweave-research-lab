@@ -147,9 +147,10 @@ class NativePairedCheckpointSession(NativeSimulationSession):
     """
 
     def __init__(self, simulation_dir, *, runtime_sha256, scope, capture=None,
-                 restore=None, capture_stop=None, **options):
+                 restore=None, capture_stop=None, intervention=None, **options):
         super().__init__(simulation_dir, **options)
         if (self._platforms != PLATFORMS
+                or (intervention is not None and restore is None)
                 or (capture_stop is not None and (capture is None or not callable(capture_stop)))
                 or self._round_capture is not None or self._controls is not None
                 or type(runtime_sha256) is not str or len(runtime_sha256) != 64
@@ -184,6 +185,8 @@ class NativePairedCheckpointSession(NativeSimulationSession):
         self._capture_pair = capture
         self._capture_stop = capture_stop
         self._restore_pair = restore
+        self._intervention = intervention
+        self.withheld_turn = None
         self.paired_rounds = None
         self.checkpoint_sha256 = None
         if any(version(package) != expected for package, expected in ENGINE_VERSIONS.items()):
@@ -403,6 +406,10 @@ class NativePairedCheckpointSession(NativeSimulationSession):
                 or set(snapshot) != expected_keys
                 or type(snapshot["platforms"]) is not dict or set(snapshot["platforms"]) != set(PLATFORMS)):
             raise RecordingError()
+        if self._intervention is not None:
+            from .native_interventions import WithheldTurn
+
+            self.withheld_turn = WithheldTurn(self._intervention, self._actor_ids, completed)
         restored_random = _read_rng(snapshot["random"])
         states = snapshot["platforms"]
         memory_bytes = 0
@@ -455,3 +462,5 @@ class NativePairedCheckpointSession(NativeSimulationSession):
             return result
 
         await self.paired_rounds.run(resume, before_turn=self._before_turn)
+        if self.withheld_turn is not None and self.withheld_turn.event is None:
+            raise RecordingError()

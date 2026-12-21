@@ -13,7 +13,8 @@ def child():
     import pytest
     guard = LoopbackOnlySockets()
     guard.install()
-    targets = ('test_native_recordings_contract.py', 'test_native_experiments_contract.py')
+    targets = ('test_native_recordings_contract.py', 'test_native_experiments_contract.py', 'test_experiment_recording11.py',
+               'test_experiment_projection11.py', 'test_experiment_report11.py')
     class Results:
         passed = {name: 0 for name in targets}
         unexpected_skips = 0

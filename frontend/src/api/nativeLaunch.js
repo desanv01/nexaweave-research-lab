@@ -72,11 +72,28 @@ export function validateCheckpointLaunchPlan(payload, ready, capture) {
       capture.receipt.evidence_sha256 !== payload.checkpoint.checkpoint_sha256) bad('invalid_request')
 }
 export const observableNativeLaunch = launch => completed(launch) &&
-  (launch.schema_version === 1 || (launch.schema_version === 2 ||
+  (launch.schema_version === 1 || (launch.schema_version === 2 || launch.schema_version === 3 ||
     launch.schema_version === 4 && !!launch.workflow && same(launch.request.platforms, ['reddit']) ||
     launch.schema_version === 5 && !!launch.workflow && same(launch.request.platforms, ['twitter', 'reddit']))
-    && launch.checkpoint?.mode === 'continue' && !launch.cancel_requested
+    && ['continue', 'fork'].includes(launch.checkpoint?.mode) && !launch.cancel_requested
     && launch.receipt.evidence_sha256 !== launch.checkpoint.checkpoint_sha256)
+function forkChange(change, version) {
+  const selected = Object.hasOwn(change, 'selected_event')
+  fields(change, 'kind actor_id' + (version === 5 ? ' platform round' : '') + (selected ? ' selected_event' : ''))
+  int(change.actor_id, 7, 0)
+  if (version === 4) {
+    if (change.kind !== 'replace_commenter_v1') bad()
+  } else {
+    if (change.kind !== 'withhold_turn_v1' || !['twitter', 'reddit'].includes(change.platform)) bad()
+    int(change.round, 24, 2)
+  }
+  if (selected) {
+    const event = change.selected_event
+    fields(event, 'platform index sha256')
+    if (event.platform !== 'reddit' && !(version === 5 && event.platform === 'twitter')) bad()
+    int(event.index, 9999, 0); hash(event.sha256)
+  }
+}
 function checkpoint(value, launchId, version) {
   if (version === 3) {
     fields(value, 'mode source_run_id checkpoint_sha256 intervention')
@@ -85,6 +102,11 @@ function checkpoint(value, launchId, version) {
     fields(value.intervention, 'kind manifest_sha256 runner_state_sha256')
     if (value.intervention.kind !== 'swap_active_actor_v1') bad()
     hash(value.intervention.manifest_sha256); hash(value.intervention.runner_state_sha256)
+  } else if (value?.mode === 'fork' && [4, 5].includes(version)) {
+    fields(value, 'mode source_run_id checkpoint_sha256 intervention')
+    if (value.source_run_id === launchId) bad()
+    uuid(value.source_run_id); hash(value.checkpoint_sha256)
+    forkChange(value.intervention, version)
   } else if (value?.mode === 'capture') {
     fields(value, 'mode')
   } else {
@@ -110,8 +132,9 @@ export function nativeLaunchPayload(v, planning = false) {
 }
 export function nativeForkPreviewPayload(value) {
   try {
-    fields(value, 'schema_version launch_id launch_sha256 fork_launch_id')
-    if (value.schema_version !== 2 || value.launch_id === value.fork_launch_id) bad()
+    fields(value, 'schema_version launch_id launch_sha256 fork_launch_id' + (value.schema_version === 2 ? '' : ' intervention'))
+    if (![2, 4, 5].includes(value.schema_version) || value.launch_id === value.fork_launch_id) bad()
+    if (value.schema_version !== 2) forkChange(value.intervention, value.schema_version)
     uuid(value.launch_id); hash(value.launch_sha256); uuid(value.fork_launch_id)
     return JSON.stringify(value)
   } catch { bad('invalid_request') }
@@ -121,7 +144,9 @@ export function validateNativeForkPreviewResult(value, payload, capture) {
     value = detached(value)
     nativeForkPreviewPayload(payload)
     nativeLaunchPayload(value, true)
-    if (value.schema_version !== 3 || !capture || !completedCapture(capture) ||
+    if (value.schema_version !== (payload.schema_version === 2 ? 3 : payload.schema_version) ||
+        !completedCapture(capture, payload.schema_version) || value.checkpoint.mode !== 'fork' ||
+        payload.schema_version !== 2 && !same(value.checkpoint.intervention, payload.intervention) ||
         !same(nativeLaunchIdentity(capture), {
           schema_version: payload.schema_version, launch_id: payload.launch_id, launch_sha256: payload.launch_sha256,
         }) || value.launch_id !== payload.fork_launch_id ||
@@ -148,13 +173,13 @@ export async function validateNativeLaunchResult(value, { graph, payload, prepar
     if (enc.encode(JSON.stringify(value)).length > 65536) bad()
     nativeLaunchPayload(payload, planning)
     const checkpointed = payload.schema_version >= 2
-    const fork = payload.schema_version === 3
+    const fork = checkpointed && value.checkpoint?.mode === 'fork'
     const reddit = payload.schema_version === 4
     const paired = payload.schema_version === 5
     if (reddit !== !!ready.options.reddit_checkpoint) bad()
     if (planning && (reddit || paired)) {
       validateCheckpointLaunchPlan(payload, ready, capture)
-      if (paired && payload.checkpoint.mode === 'continue') {
+      if (paired && payload.checkpoint.mode !== 'capture') {
         capture = await validateNativeLaunchResult(capture, {
           graph, payload: nativeLaunchIdentity(capture), preparation: ready, known: capture,
         })
@@ -180,10 +205,13 @@ export async function validateNativeLaunchResult(value, { graph, payload, prepar
     if (r.schema_version !== (continuing ? payload.schema_version : 1) || typeof r.principal !== 'string' || !/^[\x20-\x7e]{1,128}$/.test(r.principal) || !r.principal.trim()) bad()
     if (continuing && (r.source_run_id !== value.checkpoint.source_run_id || r.checkpoint_sha256 !== value.checkpoint.checkpoint_sha256)) bad()
     if (fork && (!same(r.intervention, value.checkpoint.intervention) || planning &&
-        (!capture || !completedCapture(capture) || capture.display_graph_id !== graph ||
+        (!capture || !completedCapture(capture, checkpointVersion(ready)) || capture.display_graph_id !== graph ||
           !same(capture.scope, value.scope) || !same(capture.preparation, binding) ||
           capture.request.run_id !== r.source_run_id || capture.receipt.evidence_sha256 !== r.checkpoint_sha256 ||
           capture.request.principal !== r.principal || capture.request.runtime_sha256 !== r.runtime_sha256))) bad()
+    if (fork && (reddit || paired) && (r.intervention.actor_id >= ready.actors.length ||
+        (reddit ? r.intervention.actor_id === ready.options.seed % ready.actors.length :
+          r.intervention.round > r.max_rounds))) bad()
     if ((reddit || paired) && planning && continuing && (
         capture.request.principal !== r.principal || capture.request.runtime_sha256 !== r.runtime_sha256 ||
         !same(capture.limits, value.limits) || capture.model_label !== value.model_label ||

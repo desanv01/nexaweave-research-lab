@@ -62,10 +62,11 @@ export async function validateCheckpointReply(route, value, query, graph, known)
       count(data.horizon, 1, 24) && count(data.completed_round, 0, 23))
     return data
   }
-  ensure(keys(data, 'schema_version preparation capture continuation checkpoint_info') && data.schema_version === 1)
+  ensure(keys(data, 'schema_version preparation capture continuation checkpoint_info' +
+    (Object.hasOwn(data, 'fork') ? ' fork' : '')) && data.schema_version === 1)
   const preparation = await nativeReadyPreparation(data.preparation, graph)
   const admit = async launch => {
-    ensure(launch?.request && ref(nativeLaunchIdentity(launch)))
+    ensure(launch?.request && (ref(nativeLaunchIdentity(launch)) || launch.schema_version === 3))
     const prior = known.get(launch.request.run_id)?.plan
     return await validateNativeLaunchResult(launch, {
       graph, payload: nativeLaunchIdentity(launch), known: prior || launch, preparation
@@ -74,18 +75,24 @@ export async function validateCheckpointReply(route, value, query, graph, known)
   const capture = await admit(data.capture)
   ensure(matches(nativeLaunchIdentity(capture), query) && capture.checkpoint.mode === 'capture')
   if (!completedCapture(capture, query.schema_version)) {
-    ensure(data.continuation === null && data.checkpoint_info === null)
+    ensure(data.continuation === null && data.checkpoint_info === null && data.fork == null)
     return data
   }
   const r = capture.request
   validateBoundary(data.checkpoint_info, r.run_id, capture.receipt.evidence_sha256, r.platforms, query.schema_version, r.max_rounds)
   if (query.schema_version === 5) ensure(data.checkpoint_info.completed_round <= (preparation.options.paired_checkpoint_round ?? 1))
-  if (data.continuation !== null) {
-    const child = await admit(data.continuation)
-    ensure(child.schema_version === capture.schema_version && child.checkpoint.mode === 'continue' &&
+  for (const [mode, row] of [['continue', data.continuation], ['fork', data.fork ?? null]]) {
+    if (row === null) continue
+    const child = await admit(row)
+    const version = mode === 'fork' && capture.schema_version === 2 ? 3 : capture.schema_version
+    ensure(child.schema_version === version && child.checkpoint.mode === mode &&
       child.request.source_run_id === r.run_id && child.request.run_id !== r.run_id &&
       child.request.checkpoint_sha256 === capture.receipt.evidence_sha256 &&
       child.request.principal === r.principal && child.request.runtime_sha256 === r.runtime_sha256)
+    if (mode === 'fork') {
+      ensure(child.request.run_id !== data.continuation?.request.run_id)
+      if (version === 5) ensure(child.request.intervention.round === data.checkpoint_info.completed_round + 1)
+    }
   }
   return data
 }

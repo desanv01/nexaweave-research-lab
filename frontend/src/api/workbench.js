@@ -309,6 +309,8 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
   let forkPreview = null, monitor = null
   const monitorStates = ['queued', 'starting', 'running']
   const observations = createNativeObservationsChannel({ fetchImpl, deadlineMs, connection: () => authenticated && connection ? { ...connection } : null, denied: () => disconnect() })
+  const lab = createNativeObservationsChannel({ fetchImpl, deadlineMs, plans: nativePlans, connection: () => authenticated && connection ? { ...connection } : null, denied: () => disconnect() })
+  const recoveredLab = createNativeObservationsChannel({ fetchImpl, deadlineMs, connection: () => authenticated && connection ? { ...connection } : null, denied: () => disconnect() })
   const reports = createConnectedReportsChannel({ fetchImpl, deadlineMs, connection: () => authenticated && connection ? { ...connection } : null, denied: () => disconnect() })
   // Inspecting an older citation must never abort another report's active Start.
   const parentReads = createConnectedReportsChannel({ fetchImpl, deadlineMs, connection: () => authenticated && connection ? { ...connection } : null, denied: () => disconnect() })
@@ -321,6 +323,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
   function cancelShared(preservePopulation = false) { generation++; active?.abort(); monitor?.abort(); active = monitor = null; activeMethod = null; if (!preservePopulation) populationAdmission = null }
   function cancel(preservePopulation = false) { reports.cancel(); parentReads.cancel(); followups.cancel(); cancelShared(preservePopulation) }
   function clearNativeLaunch() {
+    lab.clear()
     observations.clear()
     monitor?.abort(); monitor = null
     // Child resets must not invalidate another section's transport epoch.
@@ -328,7 +331,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     if (active && activeMethod?.startsWith('nativeLaunch')) cancel()
     nativePlans.clear(); forkPreview = null
   }
-  function disconnect() { ensemble.disconnect(); reports.clear(); parentReads.clear(); followups.clear(); observations.clear(); cancel(); connection = null; authenticated = false; ingestionScope = null; populationAdmission = null; preparationPlans.clear(); preparationStarted.clear(); nativePlans.clear(); nativeStarted.clear(); forkPreview = null }
+  function disconnect() { ensemble.disconnect(); reports.clear(); parentReads.clear(); followups.clear(); observations.clear(); lab.clear(); recoveredLab.clear(); cancel(); connection = null; authenticated = false; ingestionScope = null; populationAdmission = null; preparationPlans.clear(); preparationStarted.clear(); nativePlans.clear(); nativeStarted.clear(); forkPreview = null }
   async function request(method, payload, ingestionContext, options = {}) {
     if (!connection || (method !== 'graph' && !authenticated)) fail('disconnected')
     const twoHop = method === 'twoHop'
@@ -367,7 +370,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       payload = JSON.parse(nativeRaw)
       const known = nativePlans.get(payload.launch_id)
       if (previewingFork) {
-        if (!known || !completedCapture(known.plan, 2) || known.plan.launch_sha256 !== payload.launch_sha256 ||
+        if (!known || !completedCapture(known.plan, payload.schema_version) || known.plan.launch_sha256 !== payload.launch_sha256 ||
             nativePlans.has(payload.fork_launch_id) || nativeStarted.has(payload.fork_launch_id)) fail('invalid_request')
         const ready = preparationPlans.get(known.plan.preparation.operation_id)
         if (!ready || JSON.stringify(ready) !== JSON.stringify(known.preparation)) fail('invalid_request')
@@ -377,7 +380,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
         if (!ready || ready.state !== 'ready' || ready.plan_sha256 !== payload.preparation.plan_sha256 || JSON.stringify(ready) !== JSON.stringify(ingestionContext)) fail('invalid_request')
         if (!known && nativePlans.size >= 100) fail('busy')
         nativeContext = { preparation: JSON.parse(JSON.stringify(ready)), known: known?.plan }
-        if (payload.schema_version === 3) {
+        if (payload.checkpoint?.mode === 'fork') {
           const parent = nativePlans.get(payload.checkpoint.source_run_id)
           if (!admittedFork || !parent || parent.plan.launch_sha256 !== admittedFork.capture.launch_sha256 ||
               JSON.stringify(ready) !== JSON.stringify(parent.preparation) ||
@@ -601,7 +604,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       if (checkpointRoute) {
         if (checkpointRoute === 'reopen') {
           const ready = result.preparation
-          const rows = [result.capture, result.continuation].filter(Boolean)
+          const rows = [result.capture, result.continuation, result.fork].filter(Boolean)
           if (!preparationPlans.has(ready.operation_id) && preparationPlans.size >= 100 ||
               nativePlans.size + rows.filter(r => !nativePlans.has(r.request.run_id)).length > 100) fail('busy')
           const prepared = JSON.parse(JSON.stringify(ready))
@@ -683,6 +686,12 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     preparationProfiles: (payload, ready, options = {}) => request('preparationProfiles', payload, ready, options),
     preparationConfiguration: (payload, ready, options = {}) => request('preparationConfiguration', payload, ready, options),
     nativeLaunchForkPreview: payload => request('nativeLaunchForkPreview', payload),
+    nativeRecording: lab.recording,
+    nativeCompare: lab.compare,
+    experimentReport: lab.report,
+    recoveredRecording: recoveredLab.recording,
+    clearRecoveredLab: recoveredLab.clear,
+    clearLab: lab.clear,
     nativeLaunchHistory: payload => request('nativeLaunchHistory', payload),
     nativeLaunchReopen: payload => request('nativeLaunchReopen', payload),
     nativeLaunchCut: payload => request('nativeLaunchCut', payload),

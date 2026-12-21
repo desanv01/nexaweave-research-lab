@@ -5,11 +5,39 @@ import { activityCopyFor } from '../../i18n/runActivity.js'
 import { checkpointVersion, completedCapture, nativeLaunchIdentity, nativeReadyPreparation, newNativeLaunchId, observableNativeLaunch, validateNativeForkPreviewResult, validateNativeLaunchResult } from '../../api/nativeLaunch.js'
 import { nativeLaunchCopyFor, nativeLaunchError } from '../../i18n/nativeLaunch.js'
 import { checkpointHistoryCopy } from '../../i18n/checkpointHistory.js'
+import { labCopy, describeChange } from '../../i18n/experimentLab.js'
 import { actorCopyFor } from '../../i18n/actorInteractions.js'
 import { startNativeLaunchMonitor } from './nativeLaunchMonitor.js'
 const props = defineProps({ methods: { type: Object, required: true }, ready: { type: Object, default: null }, displayGraphId: { type: String, default: '' }, connected: Boolean, busy: Boolean, resetVersion: { type: Number, default: 0 }, locale: { type: String, default: 'en' } })
 const emit = defineEmits(['inspect', 'report', 'actors', 'cleared', 'activity-open', 'activity-invalidated'])
 const RunActivity = defineAsyncComponent(() => import('./RunActivity.vue'))
+const ExperimentLab = defineAsyncComponent(() => import('./ExperimentLab.vue'))
+const lab = computed(() => labCopy(props.locale))
+const labId = ref(''), labReset = ref(0)
+const labRecord = computed(() => records.value.find(r => r.value.request.run_id === labId.value))
+function closeLab() {
+  labId.value = ''
+  labReset.value++
+  props.methods.clearLab?.()
+}
+function openLab(record) {
+  closeLab()
+  labId.value = record.value.request.run_id
+  nextTick(() => panel.value?.querySelector('.lab-anchor')?.focus())
+}
+function childOf(record, mode) {
+  return records.value.find(r => r.value.checkpoint?.mode === mode &&
+    r.value.request.source_run_id === record.value.request.run_id &&
+    r.value.request.checkpoint_sha256 === record.value.receipt?.evidence_sha256)
+}
+function selectPlan(record) {
+  if (!record || locked.value) return
+  stopMonitoring()
+  plan.value = record.value
+  binding.value = record.preparation
+  attempted.value = record.value.state !== 'planned' || started.has(record.value.request.run_id)
+  nextTick(() => panel.value?.querySelector('[data-record="plan"] h3')?.focus())
+}
 const activityCopy = computed(() => activityCopyFor(props.locale))
 const activityKey = ref('')
 function closeActivity() { activityKey.value = '' }
@@ -33,6 +61,7 @@ const historyCopy = computed(() => checkpointHistoryCopy(props.locale))
 const effectiveReady = computed(() => loadedReady.value || props.ready)
 const readyCheckpointVersion = computed(() => checkpointVersion(effectiveReady.value))
 function forgetCheckpoints() {
+  closeLab()
   closeActivity()
   saved.value = null
   loadedReady.value = null
@@ -72,8 +101,13 @@ async function checkpointAction(kind, query) {
       loadedReady.value = result.preparation
       captureProfile.value = null
       history.value = []
-      const current = result.continuation || result.capture
-      if (result.continuation) retain(result.capture, result.preparation)
+      closeLab()
+      const current = result.continuation || result.fork || result.capture
+      for (const row of [result.capture, result.continuation, result.fork].filter(Boolean)) {
+        retain(row, result.preparation)
+        if (row.state !== 'planned') started.add(row.request.run_id)
+      }
+      if (result.checkpoint_info && props.methods.recording) labId.value = result.capture.request.run_id
       if (result.checkpoint_info) cuts.value.set(result.capture.request.run_id, result.checkpoint_info)
       plan.value = current
       binding.value = result.preparation
@@ -123,7 +157,7 @@ function retain(value, preparation) {
 }
 function clear() { forgetCheckpoints(); stopMonitoring(); lifetime++; reviewEpoch++; declaration = null; forkDeclaration = null; started.clear(); unconfirmedCancels.value.clear(); plan.value = null; binding.value = null; history.value = []; attempted.value = false; pending.value = false; error.value = ''; notice.value = ''; props.methods.clear?.(); emit('cleared') }
 watch(() => props.resetVersion, clear, { flush: 'sync' })
-watch(() => props.ready, closeActivity, { deep: true, flush: 'sync' })
+watch(() => props.ready, () => { closeActivity(); closeLab() }, { deep: true, flush: 'sync' })
 watch([() => props.resetVersion, () => props.connected, () => props.displayGraphId, () => props.ready], () => {
   retainActors.value = false
 }, { flush: 'sync' })
@@ -232,6 +266,7 @@ function canContinue(record, fork = false) {
 }
 function checkpointLabel(launch) {
   const mode = launch.checkpoint.mode
+  if (mode === 'fork' && launch.schema_version !== 3) return lab.value.fork
   if (launch.schema_version === 5) return mode === 'capture' ? copy.value.pairedCaptureMode : copy.value.pairedContinueMode
   if (launch.schema_version === 4) return mode === 'capture' ? copy.value.redditCaptureMode : copy.value.redditContinueMode
   return mode === 'capture' ? copy.value.captureMode : mode === 'fork' ? copy.value.forkMode : copy.value.continueMode
@@ -292,11 +327,12 @@ async function review(captureMode = false, producer = null) {
     if (life !== lifetime || epoch !== reviewEpoch) return
     if (capture && (admitted.request.runtime_sha256 !== capture.request.runtime_sha256 || admitted.request.principal !== capture.request.principal)) { error.value = 'conflict'; return }
     binding.value = ready; plan.value = admitted; declaration = null; attempted.value = started.has(admitted.request.run_id)
+    if (capture && props.methods.recording) retain(admitted, ready)
   } catch (e) { if (life === lifetime && epoch === reviewEpoch) { if (['unauthorized', 'origin_denied', 'disconnected'].includes(e?.code)) clear(); error.value = e?.code || 'invalid_reply' } }
   finally { if (life === lifetime) { pending.value = false; await announce() } }
 }
-async function reviewFork(record) {
-  if (locked.value || readyCheckpointVersion.value !== 2 || !canContinue(record, true) || typeof props.methods.forkPreview !== 'function') return
+async function reviewFork(record, reviewed = null) {
+  if (locked.value || (!reviewed && readyCheckpointVersion.value !== 2) || !canContinue(record, true) || typeof props.methods.forkPreview !== 'function') return
   stopMonitoring()
   if (history.value.length >= 100) { error.value = 'busy'; await announce(); return }
   const life = lifetime, epoch = ++reviewEpoch, known = JSON.parse(JSON.stringify(record.value))
@@ -309,7 +345,8 @@ async function reviewFork(record) {
     })
     if (life !== lifetime || epoch !== reviewEpoch) return
     const parent = nativeLaunchIdentity(capture)
-    if (!forkDeclaration || forkDeclaration.launch_id !== parent.launch_id ||
+    if (reviewed) forkDeclaration = reviewed.selector
+    else if (!forkDeclaration || forkDeclaration.launch_id !== parent.launch_id ||
         forkDeclaration.launch_sha256 !== parent.launch_sha256) {
       forkDeclaration = { ...parent, fork_launch_id: newNativeLaunchId() }
     }
@@ -317,6 +354,7 @@ async function reviewFork(record) {
     const preview = await props.methods.forkPreview({ ...selector })
     if (life !== lifetime || epoch !== reviewEpoch) return
     const payload = validateNativeForkPreviewResult(preview, selector, capture)
+    if (reviewed && JSON.stringify(payload) !== JSON.stringify(reviewed.payload)) { error.value = 'conflict'; return }
     const value = await props.methods.plan(JSON.parse(JSON.stringify(payload)), JSON.parse(JSON.stringify(ready)))
     if (life !== lifetime || epoch !== reviewEpoch) return
     const admitted = await validateNativeLaunchResult(value, {
@@ -324,6 +362,7 @@ async function reviewFork(record) {
     })
     if (life !== lifetime || epoch !== reviewEpoch) return
     binding.value = ready; plan.value = admitted; declaration = null; forkDeclaration = null
+    retain(admitted, ready)
     attempted.value = started.has(admitted.request.run_id)
   } catch (e) { if (life === lifetime && epoch === reviewEpoch) { if (['unauthorized', 'origin_denied', 'disconnected'].includes(e?.code)) clear(); error.value = e?.code || 'invalid_reply' } }
   finally { if (life === lifetime) { pending.value = false; await announce() } }
@@ -411,8 +450,15 @@ async function request(method, record) {
     </div>
     <p class="limitations">{{ copy.distinction }}</p><p class="limitations">{{ copy.reservation }}</p><p class="limitations">{{ copy.reviewPolicy }}</p><p class="limitations">{{ copy.closing }}</p>
     <p ref="feedback" class="feedback" role="status" aria-live="polite" aria-atomic="true" tabindex="-1"><span v-if="pending">{{ copy.pending }}</span><span v-else-if="error">{{ nativeLaunchError(copy, error) }}</span><span v-if="notice"> {{ copy[notice] }}</span><span v-if="!pending && !error && plan"> {{ copy.states[plan.state] }}</span></p>
+    <div v-if="labRecord && connected" class="lab-anchor" tabindex="-1">
+      <ExperimentLab :key="labReset" :record="labRecord" :control="childOf(labRecord, 'continue')"
+        :fork="childOf(labRecord, 'fork')" :boundary="cutFor(labRecord.value)" :methods="methods"
+        :locked="locked" :eligible="canContinue(labRecord, true)" :locale="locale"
+        @continue="review(false, labRecord)" @fork="reviewFork(labRecord, $event)"
+        @open="selectPlan" @close="closeLab" />
+    </div>
     <article v-for="record in records" :key="record.value.request.run_id" class="plan" :data-record="record.key">
-      <h3>{{ copy.states[record.value.state] }}</h3>
+      <h3 tabindex="-1">{{ copy.states[record.value.state] }}</h3>
       <p v-if="record.value.checkpoint">{{ checkpointLabel(record.value) }}</p>
       <p v-if="record.value.retain_actors">{{ actorCopy.retain }}</p>
       <div v-if="record.value.checkpoint && record.value.schema_version !== 3" class="checkpoint-boundary">
@@ -425,7 +471,16 @@ async function request(method, record) {
         <button v-if="canRequestCut(record)" type="button" class="request-cut" :disabled="locked || requestedCuts.has(record.value.request.run_id)" @click="checkpointAction('checkpointCut', nativeLaunchIdentity(record.value))">{{ historyCopy.cut }}</button>
       </div>
       <dl v-if="['continue', 'fork'].includes(record.value.checkpoint?.mode)"><dt>{{ copy.captureRun }}</dt><dd class="mono">{{ record.value.checkpoint.source_run_id }}</dd><dt>{{ copy.lineage }}</dt><dd class="mono">{{ record.value.checkpoint.checkpoint_sha256 }}</dd></dl>
-      <dl v-if="record.value.checkpoint?.mode === 'fork'"><dt>{{ copy.intervention }}</dt><dd>{{ copy.swapActiveActor }}</dd><dt>{{ copy.forkManifest }}</dt><dd class="mono">{{ record.value.checkpoint.intervention.manifest_sha256 }}</dd><dt>{{ copy.forkRunner }}</dt><dd class="mono">{{ record.value.checkpoint.intervention.runner_state_sha256 }}</dd></dl>
+      <dl v-if="record.value.checkpoint?.mode === 'fork'">
+        <dt>{{ copy.intervention }}</dt><dd>{{ describeChange(record.value.request.intervention, locale) }}</dd>
+        <template v-if="record.value.schema_version === 3">
+          <dt>{{ copy.forkManifest }}</dt><dd class="mono">{{ record.value.checkpoint.intervention.manifest_sha256 }}</dd>
+          <dt>{{ copy.forkRunner }}</dt><dd class="mono">{{ record.value.checkpoint.intervention.runner_state_sha256 }}</dd>
+        </template>
+        <template v-if="record.value.request.intervention.selected_event">
+          <dt>{{ lab.selected }}</dt><dd class="mono">{{ record.value.request.intervention.selected_event }}</dd>
+        </template>
+      </dl>
       <dl><dt>{{ copy.source }}</dt><dd>{{ record.preparation.source.source_name }}<br><span class="mono">{{ record.preparation.source.source_revision }}<br>{{ record.preparation.source.source_sha256 }}</span></dd><dt>{{ copy.project }}</dt><dd class="mono">{{ record.value.request.project_id }}</dd><dt>{{ copy.revision }}</dt><dd>{{ record.value.request.project_revision }}</dd><dt>{{ copy.operation }}</dt><dd class="mono">{{ record.value.preparation.operation_id }}</dd><dt>{{ copy.simulation }}</dt><dd class="mono">{{ record.value.request.simulation_id }}</dd><dt>{{ copy.artifact }}</dt><dd class="mono">{{ record.value.request.artifact_sha256 }}</dd><dt>{{ copy.run }}</dt><dd class="mono">{{ record.value.request.run_id }}</dd><dt>{{ copy.digest }}</dt><dd class="mono">{{ record.value.launch_sha256 }}</dd><dt>{{ copy.runtime }}</dt><dd class="mono">{{ record.value.request.runtime_sha256 }}</dd><dt>{{ copy.model }}</dt><dd>{{ record.value.model_label }}</dd><dt>{{ copy.ceiling }}</dt><dd>{{ record.value.ceiling_microusd || '—' }}</dd><dt>{{ copy.platforms }}</dt><dd>{{ record.value.request.platforms.join(', ') }}</dd><dt>{{ copy.seed }}</dt><dd>{{ record.value.request.seed }}</dd><dt>{{ copy.rounds }}</dt><dd>{{ record.value.request.max_rounds }}</dd><dt>{{ copy.calls }}</dt><dd>{{ record.value.limits.max_calls }}</dd><dt>{{ copy.input }}</dt><dd>{{ record.value.limits.max_input_bytes }}</dd><dt>{{ copy.output }}</dt><dd>{{ record.value.limits.max_output_tokens }}</dd><dt>{{ copy.seconds }}</dt><dd>{{ record.value.limits.max_run_seconds }}</dd></dl>
       <p v-if="record.value.error_code">{{ nativeLaunchError(copy, record.value.error_code) }}</p>
       <p v-if="unconfirmedCancels.has(record.value.request.run_id)" :id="'native-cancel-unconfirmed-' + record.value.request.run_id" class="cancellation-unconfirmed">{{ copy.cancelUnconfirmed }}</p>
@@ -443,6 +498,10 @@ async function request(method, record) {
         {{ copy.monitor.manualOnly }}
       </p>
       <div class="actions">
+        <button v-if="methods.recording && (observableNativeLaunch(record.value) || completedCapture(record.value, record.value.schema_version))" type="button"
+          class="open-lab" :disabled="locked" @click="openLab(record)">{{ lab.title }}</button>
+        <button v-if="record.key !== 'plan' && record.value.state === 'planned'" type="button"
+          :disabled="locked" @click="selectPlan(record)">{{ lab.open }}</button>
         <button v-if="record.key === 'plan'" class="start primary" type="button" :disabled="!canStart" @click="request('start', record)">{{ copy.start }}</button>
         <button :id="'native-refresh-' + record.value.request.run_id" class="refresh" type="button" :disabled="locked" :aria-describedby="unconfirmedCancels.has(record.value.request.run_id) ? 'native-cancel-unconfirmed-' + record.value.request.run_id : undefined" @click="request('status', record)">{{ copy.refresh }}</button>
         <button v-if="typeof methods.monitorStatus === 'function' && (canFollow(record.value) || following(record.value))" :id="'native-follow-' + record.value.request.run_id" class="native-monitor-toggle" type="button" :disabled="(locked || monitorPending) && !following(record.value)" @click="toggleMonitoring(record.value)">{{ following(record.value) ? copy.monitor.stop : copy.monitor.start }}</button>
@@ -451,7 +510,7 @@ async function request(method, record) {
           class="native-activity-toggle" type="button" :aria-expanded="activityKey === monitorKey(record.value)"
           @click="toggleActivity(record)">{{ activityKey === monitorKey(record.value) ? activityCopy.close : activityCopy.open }}</button>
         <button v-if="canContinue(record)" class="review-continuation" type="button" :disabled="locked" @click="review(false, record)">{{ continuationReviewLabel(record.value.schema_version) }}</button>
-        <button v-if="readyCheckpointVersion === 2 && canContinue(record, true) && typeof methods.forkPreview === 'function'" class="review-fork" type="button" :disabled="locked" @click="reviewFork(record)">{{ copy.reviewFork }}</button>
+        <button v-if="readyCheckpointVersion === 2 && canContinue(record, true) && typeof methods.forkPreview === 'function' && (!methods.recording || !childOf(record, 'fork'))" class="review-fork" type="button" :disabled="locked" @click="reviewFork(record)">{{ copy.reviewFork }}</button>
         <button v-if="observableNativeLaunch(record.value)" class="inspect" type="button" :disabled="locked" @click="inspect(record)">{{ copy.inspect }}</button>
         <button v-if="record.value.retain_actors || record.value.checkpoint?.mode === 'continue' || (record.value.checkpoint?.mode === 'capture' && record.value.state === 'completed')" class="ask-actors" type="button" :disabled="locked"
           @click="emit('actors', { source: nativeLaunchIdentity(record.value), mode: record.value.retain_actors ? 'live' : 'restored' })">{{ actorCopy.open }}</button>
@@ -459,7 +518,7 @@ async function request(method, record) {
       </div>
       <RunActivity v-if="activityKey === monitorKey(record.value) && connected"
         :launch="record.value" :read="methods.activity" :locale="locale" :busy="locked"
-        :reportable="record.value.schema_version === 1 || record.value.checkpoint?.mode === 'continue'"
+        :reportable="record.value.schema_version === 1 || ['continue', 'fork'].includes(record.value.checkpoint?.mode)"
         @report="selectEvent(record, $event)" @invalidated="emit('activity-invalidated')" />
     </article>
     <div class="actions"><button class="clear" type="button" @click="clear">{{ copy.clear }}</button></div>

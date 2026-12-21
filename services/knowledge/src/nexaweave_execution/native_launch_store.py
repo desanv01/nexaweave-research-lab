@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from importlib.resources import files
 import hashlib
 import json
+import os
 import psycopg
 from psycopg.types.json import Jsonb
 from nexaweave_storage.transaction_settings import apply_runtime_settings
@@ -56,6 +57,8 @@ def migrate(connection):
         sql_v3 = directory.joinpath('native_launch_0003.sql').read_text('utf-8')
         sql_v4 = directory.joinpath('native_launch_0004.sql').read_text('utf-8')
         sql_v5 = directory.joinpath('native_launch_0005.sql').read_text('utf-8')
+        sql_v6 = directory.joinpath('native_launch_0006.sql').read_text('utf-8')
+        checksum_v6 = hashlib.sha256(sql_v6.encode()).hexdigest()
         checksum_v5 = hashlib.sha256(sql_v5.encode()).hexdigest()
         checksum_v1 = hashlib.sha256(sql_v1.encode()).hexdigest()
         checksum_v2 = hashlib.sha256(sql_v2.encode()).hexdigest()
@@ -73,7 +76,7 @@ def migrate(connection):
                 raise LaunchAuthorityError('native_launch_unavailable')
             rows = connection.execute(_MIGRATIONS).fetchall()
             versions = [row[0] for row in rows]
-            if versions not in ([1], [1, 2], [1, 2, 3], [1, 2, 3, 4], [1, 2, 3, 4, 5]) or rows[0][1] != checksum_v1:
+            if not 1 <= len(rows) <= 6 or versions != list(range(1, len(rows) + 1)) or rows[0][1] != checksum_v1:
                 raise LaunchAuthorityError('native_launch_unavailable')
             previous = rows[0]
             if versions == [1]:
@@ -112,8 +115,18 @@ def migrate(connection):
                 chain = _catalog_v3_receipt(connection, 'mf_native_launch', history_v4, _catalog)
                 connection.execute(_SAVE_MIGRATION, (5, checksum_v5, chain))
                 rows = connection.execute(_MIGRATIONS).fetchall()
-            chain = _catalog_v3_receipt(connection, 'mf_native_launch', history_v4, _catalog)
-            if rows != [*history_v4, (5, checksum_v5, chain)]:
+            if rows[:4] != history_v4 or rows[4][:2] != (5, checksum_v5):
+                raise LaunchAuthorityError('native_launch_unavailable')
+            history_v5 = rows[:5]
+            if len(rows) == 5:
+                if rows[4][2] != _catalog_v3_receipt(connection, 'mf_native_launch', history_v4, _catalog):
+                    raise LaunchAuthorityError('native_launch_unavailable')
+                connection.execute(sql_v6)
+                chain = _catalog_v3_receipt(connection, 'mf_native_launch', history_v5, _catalog)
+                connection.execute(_SAVE_MIGRATION, (6, checksum_v6, chain))
+                rows = connection.execute(_MIGRATIONS).fetchall()
+            chain = _catalog_v3_receipt(connection, 'mf_native_launch', history_v5, _catalog)
+            if rows != [*history_v5, (6, checksum_v6, chain)]:
                 raise LaunchAuthorityError('native_launch_unavailable')
     except (OSError, psycopg.Error):
         raise LaunchAuthorityError('native_launch_unavailable') from None
@@ -265,7 +278,8 @@ def _verify_current_preparation(conn, request, identity, *, recovering=False):
     ).fetchone()
     prep = conn.execute(
         'SELECT state,plan_sha256,receipt,project_id,project_revision,display_graph_id,'
-        "frozen #> '{public,scope}',frozen #> '{public,options}',model_calls_started FROM mf_preparation.plans "
+        "frozen #> '{public,scope}',frozen #> '{public,options}',model_calls_started,"
+        "frozen #> '{public,actors}' FROM mf_preparation.plans "
         'WHERE principal=%s AND operation_id=%s FOR UPDATE',
         (request.principal, identifier(descriptor['operation_id'])),
     ).fetchone()
@@ -290,6 +304,13 @@ def _verify_current_preparation(conn, request, identity, *, recovering=False):
             raise LaunchAuthorityError('conflict')
     if reddit != (type(prep[7]) is dict and 'reddit_checkpoint' in prep[7]):
         raise LaunchAuthorityError('conflict')
+    if tight_checkpoint and request.intervention is not None:
+        # Repeat the roster check while holding the authoritative preparation
+        # lock. The native factory additionally proves the actual cut on disk.
+        actors = len(prep[9]) if type(prep[9]) is list else 0
+        if (not 2 <= actors <= 8 or request.intervention.actor_id >= actors
+                or (reddit and request.intervention.actor_id == request.seed % actors)):
+            raise LaunchAuthorityError('conflict')
     if verify_binding and project[1] != identifier(identity['scope']['workspace_id']):
         raise LaunchAuthorityError('conflict')
     return member
@@ -439,7 +460,7 @@ class NativeLaunchStore:
         with transaction(self._connect) as conn:
             rows = conn.execute(
                 f'SELECT {_COLUMNS} FROM mf_native_launch.plans '
-                "WHERE principal=%s AND project_id=%s AND frozen #>> '{identity,schema_version}' IN ('2','4','5') "
+                "WHERE principal=%s AND project_id=%s AND frozen #>> '{identity,schema_version}' IN ('2','3','4','5') "
                 'ORDER BY updated_at DESC,run_id DESC LIMIT %s OFFSET %s',
                 (principal, project, limit, offset),
             ).fetchall()
@@ -459,7 +480,7 @@ class NativeLaunchStore:
             raise LaunchAuthorityError('invalid_request') from None
         if principal != req.principal:
             raise LaunchAuthorityError('unauthorized')
-        if req.intervention is None and fork_archive is not None:
+        if req.schema_version != 3 and fork_archive is not None:
             raise LaunchAuthorityError('invalid_request')
         frozen = json.loads(json.dumps({'declaration': declaration, 'identity': identity,
                                       'configuration': configuration}, ensure_ascii=True, allow_nan=False))
@@ -491,13 +512,15 @@ class NativeLaunchStore:
             if version >= 2:
                 if req.source_run_id is not None and (prior is None or prior[2] == 'planned' or fork_archive is not None):
                     producer = _verify_checkpoint_source(conn, req, identity, configuration, claiming=True)
-                    if req.intervention is not None and (prior is None or fork_archive is not None):
+                    if req.schema_version == 3 and (prior is None or fork_archive is not None):
                         verify_fork_archive(fork_archive, req, identity['display_graph_id'], producer.child.process_id)
                 if prior is not None:
                     saved = self._get(conn, principal, req.run_id)
                     if (req.intervention is not None or version in (4, 5)) and saved.frozen['configuration'] != configuration:
                         raise LaunchAuthorityError('conflict')
                     return saved
+            if req.intervention is not None and os.getenv('NEXAWEAVE_DISABLE_FORKS') == '1':
+                raise LaunchAuthorityError('conflict')
             if req.intervention is not None or version == 4:
                 _reject_occupied_checkpoint_run_id(conn, req.run_id)
             count = conn.execute('SELECT count(*) FROM mf_native_launch.plans WHERE principal=%s AND preparation_id=%s',
@@ -547,11 +570,13 @@ class NativeLaunchStore:
                 raise LaunchAuthorityError('conflict')
             if row.state != 'planned' or row.cancel_requested:
                 return row, False
+            if req.intervention is not None and os.getenv('NEXAWEAVE_DISABLE_FORKS') == '1':
+                raise LaunchAuthorityError('conflict')
             _verify_current_preparation(conn, req, identity)
             if req.source_run_id is not None:
                 _verify_checkpoint_source(conn, req, identity, configuration, claiming=True)
             _reject_occupied_checkpoint_run_id(conn, req.run_id)
-            if expected_version in (4, 5):
+            if expected_version in (4, 5) and req.intervention is None:
                 if req.source_run_id is None:
                     occupied = conn.execute(
                         'SELECT 1 FROM mf_native_launch.plans WHERE principal=%s AND preparation_id=%s '

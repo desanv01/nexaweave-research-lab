@@ -43,7 +43,7 @@ export const reportIdentity = v => ({ schema_version: 1, report_id: v.report_id,
 function activityWindow(a) {
   fields(a, 'launch_version seq platform_index platform round event_id sha256')
   int(a.launch_version, 5, 1)
-  if (a.launch_version === 3 || !['twitter', 'reddit'].includes(a.platform)) fail()
+  if (!['twitter', 'reddit'].includes(a.platform)) fail()
   int(a.seq, 2147483647, 1)
   int(a.round, 2147483647)
   int(a.platform_index, Math.min(9999, a.seq - 1))
