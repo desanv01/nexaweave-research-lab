@@ -155,7 +155,7 @@ async function mountParent() {
     NativeEnsemble: moduleUrl,
   }
   const replacements = { '../i18n/index.js': locale }
-  for (const name of ['EvidenceResults', 'TwoHopResearch', 'SourceLibrary', 'SourceIngestion', 'ExperimentComparison',
+  for (const name of ['EvidenceResults', 'InvestigationPanel', 'TwoHopResearch', 'SourceLibrary', 'SourceIngestion', 'ExperimentComparison',
     'PopulationWorkbench', 'SimulationPreparation', 'NativeLaunch', 'NativeEnsemble', 'NativeObservations',
     'ConnectedReports', 'ConnectedFollowup']) {
     replacements['../components/workbench/' + name + '.vue'] = components[name] || empty

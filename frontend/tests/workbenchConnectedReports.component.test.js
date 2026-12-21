@@ -31,6 +31,7 @@ const native = await compile('../src/components/workbench/NativeLaunch.vue'), ob
 const sources = await compile('../src/components/workbench/SourceLibrary.vue')
 const replacements = { ...Object.fromEntries(['EvidenceResults', 'SourceIngestion', 'ExperimentComparison', 'PopulationWorkbench'].map(n => [`../components/workbench/${n}.vue`, empty])), '../components/workbench/SourceLibrary.vue': sources.url }
 const twoHop = await compile('../src/components/workbench/TwoHopResearch.vue')
+replacements['../components/workbench/InvestigationPanel.vue'] = (await compile('../src/components/workbench/InvestigationPanel.vue')).url
 const parent = await compile('../src/views/ResearchWorkbench.vue', { '../components/workbench/TwoHopResearch.vue': twoHop.url, ...replacements, '../i18n/index.js': localeUrl, '../components/workbench/SimulationPreparation.vue': preparationSeed, '../components/workbench/NativeLaunch.vue': native.url, '../components/workbench/NativeObservations.vue': observations.url, '../components/workbench/ConnectedReports.vue': reports.url, '../components/workbench/ConnectedFollowup.vue': followups.url })
 const realPreparation = await compile('../src/components/workbench/SimulationPreparation.vue')
 // Only the source-library events are injected here. Preparation, its private

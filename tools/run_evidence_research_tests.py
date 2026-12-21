@@ -18,7 +18,7 @@ def child(integration: bool) -> int:
     guard.install()
     try:
         import pytest
-        targets = ["test_evidence_research.py"]
+        targets = ["test_evidence_research.py", "test_group09_rank.py", "test_group09_history.py"]
         if integration:
             targets.append("test_evidence_research_integration.py")
 
