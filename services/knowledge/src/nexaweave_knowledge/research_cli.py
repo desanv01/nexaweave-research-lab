@@ -6,6 +6,7 @@ import json
 import sys
 
 from .evidence_research import EvidenceResearchService, ResearchFailure, MAX_RESPONSE_BYTES
+from .investigation_contract import Investigation
 from .read_runtime import ReadSettings
 from .research_contracts import PassageSearchRequest, ResearchError, ResearchRequest, TwoHopRequest
 
@@ -30,6 +31,8 @@ def parse_request(raw):
         model = TwoHopRequest if type(data) is dict and data.get("schema_version") == 2 else ResearchRequest
         if type(data) is dict and data.get("schema_version") == 3:
             model = PassageSearchRequest
+        if type(data) is dict and data.get("schema_version") == 4:
+            model = Investigation
         return model.model_validate_json(json.dumps(data, ensure_ascii=True, allow_nan=False))
     except (ValueError, TypeError, UnicodeError, RecursionError):
         raise ResearchFailure("invalid_request") from None
@@ -45,11 +48,16 @@ def main(*, stdin=None, stdout=None, settings_factory=None):
             settings = (settings_factory or ReadSettings.from_environment)()
         except Exception:
             raise ResearchFailure("invalid_configuration") from None
-        service = EvidenceResearchService(settings.principal, settings.connection, settings.driver,
-                                          trusted_scope=settings.scope)
-        operation = service.two_hop if isinstance(request, TwoHopRequest) else service.research
-        result = asyncio.run(operation(request))
-        payload = result.model_dump_json()
+        if isinstance(request, Investigation):
+            from .investigation import investigate
+            payload = json.dumps(asyncio.run(investigate(settings, request)), ensure_ascii=False,
+                                 allow_nan=False, separators=(",", ":"))
+        else:
+            service = EvidenceResearchService(settings.principal, settings.connection, settings.driver,
+                                              trusted_scope=settings.scope)
+            operation = service.two_hop if isinstance(request, TwoHopRequest) else service.research
+            result = asyncio.run(operation(request))
+            payload = result.model_dump_json()
         if len(payload.encode("utf-8")) + 1 > MAX_RESPONSE_BYTES:
             raise ResearchFailure("result_too_large")
         status = 0

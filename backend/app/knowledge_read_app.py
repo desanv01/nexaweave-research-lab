@@ -160,6 +160,7 @@ def create_read_app(config_class, *, facade=None, evidence_facade=None, source_f
     def cors(response):
         if request.path.startswith("/api/"):
             response.vary.add("Origin")
+            response.headers["Cache-Control"] = "no-store"
             values = request.headers.getlist("Origin")
             if len(values) == 1 and values[0] in origins:
                 response.headers["Access-Control-Allow-Origin"] = values[0]
@@ -206,11 +207,39 @@ def create_read_app(config_class, *, facade=None, evidence_facade=None, source_f
                 payload = _json_object(raw)
             except ValueError:
                 raise KnowledgeReadError("invalid_request") from None
-            validate_payload(method, payload, graph_id)
-            # A graph-only reader does not have Source Library access.
-            if method == "research" and payload.get("schema_version") == 3 and mode != "research_local":
+            version4 = method == "research" and type(payload) is dict and payload.get("schema_version") == 4
+            if version4 and mode != "research_local":
                 raise KnowledgeReadError("unauthorized")
-            data = evidence_reader().execute(method, graph_id, payload)
+            if version4 and payload.get("operation") in ("discuss", "discussion"):
+                if (payload.get("display_graph_id") != graph_id or
+                        set(payload) != {"display_graph_id", "operation", "schema_version", "turn"}
+                        or type(payload["turn"]) is not dict):
+                    raise KnowledgeReadError("invalid_request")
+                from .services.investigation_report import discuss, history
+
+                def reopen(key):
+                    return evidence_reader().execute("research", graph_id, dict(
+                        schema_version=4, operation="reopen", display_graph_id=graph_id, operation_id=key))
+                try:
+                    turn = payload["turn"]
+                    if payload["operation"] == "discuss":
+                        data = discuss(settings, turn, reopen, hosts=(
+                            getattr(connected_report_facade, "host", None),
+                            getattr(connected_followup_facade, "host", None)))
+                    elif set(turn) == {"investigation_id"}:
+                        data = history(settings, turn["investigation_id"], reopen)
+                    else:
+                        raise KnowledgeReadError("invalid_request")
+                except KnowledgeReadError:
+                    raise
+                except Exception:
+                    raise KnowledgeReadError("evidence_unavailable") from None
+            else:
+                validate_payload(method, payload, graph_id)
+                # A graph-only reader does not have Source Library access.
+                if method == "research" and payload.get("schema_version") == 3 and mode != "research_local":
+                    raise KnowledgeReadError("unauthorized")
+                data = evidence_reader().execute(method, graph_id, payload)
             # Compact JSON keeps the HTTP wrapper inside explicit envelope overhead.
             encoded_data = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
             if len(encoded_data) > RESULT_LIMITS[method]:

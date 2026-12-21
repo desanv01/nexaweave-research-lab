@@ -42,6 +42,23 @@ const graphData = ref(null), result = ref(null), mode = ref('research'), query =
 const sections = ref([{ heading: '', query: '' }]), advanced = ref(false), topK = ref(10), validAt = ref(''), recordedBefore = ref('')
 const graphPage = ref(0), graphKind = ref('nodes'), twoHopReset = ref(0)
 const client = createWorkbenchClient()
+import InvestigationPanel from '../components/workbench/InvestigationPanel.vue'
+
+async function investigate(payload) {
+  if (!connected.value || !graphData.value || busy.value) throw new WorkbenchError('disconnected')
+  const current = graphData.value
+  try {
+    const value = await client.research(payload)
+    if (!connected.value || current !== graphData.value) throw new WorkbenchError('disconnected')
+    return value
+  } catch (error) {
+    if (['unauthorized', 'origin_denied', 'source_denied', 'tombstoned'].includes(error?.code)) disconnect()
+    throw error
+  }
+}
+function investigationTurn(operation, turn) {
+  return investigate({ schema_version: 4, display_graph_id: graphData.value.graph_id, operation, turn })
+}
 const RecentOperations = defineAsyncComponent(() => import('../components/workbench/RecentOperations.vue'))
 const recentCopy = computed(() => operationsCopyFor(locale.value))
 const recentOpen = ref(false), sourcePane = ref(null), recentToggle = ref(null)
@@ -405,6 +422,10 @@ onBeforeUnmount(disconnect)
       <NativeObservations :methods="observationMethods" :selection="observationSelection" :connected="connected" :busy="busy" :reset-version="observationReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" />
       <ConnectedReports ref="reportsPane" :methods="reportMethods" :selection="reportSelection" :source-catalog="sourceCatalog" :connected="connected" :busy="busy" :reset-version="reportReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" @followup="followupSelection = $event" />
       <ConnectedFollowup ref="followupPane" :methods="followupMethods" :selection="followupSelection" :connected="connected" :busy="busy" :reset-version="followupReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" />
+    <InvestigationPanel v-if="connected && graphData" :key="graphData.graph_id" :locale="locale"
+      :request="investigate" :graph-id="graphData.graph_id" :graph-data="graphData" :inspected="inspectedSource"
+      :disabled="!connected || busy" :original="payload => client.sourceOriginalRead(payload)"
+      :discuss="turn => investigationTurn('discuss', turn)" :discussion="turn => investigationTurn('discussion', turn)" />
       <section class="query-section" aria-labelledby="query-title"><h2 id="query-title">{{ copy.research }}</h2>
         <form @submit.prevent="submit"><fieldset :disabled="!connected || busy"><legend>{{ copy.scope }}</legend><div class="choices"><label><input v-model="mode" type="radio" value="research">{{ copy.research }}</label><label><input v-model="mode" type="radio" value="dossier">{{ copy.dossier }}</label></div>
           <label v-if="mode === 'research'" for="question">{{ copy.query }}<textarea id="question" v-model="query" required rows="3" maxlength="4000"></textarea></label>

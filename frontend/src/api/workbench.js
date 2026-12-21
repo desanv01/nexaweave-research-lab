@@ -13,6 +13,7 @@ import { createNativeObservationsChannel } from './nativeObservations.js'
 import { createConnectedReportsChannel } from './connectedReports.js'
 import { createConnectedFollowupsChannel } from './connectedFollowups.js'
 import { twoHopPayload, validateTwoHopResult } from './twoHop.js'
+import { investigationPayload, investigationReply } from './investigation.js'
 import { createNativeEnsembleChannel, guardWorkbenchPromise } from './nativeEnsemble.js'
 
 export class WorkbenchError extends Error {
@@ -91,7 +92,7 @@ function scope(v) {
   ;['run_id', 'branch_id'].forEach(k => nullable(v[k], uuid))
 }
 const sameScope = (a, b) => Object.keys(a).every(k => a[k] === b[k]) && Object.keys(a).length === Object.keys(b).length
-function citation(v) {
+export function citation(v) {
   shape(v, 'evidence_id project_id source_revision source_name source_sha256 source_byte_length source_codepoint_length source_recorded_at start end offset_unit excerpt excerpt_sha256 declared_page')
   ;['evidence_id', 'project_id', 'source_revision'].forEach(k => uuid(v[k]))
   text(v.source_name, 256); hash(v.source_sha256); hash(v.excerpt_sha256)
@@ -205,6 +206,15 @@ function passageReply(v, request) {
 }
 
 function requestPayload(method, v, graph) {
+  if (method === 'research' && v?.schema_version === 4) {
+    if (['discuss', 'discussion'].includes(v.operation)) {
+      if (v.display_graph_id !== graph || !obj(v.turn)) fail('invalid_request')
+      const body = JSON.stringify(v)
+      if (encoder.encode(body).length > 16384) fail('invalid_request')
+      return body
+    }
+    return investigationPayload(v, graph)
+  }
   if (method === 'research' && v?.operation === 'passage_search') return passageQuery(v, graph)
   if (!obj(v)) fail('invalid_request')
   const allowed = ['schema_version', 'display_graph_ids', 'valid_at', 'recorded_before', ...(method === 'research' ? ['text', 'top_k'] : ['title', 'sections'])]
@@ -548,6 +558,10 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       let result
       if (review) {
         result = validateReview(value.data, sourceRequest)
+      } else if (method === 'research' && payload.schema_version === 4) {
+        const snapshot = JSON.parse(raw)
+        result = ['discuss', 'discussion'].includes(snapshot.operation)
+          ? value.data : investigationReply(value.data, snapshot)
       } else if (method === 'research' && payload.operation === 'passage_search') {
         result = passageReply(value.data, JSON.parse(raw))
       } else if (twoHop) {
@@ -572,7 +586,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       } else if (ontology) {
         result = validateReviewedOntologyResult(value.data, ontologyRequest)
       } else result = original ? await guarded(validateSourceOriginalResult(method, value.data, sourceRequest)) : ingestion ? await guarded(validateIngestionResult(method, value.data, { ...ingestionContext, payload })) : source ? await guarded(validateSourceResult(method, value.data, sourceRequest)) : validateResult(method, value.data, current.graph)
-      if (method === 'research' && payload.operation !== 'passage_search' && [...result.source_claims, ...result.simulation_observations, ...result.other_claims].length > (payload.top_k ?? 10)) fail()
+      if (method === 'research' && payload.schema_version !== 4 && payload.operation !== 'passage_search' && [...result.source_claims, ...result.simulation_observations, ...result.other_claims].length > (payload.top_k ?? 10)) fail()
       if (method === 'dossier') {
         const returned = result.request
         if (returned.title !== payload.title || returned.sections.length !== payload.sections.length || returned.sections.some((s, i) => s.heading !== payload.sections[i].heading || s.query !== payload.sections[i].query || s.top_k !== (payload.sections[i].top_k ?? 10)) || !sameAwareTimestamp(returned.valid_at, payload.valid_at) || !sameAwareTimestamp(returned.recorded_before, payload.recorded_before)) fail()

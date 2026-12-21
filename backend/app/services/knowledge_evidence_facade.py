@@ -247,6 +247,13 @@ class KnowledgeEvidenceFacade:
                 raise
             if len(encoded) > RESULT_LIMITS[method]:
                 raise KnowledgeReadError("result_too_large")
+            if method == "research" and payload.get("schema_version") == 4:
+                from .investigation_validation import validate_reply
+                try:
+                    validate_reply(data, payload, self._settings.scope)
+                except (ValueError, TypeError, KeyError, OverflowError, AttributeError):
+                    raise KnowledgeReadError("invalid_reply") from None
+                return data
             if method == "research" and payload.get("schema_version") == 3:
                 try:
                     _check_passage_result(data, payload, self._settings.scope)

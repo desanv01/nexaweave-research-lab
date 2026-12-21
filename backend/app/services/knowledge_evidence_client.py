@@ -97,6 +97,10 @@ def validate_payload(method, value, anchor):
             raise ValueError
         if method == "two_hop":
             return _validate_two_hop(value, anchor)
+        if method == "research" and value.get("schema_version") == 4:
+            from .investigation_validation import validate_request
+            validate_request(value, anchor)
+            return value
         if method == "research" and value.get("schema_version") == 3:
             return _validate_passage_search(value, anchor)
         common = {"schema_version", "display_graph_ids", "valid_at", "recorded_before"}
@@ -138,7 +142,7 @@ def validate_payload(method, value, anchor):
         if len(raw) > REQUEST_LIMITS[method]:
             raise ValueError
         return value
-    except (ValueError, TypeError, UnicodeError, OverflowError, RecursionError):
+    except (ValueError, TypeError, KeyError, UnicodeError, OverflowError, RecursionError):
         raise KnowledgeInvalidRequest() from None
 
 
@@ -153,6 +157,13 @@ class KnowledgeEvidenceProcessClient(KnowledgeProcessClient):
         # Only the accepted trusted connection/binding keys cross the boundary.
         from .knowledge_read_facade import _CHILD_KEYS
         environment = {key: settings.child_environment[key] for key in _CHILD_KEYS}
+        # No generation credentials or browser-provided endpoints cross this boundary.
+        import os
+        for field in ("EMBEDDING_MODEL", "EMBEDDING_BASE_URL", "EMBEDDING_DIMENSION",
+                      "RERANKER_MODEL", "RERANKER_BASE_URL", "NATIVE_ROOT"):
+            key = "KNOWLEDGE_RESEARCH_" + field
+            if key in os.environ:
+                environment[key] = os.environ[key]
         super().__init__(settings.python, str(script), timeout_seconds=120, child_environment=environment)
 
     def _validate_request(self, raw):

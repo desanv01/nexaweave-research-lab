@@ -9,6 +9,7 @@ from .dossier_cli import parse_request as parse_dossier
 from .research_contracts import (PassageSearchRequest, PassageSearchResult,
                                  ResearchRequest, ResearchResult, TwoHopRequest, TwoHopResult)
 from .report_contracts import EvidenceDossier
+from .investigation_contract import Investigation
 from .evidence_research import EvidenceResearchService, ResearchFailure
 from .evidence_dossier import EvidenceDossierService, DossierFailure
 
@@ -64,7 +65,11 @@ class EvidenceCommandDispatcher:
             if principal != self.settings.principal or scope != self.settings.scope:
                 raise ValueError
             payload = _encode(value["payload"], REQUEST_LIMITS[method])
-            if method == "two_hop":
+            if method == "research" and isinstance(value["payload"], dict) and value["payload"].get("schema_version") == 4:
+                request = Investigation.model_validate_json(payload)
+                if request.display_graph_id != self.settings.display_graph_id:
+                    raise ValueError
+            elif method == "two_hop":
                 request = TwoHopRequest.model_validate_json(payload)
                 if request.display_graph_id != self.settings.display_graph_id:
                     raise ValueError
@@ -77,6 +82,12 @@ class EvidenceCommandDispatcher:
             return self._error(request_id, "invalid_request")
         fallback = "dossier_unavailable" if method == "dossier" else "research_unavailable"
         try:
+            if isinstance(request, Investigation):
+                from .investigation import investigate
+                result = await investigate(self.settings, request)
+                _encode(result, RESULT_LIMITS["research"])
+                return _encode({"version": 1, "request_id": request_id, "ok": True, "result": result},
+                               RESULT_LIMITS["research"] + ENVELOPE_OVERHEAD)
             if method == "two_hop":
                 result = await self.research.two_hop(request)
                 if (type(result) is not TwoHopResult
