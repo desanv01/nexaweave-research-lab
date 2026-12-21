@@ -207,6 +207,12 @@ function passageReply(v, request) {
 
 function requestPayload(method, v, graph) {
   if (method === 'research' && v?.schema_version === 4) {
+    if (v.operation === 'review') {
+      if (v.display_graph_id !== graph || !obj(v.review)) fail('invalid_request')
+      const body = JSON.stringify(v)
+      if (encoder.encode(body).length > 16384) fail('invalid_request')
+      return body
+    }
     if (['discuss', 'discussion'].includes(v.operation)) {
       if (v.display_graph_id !== graph || !obj(v.turn)) fail('invalid_request')
       const body = JSON.stringify(v)
@@ -560,7 +566,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
         result = validateReview(value.data, sourceRequest)
       } else if (method === 'research' && payload.schema_version === 4) {
         const snapshot = JSON.parse(raw)
-        result = ['discuss', 'discussion'].includes(snapshot.operation)
+        result = ['discuss', 'discussion', 'review'].includes(snapshot.operation)
           ? value.data : investigationReply(value.data, snapshot)
       } else if (method === 'research' && payload.operation === 'passage_search') {
         result = passageReply(value.data, JSON.parse(raw))

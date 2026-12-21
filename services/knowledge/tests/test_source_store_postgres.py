@@ -153,7 +153,7 @@ def test_v1_upgrade_preserves_rows_and_rolls_back_failed_v2(factory, monkeypatch
                 assert conn.execute("SELECT version FROM mf_app.schema_migrations").fetchall() == [(1,)]
                 migrate(conn)
                 migrate(conn)
-                assert conn.execute("SELECT version FROM mf_app.schema_migrations ORDER BY version").fetchall() == [(1,), (2,), (3,), (4,), (5,), (6,), (7,)]
+                assert conn.execute("SELECT version FROM mf_app.schema_migrations ORDER BY version").fetchall() == [(1,), (2,), (3,), (4,), (5,), (6,), (7,), (8,)]
                 assert conn.execute("SELECT count(*) FROM mf_app.projects WHERE project_id=%s", (owner_project,)).fetchone()[0] == 1
                 conn.execute("ALTER TABLE mf_app.source_revisions ADD COLUMN rogue integer")
                 with pytest.raises(MigrationMismatch):
@@ -169,7 +169,7 @@ def test_fresh_v4_install_and_sql_checksum_denial(factory):
             with conn.transaction():
                 conn.execute("DROP SCHEMA mf_app CASCADE")
                 migrate(conn)
-                assert conn.execute("SELECT version FROM mf_app.schema_migrations ORDER BY version").fetchall() == [(1,), (2,), (3,), (4,), (5,), (6,), (7,)]
+                assert conn.execute("SELECT version FROM mf_app.schema_migrations ORDER BY version").fetchall() == [(1,), (2,), (3,), (4,), (5,), (6,), (7,), (8,)]
                 assert conn.execute("SELECT to_regclass('mf_app.passage_evidence')").fetchone()[0] is not None
                 assert conn.execute("""
                     SELECT fk.confdeltype = 'r'
@@ -315,7 +315,7 @@ def test_v3_catalog_upgrades_additively_to_v4_without_rewriting_sources(factory,
             # are untouched and a second migrate() accepts the same state.
             migrate(reopened)
             upgraded = reopened.execute(ledger).fetchall()
-            assert [row[0] for row in upgraded] == [1, 2, 3, 4, 5, 6, 7]
+            assert [row[0] for row in upgraded] == [1, 2, 3, 4, 5, 6, 7, 8]
             assert upgraded[:3] == before_ledger
             v4_ddl = files("nexaweave_storage").joinpath("migrations", "0004_source_binaries.sql").read_text("utf-8")
             assert upgraded[3][:2] == (4, hashlib.sha256(v4_ddl.encode("utf-8")).hexdigest())

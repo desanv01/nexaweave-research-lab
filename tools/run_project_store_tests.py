@@ -25,11 +25,11 @@ def child(postgres: bool) -> int:
         if postgres:
             targets.extend(["tests/test_project_store_postgres.py", "tests/test_source_store_postgres.py",
                             "tests/test_source_bridge_postgres.py", "tests/test_budget_postgres.py",
-                            "tests/test_spending_postgres.py"])
+                            "tests/test_spending_postgres.py", "tests/test_group10_store.py"])
         class Qualification:
             passed = {"test_project_store_postgres.py": 0, "test_source_store_postgres.py": 0,
                       "test_source_bridge_postgres.py": 0, "test_budget_postgres.py": 0,
-                      "test_spending_postgres.py": 0}
+                      "test_spending_postgres.py": 0, "test_group10_store.py": 0}
             skipped = 0
             def pytest_runtest_logreport(self, report):
                 for filename in self.passed:

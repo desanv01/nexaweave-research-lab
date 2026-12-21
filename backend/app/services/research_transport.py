@@ -68,11 +68,11 @@ def _json(raw):
     return value
 
 
-def _send(url, key, raw):
+def _send(url, key, raw, *, review=False):
     import httpx
 
     # No model SDK retry, redirected credentials, environment proxy or body logging.
-    timeout = 14
+    timeout = 45 if review else 14
     deadline = time.monotonic() + timeout
     with httpx.Client(timeout=timeout, transport=httpx.HTTPTransport(retries=0, trust_env=False),
                       trust_env=False, follow_redirects=False) as client:

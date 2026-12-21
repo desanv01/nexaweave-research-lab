@@ -123,6 +123,18 @@ def test_actual_inherited_two_tools_private_sidecar_and_immutable_parent(tmp_pat
     with followup_files(root/'output',outcome.manifest) as content:
         answer=content['answer.md'].decode()
         assert '[[source:' in answer and '[[native:' in answer
+        from app.services.review_artifacts import _native
+        raw = answer
+        # The process fixture owns the artifact and context. Only stand in for
+        # the authenticated facade that ordinarily loads these two records.
+        facade = SimpleNamespace(host=SimpleNamespace(_row=lambda _: SimpleNamespace(frozen=frozen)),
+                                 execute=lambda *_: dict(content=raw))
+        target = dict(kind='followup', turn_id=frozen['identity']['turn_id'], plan_sha256='a'*64)
+        original_text, claims, sources, _ = _native(target, [facade, facade], 'display')
+        assert original_text == raw and claims
+        assert {item['kind'] for item in sources} == {'source', 'simulation'}
+        assert all(raw.startswith(c['text'], c['start']) for c in claims)
+        assert {key for c in claims for key in c['refs']} <= {item['id'] for item in sources}
         tools=json.loads(content['tool_trace.json'])['executed']
         assert [entry['tool'] for entry in tools]==['recorded_native_events','quick_search']
         conversation=json.loads(content['conversation.json'])

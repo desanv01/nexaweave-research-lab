@@ -651,7 +651,7 @@ async def _run_installed_ready_operator_restore(retained_graph, ready, tmp_path,
     with connect() as conn:
         assert conn.execute(
             "SELECT version FROM mf_preparation.schema_migrations ORDER BY version"
-        ).fetchall() == [(1,), (2,), (3,), (4,), (5,), (6,), (7,)]
+        ).fetchall() == [(1,), (2,), (3,), (4,), (5,), (6,), (7,), (8,)]
 
     project, _, current = make_target(connect)
     scope = KnowledgeScope(workspace_id=current.workspace_id, project_id=project, graph_id=uuid4(), layer=Layer.source)
