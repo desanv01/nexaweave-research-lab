@@ -289,7 +289,9 @@ def test_interrupted_v6_preserves_legacy_pdf_and_text_only_history(factory, monk
             migrate(conn)
         with connect() as conn:
             migrate(conn)
-            assert conn.execute("SELECT count(*) FROM mf_app.schema_migrations").fetchone() == (6,)
+            assert conn.execute(
+                "SELECT version FROM mf_app.schema_migrations ORDER BY version"
+            ).fetchall() == [(1,), (2,), (3,), (4,), (5,), (6,), (7,)]
             assert conn.execute("SELECT count(*) FROM mf_app.source_binaries").fetchone() == (1,)
         assert store.get_source("owner", project_id, legacy) == text
         with pytest.raises(NotFound):
