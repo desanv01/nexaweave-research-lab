@@ -479,7 +479,9 @@ def seal_completed(launch, row):
 
 
 def validate_selection(launch_host, producer_row, selected_event):
-    if producer_row.request.schema_version == 2 and launch_host.activity is None:
+    # Captures use a V1 native request. The protected launch identity names
+    # the checkpoint profile independently of the native request version.
+    if producer_row.frozen['identity']['schema_version'] == 2 and launch_host.activity is None:
         # Pre-journal Twitter deployments still authenticate the complete capture.
         preparation, _ = launch_host._current(producer_row)
         native = launch_host.native.get(launch_host.principal, producer_row.run_id)
