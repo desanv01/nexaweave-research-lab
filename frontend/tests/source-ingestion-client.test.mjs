@@ -89,6 +89,18 @@ test('default-off denial, old read-only host, nonJSON and 401 return fixed codes
     client.disconnect()
   }
 })
+test('only a real missing-operation response allows batch dispatch', async () => {
+  for (const status of [200, 404, 500, 503]) {
+    const client = createWorkbenchClient({ fetchImpl: async url => url.includes('/ingestion/')
+      ? new Response(JSON.stringify({ success: false, error: { code: 'not_found' } }),
+        { status, headers: { 'content-type': 'application/json' } })
+      : success(graphDTO) })
+    await client.connect(connection)
+    await assert.rejects(client.ingestionStatus({ operation_id: operation }),
+      { code: status === 404 ? 'not_found' : 'invalid_reply' })
+    client.disconnect()
+  }
+})
 test('bounded stream duplicate keys and extra envelope fields rejected', async () => {
   const f = await fixture()
   for (const raw of ['{"success":true,"success":true,"data":{}}', JSON.stringify({ success: true, data: f.plan, secret: 'no' }), ' '.repeat(263169)]) {

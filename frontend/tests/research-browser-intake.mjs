@@ -60,7 +60,11 @@ export async function retainBrowserFiles(command, { page, exchange, sourceRoute,
     await form.locator('button[type="submit"]').click({ timeout: 15000 })
     const prepared = library.locator('.prepared')
     const original = format === 'pdf'
-    const retain = prepared.locator(original ? 'button:not(.primary)' : 'button.primary')
+    // The PDF review action is also a secondary button. Select the actual
+    // retention control in the English Workbench and keep both receipt paths.
+    const retain = original
+      ? prepared.getByRole('button', { name: 'Retain this PDF and its original bytes', exact: true })
+      : prepared.locator('button.primary')
     await enabled(retain)
     const [inputDigest, revision] = await prepared.locator('dd.mono').allTextContents()
     uuid(revision)

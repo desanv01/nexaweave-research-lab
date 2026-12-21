@@ -43,6 +43,57 @@ def profile_request(raw, scope):
     return read_request(raw, scope, method='profiles')
 
 
+def _selected_graph(graph, snapshots, check):
+    """Shared by planning, the isolated reader and report comparison.
+
+    Evidence IDs constrain topology. Merged graph prose needs separate literal
+    support in the row's own selected excerpts, even for adjacent entities.
+    """
+    excerpts = {p['evidence_id']: p['excerpt'] for source in snapshots for p in source['passages']}
+
+    def admitted(row):
+        check()
+        uuid_string(row['uuid'])
+        episodes, evidence = row['episodes'], row['evidence_ids']
+        return (bool(episodes) and len({uuid_string(key) for key in episodes}) == len(episodes)
+                and bool(evidence) and len(set(evidence)) == len(evidence) and set(evidence) <= excerpts.keys())
+
+    def support(value, row):
+        if not value.strip():
+            return []
+        matches = []
+        for key in row['evidence_ids']:
+            check()
+            if value in excerpts[key]:
+                matches.append(key)
+        return matches
+
+    nodes, edges = [], []
+    for node in graph['nodes']:
+        if not admitted(node):
+            continue
+        # Keep the public filters. Never send arbitrary graph-derived type names.
+        types = [v for v in node['labels'] if v not in {'Entity', 'Node'}]
+        public = [v for v in types if v in {'Person', 'Organization', 'SourcePassage'}]
+        if types and not public:
+            public = ['SourcePassage']
+        nodes.append(dict(uuid=node['uuid'], episodes=node['episodes'], evidence_ids=node['evidence_ids'],
+                          name=node['name'] if support(node['name'], node) else node['uuid'],
+                          labels=['Entity', *public], attributes={},
+                          summary=node['summary'] if support(node['summary'], node) else ''))
+    node_ids = {node['uuid'] for node in nodes}
+    for edge in graph['edges']:
+        if (not admitted(edge) or edge['source_node_uuid'] not in node_ids
+                or edge['target_node_uuid'] not in node_ids):
+            continue
+        matches = support(edge['fact'], edge)
+        if matches:
+            edges.append(dict(uuid=edge['uuid'], episodes=edge['episodes'], evidence_ids=matches,
+                              source_node_uuid=edge['source_node_uuid'], target_node_uuid=edge['target_node_uuid'],
+                              name='SourcePassage', fact=edge['fact']))
+    return dict(graph_id=graph['graph_id'], nodes=nodes, edges=edges, node_count=len(nodes), edge_count=len(edges))
+
+
 class PreparationReadAuthority:
     """Common read checks for the durable host and the isolated profile reader."""
 
@@ -198,7 +249,8 @@ class PreparationReadAuthority:
             selection = public['options'].get('source_context')
             if selection is not None:
                 if (expected_revision is not None and expected_revision != row.project_revision
-                        or digest(row.frozen['graph']) != public['projection_sha256']):
+                        or digest(row.frozen['graph']) != public['projection_sha256']
+                        or row.frozen['graph'] != _selected_graph(row.frozen['graph'], sources, check)):
                     raise PreparationError('conflict')
                 expected_revision = row.project_revision
 

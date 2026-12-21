@@ -9,7 +9,10 @@ from statistics import median
 _MAX_WORDS = 4096
 _MAX_ROWS = 256
 _MIN_COLUMNS_GAP = 16
-_NUMBER = re.compile(r"^[+-]?(?:[$€£¥]\s*)?\d[\d.,:/-]*(?:\s*%)?$")
+_NUMBER = re.compile(
+    r"^(?P<loss>\()?[+\-−]?\s*(?:[$€£¥]|RM|MYR|USD|CNY)?\s*"
+    r"[+\-−]?\d[\d.,:/-]*(?:\s*%)?(?(loss)\))$"
+)
 
 
 @dataclass(frozen=True)
@@ -104,10 +107,12 @@ def _ruled_table(region, lines):
     ruled_rows = sum(any(x0 <= left + 2 and x1 >= right - 2 and
                          max(part.bottom for part in first) - 1 <= y <= min(part.top for part in second) + 1
                          for x0, x1, y in horizontal) for first, second in zip(region, region[1:]))
-    ruled_column = any(y0 <= top + 2 and y1 >= bottom - 2 and
-                       any(a.right - 1 <= x <= b.left + 1 for a, b in zip(region[0], region[0][1:]))
-                       for y0, y1, x in vertical)
-    return ruled_rows >= 2 and ruled_column
+    ruled_columns = all(
+        any(y0 <= top + 2 and y1 >= bottom - 2
+            and all(row[col].right - 1 <= x <= row[col + 1].left + 1 for row in region)
+            for y0, y1, x in vertical)
+        for col in range(len(region[0]) - 1))
+    return ruled_rows == len(region) - 1 and ruled_columns
 
 
 def layout_text(page, ordinary, max_bytes):
@@ -115,7 +120,9 @@ def layout_text(page, ordinary, max_bytes):
     if len(ordinary.splitlines()) < 3 or page.rotation:
         return ordinary
     words = page.get_text("words")
-    if not 6 <= len(words) <= _MAX_WORDS or any(not all(map(isfinite, word[:4])) for word in words):
+    if (not 6 <= len(words) <= _MAX_WORDS or any(
+            not all(map(isfinite, word[:4])) or word[0] >= word[2] or word[1] >= word[3]
+            for word in words)):
         return ordinary
     fragments = list(_fragments(words))
     heights = [part.bottom - part.top for part in fragments]
@@ -135,14 +142,28 @@ def layout_text(page, ordinary, max_bytes):
         if len(region) == 1:
             output.extend(part.text for part in region[0])
         else:
+            # A cell spanning the gap between two header positions, or rows
+            # with overlapping baselines, cannot be attributed unambiguously.
+            if any(max(row[i].right for row in region) >= min(row[i + 1].left for row in region)
+                   for i in range(len(region[0]) - 1)):
+                return ordinary
+            if any(second[0].top - first[0].top < height / 2
+                   for first, second in zip(region, region[1:])):
+                return ordinary
             table = _numeric_table(region)
             if not table:
                 if ruled is None:
                     ruled = _grid_lines(page)
                 table = _ruled_table(region, ruled)
             if table:
+                headers = [cell.text.casefold().strip() for cell in region[0]]
+                if len(set(headers)) != len(headers) or not all(headers):
+                    return ordinary
                 output.extend("\t".join(part.text for part in row) for row in region)
             else:
+                if any(_NUMBER.fullmatch(cell.text) for row in region for cell in row):
+                    # An interrupted or ragged table is not a column of prose.
+                    return ordinary
                 output.extend(part.text for column in zip(*region) for part in column)
             changed = True
         start = stop

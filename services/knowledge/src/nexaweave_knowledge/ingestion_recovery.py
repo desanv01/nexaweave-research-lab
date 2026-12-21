@@ -66,7 +66,7 @@ def _retained(conn, principal, scope, evidence):
     if len(rows) != 1:
         raise SourceError("uncertain")
     source = SourceStore._read_source(conn, principal, scope.project_id, rows[0][0])
-    if source.codepoint_length > 32768:
+    if source.codepoint_length > 32768 or (len(evidence) == 1 and len(source.passages) > 1):
         if len(evidence) != 1:
             raise SourceError("uncertain")
         window, content = _retained_window(source, evidence[0])

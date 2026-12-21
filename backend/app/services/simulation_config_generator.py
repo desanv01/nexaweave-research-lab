@@ -230,7 +230,8 @@ class SimulationConfigGenerator:
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
         model_name: Optional[str] = None,
-        *, chat_client=None, strict_generation: bool = False, require_complete_document: bool = False
+        *, chat_client=None, strict_generation: bool = False, require_complete_document: bool = False,
+        selected_passages: bool = False
     ):
         self.api_key = None if chat_client is not None else api_key or Config.LLM_API_KEY
         self.base_url = base_url or Config.LLM_BASE_URL
@@ -239,6 +240,13 @@ class SimulationConfigGenerator:
         if type(require_complete_document) is not bool:
             raise ValueError('invalid complete document policy')
         self.require_complete_document = require_complete_document
+        if type(selected_passages) is not bool or selected_passages and not require_complete_document:
+            raise ValueError("selected passages require complete document validation")
+        if selected_passages:
+            # Keep full provenance in both configuration prompts. The host
+            # validates the same bound at Plan, before reserving any budget.
+            self.TIME_CONFIG_CONTEXT_LENGTH = self.EVENT_CONFIG_CONTEXT_LENGTH = 12288
+        self.selected_passages = selected_passages
         
         if chat_client is not None:
             self.client = chat_client
@@ -416,6 +424,8 @@ class SimulationConfigGenerator:
         current_length = sum(len(p) for p in context_parts)
         remaining_length = self.MAX_CONTEXT_LENGTH - current_length - 500  # 留500字符余量
         if getattr(self, 'require_complete_document', False):
+            if getattr(self, 'selected_passages', False) and current_length >= 8000:
+                raise ValueError('non-document context exceeds configuration limit')
             if type(document_text) is not str or len(document_text) > max(0, remaining_length):
                 raise ValueError('complete document context would be truncated')
             if document_text:

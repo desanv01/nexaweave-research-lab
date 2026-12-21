@@ -4,10 +4,11 @@ import json
 import os
 import re
 from dataclasses import dataclass
-from uuid import uuid5
 
 import psycopg
 
+from nexaweave_storage.document import declarations, DOCX
+from .source_validation import document_input
 from .bindings import ScopeBindingStore
 from .contracts import KnowledgeScope
 from .operations import (NotFound as BindingNotFound, Tombstoned, Conflict as BindingConflict)
@@ -47,47 +48,6 @@ def scope_value(value):
     return scope
 
 
-def declarations(revision, text, blocks):
-    namespace = uuid_value(revision)
-    result = []
-    if blocks is None:
-        start, size = 0, 0
-        for end, char in enumerate(text):
-            width = len(char.encode())
-            if size + width > 32768:
-                identity = f"retained-text-v1:{len(result)}:{start}:{end}"
-                result.append({"evidence_id": str(uuid5(namespace, identity)), "start": start, "end": end})
-                start, size = end, 0
-            size += width
-        if start < len(text):
-            identity = f"retained-text-v1:{len(result)}:{start}:{len(text)}"
-            result.append({"evidence_id": str(uuid5(namespace, identity)), "start": start, "end": len(text)})
-    else:
-        if type(blocks) is not list or len(blocks) > 5000:
-            raise ValueError
-        previous = 0
-        fields = {"kind", "start", "end", "table", "row", "cell", "grid_span", "vertical_merge", "ordinal", "empty"}
-        for ordinal, block in enumerate(blocks):
-            if (type(block) is not dict or set(block) != fields or type(block["ordinal"]) is not int
-                    or block["ordinal"] != ordinal or type(block["start"]) is not int
-                    or type(block["end"]) is not int or not previous <= block["start"] <= block["end"] <= len(text)
-                    or type(block["empty"]) is not bool or block["empty"] != (block["start"] == block["end"])
-                    or block["kind"] not in {"paragraph", "table_cell"}
-                    or type(block["grid_span"]) is not int or not 1 <= block["grid_span"] <= 9999
-                    or block["vertical_merge"] not in {None, "restart", "continue"}
-                    or any(block[key] is not None and (type(block[key]) is not int or block[key] < 0)
-                           for key in ("table", "row", "cell"))):
-                raise ValueError
-            previous = block["end"]
-            if not block["empty"]:
-                identity = "docx-main-body-v1:" + json.dumps(block, ensure_ascii=False, sort_keys=True,
-                    allow_nan=False, separators=(",", ":"))
-                result.append({"evidence_id": str(uuid5(namespace, identity)), "start": block["start"], "end": block["end"]})
-    if not 1 <= len(result) <= 100 or any(len(text[p["start"]:p["end"]].encode()) > 32768 for p in result):
-        raise ValueError
-    return result
-
-
 def validate_payload(method, payload):
     if type(payload) is not dict or len(encoded(payload)) > MAX_BYTES:
         raise ValueError
@@ -102,6 +62,8 @@ def validate_payload(method, payload):
         if (set(payload) != {"legacy_report_id"} or type(payload["legacy_report_id"]) is not str
                 or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", payload["legacy_report_id"])):
             raise ValueError
+    elif method == "retain_document":
+        document_input(payload)
     elif method == "retain":
         if set(payload) != {"source_revision", "source_name", "text", "blocks"}:
             raise ValueError
@@ -115,7 +77,7 @@ def validate_payload(method, payload):
         if set(payload) != {"upload", "ocr"}:
             raise ValueError
         pdf_input(payload["upload"], version=2)
-        ocr_page_text(payload["ocr"])
+        ocr_page_text(payload["ocr"], payload["upload"])
     else:
         raise ValueError
 
@@ -188,9 +150,13 @@ def source_result(record, *, include_text=False):
 def binary_result(record, *, include_content=False):
     result = {"schema_version": 2, "binary_retained": True,
         "graph_ingestion_executed": False, "source": metadata(record.source),
-        "binary": {"contract_version": 1, "project_id": str(record.source.project_id),
+        "binary": {"contract_version": record.contract_version, "project_id": str(record.source.project_id),
             "source_revision": str(record.source.source_revision), "media_type": record.media_type,
             "byte_length": record.byte_length, "sha256": record.sha256}}
+    if record.blocks is not None:
+        result["blocks"] = record.blocks
+    if record.analysis is not None:
+        result["analysis"] = record.analysis
     if include_content:
         result["content_base64"] = base64.b64encode(record.content).decode("ascii")
     return result
@@ -242,6 +208,29 @@ class SourceLibrary:
             return {"schema_version": 1, "project_id": str(scope.project_id),
                     "legacy_report_id": report_id, "byte_length": len(markdown), "sha256": digest,
                     "content_base64": base64.b64encode(markdown).decode("ascii")}
+        if method == "retain_document":
+            binary = document_input(payload)
+            self.authorize()
+            original = store.ingest_document(self.settings.principal, scope.project_id,
+                payload["source_revision"], payload["source_name"], binary, media_type=payload["media_type"])
+            self.authorize()
+            if original.sha256 != payload["input_sha256"] or original.content != binary:
+                raise SourceError("source_unavailable")
+            docx = original.media_type == DOCX
+            extraction = {"format": payload["format"], "input_hash_verified": True,
+                "input_sha256": original.sha256, "input_digest_persisted": True,
+                "blocks_persisted": docx, "original_document_verified": True,
+                "binary_persistently_bound": True, "ocr_performed": False,
+                "page_layout": "unknown", "semantic_quality": "unknown"}
+            if docx:
+                from nexaweave_storage.document_docx import COVERAGE, EXCLUDED_PARTS
+                extraction.update(coverage=list(COVERAGE), excluded_parts=list(EXCLUDED_PARTS),
+                    blocks=original.blocks, deleted_revision_text_included=False,
+                    field_instruction_text_included=False)
+            # Private child reply supplies derived text to verify passage hashes.
+            # The public upload response retains only the bounded metadata.
+            return {**source_result(original.source, include_text=True), "schema_version": 2,
+                "binary_retained": True, "extraction": extraction, "binary": binary_result(original)["binary"]}
         if method in {"binary_metadata", "binary_read"}:
             original = store.get_original(self.settings.principal, scope.project_id,
                                           payload["source_revision"])
@@ -251,21 +240,30 @@ class SourceLibrary:
                 raise SourceError("result_too_large")
             return result
         if method in {"retain_pdf_binary", "retain_pdf_binary_probe", "retain_pdf_binary_ocr"}:
-            from nexaweave_storage.pdf import extract_pdf, PdfAllBlank, PdfError, PdfExtraction
+            from nexaweave_storage.pdf import extract_pdf, PdfNeedsOCR, PdfError, PdfExtraction
             ocr = payload["ocr"] if method == "retain_pdf_binary_ocr" else None
             if ocr is not None:
                 payload = payload["upload"]
             binary = pdf_input(payload, version=2)
+            batch = ocr if ocr and ocr["schema_version"] == 2 else None
+            include_analysis = "ocr_language" in payload or batch is not None
             try:
-                extracted = extract_pdf(binary, ordered=ocr is None)
-            except PdfAllBlank as error:
-                if error.page_count != 1 or method == "retain_pdf_binary":
+                extracted = extract_pdf(binary, ordered=True, ocr=batch, language=payload.get("ocr_language", "eng"))
+            except PdfNeedsOCR as error:
+                if method == "retain_pdf_binary":
                     raise SourceError(error.code) from None
+                legacy = error.legacy and not include_analysis
                 if method == "retain_pdf_binary_probe":
                     self.authorize()
+                    if not legacy:
+                        return {"schema_version": 2, "kind": "ocr_required", "targets": error.targets,
+                                "source_revision": payload["source_revision"],
+                                "input_sha256": payload["input_sha256"], "page_count": error.page_count}
                     return {"schema_version": 1, "kind": "single_page_blank",
                             "source_revision": payload["source_revision"],
                             "input_sha256": payload["input_sha256"], "page_count": 1}
+                if not legacy:
+                    raise SourceError("invalid_request")
                 text = ocr_page_text(ocr)
                 page = {"page": 1, "start": 0, "end": len(text), "empty": False,
                         "excerpt_sha256": ocr["text_sha256"]}
@@ -273,7 +271,7 @@ class SourceLibrary:
             except PdfError as error:
                 raise SourceError(error.code) from None
             else:
-                if ocr is not None:
+                if ocr is not None and batch is None:
                     raise SourceError("invalid_request")
             def retain(extracted):
                 passages = extracted.declarations(payload["source_revision"])
@@ -285,14 +283,19 @@ class SourceLibrary:
                     "page_text": [extracted.text[p["start"]:p["end"]] for p in extracted.pages],
                     "pages": list(extracted.pages), "page_count": extracted.page_count,
                     "empty_page_count": extracted.empty_page_count, "declared_passage_count": len(passages)}
+                analysis = extracted.analysis if include_analysis else None
+                if analysis is not None:
+                    extraction.update(analysis)
                 if len(encoded(extraction)) + len(encoded(passages)) + 100 * 256 + 4096 > MAX_BYTES:
                     raise SourceError("result_too_large")
                 text_value(extracted.text)
                 self.authorize()
                 original = store.ingest_pdf(self.settings.principal, scope.project_id,
-                    payload["source_revision"], payload["source_name"], extracted.text, passages, binary)
+                    payload["source_revision"], payload["source_name"], extracted.text, passages, binary,
+                    **({"analysis": analysis} if analysis is not None else {}))
                 self.authorize()
-                if original.sha256 != payload["input_sha256"] or original.content != binary:
+                if (original.sha256 != payload["input_sha256"] or original.content != binary
+                        or (analysis is not None and original.analysis != analysis)):
                     raise SourceError("source_unavailable")
                 result = {**source_result(original.source), "schema_version": 2,
                     "binary_retained": True, "extraction": extraction, "binary": binary_result(original)["binary"]}
@@ -303,7 +306,7 @@ class SourceLibrary:
             try:
                 return retain(extracted)
             except Conflict:
-                if ocr is not None or not extracted.layout_applied:
+                if include_analysis or ocr is not None or not extracted.layout_applied:
                     raise
                 # A mixed-version retry must leave earlier immutable PDF text
                 # and passage identities intact. Recheck the same original
@@ -325,7 +328,7 @@ class SourceLibrary:
             # and persisted scope/project authorization in the fixed source child.
             from nexaweave_storage.pdf import extract_pdf, PdfError
             try:
-                extracted = extract_pdf(pdf_input(payload))
+                extracted = extract_pdf(pdf_input(payload), inspect_pages=True)
             except PdfError as error:
                 raise SourceError(error.code) from None
             passages = extracted.declarations(payload["source_revision"])

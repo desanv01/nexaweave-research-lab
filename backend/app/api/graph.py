@@ -404,7 +404,7 @@ def _phase_remaining(deadline):
 _SCANNED_PDF_UPLOAD_MAX_BYTES = 2 * 1024 * 1024
 
 
-def _save_and_extract_ontology_sources(project, uploads, policy, deadline):
+def _save_and_extract_ontology_sources(project, uploads, policy, deadline, *, ocr_language="eng"):
     limits = ParseLimits(
         max_file_bytes=policy.max_file_bytes,
         max_text_chars=policy.max_text_chars,
@@ -438,9 +438,10 @@ def _save_and_extract_ontology_sources(project, uploads, policy, deadline):
             limits=limits,
             timeout_seconds=min(policy.child_seconds, remaining),
         )
-        if (Config.SCANNED_PDF_OCR_ENABLED and len(uploads) == 1 and not text.strip()
+        is_pdf = os.path.splitext(file_info["original_filename"])[1].lower() == ".pdf"
+        if (Config.SCANNED_PDF_OCR_ENABLED and not text.strip()
                 and file_info["size"] <= _SCANNED_PDF_UPLOAD_MAX_BYTES
-                and os.path.splitext(file_info["original_filename"])[1].lower() == ".pdf"):
+                and is_pdf):
             remaining = _phase_remaining(deadline)
             recognize = getattr(parser_process, "extract_scanned_pdf_text_isolated", None)
             if not callable(recognize):
@@ -449,12 +450,16 @@ def _save_and_extract_ontology_sources(project, uploads, policy, deadline):
                 text = recognize(
                     file_info["path"], limits=limits,
                     timeout_seconds=min(policy.child_seconds, remaining),
+                    **({"ocr_language": ocr_language} if ocr_language != "eng" else {}),
                 )
             except (MalformedDocumentError, UnsupportedDocumentError):
                 # The ordinary parser already admitted this blank PDF. An
                 # unsupported OCR shape follows the existing no-text response.
                 pass
         text = TextProcessor.preprocess_text(text)
+        if is_pdf and not text.strip():
+            # Do not generate a whole-batch ontology with an unreadable PDF omitted.
+            return None, None
         part = f"\n\n=== {file_info['original_filename']} ===\n{text}"
         if total_chars + len(part) > policy.max_aggregate_chars:
             raise ParseLimitError()
@@ -506,6 +511,9 @@ def generate_ontology():
             simulation_requirement, project_name, additional_context, uploaded_files = (
                 admit_ontology_upload(request.form, request.files, UPLOAD_POLICY)
             )
+            languages = request.form.getlist("ocr_language") or ["eng"]
+            if len(languages) != 1 or languages[0] not in {"eng", "msa", "chi_sim"}:
+                return _upload_failure("invalid_upload_fields", "Invalid OCR language", 400)
         except RequestEntityTooLarge:
             return _upload_failure("request_too_large", "Request too large", 413)
         except UploadAdmissionError as error:
@@ -520,7 +528,7 @@ def generate_ontology():
             project = ProjectManager.create_project(name=project_name)
             project.simulation_requirement = simulation_requirement
             document_texts, all_text = _save_and_extract_ontology_sources(
-                project, uploaded_files, UPLOAD_POLICY, deadline
+                project, uploaded_files, UPLOAD_POLICY, deadline, ocr_language=languages[0]
             )
             if document_texts is None:
                 return _upload_failure(

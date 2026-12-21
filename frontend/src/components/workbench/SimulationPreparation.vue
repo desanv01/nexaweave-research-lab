@@ -119,8 +119,9 @@ const passageGroups = computed(() => {
     const key = sourcePin(source), extra = extraPassages.value[key]
     const rows = index === 0 ? anchorPassages.value : extra?.rows ?? null
     const selectedIds = passageChoices.value[key] ?? []
-    return { source, key, rows, phase: extra?.phase, evidenceIds: (rows ?? [])
-      .filter(row => selectedIds.includes(row.evidence_id)).map(row => row.evidence_id) }
+    // Match the operator's explicit order, even when the last page is picked first.
+    const current = new Set((rows ?? []).map(row => row.evidence_id))
+    return { source, key, rows, phase: extra?.phase, evidenceIds: selectedIds.filter(id => current.has(id)) }
   })
 })
 const passageTotal = computed(() => passageGroups.value.reduce((total, group) => total + group.evidenceIds.length, 0))

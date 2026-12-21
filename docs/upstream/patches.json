@@ -34,10 +34,10 @@
     {
       "imported_path": "backend/app/api/graph.py",
       "original_sha256": "096f8b54a1a81430678a4082067be000d05e9b0ebbbe047ba05ce4abde5ba56b",
-      "current_sha256": "04190702268c7d34ba86c1837026448db0149df490e6452c6115e2721c4be51a",
-      "reason": "U02a validates supplied project IDs/storage paths. U02g bounds ontology admission/save/extraction, uses isolated parsing, rejects mixed multipart field confusion and prevents model work after parsing/phase failure with safe retained FAILED state. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W7.2 enables one optional owned Windows OCR recovery for eligible scanned PDF uploads with bounded recognition and verified original bytes. W5.4/W5.5 Retain published graph history and verify the reviewed generation, batch and readers before recovery or replacement.",
-      "phase": "W5.4/W5.5",
-      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
+      "current_sha256": "20817a6d4c5feec2b7c4b8190bd17394d7ac89bdf1810100346982e8e5e33f9e",
+      "reason": "U02a validates supplied project IDs/storage paths. U02g bounds ontology admission/save/extraction, uses isolated parsing, rejects mixed multipart field confusion and prevents model work after parsing/phase failure with safe retained FAILED state. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W7.2 enables one optional owned Windows OCR recovery for eligible scanned PDF uploads with bounded recognition and verified original bytes. W5.4/W5.5 Retain published graph history and verify the reviewed generation, batch and readers before recovery or replacement. W7.2/W2.2 Preserve document evidence and prevent omitted PDF pages or out-of-scope citations.",
+      "phase": "W7.2/W2.2",
+      "review_status": "Group 08 document evidence review."
     },
     {
       "imported_path": "backend/app/api/report.py",
@@ -104,18 +104,18 @@
     {
       "imported_path": "backend/app/services/report_agent.py",
       "original_sha256": "b1211efa900e2fe73875b6acbf690550ee21a40b76c5170eee4e6ec404a4be47",
-      "current_sha256": "2c7f011e894584fcebc45c6ccf7742a46eb9baa1684edfaf1d1aa1979b040037",
-      "reason": "U02a safe paths and U01c forced-final sanitization retained. U03l adds trusted neutral report/chat mode, strict failures, bounded evidence sidecar and scope-bound pinned follow-up context while preserving legacy behavior. U07g explicit connected inherited report operation/native evidence and protected app integration; legacy defaults/loops/notices retained. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. Connected report follow-up preserves original evidence and adds isolated one-shot shared-budget history; owned PDF retains original bytes with protected revision-bound reads. W5.4/W5.5 Reopen the matching report or conversation and preserve the saved result across missing replies and competing requests.",
-      "phase": "W5.4/W5.5",
-      "review_status": "Recovery changes reviewed. Exact hosted checks pending."
+      "current_sha256": "791f11b945f4c9162b966b05a2d09f5e8edf0aad44d17b453c6b2155b92f4fbf",
+      "reason": "U02a safe paths and U01c forced-final sanitization retained. U03l adds trusted neutral report/chat mode, strict failures, bounded evidence sidecar and scope-bound pinned follow-up context while preserving legacy behavior. U07g explicit connected inherited report operation/native evidence and protected app integration; legacy defaults/loops/notices retained. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. Connected report follow-up preserves original evidence and adds isolated one-shot shared-budget history; owned PDF retains original bytes with protected revision-bound reads. W5.4/W5.5 Reopen the matching report or conversation and preserve the saved result across missing replies and competing requests. W7.2/W2.2 Preserve document evidence and prevent omitted PDF pages or out-of-scope citations.",
+      "phase": "W7.2/W2.2",
+      "review_status": "Group 08 document evidence review."
     },
     {
       "imported_path": "backend/app/services/simulation_config_generator.py",
       "original_sha256": "3bb128db01398dd344a2a4c12875f424f7b9ae9c2a7b89f99c42e1ac555396d1",
-      "current_sha256": "d707bb545366d5d01916ff672c25e75b1d5f36fadc6a8a4e7726147931f3ed13",
-      "reason": "Defer SDK imports and inject trusted chat client; explicit strict neutral configuration rejects incomplete/truncated responses without changing legacy defaults. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. Group1 multi-source preparation adds an explicit require_complete_document policy that rejects document/context truncation before time/event generation; the default legacy truncation path remains unchanged. W5.1/W5.2/W3.1 Require scoped admission before model requests and retain uncertain charges on lost replies.",
-      "phase": "W5.1/W5.2/W3.1",
-      "review_status": "Reviewed project allowance and follow-up changes. Exact hosted checks pending."
+      "current_sha256": "cfd61c47082b734ebfddeb8b0a42290f8430999b93d9ad5b9645968ca5a2a7fb",
+      "reason": "Defer SDK imports and inject trusted chat client; explicit strict neutral configuration rejects incomplete/truncated responses without changing legacy defaults. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. Group1 multi-source preparation adds an explicit require_complete_document policy that rejects document/context truncation before time/event generation; the default legacy truncation path remains unchanged. W5.1/W5.2/W3.1 Require scoped admission before model requests and retain uncertain charges on lost replies. W7.2/W2.2 Preserve document evidence and prevent omitted PDF pages or out-of-scope citations.",
+      "phase": "W7.2/W2.2",
+      "review_status": "Group 08 document evidence review."
     },
     {
       "imported_path": "backend/app/services/simulation_ipc.py",
@@ -173,9 +173,10 @@
     {
       "imported_path": "backend/app/utils/file_parser.py",
       "original_sha256": "f1adfdda1a6674ad7af76dc95a9b76f388470098e4cf514be908440c4167c398",
-      "current_sha256": "a74cac3d6dda7ffe723d14b9629bf3f71c3bc10f7d27cd4c278b606aafd36d52",
-      "reason": "Bound source bytes/PDF pages/extracted text/multifile results; safe classified errors, BOM decoding and progress-guaranteed bounded chunking. Native parser isolation remains separate. U13a adds bounded DOCX extraction through a fixed standard-library sibling while retaining the five-field saved parser contract and existing formats. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W7.2 enables one optional owned Windows OCR recovery for eligible scanned PDF uploads with bounded recognition and verified original bytes.",
-      "phase": "NexaWeave canonical rebrand"
+      "current_sha256": "53b968c535f1390ff87c1f2108612972d86adbc996ea2e89ac2bc3e88a3eea9f",
+      "reason": "Bound source bytes/PDF pages/extracted text/multifile results; safe classified errors, BOM decoding and progress-guaranteed bounded chunking. Native parser isolation remains separate. U13a adds bounded DOCX extraction through a fixed standard-library sibling while retaining the five-field saved parser contract and existing formats. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W7.2 enables one optional owned Windows OCR recovery for eligible scanned PDF uploads with bounded recognition and verified original bytes. W7.2/W2.2 Preserve document evidence and prevent omitted PDF pages or out-of-scope citations.",
+      "phase": "W7.2/W2.2",
+      "review_status": "Group 08 document evidence review."
     },
     {
       "imported_path": "backend/app/utils/llm_client.py",

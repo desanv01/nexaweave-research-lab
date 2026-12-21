@@ -259,7 +259,11 @@ def test_installed_freshness_matches_both_files_without_target_spec_discovery(tm
     installed = fixture.installed[SOURCE_VALIDATION_SOURCE]
     reviewed = fixture.reviewed[SOURCE_VALIDATION_SOURCE]
     original = reviewed.read_bytes()
-    assert len(original) == 2655
+    # Check the cap against the actual reviewed bytes, independently of the
+    # synthetic fixture padded to FRESH_SOURCES above.
+    from pathlib import Path
+    source_root = Path(__file__).resolve().parents[2] / 'services' / 'knowledge' / 'src'
+    assert len(original) == (source_root / 'nexaweave_knowledge' / 'source_validation.py').stat().st_size == 4329
     installed.write_bytes(b'X' + original[1:])
     with pytest.raises(ValueError, match='^connected_report_installed_source_mismatch$'):
         fixture.runner.require_installed_freshness(fixture.specs, root=fixture.root, prefix=fixture.prefix)

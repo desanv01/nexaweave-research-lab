@@ -18,6 +18,7 @@ UNIT = (ROOT/'services/knowledge/tests/test_source_binary.py',
         ROOT/'services/knowledge/tests/test_source_library.py',
         ROOT/'backend/tests/test_source_library_api.py')
 POSTGRES = (ROOT/'services/knowledge/tests/test_source_binary_postgres.py',
+            ROOT/'services/knowledge/tests/test_group08_original_documents.py',
             ROOT/'services/knowledge/tests/test_source_store_postgres.py',
             ROOT/'services/knowledge/tests/test_source_library_postgres.py',
             ROOT/'services/knowledge/tests/test_source_library_http_integration.py')

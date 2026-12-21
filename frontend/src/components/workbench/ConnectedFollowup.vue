@@ -30,11 +30,11 @@ const shown = computed(() => [plan.value && { value: plan.value, reviewed: true 
 const canStart = v => !locked.value && v === plan.value && v.state === 'planned' && v.history.total_completed < 1000 && !attempted.has(v.turn_id) && v.authorization.model_calls_enabled && v.authorization.budget_configured && !!v.ceiling_microusd
 const rendered = computed(() => content.value && content.value.content.length <= MAX_MARKDOWN_CHARS ? renderSafeMarkdown(content.value.content) : '')
 function discardArtifacts(keepAnswer = false) { if (!keepAnswer) content.value = null; download.value = null; if (url) { URL.revokeObjectURL(url); url = null } }
-function invalidate() { epoch++; props.methods.clear?.(); pending.value = false; declaration = null; discardArtifacts() }
+function invalidate(keepAnswer = false) { epoch++; props.methods.clear?.(); pending.value = false; declaration = null; discardArtifacts(keepAnswer) }
 function clear() { invalidate(); resetCitations(); selected.value = null; plan.value = null; records.value = []; page.value = null; question.value = ''; recoveryId.value = ''; recoveryHash.value = ''; error.value = ''; notice.value = '' }
 function retain(value) { const index = records.value.findIndex(v => v.turn_id === value.turn_id); if (index < 0) records.value.push(value); else records.value[index] = value }
 async function announce() { await nextTick(); feedback.value?.focus() }
-function changeQuestion() { invalidate(); if (plan.value && attempted.has(plan.value.turn_id)) retain(clone(plan.value)); if (plan.value || records.value.length) notice.value = 'changed'; plan.value = null; error.value = '' }
+function changeQuestion(keepAnswer = false) { invalidate(keepAnswer); if (plan.value && attempted.has(plan.value.turn_id)) retain(clone(plan.value)); if (plan.value || records.value.length) notice.value = 'changed'; plan.value = null; error.value = '' }
 async function select(value) {
   resetCitations(); changeQuestion(); selected.value = null; page.value = null
   if (!value || !props.connected) return
@@ -47,7 +47,12 @@ async function select(value) {
   } catch (e) { if (life === epoch) { error.value = e?.code || 'invalid_reply'; await announce() } }
 }
 watch(() => props.selection, select, { deep: true, immediate: true, flush: 'sync' })
-watch([question, outputLanguage, challenge, pinned], changeQuestion, { flush: 'sync' })
+watch([question, outputLanguage], () => changeQuestion(), { flush: 'sync' })
+watch([challenge, pinned], () => {
+  // Reviewing citations invalidates a draft. Keep a settled answer beside
+  // its exact report only while the verified parent and receipt still match.
+  changeQuestion(!!(content.value && selected.value && matchesParent(content.value.turn, selected.value)))
+}, { flush: 'sync' })
 watch(() => props.connected, value => { if (!value) clear() }, { flush: 'sync' })
 watch(() => props.resetVersion, clear, { flush: 'sync' })
 watch(() => props.displayGraphId, clear, { flush: 'sync' })
@@ -72,6 +77,8 @@ async function readCitations(turn = null) {
     const value = await validateConnectedReportRead(reply, { graph: props.displayGraphId, payload, known })
     if (life !== epoch) return
     if (turn && !matchesParent(turn, value.report)) throw { code: 'invalid_reply' }
+    if (content.value && (!matchesParent(content.value.turn, value.report) ||
+        (turn && turn.turn_id !== content.value.turn.turn_id))) discardArtifacts()
     if (turn) {
       page.value = null
       selected.value = value.report
@@ -81,7 +88,14 @@ async function readCitations(turn = null) {
     reportRead.value = value
     await nextTick()
     citationPanel.value?.focus()
-  } catch (e) { handleError(e, life); if (life === epoch) await announce() }
+  } catch (e) {
+    if (life === epoch) {
+      discardArtifacts()
+      resetCitations()
+      handleError(e, epoch)
+      await announce()
+    }
+  }
   finally { if (life === epoch) pending.value = false }
 }
 async function review() {

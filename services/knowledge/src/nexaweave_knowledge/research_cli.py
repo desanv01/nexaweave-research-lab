@@ -7,7 +7,7 @@ import sys
 
 from .evidence_research import EvidenceResearchService, ResearchFailure, MAX_RESPONSE_BYTES
 from .read_runtime import ReadSettings
-from .research_contracts import ResearchError, ResearchRequest, TwoHopRequest
+from .research_contracts import PassageSearchRequest, ResearchError, ResearchRequest, TwoHopRequest
 
 MAX_REQUEST_BYTES = 16384
 
@@ -28,6 +28,8 @@ def parse_request(raw):
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs,
                           parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
         model = TwoHopRequest if type(data) is dict and data.get("schema_version") == 2 else ResearchRequest
+        if type(data) is dict and data.get("schema_version") == 3:
+            model = PassageSearchRequest
         return model.model_validate_json(json.dumps(data, ensure_ascii=True, allow_nan=False))
     except (ValueError, TypeError, UnicodeError, RecursionError):
         raise ResearchFailure("invalid_request") from None

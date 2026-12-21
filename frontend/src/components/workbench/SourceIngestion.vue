@@ -1,7 +1,8 @@
 <script setup>
 import AllowanceReview from './AllowanceReview.js'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { freshId, ingestionPassages, operationId, validateOntology, ontologyNameIssue, ontologyDescriptionIssue } from '../../api/sourceIngestion.js'
+import { documentCopy } from '../../i18n/documentEvidence.js'
+import { batchOntology, freshId, ingestionPassages, operationId, validateOntology, ontologyNameIssue, ontologyDescriptionIssue } from '../../api/sourceIngestion.js'
 import { copyFor } from '../../i18n/workbench.js'
 import { sourcePassageCopyFor } from '../../i18n/sourcePassages.js'
 import { MAX_PROJECT_REVISION, sameOntologyValue, validateReviewedOntology } from '../../api/reviewedOntology.js'
@@ -11,6 +12,9 @@ const copy = computed(() => copyFor(props.locale).ingestion)
 const passageCopy = computed(() => sourcePassageCopyFor(props.locale))
 const sourceCopy = computed(() => copyFor(props.locale).sources)
 const selectedEvidence = ref('')
+const docs = computed(() => documentCopy(props.locale))
+const allWindows = ref(false), batch = ref(null)
+const totalCeiling = computed(() => batch.value ? BigInt(batch.value.ceiling) * BigInt(batch.value.entries.length) : undefined)
 const inlineEntities = ref([]), inlineEdges = ref([])
 const plan = ref(null), snapshot = ref(null), attempt = ref(null), outcome = ref(null)
 const editingReviewed = ref(false), ontologyCopy = computed(() => reviewedOntologyCopyFor(props.locale))
@@ -87,10 +91,10 @@ const saveDisabled = computed(() => ontologyLocked.value || (loadedOntology.valu
 const passages = computed(() => ingestionPassages(props.inspected))
 const selectedPassage = computed(() => passages.value.find(p => p.evidence_id === selectedEvidence.value))
 const wholeSourceEligible = computed(() => !!props.inspected && props.inspected.source.codepoint_length <= 32768 && props.inspected.source.codepoint_length > 0 && props.inspected.passages.length > 0)
-const eligible = computed(() => selectedEvidence.value ? !!selectedPassage.value : wholeSourceEligible.value)
+const eligible = computed(() => allWindows.value ? passages.value.length > 0 : selectedEvidence.value ? !!selectedPassage.value : wholeSourceEligible.value)
 const savedIneligible = computed(() => ineligibleRevision.value !== null &&
   ineligibleRevision.value === loadedOntology.value?.project_revision)
-const savedEligible = computed(() => editingReviewed.value && wholeSourceEligible.value &&
+const savedEligible = computed(() => editingReviewed.value && !selectedEvidence.value && !allWindows.value && wholeSourceEligible.value &&
   !!loadedOntology.value?.ontology && !ontologyDirty.value && !mustLoadOntology.value &&
   !needsDraftChoice.value && !savedIneligible.value)
 const savedReviewCurrent = computed(() => savedEligible.value &&
@@ -111,18 +115,20 @@ function starter() {
   inlineEntities.value = [{ name: 'Person', description: 'A person mentioned in the source.', attributes: [] }, { name: 'Organization', description: 'An organization mentioned in the source.', attributes: [] }]
   inlineEdges.value = [{ name: 'WORKS_FOR', description: 'A declared employment relationship.', attributes: [], source_targets: [{ source: 'Person', target: 'Organization' }] }]
 }
-function clear() { clearProjectOntology(); generation++; validationShown.value = false; plan.value = null; snapshot.value = null; attempt.value = null; outcome.value = null; reviewed.value = false; manual.value = ''; pending.value = false; error.value = ''; phase.value = ''; selectedEvidence.value = ''; starter() }
+function clear() { batch.value = null; allWindows.value = false; clearProjectOntology(); generation++; validationShown.value = false; plan.value = null; snapshot.value = null; attempt.value = null; outcome.value = null; reviewed.value = false; manual.value = ''; pending.value = false; error.value = ''; phase.value = ''; selectedEvidence.value = ''; starter() }
 // Source changes invalidate all old protected state, including in-flight replies.
 watch(() => [props.connected, props.resetVersion, props.inspected], clear, { flush: 'sync' })
-watch(selectedEvidence, () => {
+watch([selectedEvidence, allWindows], () => {
   if (attempt.value) return
   generation++
+  batch.value = null
   plan.value = null; snapshot.value = null; outcome.value = null; reviewed.value = false
   pending.value = false; error.value = ''; phase.value = ''
 }, { flush: 'sync' })
 function clearUnsentReview() {
   if (attempt.value) return
   generation++
+  batch.value = null
   plan.value = null; snapshot.value = null; reviewed.value = false; outcome.value = null; phase.value = ''
   pending.value = false; error.value = ''
 }
@@ -275,6 +281,7 @@ async function makePlan() {
   validationShown.value = false
   try {
     const ontology = validateOntology({ schema_version: 1, revision: freshId(), entity_types: JSON.parse(JSON.stringify(entities.value)), edge_types: JSON.parse(JSON.stringify(edges.value)) })
+    if (allWindows.value) return planBatch(ontology)
     const source_revision = props.inspected.source.source_revision
     const payload = selectedPassage.value
       ? { schema_version: 2, source_revision, evidence_id: selectedPassage.value.evidence_id, ontology }
@@ -296,7 +303,67 @@ function makeSavedPlan() {
     }, saved.project_revision)
   } catch (e) { error.value = e?.code || 'invalid_request' }
 }
+// The v2 selector is a durable operation. A fresh process can rebuild the
+// ordered list from the same retained revision and inline ontology. Inspect
+// status before dispatch and never continue past a missing acknowledgement.
+function planBatch(ontology) {
+  const held = props.inspected
+  const windows = passages.value
+  return request(async () => {
+    const epoch = generation
+    const stable = await batchOntology(held, ontology)
+    if (generation !== epoch || !props.connected) throw { code: 'cancelled' }
+    const entries = windows.map(p => ({ schema_version: 2, source_revision: held.source.source_revision,
+      evidence_id: p.evidence_id, ontology: stable, window_ceiling_microusd: null }))
+    const first = await props.methods.plan(entries[0], held)
+    if (!first.window_ceiling_microusd) throw { code: 'budget_denied' }
+    return { first, entries }
+  }, ({ first, entries }) => {
+    batch.value = { entries, done: [], ceiling: first.window_ceiling_microusd }
+    snapshot.value = entries[0]; plan.value = first; phase.value = 'planned'
+  })
+}
+function executeBatch() {
+  const work = batch.value
+  if (!work || executeDisabled.value) return
+  const held = props.inspected
+  reviewed.value = false
+  return request(async () => {
+    const epoch = generation
+    function current() {
+      if (epoch !== generation || batch.value !== work || !props.connected || props.inspected !== held) throw { code: 'cancelled' }
+    }
+    let result
+    for (const payload of work.entries) {
+      current()
+      const known = work.done.length === 0 ? plan.value : await props.methods.plan(payload, held)
+      current()
+      if (known.window_ceiling_microusd !== work.ceiling) throw { code: 'conflict' }
+      const command = { ...payload, window_ceiling_microusd: work.ceiling }
+      attempt.value = { payload: command, known }
+      try {
+        result = await props.methods.status({ operation_id: known.operation_id }, known)
+      } catch (e) {
+        current()
+        if (e.code !== 'not_found') throw e
+        result = await props.methods.execute(command, known)
+      }
+      current()
+      if (result.state !== 'completed' || result.budget_state !== 'settled' || result.receipt?.fingerprint !== known.fingerprint ||
+          result.receipt.evidence_ids.length !== 1 || result.receipt.evidence_ids[0] !== payload.evidence_id) throw { code: 'uncertain' }
+      work.done.push(known.operation_id)
+    }
+    return result
+  }, result => { outcome.value = result; phase.value = 'returned' })
+}
+function reviewRemaining() {
+  if (unavailable.value || editingReviewed.value || !batch.value || !attempt.value) return
+  attempt.value = null; outcome.value = null
+  clearUnsentReview()
+  return makePlan()
+}
 function execute() {
+  if (batch.value) return executeBatch()
   if (!plan.value || !snapshot.value || executeDisabled.value) return
   const savedRequest = snapshot.value.schema_version === 4
   const payload = savedRequest ? { ...snapshot.value, fingerprint: plan.value.fingerprint,
@@ -344,7 +411,12 @@ function statusManual() {
     return request(() => props.methods.status({ operation_id: id }, known), data => { outcome.value = data; phase.value = 'returned' })
   } catch { error.value = 'invalid_request' }
 }
-async function dismissPlan() { if (locked.value) return; plan.value = null; snapshot.value = null; reviewed.value = false; phase.value = ''; await nextTick(); planButton.value?.focus() }
+async function dismissPlan() {
+  if (locked.value) return
+  clearUnsentReview()
+  await nextTick()
+  planButton.value?.focus()
+}
 </script>
 <template>
   <section class="source-ingestion" aria-labelledby="ingestion-title">
@@ -356,14 +428,17 @@ async function dismissPlan() { if (locked.value) return; plan.value = null; snap
       <dl><dt>{{ copy.revision }}</dt><dd>{{ inspected.source.source_revision }}</dd><dt>{{ copy.digest }}</dt><dd>{{ inspected.source.text_sha256 }}</dd><dt>{{ copy.codepoints }}</dt><dd>{{ inspected.source.codepoint_length }}<template v-if="!passages.length"> / 32768</template></dd></dl>
       <label v-if="passages.length" for="ingestion-passage">
         {{ passageCopy.selection }}
-        <select id="ingestion-passage" v-model="selectedEvidence" :disabled="locked || editingReviewed">
-          <option value="">{{ passageCopy.choose }}</option>
+        <select id="ingestion-passage" v-model="selectedEvidence" :disabled="locked || editingReviewed || allWindows">
+          <option value="">{{ wholeSourceEligible ? docs.whole : passageCopy.choose }}</option>
           <option v-for="passage in passages" :key="passage.evidence_id" :value="passage.evidence_id">
             {{ passageCopy.position(passage.ordinal, passage.count) }} · {{ passage.start }}–{{ passage.end }}<template v-if="passage.page !== null"> · {{ sourceCopy.page }} {{ passage.page }}</template> · {{ passage.evidence_id }}
           </option>
         </select>
       </label>
       <p v-else-if="!eligible" class="notice">{{ copy.ineligible }}</p>
+      <label v-if="passages.length && !wholeSourceEligible && !editingReviewed" class="acknowledgement">
+        <input type="checkbox" v-model="allWindows" :disabled="locked"> {{ docs.batch }} · {{ passages.length }}
+      </label>
     </div>
     <div class="actions">
       <button id="reviewed-ontology-mode" type="button" :aria-pressed="editingReviewed" :disabled="unavailable" @click="toggleOntologyMode">{{ ontologyCopy.project }}</button>
@@ -427,7 +502,11 @@ async function dismissPlan() { if (locked.value) return; plan.value = null; snap
     </form>
     <p class="feedback" role="status" aria-live="polite" aria-atomic="true">{{ copy[phase] || '' }} {{ errorText }}</p>
     <article v-if="plan && editingReviewed === (plan.schema_version === 4)" ref="reviewPanel" class="plan-review" tabindex="-1" @keydown.esc.stop.prevent="dismissPlan"><h3>{{ copy.review }}</h3><p>{{ copy.planFlags }}</p><dl><dt>{{ copy.operation }}</dt><dd class="operation-id">{{ plan.operation_id }}</dd><dt>{{ copy.episode }}</dt><dd>{{ plan.episode_id }}</dd><dt>{{ plan.schema_version === 4 ? ontologyCopy.reviewFingerprint : copy.fingerprint }}</dt><dd>{{ plan.fingerprint }}</dd><template v-if="plan.schema_version === 4"><dt>{{ ontologyCopy.executionFingerprint }}</dt><dd>{{ plan.execution_fingerprint }}</dd><dt>{{ ontologyCopy.projectRevision }}</dt><dd>{{ plan.project_revision }}</dd></template><dt>{{ copy.evidence }}</dt><dd>{{ plan.evidence_ids.length }}</dd><dt>{{ copy.ontologyRevision }}</dt><dd>{{ plan.ontology_revision }}</dd></dl><ul><li v-for="id in plan.evidence_ids" :key="id">{{ id }}</li></ul>
-      <AllowanceReview kind="ingestion" />
+      <AllowanceReview kind="ingestion" :ceiling="totalCeiling" />
+      <details v-if="batch">
+        <summary>{{ docs.window }} · {{ batch.entries.length }} · {{ docs.cost }} {{ (Number(totalCeiling) / 1000000).toFixed(6) }}</summary>
+        <ol><li v-for="p in passages" :key="p.evidence_id">{{ p.ordinal }} · {{ p.page || '—' }} · {{ p.start }}–{{ p.end }} · {{ p.evidence_id }}</li></ol>
+      </details>
       <dl v-if="plan.window" class="passage-review">
         <dt>{{ passageCopy.selection }}</dt><dd>{{ passageCopy.position(plan.window.ordinal, plan.window.count) }}</dd>
         <dt>{{ sourceCopy.offsets }}</dt><dd>{{ plan.window.start }}–{{ plan.window.end }}</dd>
@@ -436,6 +515,14 @@ async function dismissPlan() { if (locked.value) return; plan.value = null; snap
       </dl>
       <p>{{ copy.charge }}</p><label class="acknowledgement"><input v-model="reviewed" type="checkbox" :disabled="locked || (plan.schema_version === 4 && !savedReviewCurrent)">{{ copy.acknowledge }}</label><div class="actions"><button type="button" class="primary" :disabled="executeDisabled" @click="execute">{{ copy.execute }}</button><button type="button" :disabled="locked" @click="dismissPlan">{{ copy.dismiss }}</button></div>
     </article>
+    <section v-if="batch" aria-live="polite">
+      <p>{{ docs.settle }} {{ batch.done.length }} / {{ batch.entries.length }}</p>
+      <progress :aria-label="docs.settle" :value="batch.done.length" :max="batch.entries.length" />
+      <template v-if="attempt && !pending && batch.done.length < batch.entries.length">
+        <p>{{ docs.pending }}</p>
+        <button type="button" :disabled="unavailable || editingReviewed" @click="reviewRemaining">{{ docs.resume }}</button>
+      </template>
+    </section>
     <div v-if="attempt" class="attempt"><h3>{{ copy.submitted }}</h3><p class="operation-id">{{ attempt.known.operation_id }}</p><p>{{ copy.noRetry }}</p><button type="button" :disabled="unavailable" @click="statusKnown">{{ copy.checkStatus }}</button></div>
     <article v-if="outcome" ref="recentOutcome" tabindex="-1" class="outcome"><h3>{{ copy.outcome }}</h3><p class="operation-id">{{ outcome.operation_id }}</p><dl><dt>{{ copy.graphState }}</dt><dd>{{ copy.graphStates[outcome.state] }}</dd><dt>{{ copy.budgetState }}</dt><dd>{{ copy.budgetStates[outcome.budget_state] }}</dd><dt>{{ copy.ceiling }}</dt><dd>{{ outcome.ceiling_microusd ?? copy.unknown }}</dd><dt>{{ copy.actualCharge }}</dt><dd>{{ copy.unknown }}</dd><dt>{{ copy.modelCalls }}</dt><dd>{{ copy.unknown }}</dd></dl><p>{{ copy.separate }}</p>
       <AllowanceReview :operation-id="outcome.operation_id" />

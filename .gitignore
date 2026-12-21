@@ -42,3 +42,4 @@ Thumbs.db
 *.swo
 .cursor/
 .claude/
+/backend/app/utils/ocr_tessdata/

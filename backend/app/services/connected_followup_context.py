@@ -50,6 +50,8 @@ def _freeze_parent(parent_host, report_id, report_plan_sha256, *, deadline=None,
             raise FollowupError('conflict')
         context = validate_context(parent.frozen['context'], parent.frozen['identity']['binding'])
         with report_files(parent_host._output_root(parent), parent.manifest) as source:
+            if 'source_context' in context:
+                parent_host._verify_selected_archive(parent, source)
             raw = source['full_report.md']
             prose = raw.decode('utf-8', errors='strict')
             if not prose.strip():

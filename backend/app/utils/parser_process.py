@@ -25,6 +25,7 @@ from .file_parser import (
     ParseLimitError,
     ParseLimits,
     UnsupportedDocumentError,
+    _SCANNED_OCR_ASSETS,
     _SCANNED_OCR_MAX_TEXT_BYTES,
 )
 
@@ -32,6 +33,11 @@ from .file_parser import (
 _PROTOCOL_VERSION = 1
 _OCR_PROTOCOL_VERSION = 2
 _OCR_PAGES_PROTOCOL_VERSION = 3
+_OCR_REGIONS_VERSION = 4
+_REVIEW_OCR_VERSION = 5
+_REVIEW_TEXT_VERSION = 6
+_REVIEW_VERSIONS = (_REVIEW_OCR_VERSION, _REVIEW_TEXT_VERSION)
+_OCR_VERSIONS = (_OCR_PROTOCOL_VERSION, _OCR_PAGES_PROTOCOL_VERSION, _OCR_REGIONS_VERSION, _REVIEW_OCR_VERSION)
 _OCR_JOB_COMMIT_LIMIT_BYTES = 268435456
 _MAX_REQUEST_BYTES = 16 * 1024
 _WORKER_SCRIPT = Path(__file__).with_name("parser_worker.py")
@@ -78,7 +84,16 @@ def _reject_constant(_constant):
     raise ParserProtocolError()
 
 
-def _request_bytes(file_path, limits, *, version=_PROTOCOL_VERSION):
+def _request_bytes(file_path, limits, *, version=_PROTOCOL_VERSION, ocr_language="eng", page=None):
+    ocr = version in _OCR_VERSIONS
+    if version in (_OCR_REGIONS_VERSION, *_REVIEW_VERSIONS):
+        if type(page) is not int or not 1 <= page <= min(limits.max_pdf_pages, 100):
+            raise InvalidSourceError()
+    elif page is not None:
+        raise InvalidSourceError()
+    if (type(ocr_language) is not str or ocr_language not in _SCANNED_OCR_ASSETS
+            or (not ocr and version != _REVIEW_TEXT_VERSION and ocr_language != "eng")):
+        raise ParserFailedError()
     if type(file_path) is str:
         path = file_path
     elif isinstance(file_path, os.PathLike):
@@ -99,6 +114,10 @@ def _request_bytes(file_path, limits, *, version=_PROTOCOL_VERSION):
             "file_path": absolute_path,
             "limits": asdict(limits),
         }
+        if ocr_language != "eng":
+            request["ocr_language"] = ocr_language
+        if page is not None:
+            request["page"] = page
         payload = json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     except (OSError, TypeError, ValueError, UnicodeError):
         raise InvalidSourceError() from None
@@ -209,7 +228,25 @@ def _parse_response(data, limits, *, version=_PROTOCOL_VERSION):
         except UnicodeError:
             raise ParserProtocolError() from None
         return {"page_count": count, "page_text": pages}
-    if (version != _OCR_PAGES_PROTOCOL_VERSION and set(response) == {"version", "text"}
+    if version in _REVIEW_VERSIONS and "error" not in response:
+        from .ocr_review import validate_worker_reply
+        response.pop("version")
+        try:
+            validate_worker_reply(response, version == _REVIEW_OCR_VERSION)
+            return response
+        except (ValueError, TypeError, KeyError):
+            raise ParserProtocolError() from None
+    if version == _OCR_REGIONS_VERSION and "error" not in response:
+        response.pop("version")
+        try:
+            from .ocr_contract import validate_reading
+            validate_reading(response)
+            if sum(len(r["text"]) for r in response["regions"]) > limits.max_text_chars:
+                raise ParserProtocolError()
+            return response
+        except (ValueError, TypeError, KeyError):
+            raise ParserProtocolError() from None
+    if (version in (_PROTOCOL_VERSION, _OCR_PROTOCOL_VERSION) and set(response) == {"version", "text"}
             and type(response["text"]) is str):
         text = response["text"]
         if len(text) > limits.max_text_chars:
@@ -238,21 +275,40 @@ def extract_text_isolated(file_path, *, limits=None, timeout_seconds=30) -> str:
     )
 
 
-def extract_scanned_pdf_text_isolated(file_path, *, limits=None, timeout_seconds=30) -> str:
+def extract_scanned_pdf_text_isolated(file_path, *, limits=None, timeout_seconds=30, ocr_language="eng") -> str:
     """Recognize one admitted grayscale scan in the owned OCR worker lane."""
     return _extract_isolated(
-        file_path, limits, timeout_seconds, version=_OCR_PROTOCOL_VERSION,
+        file_path, limits, timeout_seconds, version=_OCR_PROTOCOL_VERSION, ocr_language=ocr_language,
     )
 
 
-def extract_scanned_pdf_pages_isolated(file_path, *, limits=None, timeout_seconds=30):
+def extract_scanned_pdf_pages_isolated(file_path, *, limits=None, timeout_seconds=30, ocr_language="eng"):
     """Return the verified page count and ordered text for one admitted scan."""
     return _extract_isolated(
-        file_path, limits, timeout_seconds, version=_OCR_PAGES_PROTOCOL_VERSION,
+        file_path, limits, timeout_seconds, version=_OCR_PAGES_PROTOCOL_VERSION, ocr_language=ocr_language,
     )
 
 
-def _extract_isolated(file_path, limits, timeout_seconds, *, version):
+def extract_pdf_regions_isolated(file_path, *, page, page_count, input_sha256, ocr_language, timeout_seconds):
+    result = _extract_isolated(file_path, None, timeout_seconds, version=_OCR_REGIONS_VERSION,
+                               ocr_language=ocr_language, page=page)
+    if (result["page"] != page or result["page_count"] != page_count
+            or result["language"] != ocr_language or result["input_sha256"] != input_sha256):
+        raise ParserProtocolError()
+    return result
+
+
+def review_page_isolated(file_path, *, page, input_sha256, ocr_language, enabled, timeout_seconds):
+    limits = ParseLimits(max_file_bytes=2 * 1024 * 1024, max_pdf_pages=100, max_text_chars=32768)
+    result = _extract_isolated(file_path, limits, timeout_seconds, page=page, ocr_language=ocr_language,
+                               version=_REVIEW_OCR_VERSION if enabled else _REVIEW_TEXT_VERSION)
+    if (result["entry"]["page"] != page or result["input_sha256"] != input_sha256
+            or result["ocr_language"] != ocr_language):
+        raise ParserProtocolError()
+    return result
+
+
+def _extract_isolated(file_path, limits, timeout_seconds, *, version, ocr_language="eng", page=None):
     timeout = _validated_timeout(timeout_seconds)
     if limits is None:
         limits = ParseLimits()
@@ -263,9 +319,9 @@ def _extract_isolated(file_path, limits, timeout_seconds, *, version):
     limits = ParseLimits(
         **{name: getattr(limits, name) for name in ParseLimits.__dataclass_fields__}
     )
-    payload = _request_bytes(file_path, limits, version=version)
+    payload = _request_bytes(file_path, limits, version=version, ocr_language=ocr_language, page=page)
     char_limit = limits.max_text_chars
-    ocr = version in (_OCR_PROTOCOL_VERSION, _OCR_PAGES_PROTOCOL_VERSION)
+    ocr = version in _OCR_VERSIONS
     if ocr:
         char_limit = min(char_limit, _SCANNED_OCR_MAX_TEXT_BYTES)
     job_profile = {"job_commit_limit_bytes": _OCR_JOB_COMMIT_LIMIT_BYTES} if ocr else {}

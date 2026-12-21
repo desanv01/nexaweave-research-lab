@@ -141,7 +141,8 @@ def _episode_evidence(episode, sources):
         passage, = (item for item in passages if item["evidence_id"] == selector["evidence_id"])
         _int(selector["start"], 0, source["codepoint_length"] - 1)
         _int(selector["end"], selector["start"] + 1, source["codepoint_length"])
-        if (source["codepoint_length"] <= 32768 or evidence != {selector["evidence_id"]}
+        if ((source["codepoint_length"] <= 32768 and len(passages) < 2)
+                or evidence != {selector["evidence_id"]}
                 or any(selector[key] != passage[key] for key in ("start", "end", "excerpt_sha256"))
                 or episode["content_sha256"] != passage["excerpt_sha256"]):
             raise BundleError()

@@ -31,8 +31,12 @@ _RESERVED_ONTOLOGY_ATTRIBUTES = frozenset({
 
 def pdf_upload(value, *, version=1):
     """Native-free, strict PDF bytes admission shared by facade and transport."""
-    if (type(value) is not dict or set(value) != {"schema_version", "source_revision",
-            "source_name", "format", "content", "input_sha256"}
+    fields = {"schema_version", "source_revision", "source_name", "format", "content", "input_sha256"}
+    if version == 2 and type(value) is dict and "ocr_language" in value:
+        fields.add("ocr_language")
+        if value["ocr_language"] not in ("eng", "chi_sim", "msa"):
+            raise ValueError
+    if (type(value) is not dict or set(value) != fields
             or type(value["schema_version"]) is not int or value["schema_version"] != version
             or type(value["format"]) is not str or value["format"] != "pdf"):
         raise ValueError
@@ -154,16 +158,148 @@ def legacy_report_result(value, scope, payload):
     return value
 
 
+DOCX_MEDIA = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+DOCUMENT_MEDIA = {"text/plain", "text/markdown", DOCX_MEDIA}
+
+
+def document_upload(value):
+    if (type(value) is not dict or set(value) != {"schema_version", "source_revision",
+            "source_name", "format", "content", "input_sha256", "media_type"}
+            or type(value["schema_version"]) is not int or value["schema_version"] != 2
+            or type(value["media_type"]) is not str or value["media_type"] not in DOCUMENT_MEDIA):
+        raise ValueError
+    _uuid(value["source_revision"])
+    text_value(value["source_name"], 1024, name=True)
+    docx = value["media_type"] == DOCX_MEDIA
+    limit = TEXT_BYTES * (2 if docx else 1)
+    content = value["content"]
+    if (value["format"] != ("docx" if docx else "text")
+            or type(content) is not str or not content.isascii()
+            or not 0 < len(content) <= 4 * ((limit + 2) // 3)):
+        raise ValueError
+    raw = base64.b64decode(content, validate=True)
+    if (not 0 < len(raw) <= limit or base64.b64encode(raw).decode("ascii") != content
+            or hashlib.sha256(raw).hexdigest() != value["input_sha256"]
+            or len(encoded(value)) > MAX_BYTES):
+        raise ValueError
+    if not docx:
+        text_value(raw.decode("utf-8-sig"))
+    return raw
+
+
+def document_blocks(source, blocks, text=None):
+    """Require the exact separator grammar emitted by the bounded Word reader."""
+    if type(blocks) is not list:
+        raise ValueError
+    expected = declarations(source["source_revision"],
+                            text if text is not None else " " * source["codepoint_length"], blocks,
+                            group_blocks=True)
+    end, table, row, cell = 0, -1, None, None
+    for i, block in enumerate(blocks):
+        separator = "\n\n" if i else ""
+        coordinates = (block["table"], block["row"], block["cell"])
+        if block["kind"] == "paragraph":
+            if coordinates != (None, None, None) or block["grid_span"] != 1 or block["vertical_merge"] is not None:
+                raise ValueError
+            row = cell = None
+        elif coordinates == (table + 1, 0, 0):
+            table, row, cell = coordinates
+        elif row is not None and coordinates == (table, row + 1, 0):
+            row, cell, separator = row + 1, 0, "\n"
+        elif cell is not None and coordinates == (table, row, cell + 1):
+            cell, separator = cell + 1, "\t"
+        else:
+            raise ValueError
+        if (block["start"] != end + len(separator)
+                or (text is not None and text[end:block["start"]] != separator)):
+            raise ValueError
+        end = block["end"]
+    if end != source["codepoint_length"]:
+        raise ValueError
+    return expected
+
+
+def document_receipt(value, scope, payload, *, private=False):
+    raw = document_upload(payload)
+    fields = {"schema_version", "binary_retained", "graph_ingestion_executed",
+              "source", "passages", "offset_unit", "extraction", "binary"}
+    if private:
+        fields.add("text")
+    if (type(value) is not dict or set(value) != fields
+            or type(value["schema_version"]) is not int or value["schema_version"] != 2
+            or value["binary_retained"] is not True or value["graph_ingestion_executed"] is not False
+            or value["offset_unit"] != "unicode_codepoint" or len(encoded(value)) > MAX_BYTES):
+        raise ValueError
+    source = value["source"]
+    metadata(source, scope)
+    binary = original_binary(value["binary"], scope, payload["source_revision"])
+    if (binary["media_type"] != payload["media_type"] or binary["byte_length"] != len(raw)
+            or binary["sha256"] != payload["input_sha256"]
+            or source["source_revision"] != payload["source_revision"]
+            or source["source_name"] != payload["source_name"]):
+        raise ValueError
+    docx = payload["media_type"] == DOCX_MEDIA
+    expected = {"format": payload["format"], "input_hash_verified": True,
+        "input_sha256": binary["sha256"], "input_digest_persisted": True,
+        "blocks_persisted": docx, "original_document_verified": True,
+        "binary_persistently_bound": True, "ocr_performed": False,
+        "page_layout": "unknown", "semantic_quality": "unknown"}
+    extraction = value["extraction"]
+    if type(extraction) is not dict:
+        raise ValueError
+    blocks = None
+    text = value.get("text")
+    if private:
+        text_value(text)
+    if docx:
+        blocks = extraction["blocks"]
+        declared = document_blocks(source, blocks, text)
+        expected.update(coverage=["main_body_paragraphs", "main_body_table_cells"],
+            excluded_parts=["headers", "footers", "footnotes", "endnotes"], blocks=blocks,
+            deleted_revision_text_included=False, field_instruction_text_included=False)
+    else:
+        text = raw.decode("utf-8-sig")
+        if private and text != value["text"]:
+            raise ValueError
+    if (set(extraction) != set(expected)
+            or any(type(extraction[k]) is not type(v) or extraction[k] != v for k, v in expected.items())):
+        raise ValueError
+    if text is not None:
+        core = {k: v for k, v in value.items() if k not in {"binary", "extraction", "text"}}
+        validate_result("retain", dict(core, schema_version=1, binary_retained=False), scope,
+                        dict(payload, text=text, blocks=blocks))
+    else:
+        passages = value["passages"]
+        if type(passages) is not list or len(passages) != len(declared):
+            raise ValueError
+        for item, passage in zip(passages, declared):
+            if (type(item) is not dict or set(item) != set(passage) | {"page", "excerpt_sha256"}
+                    or any(type(item[k]) is not type(v) or item[k] != v for k, v in passage.items())
+                    or item["page"] is not None or type(item["excerpt_sha256"]) is not str
+                    or not HASH.fullmatch(item["excerpt_sha256"])):
+                raise ValueError
+    return {k: v for k, v in value.items() if k != "text"}
+
+
 def original_binary(value, scope, revision):
     if (type(value) is not dict or set(value) != {"contract_version", "project_id",
             "source_revision", "media_type", "byte_length", "sha256"}
-            or type(value["contract_version"]) is not int or value["contract_version"] != 1
+            or type(value["contract_version"]) is not int
+            or type(value["media_type"]) is not str
+            or value["media_type"] not in DOCUMENT_MEDIA | {"application/pdf"}
+            or value["contract_version"] != (1 if value["media_type"] == "application/pdf" else 2)
             or value["project_id"] != scope["project_id"] or value["source_revision"] != revision
-            or value["media_type"] != "application/pdf" or type(value["byte_length"]) is not int
+            or type(value["byte_length"]) is not int
+            or (value["media_type"].startswith("text/") and value["byte_length"] > TEXT_BYTES)
             or not 0 < value["byte_length"] <= 2 * TEXT_BYTES
             or type(value["sha256"]) is not str or not HASH.fullmatch(value["sha256"])):
         raise ValueError
     return value
+
+
+def validate_pdf_analysis(analysis):
+    from ..utils.ocr_contract import validate_pdf_analysis as validate
+    return validate(analysis)
 
 
 def original_result(method, value, scope, payload, *, allow_ocr=False):
@@ -176,7 +312,7 @@ def original_result(method, value, scope, payload, *, allow_ocr=False):
                 or value["binary_retained"] is not True or value["graph_ingestion_executed"] is not False):
             raise ValueError
         binary = original_binary(value["binary"], scope, payload["source_revision"])
-        if (binary["sha256"] != payload["input_sha256"]
+        if (binary["media_type"] != "application/pdf" or binary["sha256"] != payload["input_sha256"]
                 or binary["byte_length"] != len(pdf_upload(payload, version=2))):
             raise ValueError
         extraction = value["extraction"]
@@ -192,8 +328,14 @@ def original_result(method, value, scope, payload, *, allow_ocr=False):
         old["binary_retained"] = False
         old["extraction"] = dict(extraction, input_digest_persisted=False,
             original_document_verified=False, binary_persistently_bound=False, ocr_performed=False)
+        analysis = "page_analysis" in extraction and "ocr_profile" in extraction
+        if analysis:
+            del old["extraction"]["page_analysis"], old["extraction"]["ocr_profile"]
         pdf_receipt(old, scope, dict(payload, schema_version=1))
-        if extraction["ocr_performed"] and extraction["page_count"] != 1:
+        if analysis:
+            from ..utils.ocr_contract import check_analysis
+            check_analysis(extraction, payload)
+        elif "ocr_language" in payload or (extraction["ocr_performed"] and extraction["page_count"] != 1):
             raise ValueError
         if value["source"]["project_id"] != binary["project_id"]:
             raise ValueError
@@ -203,12 +345,20 @@ def original_result(method, value, scope, payload, *, allow_ocr=False):
     fields = {"schema_version", "binary_retained", "graph_ingestion_executed", "source", "binary"}
     if method == "binary_read":
         fields.add("content_base64")
+    if type(value) is not dict or not {"source", "binary"} <= set(value):
+        raise ValueError
+    metadata(value["source"], scope)
+    binary = original_binary(value["binary"], scope, payload["source_revision"])
+    if binary["media_type"] == DOCX_MEDIA:
+        fields.add("blocks")
+        document_blocks(value["source"], value.get("blocks"))
+    if binary["media_type"] == "application/pdf" and "analysis" in value:
+        fields.add("analysis")
+        validate_pdf_analysis(value["analysis"])
     if (type(value) is not dict or set(value) != fields
             or type(value["schema_version"]) is not int or value["schema_version"] != 2
             or value["binary_retained"] is not True or value["graph_ingestion_executed"] is not False):
         raise ValueError
-    metadata(value["source"], scope)
-    binary = original_binary(value["binary"], scope, payload["source_revision"])
     if value["source"]["source_revision"] != payload["source_revision"]:
         raise ValueError
     if method == "binary_read":
@@ -221,6 +371,13 @@ def original_result(method, value, scope, payload, *, allow_ocr=False):
                 or len(raw) != binary["byte_length"]
                 or hashlib.sha256(raw).hexdigest() != binary["sha256"]):
             raise ValueError
+        if binary["media_type"].startswith("text/"):
+            text = raw.decode("utf-8-sig")
+            text_value(text)
+            if (hashlib.sha256(text.encode()).hexdigest() != value["source"]["text_sha256"]
+                    or len(text) != value["source"]["codepoint_length"]
+                    or len(text.encode()) != value["source"]["byte_length"]):
+                raise ValueError
     if len(encoded(value)) > MAX_BYTES:
         raise ValueError
     return value
@@ -249,20 +406,29 @@ def retained_text_value(value, *, name=False):
     return value
 
 
-def declarations(revision, text, blocks=None):
+def declarations(revision, text, blocks=None, *, group_blocks=False):
     """Typed UUID5 identities; offsets count Unicode codepoints, never bytes."""
     namespace = UUID(_uuid(revision))
     result = []
     if blocks is None:
-        start, size = 0, 0
+        start = size = line = space = 0
         for end, char in enumerate(text):
             width = len(char.encode("utf-8"))
             if size + width > EXCERPT_BYTES:
-                ordinal = len(result)
-                identity = f"retained-text-v1:{ordinal}:{start}:{end}"
-                result.append({"evidence_id": str(uuid5(namespace, identity)), "start": start, "end": end})
-                start, size = end, 0
+                cut = end
+                if group_blocks:
+                    if start < line and end - line <= 1024:
+                        cut = line
+                    elif start < space and end - space <= 128:
+                        cut = space
+                identity = f"retained-text-v1:{len(result)}:{start}:{cut}"
+                result.append({"evidence_id": str(uuid5(namespace, identity)), "start": start, "end": cut})
+                start, size = cut, len(text[cut:end].encode())
             size += width
+            if char == "\n":
+                line = end + 1
+            if char.isspace():
+                space = end + 1
         if start < len(text):
             identity = f"retained-text-v1:{len(result)}:{start}:{len(text)}"
             result.append({"evidence_id": str(uuid5(namespace, identity)), "start": start, "end": len(text)})
@@ -270,6 +436,7 @@ def declarations(revision, text, blocks=None):
         if type(blocks) is not list or len(blocks) > 5000:
             raise ValueError
         previous = 0
+        nonempty = []
         fields = {"kind", "start", "end", "table", "row", "cell", "grid_span", "vertical_merge", "ordinal", "empty"}
         for ordinal, block in enumerate(blocks):
             if (type(block) is not dict or set(block) != fields or type(block["ordinal"]) is not int
@@ -284,16 +451,41 @@ def declarations(revision, text, blocks=None):
                 raise ValueError
             previous = block["end"]
             if not block["empty"]:
-                identity = "docx-main-body-v1:" + json.dumps(block, ensure_ascii=False, sort_keys=True,
-                    allow_nan=False, separators=(",", ":"))
-                result.append({"evidence_id": str(uuid5(namespace, identity)),
-                    "start": block["start"], "end": block["end"]})
+                nonempty.append(block)
+        # Keep all previously admitted block identities. For longer maps,
+        # group whole blocks on codepoint boundaries so a receipt without
+        # text derives the same ranges. 8192 points fit even at 4 bytes each.
+        if len(nonempty) > 100 and not group_blocks:
+            raise ValueError
+        i = 0
+        while i < len(nonempty):
+            first = nonempty[i]
+            j = i + 1
+            if len(nonempty) > 100:
+                while j < len(nonempty) and nonempty[j]["end"] - first["start"] <= 8192:
+                    j += 1
+            last = nonempty[j - 1]
+            if i + 1 == j:
+                prefix, location = "docx-main-body-v1:", first
+            else:
+                prefix = "docx-main-body-group-v1:"
+                location = blocks[first["ordinal"]:last["ordinal"] + 1]
+            identity = prefix + json.dumps(location, ensure_ascii=False, sort_keys=True,
+                                           allow_nan=False, separators=(",", ":"))
+            result.append({"evidence_id": str(uuid5(namespace, identity)),
+                           "start": first["start"], "end": last["end"]})
+            i = j
     if not 1 <= len(result) <= 100 or any(len(text[p["start"]:p["end"]].encode("utf-8")) > EXCERPT_BYTES for p in result):
         raise ValueError
     return result
 
 
-def ocr_page_text(value):
+def ocr_page_text(value, upload=None):
+    if type(value) is dict and value.get("schema_version") == 2 and upload is not None:
+        from ..utils.ocr_contract import validate_ocr_batch
+        return validate_ocr_batch(value, upload)
+    if upload is not None and "ocr_language" in upload:
+        raise ValueError
     if (type(value) is not dict or set(value) != {"schema_version", "page_count", "page_text", "text_sha256"}
             or type(value["schema_version"]) is not int or value["schema_version"] != 1
             or type(value["page_count"]) is not int or value["page_count"] != 1
@@ -321,6 +513,8 @@ def validate_payload(method, value):
             if set(value) != {"legacy_report_id"}:
                 raise ValueError
             legacy_report_id(value["legacy_report_id"])
+        elif method == "retain_document":
+            document_upload(value)
         elif method == "retain":
             if set(value) != {"source_revision", "source_name", "text", "blocks"}:
                 raise ValueError
@@ -334,7 +528,7 @@ def validate_payload(method, value):
             if set(value) != {"upload", "ocr"}:
                 raise ValueError
             pdf_upload(value["upload"], version=2)
-            ocr_page_text(value["ocr"])
+            ocr_page_text(value["ocr"], value["upload"])
         else:
             raise ValueError
         if len(encoded(value)) > MAX_BYTES:
@@ -369,9 +563,24 @@ def metadata(value, scope):
 
 def validate_result(method, value, scope, payload):
     try:
+        if method == "retain_document":
+            return document_receipt(value, scope, payload, private=True)
         if method == "retain_pdf_binary_probe":
+            if type(value) is dict and value.get("kind") == "ocr_required":
+                if (set(value) != {"schema_version", "kind", "source_revision", "input_sha256",
+                                   "page_count", "targets"}
+                        or type(value["schema_version"]) is not int or value["schema_version"] != 2
+                        or type(value["page_count"]) is not int or not 1 <= value["page_count"] <= 100
+                        or value["source_revision"] != payload["source_revision"]
+                        or value["input_sha256"] != payload["input_sha256"]
+                        or type(value["targets"]) is not list or not value["targets"]
+                        or any(type(p) is not int or not 1 <= p <= value["page_count"] for p in value["targets"])
+                        or sorted(set(value["targets"])) != value["targets"]):
+                    raise ValueError
+                return value
             if type(value) is dict and value.get("kind") == "single_page_blank":
-                if (set(value) != {"schema_version", "kind", "source_revision", "input_sha256", "page_count"}
+                if ("ocr_language" in payload
+                        or set(value) != {"schema_version", "kind", "source_revision", "input_sha256", "page_count"}
                         or type(value["schema_version"]) is not int or value["schema_version"] != 1
                         or type(value["page_count"]) is not int or value["page_count"] != 1
                         or value["source_revision"] != payload["source_revision"]
@@ -381,10 +590,8 @@ def validate_result(method, value, scope, payload):
             return original_result("retain_pdf_binary", value, scope, payload)
         if method == "retain_pdf_binary_ocr":
             result = original_result("retain_pdf_binary", value, scope, payload["upload"], allow_ocr=True)
-            extraction = result["extraction"]
-            if (extraction["ocr_performed"] is not True
-                    or extraction["page_text"] != payload["ocr"]["page_text"]):
-                raise ValueError
+            from ..utils.ocr_contract import check_recognition
+            check_recognition(result["extraction"], payload["ocr"])
             return result
         if method == "legacy_report_read":
             return legacy_report_result(value, scope, payload)
@@ -456,8 +663,13 @@ def validate_result(method, value, scope, payload):
                     raise ValueError
                 seen.add(identity)
             if method == "retain":
-                expected = declarations(payload["source_revision"], text, payload["blocks"])
-                if [{k: p[k] for k in ("evidence_id", "start", "end")} for p in passages] != expected or any(p["page"] is not None for p in passages):
+                expected = declarations(payload["source_revision"], text, payload["blocks"],
+                                        group_blocks=payload.get("schema_version") == 2)
+                given = [{k: p[k] for k in ("evidence_id", "start", "end")} for p in passages]
+                if given != expected and payload.get("schema_version") == 2 and payload["blocks"] is None:
+                    # A previously committed original may have legacy byte-boundary IDs.
+                    expected = declarations(payload["source_revision"], text)
+                if given != expected or any(p["page"] is not None for p in passages):
                     raise ValueError
         if len(encoded(value)) > MAX_BYTES:
             raise ValueError

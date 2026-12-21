@@ -8,8 +8,8 @@ import pickle
 import time
 from uuid import UUID
 from .connected_report_client import (ReportError, DEFAULT_LIMITS, IDENTITY, encoded, digest,
-    validate_limits, validate_payload, validate_result, validate_read, validate_download, artifact_name, text)
-from .connected_report_context import freeze_context, validate_context, validate_references
+    validate_limits, validate_payload, validate_result, validate_read, validate_download, artifact_name, text, strict_json)
+from .connected_report_context import freeze_context, native_evidence, validate_context, validate_references
 from .report_models import BoundedReportModelFactory
 
 
@@ -282,11 +282,30 @@ class DurableReportHost:
                 error_code=code if code in ('report_cancelled', 'conflict', 'model_calls_disabled', 'unauthorized', 'result_too_large', 'timeout') else 'report_uncertain')
             return final.public(self.authorization(final))
 
+    @staticmethod
+    def _verify_selected_archive(row, content):
+        context = row.frozen['context']
+        if 'source_context' not in context:
+            return
+        frozen_digest = row.frozen['identity']['context_sha256']
+        if digest(context) != frozen_digest:
+            raise ReportError('conflict')
+        expected = native_evidence(context, frozen_digest)
+        try:
+            actual = strict_json(content['native_evidence.json'])
+        except (KeyError, ValueError, TypeError, RecursionError):
+            raise ReportError('conflict') from None
+        if digest(actual) != digest(expected):
+            raise ReportError('conflict')
+        from .connected_report_context import validate_full_report
+        validate_full_report(content['full_report.md'].decode('utf-8'), context)
+
     def _publish(self, row, wire, outcome, deadline, checkpoint, tick):
         from .report_process import report_files
         checkpoint()
         self._reauthorize(self._row(wire), deadline=deadline, tick=tick)
         with report_files(self._output_root(row), outcome.manifest) as content:
+            self._verify_selected_archive(row, content)
             validate_references(content['full_report.md'].decode('utf-8'), row.frozen['context'])
             for name in content:
                 if name.startswith('section_'):
@@ -305,6 +324,7 @@ class DurableReportHost:
             if time.monotonic() >= deadline:
                 raise ReportError('timeout')
             with report_files(self._output_root(row), outcome.manifest) as final_content:
+                self._verify_selected_archive(row, final_content)
                 validate_references(final_content['full_report.md'].decode('utf-8'), row.frozen['context'])
                 for name in final_content:
                     if name.startswith('section_'):
@@ -323,6 +343,7 @@ class DurableReportHost:
         from .report_process import report_files
         with report_files(self._output_root(row), row.manifest) as content:
             self._reauthorize(row)
+            self._verify_selected_archive(row, content)
             if self._row(payload) != row:
                 raise ReportError('conflict')
             result = validate_read(dict(schema_version=1, report=self._dto(row, payload, 'read'),
@@ -340,6 +361,7 @@ class DurableReportHost:
             if name not in content:
                 raise ReportError('invalid_request')
             self._reauthorize(row)
+            self._verify_selected_archive(row, content)
             if self._row(payload) != row:
                 raise ReportError('conflict')
             file = next(f for f in row.manifest['files'] if f['name'] == name)

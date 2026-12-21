@@ -11,7 +11,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from tools.run_unit_tests import _unit_environment, LoopbackOnlySockets
 
-TARGETS = ('test_pdf_source.py', 'test_source_library.py')
+TARGETS = ('test_pdf_source.py', 'test_source_library.py', 'test_group08_ocr.py',
+           'test_group08_report_passage_research.py')
 if sys.argv[1:] == ['--child']:
     import pytest
     guard = LoopbackOnlySockets()

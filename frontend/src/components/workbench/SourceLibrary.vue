@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { prepareSource, sourceRevision, validateSourceResult, validateSourceOriginalResult } from '../../api/sourceLibrary.js'
+import { documentCopy } from '../../i18n/documentEvidence.js'
+import { originalExtension, originalRequest, prepareSource, sourceRevision, validateSourceResult, validateSourceOriginalResult } from '../../api/sourceLibrary.js'
 import { copyFor } from '../../i18n/workbench.js'
 import { sourceRevisionRecoveryCopyFor } from '../../i18n/sourceRevisionRecovery.js'
 const props = defineProps({ methods: { type: Object, required: true }, connected: Boolean, busy: Boolean, resetVersion: Number, locale: { type: String, default: 'en' } })
@@ -12,6 +13,29 @@ const name = ref(''), draft = ref(''), inputMode = ref('paste'), selectedFile = 
 const prepared = ref(null), attempt = ref(null), preparing = ref(false), pending = ref(false), message = ref(''), error = ref('')
 const inspector = ref(null), excerptPanel = ref(null), activePassage = ref(null)
 const recoveryRevision = ref(''), recoveryButton = ref(null)
+const docs = computed(() => documentCopy(props.locale))
+const ocrLanguage = ref('')
+const review = ref(null)
+const hasConflict = computed(() => review.value?.pages.some(p =>
+  ['duplicate_layer', 'conflicting_layer', 'unreadable', 'refused'].includes(p.kind)))
+watch([prepared, ocrLanguage], () => { review.value = null }, { flush: 'sync' })
+function inspectPages(page = null) {
+  const source = prepared.value
+  if (!source || disabled.value || source.payload.format !== 'pdf') return
+  const payload = originalRequest(source, ocrLanguage.value || 'eng')
+  if (page !== null) {
+    payload.retry_page = page
+    payload.review_sha256 = review.value.input_sha256
+  }
+  return read(() => props.methods.review(payload), (result, current) => {
+    if (!current() || source !== prepared.value || (ocrLanguage.value || 'eng') !== result.ocr_language) return
+    if (page === null) review.value = result
+    else if (review.value && result.page_count === review.value.page_count &&
+             result.input_sha256 === review.value.input_sha256) review.value.pages.splice(page - 1, 1, result.pages[0])
+    else throw { code: 'invalid_reply' }
+  })
+}
+const pageAnalysis = computed(() => originalInfo.value?.analysis || originalInfo.value?.extraction)
 const originalRevision = ref(''), originalInfo = ref(null)
 let originalUrl = null, originalAbort = null, originalOperation = null
 let generation = 0, inspectorReturnFocus = null, passageReturnFocus = null
@@ -26,6 +50,7 @@ const feedback = computed(() => {
   return error.value ? errorText() : copy.value[message.value] || ''
 })
 function errorText() {
+  if (error.value === 'document_refused') return docs.value.refused
   if (error.value === 'invalid_revision') return recoveryCopy.value.invalid
   if (error.value === 'revision_not_found') return recoveryCopy.value.notFound
   if (error.value === 'source_denied') return copy.value.denied
@@ -140,7 +165,7 @@ function inspect(source, event, notFoundCode) {
     // Project is a consistency check only; server binding remains authoritative.
     if (project && data.source.project_id !== project) throw { code: 'invalid_reply' }
     if (source.text_sha256 && data.source.text_sha256 !== source.text_sha256) throw { code: 'invalid_reply' }
-    if (source.format === 'text' && source.input_sha256 !== data.source.text_sha256 || source.source_name !== undefined && source.source_name !== data.source.source_name) throw { code: 'invalid_reply' }
+    if (!source.original && source.format === 'text' && source.input_sha256 !== data.source.text_sha256 || source.source_name !== undefined && source.source_name !== data.source.source_name) throw { code: 'invalid_reply' }
     inspected.value = data; message.value = 'inspected'
     // A V1 text view cannot reconcile an original-byte retention attempt.
     if (!attempt.value?.original && attempt.value?.source_revision === data.source.source_revision) attempt.value = { ...attempt.value, uncertain: false }
@@ -169,11 +194,11 @@ async function retain() {
   } finally { if (epoch === generation) pending.value = false }
 }
 async function retainOriginal() {
-  if (disabled.value || !prepared.value || prepared.value.payload.format !== 'pdf' || attempt.value?.uncertain) return
-  const epoch = ++generation, payload = { ...prepared.value.payload, schema_version: 2 }
+  if (disabled.value || !prepared.value || !prepared.value.filename || attempt.value?.uncertain) return
+  const epoch = ++generation, payload = originalRequest(prepared.value, ocrLanguage.value || (props.methods.review ? 'eng' : ''))
   const project = windowData.value?.sources[0]?.project_id || inspected.value?.source.project_id || receipt.value?.source.project_id || originalInfo.value?.source.project_id
   attempt.value = { source_revision: payload.source_revision, input_sha256: payload.input_sha256,
-    source_name: payload.source_name, ...(project ? { project_id: project } : {}), format: 'pdf', original: true, uncertain: true }
+    source_name: payload.source_name, ...(project ? { project_id: project } : {}), format: payload.format, original: true, uncertain: true }
   clearDraft(); receipt.value = null; inspected.value = null; originalInfo.value = null
   pending.value = true; message.value = ''; error.value = ''
   originalAbort?.abort(); originalAbort = new AbortController()
@@ -188,7 +213,16 @@ async function retainOriginal() {
     receipt.value = data; originalRevision.value = payload.source_revision; originalInfo.value = data
     attempt.value = { ...attempt.value, uncertain: false, project_id: data.source.project_id }
     message.value = 'saved'
-  } catch (e) { if (epoch === generation && props.connected) error.value = e.code || 'invalid_reply' }
+  } catch (e) {
+    if (epoch === generation && props.connected) {
+      error.value = e.code || 'invalid_reply'
+      originalRevision.value = payload.source_revision
+      if (['invalid_request', 'limit_exceeded'].includes(e.code)) {
+        attempt.value = null
+        error.value = 'document_refused'
+      }
+    }
+  }
   finally {
     if (originalOperation?.controller === controller) originalOperation = null
     if (epoch === generation) pending.value = false
@@ -227,15 +261,15 @@ function originalRead() {
     if (!current() || signal.aborted || originalOperation?.controller !== controller || originalRevision.value.trim() !== revision) return
     if (!originalInfo.value || originalInfo.value.source.source_revision !== revision
       || Object.keys(expectedSource).some(key => data.source[key] !== expectedSource[key] || originalInfo.value.source[key] !== expectedSource[key])
-      || data.binary.sha256 !== expectedBinary.sha256 || data.binary.byte_length !== expectedBinary.byte_length
+      || data.binary.media_type !== expectedBinary.media_type || data.binary.sha256 !== expectedBinary.sha256 || data.binary.byte_length !== expectedBinary.byte_length
       || originalInfo.value.binary.sha256 !== expectedBinary.sha256 || originalInfo.value.binary.byte_length !== expectedBinary.byte_length) throw { code: 'invalid_reply' }
     const bytes = Uint8Array.from(atob(data.content_base64), c => c.charCodeAt(0))
     if (originalUrl) URL.revokeObjectURL(originalUrl)
-    originalUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }))
+    originalUrl = URL.createObjectURL(new Blob([bytes], { type: expectedBinary.media_type }))
     const url = originalUrl
     try {
       const link = document.createElement('a')
-      link.href = url; link.download = `${revision}.pdf`; link.click()
+      link.href = url; link.download = `${revision}.${originalExtension(expectedBinary.media_type)}`; link.click()
     } finally {
       if (originalUrl === url) originalUrl = null
       URL.revokeObjectURL(url)
@@ -244,6 +278,34 @@ function originalRead() {
   }).finally(() => { if (originalOperation?.controller === controller) originalOperation = null })
 }
 function discard() { if (disabled.value) return; generation++; clearDraft(); message.value = ''; error.value = '' }
+const search = ref(''), selectedOnly = ref(false), chosen = ref([]), matches = ref(null)
+watch(inspected, () => {
+  search.value = ''; chosen.value = []; selectedOnly.value = false; matches.value = null
+}, { flush: 'sync' })
+watch([search, selectedOnly, chosen], () => { matches.value = null }, { flush: 'sync', deep: true })
+function findPassages() {
+  const held = inspected.value
+  if (!held || disabled.value || !search.value.trim() || (selectedOnly.value && !chosen.value.length)) return
+  const ids = selectedOnly.value ? [...chosen.value] : null
+  const s = held.source
+  matches.value = null
+  const payload = { schema_version: 3, operation: 'passage_search', text: search.value, top_k: 10,
+    sources: [{ source_revision: s.source_revision, source_sha256: s.text_sha256, evidence_ids: ids }] }
+  return read(() => props.methods.find(payload), (result, current) => {
+    if (!current() || inspected.value !== held) return
+    const scan = result.sources[0]
+    if (result.scope.project_id !== s.project_id || scan.retained_codepoints !== s.codepoint_length ||
+        scan.retained_passages !== held.passages.length) throw { code: 'invalid_reply' }
+    const rows = result.hits.map(({ rank, citation: c }) => {
+      const p = held.passages.find(p => p.evidence_id === c.evidence_id)
+      if (!p || c.excerpt_sha256 !== p.excerpt_sha256 || c.start !== p.start || c.end !== p.end ||
+          c.declared_page !== p.page || c.source_name !== s.source_name ||
+          c.excerpt !== points.value.slice(p.start, p.end).join('')) throw { code: 'invalid_reply' }
+      return { rank, passage: p, preview: points.value.slice(p.start, Math.min(p.start + 160, p.end)).join('') }
+    })
+    matches.value = { rows, scan }
+  })
+}
 async function selectPassage(p, event) { passageReturnFocus = event.currentTarget; activePassage.value = p; await nextTick(); excerptPanel.value?.focus() }
 async function closePassage() { activePassage.value = null; await nextTick(); passageReturnFocus?.focus() }
 async function closeInspection() { inspected.value = null; activePassage.value = null; await nextTick(); inspectorReturnFocus?.focus() }
@@ -281,17 +343,85 @@ async function closeInspection() { inspected.value = null; activePassage.value =
         <button id="source-revision-inspect" ref="recoveryButton" type="submit">{{ copy.select }}</button>
       </fieldset>
     </form>
-    <div v-if="prepared" class="prepared"><p v-if="prepared.payload.format === 'pdf'" class="notice">{{ copy.pdfPrepare }}</p><h3>{{ copy.prepared }}</h3><dl><dt>{{ copy.name }}</dt><dd>{{ prepared.payload.source_name }}</dd><template v-if="prepared.filename"><dt>{{ copy.filename }}</dt><dd>{{ prepared.filename }}</dd></template><dt>{{ copy.format }}</dt><dd>{{ prepared.payload.format }}</dd><dt>{{ copy.bytes }}</dt><dd>{{ prepared.inputBytes }}</dd><dt>{{ copy.codepoints }}</dt><dd>{{ prepared.codepoints ?? copy.unknownLayout }}</dd><dt>{{ copy.inputDigest }}</dt><dd class="mono">{{ prepared.payload.input_sha256 }}</dd><dt>{{ copy.revision }}</dt><dd class="mono">{{ prepared.payload.source_revision }}</dd></dl><button class="primary" type="button" :disabled="disabled" @click="retain">{{ copy.retain }}</button><button v-if="prepared.payload.format === 'pdf'" type="button" :disabled="disabled || !methods.retainOriginal" @click="retainOriginal">{{ copy.originalRetain }}</button></div>
+    <div v-if="prepared" class="prepared"><p v-if="prepared.payload.format === 'pdf'" class="notice">{{ copy.pdfPrepare }}</p><h3>{{ copy.prepared }}</h3><dl><dt>{{ copy.name }}</dt><dd>{{ prepared.payload.source_name }}</dd><template v-if="prepared.filename"><dt>{{ copy.filename }}</dt><dd>{{ prepared.filename }}</dd></template><dt>{{ copy.format }}</dt><dd>{{ prepared.payload.format }}</dd><dt>{{ copy.bytes }}</dt><dd>{{ prepared.inputBytes }}</dd><dt>{{ copy.codepoints }}</dt><dd>{{ prepared.codepoints ?? copy.unknownLayout }}</dd><dt>{{ copy.inputDigest }}</dt><dd class="mono">{{ prepared.payload.input_sha256 }}</dd><dt>{{ copy.revision }}</dt><dd class="mono">{{ prepared.payload.source_revision }}</dd></dl><button class="primary" type="button" :disabled="disabled || hasConflict" @click="retain">{{ copy.retain }}</button>
+      <label v-if="prepared.payload.format === 'pdf'" for="source-language">{{ docs.language }}
+        <select id="source-language" v-model="ocrLanguage" :disabled="disabled">
+          <option value="">{{ docs.automatic }}</option><option value="eng">English</option>
+          <option value="chi_sim">简体中文</option><option value="msa">Bahasa Melayu</option>
+        </select>
+      </label>
+      <button v-if="prepared.payload.format === 'pdf' && methods.review" type="button" :disabled="disabled" @click="inspectPages()">{{ docs.check }}</button>
+      <section v-if="review" class="analysis" aria-live="polite">
+        <h4>{{ docs.review }} · {{ review.page_count }}</h4>
+        <p v-if="hasConflict" role="alert">{{ docs.conflict }}</p>
+        <details v-for="p in review.pages" :key="p.page">
+          <summary>{{ copy.page }} {{ p.page }} · {{ p.kind === 'refused' ? docs.unsupportedPage : docs[p.kind] }}</summary>
+          <p v-if="p.ocr_text" class="help">{{ docs.verifyScan }}</p>
+          <h5>{{ docs.text }}</h5><pre class="exact-text">{{ p.native_text || '—' }}</pre>
+          <h5>OCR</h5><pre class="exact-text">{{ p.ocr_text || '—' }}</pre>
+          <button type="button" :disabled="disabled" @click="inspectPages(p.page)">{{ docs.retry }} · {{ p.page }}</button>
+        </details>
+      </section>
+      <button v-if="prepared.filename" type="button" :disabled="disabled || hasConflict || !methods.retainOriginal" @click="retainOriginal">{{ prepared.payload.format === 'pdf' ? copy.originalRetain : docs.store }}</button>
+    </div>
+    <p v-if="attempt?.uncertain && attempt.original" role="status">{{ docs.unknown }} {{ attempt.source_revision }}</p>
+    <details v-if="pageAnalysis?.page_analysis?.length || originalInfo?.blocks?.length" class="analysis">
+      <summary>{{ docs.review }} · {{ originalInfo.source.source_name }} · {{ originalInfo.source.source_revision }}</summary>
+      <p v-if="pageAnalysis?.ocr_profile">{{ pageAnalysis.ocr_profile.language }} · {{ pageAnalysis.ocr_profile.engine }} · {{ pageAnalysis.ocr_profile.dpi }} DPI</p>
+      <p v-if="pageAnalysis?.ocr_profile" class="help">{{ docs.verifyScan }}</p>
+      <ol v-if="pageAnalysis?.page_analysis">
+        <li v-for="page in pageAnalysis.page_analysis" :key="page.page">
+          {{ copy.page }} {{ page.page }} · {{ docs[page.kind] }} · {{ docs[page.layout] }} · {{ page.rotation }}°
+          <span v-if="page.regions.length">{{ docs.ranges }} {{ page.regions.map(r => r.start + '–' + r.end).join(', ') }}</span>
+        </li>
+      </ol>
+      <ol v-else><li v-for="b in originalInfo.blocks" :key="b.ordinal">
+        {{ b.ordinal + 1 }} · {{ b.start }}–{{ b.end }}
+        <span v-if="b.kind === 'table_cell'">{{ docs.cells }} · {{ b.table + 1 }} / {{ b.row + 1 }} / {{ b.cell + 1 }}</span>
+      </li></ol>
+    </details>
     <div class="source-form"><h3>{{ copy.originalTitle }}</h3><p id="source-original-help" class="help">{{ copy.originalNotice }}</p><label for="source-original-revision">{{ copy.revision }}<input id="source-original-revision" v-model="originalRevision" autocomplete="off" spellcheck="false" aria-describedby="source-original-help source-feedback"></label><div class="source-actions"><button type="button" :disabled="disabled || !methods.originalMetadata" @click="originalMetadata">{{ copy.originalLookup }}</button><button v-if="originalInfo" type="button" :disabled="disabled || !methods.originalRead" @click="originalRead">{{ copy.originalDownload }}</button></div><dl v-if="originalInfo"><dt>{{ copy.inputDigest }}</dt><dd class="mono">{{ originalInfo.binary.sha256 }}</dd><dt>{{ copy.bytes }}</dt><dd>{{ originalInfo.binary.byte_length }}</dd></dl></div>
     <div class="source-actions"><button type="button" :disabled="disabled" @click="discard">{{ copy.discard }}</button></div>
     <div v-if="attempt" class="attempt"><h3>{{ attempt.uncertain ? copy.uncertain : copy.revision }}</h3><p>{{ attempt.source_name }}</p><dl><dt>{{ copy.revision }}</dt><dd class="mono">{{ attempt.source_revision }}</dd><dt>{{ copy.inputDigest }}</dt><dd class="mono">{{ attempt.input_sha256 }}</dd></dl><button type="button" :disabled="disabled" @click="inspect(attempt, $event)">{{ copy.inspectAttempt }}</button></div>
-    <article v-if="receipt" class="receipt"><h3>{{ copy.receipt }}</h3><p>{{ receipt.source.source_name }}</p><dl><dt>{{ copy.revision }}</dt><dd class="mono">{{ receipt.source.source_revision }}</dd><dt>{{ copy.digest }}</dt><dd class="mono">{{ receipt.source.text_sha256 }}</dd><dt>{{ copy.bytes }}</dt><dd>{{ receipt.source.byte_length }}</dd><dt>{{ copy.codepoints }}</dt><dd>{{ receipt.source.codepoint_length }}</dd><dt>{{ copy.recorded }}</dt><dd><time>{{ receipt.source.recorded_at }}</time></dd></dl><p class="notice">{{ receipt.binary_retained ? copy.originalNotice : copy.flags }}</p><p>{{ copy.noGraph }}</p><h4>{{ copy.extraction }}</h4><p>{{ receipt.binary_retained ? (receipt.extraction.ocr_performed ? copy.originalOcrExtraction : copy.originalExtraction) : receipt.extraction.format === 'pdf' ? copy.pdfExtraction : receipt.extraction.format === 'docx' ? copy.docxExtraction : copy.textExtraction }}</p><dl><dt>{{ copy.format }}</dt><dd>{{ receipt.extraction.format }}</dd><dt>{{ copy.inputDigest }}</dt><dd class="mono">{{ receipt.extraction.input_sha256 }}</dd></dl>
+    <article v-if="receipt" class="receipt"><h3>{{ copy.receipt }}</h3><p>{{ receipt.source.source_name }}</p><dl><dt>{{ copy.revision }}</dt><dd class="mono">{{ receipt.source.source_revision }}</dd><dt>{{ copy.digest }}</dt><dd class="mono">{{ receipt.source.text_sha256 }}</dd><dt>{{ copy.bytes }}</dt><dd>{{ receipt.source.byte_length }}</dd><dt>{{ copy.codepoints }}</dt><dd>{{ receipt.source.codepoint_length }}</dd><dt>{{ copy.recorded }}</dt><dd><time>{{ receipt.source.recorded_at }}</time></dd></dl><p class="notice">{{ receipt.binary_retained ? docs.saved : copy.flags }}</p><p>{{ copy.noGraph }}</p><h4>{{ copy.extraction }}</h4><p>{{ receipt.binary_retained && receipt.extraction.format === 'pdf' ? (receipt.extraction.ocr_performed ? copy.originalOcrExtraction : copy.originalExtraction) : receipt.extraction.format === 'pdf' ? copy.pdfExtraction : receipt.extraction.format === 'docx' ? copy.docxExtraction : copy.textExtraction }}</p><dl><dt>{{ copy.format }}</dt><dd>{{ receipt.extraction.format }}</dd><dt>{{ copy.inputDigest }}</dt><dd class="mono">{{ receipt.extraction.input_sha256 }}</dd></dl>
       <details v-if="receipt.extraction.blocks"><summary>{{ copy.blocks }} ({{ receipt.extraction.blocks.length }})</summary><ol><li v-for="block in receipt.extraction.blocks" :key="block.ordinal">{{ block.ordinal }} · {{ block.kind }} · {{ block.start }}–{{ block.end }}</li></ol></details>
       <div v-if="receipt.extraction.format === 'pdf'" class="pdf-summary"><dl><dt>{{ copy.pages }}</dt><dd>{{ receipt.extraction.page_count }}</dd><dt>{{ copy.emptyPages }}</dt><dd>{{ receipt.extraction.empty_page_count }}</dd><dt>{{ copy.pagePassages }}</dt><dd>{{ receipt.extraction.declared_passage_count }}</dd></dl><p>{{ copy.pdfEligibility }}</p><details><summary>{{ copy.pageDeclarations }}</summary><ol><li v-for="page in receipt.extraction.pages" :key="page.page">{{ copy.page }} {{ page.page }} · {{ page.start }}–{{ page.end }} · {{ page.empty ? copy.emptyPage : copy.textPage }}</li></ol></details></div><h4>{{ copy.passages }}</h4><ol><li v-for="p in receipt.passages" :key="p.evidence_id"><span v-if="p.page !== null">{{ copy.page }} {{ p.page }} · </span><span class="mono">{{ p.evidence_id }}</span> · {{ p.start }}–{{ p.end }}<p class="mono">{{ p.excerpt_sha256 }}</p></li></ol>
     </article>
     <article v-if="inspected" id="source-inspector" ref="inspector" class="source-inspector" tabindex="-1" aria-labelledby="source-inspector-title" @keydown.esc.stop.prevent="closeInspection">
       <h3 id="source-inspector-title">{{ inspected.source.source_name }}</h3><p class="notice">{{ copy.v1ViewNotice }}</p><p>{{ copy.noGraph }}</p><p class="mono">{{ inspected.source.source_revision }}</p>
-      <details><summary>{{ copy.exact }}</summary><pre class="exact-text">{{ inspected.text }}</pre></details>
+      <form v-if="methods.find && inspected.passages.length" @submit.prevent="findPassages" class="passage-search">
+        <fieldset :disabled="disabled">
+          <legend>{{ docs.search }}</legend>
+          <label>{{ docs.query }}<input v-model="search" required maxlength="2000" autocomplete="off"></label>
+          <label>{{ docs.scope }}
+            <select v-model="selectedOnly"><option :value="false">{{ docs.whole }}</option><option :value="true">{{ docs.chosen }}</option></select>
+          </label>
+          <div v-if="selectedOnly" class="scope-list">
+            <label v-for="(p, i) in inspected.passages" :key="p.evidence_id">
+              <input v-model="chosen" type="checkbox" :value="p.evidence_id">
+              {{ p.page ? copy.page + ' ' + p.page : '#' + (i + 1) }} · {{ p.start }}–{{ p.end }}
+            </label>
+          </div>
+          <button type="submit" :disabled="!search.trim() || (selectedOnly && !chosen.length)">{{ docs.run }}</button>
+        </fieldset>
+        <div role="status" aria-live="polite">
+          <p v-if="matches">{{ docs.results }} {{ docs.count }} {{ matches.scan.admitted_passages }} / {{ matches.scan.retained_passages }} ·
+            {{ docs.missing }} {{ matches.scan.retained_passages - matches.scan.admitted_passages }}
+            <strong v-if="matches.scan.uncovered_codepoints">{{ docs.partial }}</strong>
+            <span v-if="!matches.rows.length" class="no-match">{{ docs.empty }}</span>
+          </p>
+        </div>
+        <ol v-if="matches">
+          <li v-for="row in matches.rows" :key="row.passage.evidence_id">
+            <button type="button" :disabled="disabled" @click="selectPassage(row.passage, $event)">
+              {{ docs.open }} <span v-if="row.passage.page">· {{ copy.page }} {{ row.passage.page }}</span>
+              · {{ row.passage.start }}–{{ row.passage.end }}
+            </button>
+            <p>{{ row.preview }}</p>
+          </li>
+        </ol>
+      </form>
+      <details><summary>{{ copy.exact }} </summary><pre class="exact-text">{{ inspected.text }}</pre></details>
       <h4>{{ copy.passages }}</h4><p v-if="!inspected.passages.length">{{ copy.noPassages }}</p><ol><li v-for="p in inspected.passages" :key="p.evidence_id"><button type="button" :aria-expanded="activePassage?.evidence_id === p.evidence_id" aria-controls="source-excerpt" @click="selectPassage(p, $event)"><span v-if="p.page !== null">{{ copy.page }} {{ p.page }} · </span>{{ p.start }}–{{ p.end }} · {{ p.evidence_id }}</button></li></ol>
       <div v-if="activePassage" id="source-excerpt" ref="excerptPanel" class="source-excerpt" tabindex="-1" @keydown.esc.stop.prevent="closePassage"><dl><dt>{{ copy.evidence }}</dt><dd class="mono">{{ activePassage.evidence_id }}</dd><dt>{{ copy.offsets }}</dt><dd>{{ activePassage.start }}–{{ activePassage.end }}</dd><dt>{{ copy.page }}</dt><dd>{{ activePassage.page ?? copy.unknownLayout }}</dd><dt>{{ copy.excerptDigest }}</dt><dd class="mono">{{ activePassage.excerpt_sha256 }}</dd></dl><pre class="excerpt-text">{{ excerpt }}</pre><button type="button" @click="closePassage">{{ copy.close }}</button></div>
       <button type="button" @click="closeInspection">{{ copy.close }}</button>
@@ -299,5 +429,18 @@ async function closeInspection() { inspected.value = null; activePassage.value =
   </section>
 </template>
 <style scoped>
+.passage-search fieldset{display:grid;gap:.75rem;min-width:0;padding:1rem;border:1px solid var(--border)}
+.passage-search label{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem}
+.passage-search input,.passage-search select{min-width:0;max-width:100%;padding:.5rem;background:var(--surface);color:inherit;font:inherit}
+.scope-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(13rem,100%),1fr));max-height:14rem;overflow:auto}
+.passage-search fieldset>label{align-items:stretch}
+.passage-search select{min-height:44px;border:1px solid var(--control-border);border-radius:5px}
+.passage-search .scope-list label{flex-flow:row nowrap;align-items:center;min-height:44px;padding:.375rem .5rem;border-block-end:1px solid var(--border);cursor:pointer;font-weight:500;font-size:.9rem;font-variant-numeric:tabular-nums}
+.passage-search .scope-list label:focus-within{outline:2px solid var(--primary);outline-offset:-2px}
+.passage-search .scope-list input[type=checkbox]{flex:0 0 20px;width:20px;height:20px;min-height:20px;margin:0;padding:0;accent-color:var(--primary)}
+.no-match{display:block;margin-top:.5rem;font-weight:600}
+.analysis{background:var(--surface);border-inline-start:3px solid currentColor;padding:1rem;overflow-wrap:anywhere}
+.analysis summary{cursor:pointer;font-weight:600}
+#source-language{padding:.5rem;max-width:100%;font:inherit;color:inherit;background:var(--surface)}
 .source-library{background:var(--surface);color:var(--ink);padding:24px;border:1px solid var(--border);border-radius:8px;margin-bottom:24px;min-width:0;overflow-wrap:anywhere}.source-library *{box-sizing:border-box}h2{font-size:1.25rem;margin:0 0 12px}h3{font-size:1.1rem;margin:16px 0 8px}h4{font-size:1rem}p{margin:8px 0}.help{color:var(--muted);font-size:.875rem}.source-actions{display:flex;flex-wrap:wrap;gap:12px;margin:16px 0}.source-feedback{min-height:24px}.source-form,.prepared,.attempt,.receipt,.source-inspector{margin-top:20px;padding-top:20px;border-top:1px solid var(--border)}fieldset{padding:0;margin:0;border:0;min-width:0}legend{color:var(--muted)}label{display:flex;flex-direction:column;gap:6px;font-weight:550;min-width:0}input,textarea{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--control-border);border-radius:5px;padding:10px 12px;min-height:44px;width:100%;min-width:0}textarea{resize:vertical}button{font:inherit;font-weight:550;min-height:44px;max-width:100%;padding:10px 16px;border:1px solid var(--control-border);border-radius:5px;color:var(--primary);background:var(--surface);cursor:pointer;overflow-wrap:anywhere;touch-action:manipulation}.primary{background:var(--primary);color:var(--surface)}button:disabled{opacity:.65;cursor:default}button:hover:not(:disabled),button:active:not(:disabled){filter:brightness(.92)}button:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible,.source-inspector:focus,.source-excerpt:focus{outline:3px solid var(--primary);outline-offset:3px}.choices{display:flex;flex-wrap:wrap;gap:16px;margin:16px 0}.choices label{flex-direction:row;align-items:center;min-height:44px}.choices input{width:20px;min-height:20px}.source-list{list-style:none;padding:0;display:grid;gap:16px}.source-list li{padding:16px;border:1px solid var(--border);border-radius:5px;min-width:0}dl{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;margin:12px 0}dt{font-weight:600;color:var(--muted)}dd{margin:0 0 8px;min-width:0}.mono{font:.875rem/1.6 ui-monospace,Consolas,monospace}.notice{border-left:3px solid var(--accent);padding:8px 12px}.exact-text,.excerpt-text{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;max-width:100%;font:inherit;line-height:1.6}.source-excerpt{padding:16px;background:var(--canvas);margin:16px 0}summary{cursor:pointer;min-height:44px;padding:10px 0}ol{padding-left:24px}li{margin-bottom:8px}@media(min-width:768px){dl{grid-template-columns:minmax(120px,1fr) minmax(0,3fr);gap:8px 16px}.source-list{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:480px){.source-library{padding:16px}}@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>

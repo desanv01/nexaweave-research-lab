@@ -207,6 +207,9 @@ def create_read_app(config_class, *, facade=None, evidence_facade=None, source_f
             except ValueError:
                 raise KnowledgeReadError("invalid_request") from None
             validate_payload(method, payload, graph_id)
+            # A graph-only reader does not have Source Library access.
+            if method == "research" and payload.get("schema_version") == 3 and mode != "research_local":
+                raise KnowledgeReadError("unauthorized")
             data = evidence_reader().execute(method, graph_id, payload)
             # Compact JSON keeps the HTTP wrapper inside explicit envelope overhead.
             encoded_data = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()

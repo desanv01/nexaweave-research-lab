@@ -1,6 +1,7 @@
 """Fixed evidence profile on the accepted owned binary transport (stdlib only)."""
 from datetime import datetime
 import json
+import re
 from pathlib import Path
 from uuid import UUID
 
@@ -48,6 +49,47 @@ def _validate_two_hop(value, anchor):
     return value
 
 
+def _validate_passage_search(value, anchor):
+    required = {"schema_version", "operation", "display_graph_id", "text", "sources"}
+    if (not required <= set(value) <= required | {"top_k", "rank_basis"}
+            or type(value["schema_version"]) is not int or value["schema_version"] != 3
+            or value["operation"] != "passage_search" or value["display_graph_id"] != anchor
+            or value.get("rank_basis", "lexical_bm25") not in ("lexical_bm25", "local_embedding")
+            or type(value.get("top_k", 10)) is not int or not 1 <= value.get("top_k", 10) <= 100
+            or type(value["sources"]) is not list or not 1 <= len(value["sources"]) <= 10):
+        raise ValueError
+    _text(value["text"], 2000)
+    revisions, evidence = set(), set()
+    for source in value["sources"]:
+        if (type(source) is not dict or set(source) - {"intervals"} != {"source_revision", "source_sha256", "evidence_ids"}
+                or type(source["source_sha256"]) is not str or not re.fullmatch("[a-f0-9]{64}", source["source_sha256"])):
+            raise ValueError
+        revision, ids = source["source_revision"], source["evidence_ids"]
+        if type(revision) is not str or str(UUID(revision)) != revision or revision in revisions:
+            raise ValueError
+        revisions.add(revision)
+        intervals = source.get("intervals")
+        if intervals is not None:
+            if type(intervals) is not list or type(ids) is not list or len(intervals) != len(ids):
+                raise ValueError
+            cursor = 0
+            for pair in sorted(intervals):
+                if (type(pair) is not list or len(pair) != 2 or any(type(n) is not int for n in pair)
+                        or not cursor <= pair[0] < pair[1] <= 1048576):
+                    raise ValueError
+                cursor = pair[1]
+        if ids is not None:
+            if type(ids) is not list or not 1 <= len(ids) <= 100:
+                raise ValueError
+            for key in (ids if intervals is None else set(ids)):
+                if type(key) is not str or str(UUID(key)) != key or key in evidence:
+                    raise ValueError
+                evidence.add(key)
+    if len(json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()) > REQUEST_LIMITS["research"]:
+        raise ValueError
+    return value
+
+
 def validate_payload(method, value, anchor):
     """Validate public request shape before any child is admitted or spawned."""
     try:
@@ -55,6 +97,8 @@ def validate_payload(method, value, anchor):
             raise ValueError
         if method == "two_hop":
             return _validate_two_hop(value, anchor)
+        if method == "research" and value.get("schema_version") == 3:
+            return _validate_passage_search(value, anchor)
         common = {"schema_version", "display_graph_ids", "valid_at", "recorded_before"}
         allowed = common | ({"text", "top_k"} if method == "research" else {"title", "sections"})
         if not set(value) <= allowed:
