@@ -25,9 +25,9 @@ def raw(**fields):
     return dict(record, **fields)
 
 
-def build(source, payload, seq=1):
+def build(source, payload, seq=1, *, recorded_at=None):
     _validate(SimpleNamespace(platforms=(payload['platform'],), source_run_id=source.source_run_id), payload)
-    event = _event(source, payload, seq, datetime.now(UTC), 0)
+    event = _event(source, payload, seq, recorded_at or datetime.now(UTC), 0)
     fingerprint = source.fingerprint(event, uuid4(), uuid4())
     return graph.projection(source, event, fingerprint, uuid4())
 
@@ -62,8 +62,15 @@ def test_catalog(platform, action, expected):
 
 def test_identity_separates_attempt_digest_platform_fork_and_revision():
     source = origin()
-    a, b = build(source, raw()), build(source, raw())
+    # Two delivery attempts share the journal's original observation time.
+    # Independently reading the wall clock can produce two different events.
+    stamp = datetime(2026, 12, 21, 12, 0, 0, 123456, tzinfo=UTC)
+    a = build(source, raw(), recorded_at=stamp)
+    b = build(source, raw(), recorded_at=stamp)
     assert a.nodes[0] == b.nodes[0] and a.checksum != b.checksum
+    assert a.nodes[0]['props']['created_at'] == stamp.isoformat()
+    later = build(source, raw(), recorded_at=stamp.replace(microsecond=123457))
+    assert later.nodes[0]['props']['created_at'] != a.nodes[0]['props']['created_at']
     same = source.operation('twitter', 1)
     assert same != source.operation('reddit', 1) != source.operation('reddit', 2)
     assert same != replace(source, project_revision=2).operation('twitter', 1)
