@@ -291,9 +291,7 @@ test('locale changes preserve held PDF lookup, revision, binary identity and exp
   } finally { m.cleanup(); release?.(); globalThis.fetch = previous; URL.createObjectURL = oldCreate; URL.revokeObjectURL = oldRevoke; dom.window.HTMLAnchorElement.prototype.click = oldClick; shared.setUiLocale('en') }
 })
 
-test('selected retained passage resets review and recovers one derived operation in the workbench', async () => {
-  const previous = globalThis.fetch
-  const calls = []
+function retainedPassageFixture() {
   const chunks = ['a'.repeat(16383) + '😀', '猫' + 'b'.repeat(16384)]
   const text = chunks.join('')
   const hash = value => createHash('sha256').update(value).digest('hex')
@@ -342,6 +340,104 @@ test('selected retained passage resets review and recovers one derived operation
       source_revision: source.source_revision, source_sha256: excerpt_sha256, source_byte_length: Buffer.byteLength(chunks[index]),
       source_codepoint_length: end - start, ontology_revision: payload.ontology.revision, eligibility_codepoint_limit: 32768 }
   }
+  return { chunks, text, hash, source, passages, viewFlags, scope, canonical, group, urlUuid, planReply }
+}
+
+function mountPassageBatch(methods) {
+  const { source, text, passages, planReply } = retainedPassageFixture()
+  const plans = []
+  const props = reactive({ connected: true, inspected: { source, text, passages }, methods: {
+    ...methods, plan: async payload => {
+      plans.push(payload)
+      return { ...planReply(payload), window_ceiling_microusd: '700' }
+    }
+  } })
+  const m = mount({ setup: () => () => h(ingestion.component, props) })
+  const find = selector => m.root.querySelector('.source-ingestion ' + selector)
+  async function review() {
+    find('.selected-source input[type="checkbox"]').click()
+    await nextTick()
+    find('form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
+    await waitFor(() => find('.plan-review input:enabled'))
+  }
+  async function confirm() {
+    assert.equal(find('.plan-review button.primary').disabled, true)
+    find('.plan-review input').click()
+    await nextTick()
+    find('.plan-review button.primary').click()
+  }
+  return { ...m, find, props, plans, review, confirm }
+}
+
+test('all passages stop on a lost reply and recover the same operation before the next dispatch', async () => {
+  const statuses = [], commands = [], saved = new Map()
+  const m = mountPassageBatch({
+    async status({ operation_id }) {
+      statuses.push(operation_id)
+      if (!saved.has(operation_id)) throw { code: 'not_found' }
+      return saved.get(operation_id)
+    },
+    async execute(payload, { operation_id, fingerprint, evidence_ids }) {
+      commands.push(payload)
+      saved.set(operation_id, { operation_id, state: 'completed', budget_state: 'settled',
+        receipt: { fingerprint, evidence_ids } })
+      if (commands.length === 1) throw { code: 'transport_failure' }
+      return saved.get(operation_id)
+    }
+  })
+  try {
+    await m.review()
+    assert.match(m.find('.plan-review summary').textContent, /0\.001400/)
+    assert.deepEqual(statuses, [])
+    assert.deepEqual(commands, [])
+    await m.confirm()
+    await waitFor(() => m.find('section[aria-live] button:enabled'))
+    const first = m.find('.attempt .operation-id').textContent
+    assert.deepEqual(statuses, [first])
+    assert.equal(m.plans.length, 1)
+    assert.equal(m.find('progress').value, 0)
+    assert.equal(commands.length, 1)
+    m.find('section[aria-live] button').click()
+    await waitFor(() => m.find('.plan-review input:enabled'))
+    assert.equal(m.find('.plan-review .operation-id').textContent, first)
+    assert.deepEqual(m.plans[1], m.plans[0])
+    assert.equal(commands.length, 1)
+    await m.confirm()
+    await waitFor(() => m.find('progress')?.value === 2 && m.find('.outcome'))
+    const second = m.find('.outcome .operation-id').textContent
+    assert.notEqual(first, second)
+    assert.deepEqual(statuses, [first, first, second])
+    assert.deepEqual(commands.map(p => [p.evidence_id, p.window_ceiling_microusd]), [[uid(8), '700'], [uid(9), '700']])
+  } finally { m.cleanup() }
+})
+
+test('late missing operation after a source change cannot dispatch the old batch', async () => {
+  let release, executions = 0
+  const m = mountPassageBatch({
+    status: () => new Promise((_resolve, reject) => { release = () => reject({ code: 'not_found' }) }),
+    execute: async () => { executions++ }
+  })
+  try {
+    await m.review()
+    await m.confirm()
+    await waitFor(() => release)
+    const { inspected } = m.props
+    m.props.inspected = { ...inspected, source: { ...inspected.source, source_revision: uid(44) } }
+    await nextTick()
+    release()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(executions, 0)
+    assert.equal(m.plans.length, 1)
+    assert.equal(m.root.querySelector('.plan-review, .attempt, .outcome, progress'), null)
+    assert.equal(m.find('.selected-source input[type="checkbox"]').checked, false)
+    assert.equal(m.find('.feedback').textContent.trim(), '')
+  } finally { m.cleanup() }
+})
+
+test('selected retained passage resets review and recovers one derived operation in the workbench', async () => {
+  const previous = globalThis.fetch
+  const calls = []
+  const { chunks, text, hash, source, passages, viewFlags, scope, canonical, group, urlUuid, planReply } = retainedPassageFixture()
 
   let mismatch = false, admitted, submitted
   const ontologyAttributes = Array.from({ length: 6 }, (_, i) => ({

@@ -208,6 +208,10 @@ export async function validateConnectedReportResult(value, { graph, payload, sel
     } else if (value.plan_sha256 !== payload.plan_sha256) fail()
     if (selection) {
       const selected = await reportSelection(selection, graph), launch = selected.launch, prep = selected.preparation, b = value.binding
+      if (prep.options?.source_context) {
+        const expected = prep.options.source_context.sources.flatMap(source => source.evidence_ids.map(id => 'source:' + id))
+        if (!same(b.reference_keys.filter(key => key.startsWith('source:')), expected)) fail()
+      }
       if (!same(b.activity?.selection ?? null, selected.activity ?? null)) fail()
       if (b.principal !== launch.request.principal || !same(b.scope, launch.scope) || b.project_revision !== launch.request.project_revision || !same(b.source, prep.source) || !same(b.preparation, launch.preparation) || !same(b.native, { run_id: launch.request.run_id, launch_sha256: launch.launch_sha256, request_fingerprint: launch.receipt.request_fingerprint, evidence_sha256: launch.receipt.evidence_sha256, platforms: launch.request.platforms })) fail()
       if (prep.schema_version === 2 && (!same(b.source_set, { schema_version: 1, source_revisions: prep.sources.map(source => source.source_revision) }) || planning && (payload.schema_version !== 2 || !same(payload.source_revisions, prep.sources.map(source => source.source_revision))))) fail()

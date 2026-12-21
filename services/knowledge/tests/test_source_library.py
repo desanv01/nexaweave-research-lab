@@ -112,7 +112,8 @@ def test_authority_rechecked_after_pdf_extraction_before_storage_mutation(monkey
         calls.append("authorize")
         if len(calls) == 3: raise SourceError("source_denied")
         return scope
-    def extract(binary):
+    def extract(binary, *, inspect_pages):
+        assert inspect_pages is True
         calls.append("extract")
         assert calls == ["authorize", "extract"]
         return parser.PdfExtraction("猫", ({"page": 1, "start": 0, "end": 1,
@@ -147,7 +148,8 @@ def test_authority_revoked_during_storage_prevents_source_result_publication(met
         revoked = True
         return [] if method == "list" else object()
 
-    def extract(binary):
+    def extract(binary, *, inspect_pages):
+        assert inspect_pages is True
         events.append("extract")
         return parser.PdfExtraction("猫", ({"page": 1, "start": 0, "end": 1,
             "empty": False, "excerpt_sha256": hashlib.sha256("猫".encode()).hexdigest()},), 1, 0)

@@ -70,20 +70,50 @@ class RetainedWindow:
     retained_codepoint_length: int
 
 
-def _retained_window(retained, evidence_id: UUID) -> tuple[RetainedWindow, str]:
-    if retained.codepoint_length <= 32768 or not 1 <= len(retained.passages) <= 100:
+def retained_inventory(retained):
+    """Validate the entire retained map before exposing even one window.
+
+    PDF extraction joins pages with two newlines, including empty pages.
+    DOCX joins paragraphs and table cells with newlines and tabs. No gap
+    can hide a printable character. Legacy contiguous declarations work too.
+    """
+    if not 1 <= len(retained.passages) <= 100 or len(retained.text) != retained.codepoint_length:
         raise BridgeInvalid()
     passages = sorted(retained.passages, key=lambda passage: passage.start)
+    page = 0 if passages[0].page is not None else None
     end = 0
+    seen = set()
+    for item in passages:
+        if (item.evidence_id in seen or not end <= item.start < item.end <= len(retained.text)
+                or item.source_revision != retained.source_revision or item.project_id != retained.project_id
+                or retained.text[item.start:item.end] != item.excerpt):
+            raise BridgeInvalid()
+        seen.add(item.evidence_id)
+        gap = retained.text[end:item.start]
+        if page is None:
+            if item.page is not None or gap.strip("\n\t"):
+                raise BridgeInvalid()
+        else:
+            if (item.page is None or item.page <= page or gap.strip(" \r\n\t")
+                    or (gap and gap.count("\n\n") < item.page - max(page, 1))):
+                raise BridgeInvalid()
+            page = item.page
+        end = item.end
+    if retained.text[end:].strip("\n\t" if page is None else " \r\n\t"):
+        raise BridgeInvalid()
+    return passages
+
+
+def _retained_window(retained, evidence_id: UUID) -> tuple[RetainedWindow, str]:
+    passages = retained_inventory(retained)
+    # A short singleton uses the whole-source operation. Its evidence tuple
+    # would otherwise be ambiguous during lost-acknowledgement recovery.
+    if retained.codepoint_length <= 32768 and len(passages) == 1:
+        raise BridgeInvalid()
     selected = None
     for ordinal, passage in enumerate(passages, start=1):
-        if passage.start != end:
-            raise BridgeInvalid()
-        end = passage.end
         if passage.evidence_id == evidence_id:
             selected = (ordinal, passage)
-    if end != retained.codepoint_length:
-        raise BridgeInvalid()
     if selected is None:
         raise BridgeNotFound()
     ordinal, passage = selected

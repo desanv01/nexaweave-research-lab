@@ -149,9 +149,9 @@ def reserve_conversation(identity, prior):
 
 
 def _await_control(connection,cancelled,action,deadline,request_number=None):
-    if action not in ('go','admitted'):
+    if action not in ('go','admitted','access'):
         raise FollowupError('followup_uncertain')
-    if (action=='go' and request_number is not None or action=='admitted'
+    if (action in ('go','access') and request_number is not None or action=='admitted'
             and (type(request_number) is not int or request_number<1)):
         raise FollowupError('followup_uncertain')
     acknowledgement_deadline=min(deadline,time.monotonic()+10)
@@ -238,6 +238,11 @@ def _child(connection,cancelled,frozen,factory,operation,parent_bundle,prior,dea
             checkpoint(); connection.send(('request',number))
             _await_control(connection,cancelled,'admitted',deadline,request_number=number)
             checkpoint()
+        def authorize_tool():
+            checkpoint()
+            connection.send(('access',))
+            _await_control(connection,cancelled,'access',deadline)
+            checkpoint()
         # Only this private child changes the inherited process globals.
         from .report_agent import ReportManager
         from ..utils.locale import set_locale
@@ -260,6 +265,8 @@ def _child(connection,cancelled,frozen,factory,operation,parent_bundle,prior,dea
         agent=create_connected_report_agent(context,
             requirement=frozen['parent_requirement'],
             output_language=identity['options']['output_language'],model_client=model)
+        if 'source_context' in context:
+            agent.authorize_tool=authorize_tool
         question=identity['options']['question']
         challenge=question.startswith(PREFIX)
         if challenge:
@@ -267,7 +274,8 @@ def _child(connection,cancelled,frozen,factory,operation,parent_bundle,prior,dea
             # event lookups do not add synthetic graph retrievals to it.
             metadata,_=ReportManager.read_evidence(report_id)
             agent.zep_tools.restore_evidence(metadata)
-            result=run_challenge(identity,context,prose,model)
+            callbacks = {'authorize_tool': authorize_tool} if 'source_context' in context else {}
+            result=run_challenge(identity,context,prose,model,**callbacks)
             allowed_tools={'source_passages','recorded_native_events'}
         else:
             history=[]
@@ -418,6 +426,11 @@ class FollowupProcess:
                             raise FollowupError('followup_uncertain')
                         reauthorize()
                         admission_checkpoint(); parent.send(('go',)); ready=True
+                    elif message==('access',) and ready and 'source_context' in self.frozen['context']:
+                        parent.send(('checking','access'))
+                        reauthorize()
+                        admission_checkpoint()
+                        parent.send(('access',))
                     elif (type(message) is tuple and len(message)==2 and message[0]=='request'
                             and ready and type(message[1]) is int and message[1]==next_request
                             and next_request<=self.frozen['identity']['limits']['max_calls']):

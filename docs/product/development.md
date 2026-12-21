@@ -207,21 +207,24 @@ environment before startup. The supported profile requires:
   ordinary, single-linked file of 4,113,088 bytes and verifies its pinned SHA-256
   before recognition.
 
-The route tries OCR only for a single PDF of at most 2 MiB when ordinary
-extraction finds no text. The scan must match the bounded, single-page raw
-grayscale profile with a 1200 × 600 image. Text PDFs keep the ordinary path.
-After ordinary extraction admits a blank PDF, the route returns
-`422 no_extractable_text` when OCR is disabled or the OCR worker reports an
-unsupported scan. It returns `503 parser_unavailable` if OCR is attempted and
-the pinned package, English asset, or enforced process profile is unavailable.
+Text PDFs keep the ordinary extraction path. For scans, choose one of
+`eng`, `msa` or `chi_sim` and stage the corresponding verified file below.
+The parser works offline. It inspects up to 100 pages of a PDF up to 2 MiB,
+including supported mixed pages. Review each OCR reading before citing
+names, amounts, dates or negations. A language choice applies to one upload.
+If a page is unreadable or has an ambiguous text layer, use Preview pages
+without saving, compare the native and OCR readings, then retry the page
+or provide a corrected edition. A page retry is bound to the original digest.
+It cannot publish a partial document or replace a saved passage.
 
 ### Protected original-PDF retention with OCR
 
-**Delivery prerequisite.** Use this procedure with a reviewed release that
-includes protected original-PDF retention OCR and the Windows legacy-report
-identity fix. That release is pending. The controlled Windows fixture has
-passed. Qualification from a fresh installation through the normal launcher
-is still pending.
+Use the backend and knowledge package from the same revision. Back up the
+stores before applying migration 0006. This migration adds original text and
+Word documents without backfilling missing originals. Older extracted-only
+revisions stay readable. For rollback, stop writers, retain the upgraded
+snapshot and use the previous application with its matching pre-upgrade
+backup. Do not reset a live project to repeat an uncertain operation.
 
 Start with a fresh, operator-owned copy of that source revision on Windows x64.
 Use Windows CPython 3.12.13, uv 0.11.25, the revision's `backend/uv.lock` and
@@ -233,6 +236,8 @@ Keep the approved PyMuPDF wheel and language files as separate local inputs.
 | --- | ---: | --- |
 | `pymupdf-1.26.7-cp310-abi3-win_amd64.whl` | 18,405,952 | `425b1befe40d41b72eb0fe211711c7ae334db5eb60307e9dd09066ed060cceba` |
 | `eng.traineddata` | 4,113,088 | `7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2` |
+| `msa.traineddata` | 1,747,801 | `e41a3e5febfec50c90371eb1cbb17a48b10cad387900e3420b1f134c1b766cba` |
+| `chi_sim.traineddata` | 2,469,156 | `a5fcb6f0db1e1d6d8522f39db4e848f05984669172e584e8d76b6b3141e1f730` |
 | `LICENSE` accompanying the English data | 11,358 | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
 
 Verify the wheel and asset pins before use. From the source root, set
@@ -256,7 +261,7 @@ Compare the installed knowledge package files to the reviewed source, including
 `pymupdf/_extra.pyd`, `pymupdf/_mupdf.pyd`, and `pymupdf/mupdfcpp64.dll` bytes
 with the corresponding files in the verified PyMuPDF wheel.
 
-Copy the verified English data and its license into
+Copy the verified language data and accompanying licenses into
 `backend/app/utils/ocr_tessdata/` in the operator-owned source tree beside
 `file_parser.py`. Make both copies read-only and verify their hashes again.
 Use regular, singly linked files and stable directories free of reparse points.
@@ -269,7 +274,7 @@ session, set `$env:NEXAWEAVE_SCANNED_PDF_OCR_ENABLED = '1'` before starting
 reports `research_local` with `source_retention`. This confirms route availability.
 To verify OCR, send an authenticated schema-version-2 request to
 `POST /api/source/retain-original/<display_graph_id>` with an approved synthetic
-English scan matching the single-page grayscale profile above. Use a fresh
+English scan with one grayscale page. Use a fresh
 source revision, the original PDF bytes and their SHA-256. Require
 `extraction.ocr_performed = true`, a passage on page 1, and the original byte
 digest in the receipt. Stop the launcher ordinarily, restart with the same
@@ -278,6 +283,26 @@ binding, and read the original and source item through the authenticated
 `/api/source/item/<display_graph_id>/<source_revision>` routes. Compare the
 decoded PDF byte-for-byte and check the retained text and passage against the
 receipt. Stop the launcher before shutting down the owned services.
+
+### Evidence from long documents
+
+Use Retain original for a byte-for-byte download, including Markdown and
+plain text with a byte order mark. Inspect the edition and its hash before
+choosing excerpts. Locations are half-open Unicode codepoint intervals.
+PDF page numbers are physical pages. Word uses body blocks and table cells.
+Protected Word imports with over 100 nonempty blocks group adjacent blocks
+while preserving individual block positions. A document that cannot fit
+the passage limits is refused as a unit.
+
+Passage search uses the stored revision and digest. Select the full revision
+or explicit passage IDs. The research API also accepts an ordered list of
+nonoverlapping `intervals` paired with those IDs. A host using local embedding
+must explicitly supply the ranker and its identity. The default lexical search
+needs no provider. A search hit verifies an excerpt, not graph completeness.
+Review the allowance and window count before ingestion. If a reply is missing,
+look up the existing operation before continuing. Keep unresolved spending held.
+Selected preparation freezes the chosen order. A subsequent report or follow-up
+must retain that scope. Reopen the cited evidence before relying on an answer.
 
 ## Opt-in PostgreSQL logical restore exercise (W8.2)
 

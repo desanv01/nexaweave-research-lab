@@ -1,5 +1,5 @@
 // Isolated protected read client. Never share the inherited Axios interceptors.
-import { sourcePayload, sourceReadRequest, verifySourceInput, validateSourceResult, sourceOriginalPayload, verifyOriginalPdfInput, validateSourceOriginalResult } from './sourceLibrary.js'
+import { reviewPayload, validateReview, sourcePayload, sourceReadRequest, verifySourceInput, validateSourceResult, sourceOriginalPayload, verifyOriginalPdfInput, validateSourceOriginalResult } from './sourceLibrary.js'
 import { ingestionPassages, ingestionPayload, validateIngestionResult } from './sourceIngestion.js'
 import { reviewedOntologyRequest, validateReviewedOntologyResult, REVIEWED_ONTOLOGY_ERROR_STATUS } from './reviewedOntology.js'
 import { citedComparisonReportMedia, comparisonReportBytes, comparisonReportMedia, experimentSelection, validateComparisonReport,
@@ -144,7 +144,68 @@ function researchMeta(v) {
   bool(v.historical)
   if (v.historical_semantics !== 'retained_edges_not_bitemporal_reconstruction' || v.rank_basis !== 'lexical_token_overlap' || v.linked_citations !== v.resolved_citations + v.unavailable_citations) fail()
 }
+function passageQuery(v, graph) {
+  try {
+    shape(v, 'schema_version operation text top_k sources')
+    if (v.schema_version !== 3 || v.operation !== 'passage_search') fail()
+    text(v.text, 2000, 1)
+    if (!v.text.trim()) fail()
+    integer(v.top_k, 10, 1)
+    const seen = new Set()
+    list(v.sources, 10, item => {
+      shape(item, 'source_revision source_sha256 evidence_ids')
+      uuid(item.source_revision); hash(item.source_sha256)
+      if (seen.has(item.source_revision)) fail()
+      seen.add(item.source_revision)
+      if (item.evidence_ids !== null) {
+        list(item.evidence_ids, 100, uuid)
+        if (!item.evidence_ids.length || new Set(item.evidence_ids).size !== item.evidence_ids.length) fail()
+      }
+    })
+    const raw = JSON.stringify({ ...v, display_graph_id: graph })
+    if (!seen.size || encoder.encode(raw).length > 16384) fail()
+    return raw
+  } catch { fail('invalid_request') }
+}
+
+function passageReply(v, request) {
+  shape(v, 'schema_version operation display_graph_id scope rank_basis ranker_id top_k sources hits truncated')
+  scope(v.scope)
+  if (v.scope.layer !== 'source' || v.scope.run_id !== null || v.scope.branch_id !== null ||
+      v.schema_version !== 3 || v.operation !== request.operation || v.display_graph_id !== request.display_graph_id ||
+      v.top_k !== request.top_k || v.rank_basis !== 'lexical_bm25' || v.ranker_id !== 'bm25-nfkc-v1' ||
+      v.truncated !== false || v.sources.length !== request.sources.length) fail()
+  const counts = new Map(), ids = new Set()
+  list(v.hits, v.top_k, hit => {
+    shape(hit, 'rank score citation')
+    citation(hit.citation)
+    const c = hit.citation
+    const source = request.sources.find(s => s.source_revision === c.source_revision)
+    if (!source || c.project_id !== v.scope.project_id || c.source_sha256 !== source.source_sha256 ||
+        (source.evidence_ids && !source.evidence_ids.includes(c.evidence_id)) ||
+        !Number.isFinite(hit.score) || hit.rank !== ids.size + 1 || ids.has(c.evidence_id)) fail()
+    ids.add(c.evidence_id)
+    counts.set(c.source_revision, (counts.get(c.source_revision) || 0) + 1)
+  })
+  let i = 0, total = 0
+  list(v.sources, 10, s => {
+    const admitted = request.sources[i++]
+    shape(s, 'source_revision source_sha256 retained_passages admitted_passages matched_passages returned_passages retained_codepoints admitted_codepoints uncovered_codepoints')
+    integer(s.retained_passages, 100, 1); integer(s.admitted_passages, s.retained_passages, 1)
+    integer(s.matched_passages, s.admitted_passages); integer(s.returned_passages, s.matched_passages)
+    integer(s.retained_codepoints, 1048576, 1); integer(s.admitted_codepoints, s.retained_codepoints, 1)
+    integer(s.uncovered_codepoints, s.retained_codepoints - s.admitted_codepoints)
+    if (s.source_revision !== admitted.source_revision || s.source_sha256 !== admitted.source_sha256 ||
+        s.admitted_passages !== (admitted.evidence_ids?.length ?? s.retained_passages) ||
+        s.returned_passages !== (counts.get(s.source_revision) || 0)) fail()
+    total += s.matched_passages
+  })
+  if (v.hits.length !== Math.min(total, request.top_k)) fail()
+  return v
+}
+
 function requestPayload(method, v, graph) {
+  if (method === 'research' && v?.operation === 'passage_search') return passageQuery(v, graph)
   if (!obj(v)) fail('invalid_request')
   const allowed = ['schema_version', 'display_graph_ids', 'valid_at', 'recorded_before', ...(method === 'research' ? ['text', 'top_k'] : ['title', 'sections'])]
   if (Object.keys(v).some(k => !allowed.includes(k)) || (v.schema_version !== undefined && v.schema_version !== 1) || !Array.isArray(v.display_graph_ids) || v.display_graph_ids.length !== 1 || v.display_graph_ids[0] !== graph) fail('invalid_request')
@@ -369,11 +430,12 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       payload = JSON.parse(ingestionRaw)
       ingestionContext = JSON.parse(JSON.stringify({ ...ingestionContext, ...(ingestionScope ? { scope: ingestionScope } : {}) }))
     }
+    const review = method === 'sourceReview'
     const originalRaw = original ? sourceOriginalPayload(method, payload) : undefined
     const ontologyRequest = ontology ? reviewedOntologyRequest(method, payload, ingestionContext?.known, ingestionContext?.project) : undefined
-    const raw = twoHop ? twoHopPayload(payload, connection.graph, fail) : ontology ? ontologyRequest.raw : native ? nativeRaw : preparation ? preparationRaw : population ? JSON.stringify(populationRequest) : experiment ? experimentRequest?.raw : ingestion ? (method === 'ingestionStatus' ? undefined : ingestionRaw) : original ? (method === 'sourceRetainOriginal' ? originalRaw : undefined) : method === 'graph' || method === 'sourceList' || method === 'sourceGet' ? undefined : method === 'sourceRetain' ? sourcePayload(payload) : requestPayload(method, payload, connection.graph)
+    const raw = review ? reviewPayload(payload) : twoHop ? twoHopPayload(payload, connection.graph, fail) : ontology ? ontologyRequest.raw : native ? nativeRaw : preparation ? preparationRaw : population ? JSON.stringify(populationRequest) : experiment ? experimentRequest?.raw : ingestion ? (method === 'ingestionStatus' ? undefined : ingestionRaw) : original ? (method === 'sourceRetainOriginal' ? originalRaw : undefined) : method === 'graph' || method === 'sourceList' || method === 'sourceGet' ? undefined : method === 'sourceRetain' ? sourcePayload(payload) : requestPayload(method, payload, connection.graph)
     if (population && encoder.encode(raw).length > 16384) fail('invalid_request')
-    const sourceRequest = original ? (method === 'sourceRetainOriginal' ? JSON.parse(originalRaw) : originalRaw) : method === 'sourceGet' ? sourceReadRequest(payload) : method === 'sourceRetain' ? JSON.parse(raw) : undefined
+    const sourceRequest = review ? JSON.parse(raw) : original ? (method === 'sourceRetainOriginal' ? JSON.parse(originalRaw) : originalRaw) : method === 'sourceGet' ? sourceReadRequest(payload) : method === 'sourceRetain' ? JSON.parse(raw) : undefined
     const requestedPath = twoHop ? JSON.parse(raw) : null
     const epoch = generation, current = connection, controller = new AbortController()
     if (background) monitor = controller
@@ -388,6 +450,10 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     try {
       const paths = { graph: 'data', research: 'research', dossier: 'dossier', twoHop: 'two-hop' }
       if (method === 'sourceRetain') { await guarded(verifySourceInput(sourceRequest)); owned() }
+      if (review) {
+        const { retry_page, review_sha256, ...upload } = sourceRequest
+        await guarded(verifyOriginalPdfInput(upload)); owned()
+      }
       if (method === 'sourceRetainOriginal') { await guarded(verifyOriginalPdfInput(sourceRequest)); owned() }
       if (method === 'ingestionPlan') {
         await guarded(validateSourceResult('sourceGet', ingestionContext.inspected, { source_revision: payload.source_revision }))
@@ -408,7 +474,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
         if (known?.schema_version !== 4 || ['source_revision', 'operation_id', 'project_revision', 'fingerprint', 'execution_fingerprint']
           .some(key => known[key] !== payload[key])) fail('invalid_request')
       }
-      const sourcePaths = { sourceList: 'library', sourceGet: 'item', sourceRetain: 'retain', sourceRetainOriginal: 'retain-original', sourceOriginalMetadata: 'original-metadata', sourceOriginalRead: 'original', sourceOntologyLoad: 'ontology', sourceOntologySave: 'ontology' }
+      const sourcePaths = { sourceReview: 'review-pdf', sourceList: 'library', sourceGet: 'item', sourceRetain: 'retain', sourceRetainOriginal: 'retain-original', sourceOriginalMetadata: 'original-metadata', sourceOriginalRead: 'original', sourceOntologyLoad: 'ontology', sourceOntologySave: 'ontology' }
       const ingestionPaths = { ingestionPlan: 'plan', ingestionExecute: 'execute', ingestionStatus: 'operation' }
       const path = checkpointRoute ? `/api/native-launch/${checkpointRoute}/${current.graph}` : native ? `/api/native-launch/${{ nativeLaunchPlan: 'plan', nativeLaunchForkPreview: 'fork-preview', nativeLaunchStart: 'start', nativeLaunchStatus: 'status', nativeLaunchCancel: 'cancel' }[method]}/${current.graph}` : preparation ? `/api/preparation/${current.graph}/${{ preparationPlan: 'plan', preparationStart: 'start', preparationStatus: 'status', preparationProfiles: 'profiles', preparationConfiguration: 'configuration' }[method]}` : population ? `/api/graph/population/${current.graph}/${method === 'populationPreview' ? 'preview' : 'export'}` : experiment ? `/api/experiments/${method === 'experimentCatalog' ? 'catalog' : 'compare'}` : ingestion ? `/api/source/ingestion/${ingestionPaths[method]}/${current.graph}${method === 'ingestionStatus' ? '/' + payload.operation_id : ''}` : source ? `/api/source/${sourcePaths[method]}/${current.graph}${['sourceGet', 'sourceOriginalMetadata', 'sourceOriginalRead'].includes(method) ? '/' + sourceRequest.source_revision : ''}` : `/api/graph/${paths[method]}/${current.graph}`
       // Fence before invoking fetch, including synchronous throws and lost replies.
@@ -466,6 +532,8 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       if (!obj(value) || typeof value.success !== 'boolean') fail()
       if (!response.ok || !value.success) {
         shape(value, 'success error'); shape(value.error, 'code')
+        // Batch execution may only dispatch after a definitive missing status.
+        if (method === 'ingestionStatus' && value.error.code === 'not_found' && response.status !== 404) fail()
         if (ingestion && (response.status === 422 || value.error.code === 'ontology_ineligible')) {
           if (value.success !== false || response.status !== 422 || value.error.code !== 'ontology_ineligible' ||
               payload.schema_version !== 4 || !['ingestionPlan', 'ingestionExecute'].includes(method)) fail()
@@ -478,7 +546,11 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       if ((twoHop || ontology || preparationInspection || previewingFork) && response.status !== 200) fail()
       shape(value, 'success data')
       let result
-      if (twoHop) {
+      if (review) {
+        result = validateReview(value.data, sourceRequest)
+      } else if (method === 'research' && payload.operation === 'passage_search') {
+        result = passageReply(value.data, JSON.parse(raw))
+      } else if (twoHop) {
         result = await guarded(validateTwoHopResult(value.data, requestedPath, { shape, coverage, passage, citation, text, awareTimestamp, fail }))
       } else if (checkpointRoute) {
         if (response.status !== 200) fail()
@@ -500,7 +572,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       } else if (ontology) {
         result = validateReviewedOntologyResult(value.data, ontologyRequest)
       } else result = original ? await guarded(validateSourceOriginalResult(method, value.data, sourceRequest)) : ingestion ? await guarded(validateIngestionResult(method, value.data, { ...ingestionContext, payload })) : source ? await guarded(validateSourceResult(method, value.data, sourceRequest)) : validateResult(method, value.data, current.graph)
-      if (method === 'research' && [...result.source_claims, ...result.simulation_observations, ...result.other_claims].length > (payload.top_k ?? 10)) fail()
+      if (method === 'research' && payload.operation !== 'passage_search' && [...result.source_claims, ...result.simulation_observations, ...result.other_claims].length > (payload.top_k ?? 10)) fail()
       if (method === 'dossier') {
         const returned = result.request
         if (returned.title !== payload.title || returned.sections.length !== payload.sections.length || returned.sections.some((s, i) => s.heading !== payload.sections[i].heading || s.query !== payload.sections[i].query || s.top_k !== (payload.sections[i].top_k ?? 10)) || !sameAwareTimestamp(returned.valid_at, payload.valid_at) || !sameAwareTimestamp(returned.recorded_before, payload.recorded_before)) fail()
@@ -573,6 +645,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     sourceGet: payload => request('sourceGet', payload),
     sourceReadForDossierReview: payload => request('sourceGet', payload, undefined, { dossierReview: true }),
     sourceRetain: payload => request('sourceRetain', payload),
+    sourceReview: payload => request('sourceReview', payload),
     sourceRetainOriginal: (payload, options) => request('sourceRetainOriginal', payload, undefined, options),
     sourceOriginalMetadata: (payload, options) => request('sourceOriginalMetadata', payload, undefined, options),
     sourceOriginalRead: (payload, options) => request('sourceOriginalRead', payload, undefined, options),

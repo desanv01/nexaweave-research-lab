@@ -62,6 +62,17 @@ def register_ingestion_routes(app, settings, *, ingestion_facade=None):
                 if len(raw) != request.content_length or len(raw) > MAX_BYTES:
                     raise KnowledgeReadError("invalid_request")
                 payload = _json_object(raw)
+            # The browser may request a ceiling for a window without changing
+            # the installed operation identity or authorizing a model call.
+            quote = method in {"plan", "execute"} and payload.get("schema_version") == 2 and "window_ceiling_microusd" in payload
+            if quote:
+                reviewed = payload.pop("window_ceiling_microusd")
+                raw_limit = execution_settings().get("KNOWLEDGE_INGESTION_CEILING_MICROUSD")
+                if not (isinstance(raw_limit, str) and raw_limit.isascii() and raw_limit.isdecimal()
+                        and len(raw_limit) <= 19 and 0 < int(raw_limit) < 2**63 and raw_limit == str(int(raw_limit))):
+                    raise KnowledgeReadError("budget_denied")
+                if (method == "plan" and reviewed is not None) or (method == "execute" and reviewed != raw_limit):
+                    raise KnowledgeReadError("conflict")
             validate_payload(method, payload)
             saved_execution = method in {"plan", "execute"} and payload["schema_version"] == 4
             if method == "execute":
@@ -71,6 +82,8 @@ def register_ingestion_routes(app, settings, *, ingestion_facade=None):
                 require_verification(verification_settings())
             data = reader().execute(method, graph_id, payload)
             validate_result(method, data, settings.scope, payload)
+            if quote and method == "plan":
+                data = dict(data, window_ceiling_microusd=raw_limit)
             body = encoded({"success": True, "data": data})
             if len(body) > MAX_BYTES + ENVELOPE_OVERHEAD:
                 raise KnowledgeReadError("result_too_large")

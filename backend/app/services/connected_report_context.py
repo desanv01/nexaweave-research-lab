@@ -46,11 +46,97 @@ def admitted_source_passages(context):
             for source in sources for p in source['passages']]
 
 
+def selected_coverage(context):
+    """Explain the complement without serializing any excluded text."""
+    if 'source_context' not in context:
+        return []
+    result = []
+    for source in context['sources']:
+        cursor, excluded = 0, []
+        for p in sorted(source['passages'], key=lambda item: item['start']):
+            if p['start'] > cursor:
+                excluded.append([cursor, p['start']])
+            cursor = max(cursor, p['end'])
+        if cursor < source['codepoint_length']:
+            excluded.append([cursor, source['codepoint_length']])
+        result.append(dict(source_revision=source['source_revision'],
+            included_pages=list(dict.fromkeys(p['page'] for p in source['passages'] if p['page'] is not None)),
+            excluded_codepoint_ranges=excluded))
+    return result
+
+
+def native_evidence(context, context_sha256):
+    """The report download and its follow-ups share the exact admitted excerpts."""
+    binding = context['binding']
+    result = dict(schema_version=1, context_sha256=context_sha256,
+        native=binding['native'], coverage=binding['coverage'], reference_keys=binding['reference_keys'],
+        records=context['native_records'], manifest=context['native_manifest'],
+        search_ranking='lexical_only', semantic_support_status='not_reviewed')
+    if context['schema_version'] == 2:
+        result.update(schema_version=2, source_set=binding['source_set'],
+            sources=[{key: source[key] for key in ('source_revision', 'source_name', 'source_sha256', 'passages')}
+                     for source in context['sources']])
+    if 'source_context' in context:
+        result.update(source_context=context['source_context'], source_coverage=selected_coverage(context))
+        # A download must not share mutable passages with frozen authority.
+        from copy import deepcopy
+        return deepcopy(result)
+    return result
+
+
+def check_input_references(context, *values):
+    """Reject foreign evidence markers before sending requirements or prior dialogue."""
+    if 'source_context' not in context:
+        return
+    allowed = set(context['binding']['reference_keys'])
+    for value in values:
+        for key in re.findall(r'\[\[((?:source|native):[^\[\]]+)\]\]', value):
+            if key not in allowed:
+                raise ReportError('conflict')
+
+
+def _excerpt_graph(graph, sources, check):
+    """Use topology only within the selection. Never pass through derived free text."""
+    from .durable_preparation_host import _selected_graph
+    filtered = _selected_graph(graph, sources, check)
+    excerpts = {p['evidence_id']: p['excerpt'] for source in sources for p in source['passages']}
+
+    def supporting_ids(value, row):
+        matches = []
+        if type(value) is not str or not value.strip():
+            return matches
+        for uid in row['evidence_ids']:
+            check()
+            if value in excerpts[uid]:
+                matches.append(uid)
+        return matches
+
+    nodes, edges = [], []
+    for node in filtered['nodes']:
+        check()
+        # Even a wholly admitted node may have a merged summary or attributes
+        # from an older graph edition. Only copy fields with literal support.
+        nodes.append(dict(uuid=node['uuid'], episodes=node['episodes'], evidence_ids=node['evidence_ids'],
+                          name=node['name'] if supporting_ids(node['name'], node) else node['uuid'],
+                          labels=['Entity', 'SourcePassage'], attributes={},
+                          summary=node['summary'] if supporting_ids(node['summary'], node) else ''))
+    for edge in filtered['edges']:
+        check()
+        support = supporting_ids(edge['fact'], edge)
+        if support:
+            edges.append(dict(uuid=edge['uuid'], episodes=edge['episodes'], evidence_ids=support,
+                              source_node_uuid=edge['source_node_uuid'], target_node_uuid=edge['target_node_uuid'],
+                              name='SourcePassage', fact=edge['fact']))
+    return dict(graph_id=graph['graph_id'], nodes=nodes, edges=edges, node_count=len(nodes), edge_count=len(edges))
+
+
 def validate_context(value, binding=None, *, tick=None):
     """SDK-cold whole-object preflight, including late native records/passages."""
     try:
         version = integer(value['schema_version'], 1, 2)
+        limited = version == 2 and 'source_context' in value
         exact(value, ('schema_version', 'binding', 'graph', 'native_records', 'native_manifest') +
+              (('source_context',) if limited else ()) +
               (('sources',) if version == 2 else ('source_text', 'passages')))
         restored_event = 'native_event' in value['binding']
         activity = 'activity' in value['binding']
@@ -84,6 +170,11 @@ def validate_context(value, binding=None, *, tick=None):
             sources = value['sources']
             if type(sources) is not list or not 1 <= len(sources) <= 100:
                 raise ValueError
+            if limited:
+                from nexaweave_execution.preparation_contracts import validate_selected_snapshots
+                validate_selected_snapshots(sources, value['source_context'], check)
+                if graph != _excerpt_graph(graph, sources, check):
+                    raise ValueError
         else:
             sources = [dict(value['binding']['source'], text=value['source_text'], passages=value['passages'])]
         refs, evidence, revisions = [], set(), set()
@@ -91,6 +182,12 @@ def validate_context(value, binding=None, *, tick=None):
         total_text = total_passages = 0
         for record in sources:
             check()
+            if limited:
+                # The selected snapshot contract verifies original offsets,
+                # passage hashes, unique ordered IDs and aggregate limits.
+                ordered_revisions.append(record['source_revision'])
+                refs.extend('source:' + p['evidence_id'] for p in record['passages'])
+                continue
             if version == 2:
                 exact(record, ('source_revision', 'source_name', 'source_sha256', 'text', 'passages'))
                 revision = uuid_string(record['source_revision'])
@@ -259,10 +356,11 @@ def freeze_context(observations, read_facade, payload, *, deadline=None, tick=No
         full_barrier(observations.launch, row)
     if selected_event and (launch['schema_version'] != 2 or tuple(row.request.platforms) != ('twitter',)):
         raise ReportError('conflict')
-    if prep.frozen['public'].get('schema_version', 1) == 2:
-        # A revision list alone cannot confer access to the unselected text.
-        if activity and prep.frozen['public']['options'].get('source_context') is not None:
-            raise ReportError('conflict')
+    public = prep.frozen['public']
+    selection = public.get('options', {}).get('source_context')
+    if 'source_context' in public.get('options', {}) and (selection is None or public.get('schema_version') != 2):
+        raise ReportError('conflict')
+    if public.get('schema_version', 1) == 2:
         declared = [source['source_revision'] for source in prep.frozen['public']['sources']]
         if not multiple or payload['source_revisions'] != declared:
             raise ReportError('conflict')
@@ -270,7 +368,14 @@ def freeze_context(observations, read_facade, payload, *, deadline=None, tick=No
         tick()
     preparation = observations.launch.preparation
     anchor_revision = prep.frozen['public']['source']['source_revision']
-    if multiple:
+    if selection is not None:
+        # _owned_row re-resolves owner, binding and all passages against the
+        # frozen preparation. Only the checked snapshots leave the parent.
+        scope, project, retained = preparation._owned_row(prep, expected_revision=prep.project_revision, check=tick)
+        sources = deepcopy(prep.frozen['sources'])
+        selection = deepcopy(selection)
+        tick()
+    elif multiple:
         tick()
         revisions = payload['source_revisions']
         if revisions[0] != anchor_revision:
@@ -292,7 +397,7 @@ def freeze_context(observations, read_facade, payload, *, deadline=None, tick=No
     else:
         scope, project, retained = preparation._owned(anchor_revision, expected_revision=prep.project_revision)
     from .durable_preparation_host import validate_graph
-    def projected():
+    def read_graph():
         if deadline is None:
             return validate_graph(read_facade.graph_data(observations.display_graph_id), observations.display_graph_id)
         remaining = deadline - time.monotonic()
@@ -350,6 +455,16 @@ def freeze_context(observations, read_facade, payload, *, deadline=None, tick=No
         if time.monotonic() >= deadline:
             raise ReportError('timeout')
         return validate_graph(graph, observations.display_graph_id)
+    def projected():
+        graph = read_graph()
+        if selection is None:
+            return graph
+        from .durable_preparation_host import _selected_graph
+        admitted = _selected_graph(graph, sources, tick)
+        if admitted != prep.frozen['graph'] or digest(admitted) != public['projection_sha256']:
+            raise ReportError('conflict')
+        return _excerpt_graph(admitted, sources, tick)
+
     if tick is not None:
         tick()
     graph = projected()
@@ -378,7 +493,11 @@ def freeze_context(observations, read_facade, payload, *, deadline=None, tick=No
         proof = (leases.enter_context(_completed_native_event(completed_event, payload, scope, row,
                                                              observed, deadline, tick))
                  if selected_event else None)
-        if multiple:
+        if selection is not None:
+            refs = ['source:' + p['evidence_id'] for source in sources for p in source['passages']]
+            refs += ['native:%s:%d:%s' % (p, r['index'], r['record_sha256'])
+                     for p in row.request.platforms for r in observed['records'][p]]
+        elif multiple:
             tick()
             sources, refs = [], []
             total_text = total_passages = 0
@@ -426,15 +545,25 @@ def freeze_context(observations, read_facade, payload, *, deadline=None, tick=No
         if activity:
             binding['activity'] = observed['activity']
         body = dict(binding=binding, graph=graph, native_records=observed['records'], native_manifest=observed['manifest'])
+        if selection is not None:
+            body['source_context'] = selection
         context = (validate_context(dict(body, schema_version=2, sources=sources), tick=tick) if multiple else
                    validate_context(dict(body, schema_version=1, source_text=retained.text, passages=passages),
                                     tick=tick if proof is not None or activity else None))
+        if selection is not None:
+            check_input_references(context, payload['requirement'])
         if tick is not None:
             tick()
         after, current, native_after, final_launch = observations._authority(reference)
         if tick is not None:
             tick()
-        if multiple:
+        if selection is not None:
+            next_scope, next_project, retained_after = preparation._owned_row(
+                current, expected_revision=prep.project_revision, check=tick)
+            if (next_scope != scope or next_project != project or current.frozen['sources'] != sources
+                    or current.frozen['public']['options'].get('source_context') != selection):
+                raise ReportError('conflict')
+        elif multiple:
             def compare_sources(scope_after, project_after, index, selected):
                 if scope_after != scope or project_after != project or selected != retained_sources[index]:
                     raise ReportError('conflict')
@@ -454,6 +583,13 @@ def freeze_context(observations, read_facade, payload, *, deadline=None, tick=No
         if activity and selected_record(observations, reference, row, payload['activity']) != observed:
             raise ReportError('conflict')
         yield context
+
+
+def validate_full_report(prose, context):
+    markers = validate_references(prose, context)
+    if 'source_context' in context and not any(key.startswith('source:') for key in markers):
+        raise ReportError('report_failed')
+    return markers
 
 
 def validate_references(prose, context, *, require_native=True):

@@ -1,4 +1,5 @@
 """Protected text/DOCX/PDF retention through the fixed source facade and child."""
+import os
 import threading
 
 from flask import Response, request
@@ -21,6 +22,9 @@ STATUS = {"invalid_request": 400, "unauthorized": 401, "origin_denied": 403,
 def register_source_routes(app, settings, *, source_facade=None):
     lock = threading.Lock()
     facade = source_facade
+    # Rollback can close new document admissions while keeping all readers
+    # and both legacy retention contracts available.
+    document_writes = os.environ.get("NEXAWEAVE_DOCUMENT_ORIGINALS_ENABLED", "1") == "1"
 
     def reader():
         nonlocal facade
@@ -48,7 +52,7 @@ def register_source_routes(app, settings, *, source_facade=None):
                 raise KnowledgeReadError("not_found")
             if request.args or request.headers.get("Transfer-Encoding") or request.headers.get("Content-Encoding"):
                 raise KnowledgeReadError("invalid_request")
-            if method in {"retain", "retain_pdf_binary", "ontology_save"}:
+            if method in {"retain", "retain_pdf_binary", "ontology_save", "review_pdf"}:
                 if (request.mimetype != "application/json" or request.content_length is None
                         or not 0 < request.content_length <= MAX_BYTES):
                     raise KnowledgeReadError("invalid_request")
@@ -56,8 +60,15 @@ def register_source_routes(app, settings, *, source_facade=None):
                 if len(raw) != request.content_length or len(raw) > MAX_BYTES:
                     raise KnowledgeReadError("invalid_request")
                 payload = _json_object(raw)
-                if method == "retain_pdf_binary":
+                if method == "review_pdf":
+                    from .utils.ocr_review import request_bytes, validate_result as validate_review
+                    request_bytes(payload)
+                elif method == "retain_pdf_binary":
                     validate_original_upload(payload)
+                    if payload["format"] != "pdf":
+                        if not document_writes:
+                            raise KnowledgeReadError("source_unavailable")
+                        method = "retain_document"
                 elif method == "ontology_save":
                     validate_ontology_payload(method, payload)
                 else:
@@ -69,10 +80,16 @@ def register_source_routes(app, settings, *, source_facade=None):
                     payload = {"legacy_report_id": legacy_report_id(revision)}
                 else:
                     payload = {} if method in {"list", "ontology_load"} else {"source_revision": _uuid(revision)}
-            data = reader().execute(method, graph_id, payload)
-            if method in ONTOLOGY_METHODS:
+            data = (reader().review_pdf(graph_id, payload) if method == "review_pdf"
+                    else reader().execute(method, graph_id, payload))
+            if method == "review_pdf":
+                try:
+                    validate_review(data, payload, Config.SCANNED_PDF_OCR_ENABLED)
+                except (KeyError, ValueError, TypeError, RecursionError, OverflowError):
+                    raise KnowledgeReadError("source_unavailable") from None
+            elif method in ONTOLOGY_METHODS:
                 validate_ontology_result(method, data, settings.scope, payload)
-            elif method in {"retain_pdf_binary", "binary_metadata", "binary_read"}:
+            elif method in {"retain_document", "retain_pdf_binary", "binary_metadata", "binary_read"}:
                 validate_original_public_result(method, data, settings.scope, payload,
                     allow_ocr=source_facade is None and Config.SCANNED_PDF_OCR_ENABLED)
             else:
@@ -100,6 +117,8 @@ def register_source_routes(app, settings, *, source_facade=None):
                      lambda graph_id: run("retain", graph_id), methods=["POST"])
     app.add_url_rule("/api/source/retain-original/<graph_id>", "source_retain_original",
                      lambda graph_id: run("retain_pdf_binary", graph_id), methods=["POST"])
+    app.add_url_rule("/api/source/review-pdf/<graph_id>", "source_review_pdf",
+                     lambda graph_id: run("review_pdf", graph_id), methods=["POST"])
     app.add_url_rule("/api/source/original-metadata/<graph_id>/<source_revision>",
                      "source_original_metadata",
                      lambda graph_id, source_revision: run("binary_metadata", graph_id, source_revision),

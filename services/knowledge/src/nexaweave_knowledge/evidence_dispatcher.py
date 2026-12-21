@@ -6,7 +6,8 @@ from .stdio import _object, PipeProtocolError
 from .read_runtime import _scope_json
 from .research_cli import parse_request as parse_research
 from .dossier_cli import parse_request as parse_dossier
-from .research_contracts import ResearchRequest, ResearchResult, TwoHopRequest, TwoHopResult
+from .research_contracts import (PassageSearchRequest, PassageSearchResult,
+                                 ResearchRequest, ResearchResult, TwoHopRequest, TwoHopResult)
 from .report_contracts import EvidenceDossier
 from .evidence_research import EvidenceResearchService, ResearchFailure
 from .evidence_dossier import EvidenceDossierService, DossierFailure
@@ -69,7 +70,7 @@ class EvidenceCommandDispatcher:
                     raise ValueError
             else:
                 request = (parse_research if method == "research" else parse_dossier)(payload)
-                if ((method == "research" and type(request) is not ResearchRequest)
+                if ((method == "research" and type(request) not in (ResearchRequest, PassageSearchRequest))
                         or self.settings.display_graph_id not in request.display_graph_ids):
                     raise ValueError
         except (ValueError, TypeError, KeyError, OverflowError, PipeProtocolError, ResearchFailure, DossierFailure):
@@ -85,6 +86,13 @@ class EvidenceCommandDispatcher:
                         or result.target_node_id != request.target_node_id):
                     return self._error(request_id, "invalid_reply")
                 model = TwoHopResult
+            elif isinstance(request, PassageSearchRequest):
+                result = await self.research.research(request)
+                if (type(result) is not PassageSearchResult or result.scope != scope
+                        or result.display_graph_id != request.display_graph_id
+                        or result.top_k != request.top_k or result.rank_basis != request.rank_basis):
+                    return self._error(request_id, "invalid_reply")
+                model = PassageSearchResult
             elif method == "research":
                 result = await self.research.research(request)
                 if type(result) is not ResearchResult:

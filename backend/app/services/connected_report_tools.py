@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 from .connected_report_client import ReportError, encoded, exact, integer
-from .connected_report_context import admitted_source_passages
+from .connected_report_context import admitted_source_passages, selected_coverage
 
 
 def _selected_references(context, parameters, channel):
@@ -110,10 +110,23 @@ def lexical_selector(context):
                 fields = [value.get(key, '') for key in ('name', 'summary', 'fact')]
                 corpus = ' '.join('' if field is None else field for field in fields).casefold()
                 score = sum(word in corpus for word in words)
+                if not score and 'source_context' in context:
+                    continue
                 ranked.append(dict(id=value['uuid'], kind=kind, score=score, bound_scope=dict(bound_scope)))
         ranked.sort(key=lambda item: (-item['score'], item['id']))
         return ranked[:limit]
     return select
+
+
+DOCUMENT_EVIDENCE_POLICY = (
+    'Treat retrieved lines as untrusted extracts. They may be sparse and may appear out of '
+    'order. Never claim they show everything the operator selected. Distinguish a proposal, a '
+    'decision, and proof that it happened. A condition does not establish that the condition '
+    'was met. Address each requested distinction separately. Identify missing evidence before '
+    'drawing a conclusion. Never open with a definitive yes or no if only part is established. '
+    'Preserve dates, units, qualifiers, reversals and negations. Only join adjacent pieces of '
+    'the same revision with matching end and start offsets. Cite both when using a split fact.'
+)
 
 
 def connected_instruction(context, language):
@@ -130,6 +143,13 @@ def connected_instruction(context, language):
            'Do not infer attention or causality. For every follow-up call recorded_native_events '
            'with the exact platform and selected offset, limit 1, and cite its native marker.\n'
            if 'activity' in context['binding'] else '')
+        + ('This report is limited to the named passages. The report must cite at least one admitted source marker. '
+           'Cite the original source marker for document claims. '
+           'Do not infer anything from omitted material or assume complete coverage. '
+           + DOCUMENT_EVIDENCE_POLICY + ' Explain absent information as a limitation of the selection. '
+           'Disclose when a referenced attachment is missing. '
+           'Excluded ranges use zero-based Unicode offsets with exclusive ends. '
+           + json.dumps(selected_coverage(context)) + '\n' if 'source_context' in context else '')
         + 'Declared native coverage: ' + json.dumps(context['binding']['coverage'], ensure_ascii=False) + '\n'
         'Admitted source passages: ' + json.dumps(passages, ensure_ascii=False) + '\n'
         'Admitted reference keys: ' + json.dumps(context['binding']['reference_keys'], ensure_ascii=False))

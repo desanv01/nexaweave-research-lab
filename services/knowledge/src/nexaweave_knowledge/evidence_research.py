@@ -19,7 +19,7 @@ from .contracts import GraphPageRequest, KnowledgeScope
 from .operations import Ledger
 from .graph_page_provider import _native
 from .read_runtime import _DirectPageProvider
-from .research_contracts import (Citation, ClaimCandidate, PassageCoverage, ResearchFact,
+from .research_contracts import (Citation, ClaimCandidate, PassageCoverage, PassageSearchRequest, ResearchFact,
                                  ResearchRequest, ResearchResult, ScopeCoverage,
                                  TwoHopEdge, TwoHopPath, TwoHopRequest, TwoHopResult)
 
@@ -164,7 +164,8 @@ def _directed_two_hop(facts, request, is_cited):
 
 class EvidenceResearchService:
     """Own one driver per operation. Factories and identity come from trusted host."""
-    def __init__(self, principal, connection_factory, driver_factory, *, trusted_scope=None):
+    def __init__(self, principal, connection_factory, driver_factory, *, trusted_scope=None,
+                 local_ranker=None, ranker_id=None):
         self.principal = principal_id(principal)
         if not callable(connection_factory) or not callable(driver_factory):
             raise ValueError("research factories required")
@@ -173,12 +174,15 @@ class EvidenceResearchService:
         self._sources = SourceStore(connection_factory)
         self._projects = ProjectStore(connection_factory)
         self._driver_factory = driver_factory
+        self._local_ranker, self._ranker_id = local_ranker, ranker_id
         self._trusted_scope = (KnowledgeScope.model_validate(trusted_scope.model_dump(warnings=False))
                                if trusted_scope is not None else None)
         self._inflight = False
         self._lock = threading.Lock()
 
     async def research(self, request):
+        if isinstance(request, PassageSearchRequest):
+            return await self._read(request, PassageSearchRequest)
         return await self._read(request, ResearchRequest)
 
     async def two_hop(self, request):
@@ -241,7 +245,7 @@ class EvidenceResearchService:
                 anchor = self._trusted_scope
                 if identities != {(anchor.workspace_id, anchor.project_id, anchor.graph_id)}:
                     raise ResearchFailure()
-                if isinstance(request, TwoHopRequest) and records[0][1] != anchor:
+                if isinstance(request, (TwoHopRequest, PassageSearchRequest)) and records[0][1] != anchor:
                     raise ResearchFailure()
             # Confirm project ownership even when the graph has no evidence links.
             self._remaining(deadline)
@@ -258,11 +262,42 @@ class EvidenceResearchService:
                     self._remaining(deadline)
                     if self._bindings.resolve(self.principal, display).scope != scope:
                         raise ResearchFailure()
+                if isinstance(request, PassageSearchRequest):
+                    return self._passages(request, records[0][1], project, deadline)
                 return asyncio.run(self._fetch(request, records, deadline))
         except ResearchFailure:
             raise
         except Exception:
             raise ResearchFailure() from None
+
+    def _passages(self, request, scope, project, deadline):
+        from .passage_research import search_passages
+        if scope.layer.value != "source" or scope.run_id is not None or scope.branch_id is not None:
+            raise ResearchFailure()
+
+        def check():
+            self._remaining(deadline)
+
+        def read():
+            check()
+            sources = self._sources.get_sources(self.principal, scope.project_id,
+                tuple(s.source_revision for s in request.sources), validate_record=lambda i, source: check())
+            binding = self._bindings.resolve(self.principal, request.display_graph_id)
+            if (binding.principal != self.principal or binding.display_graph_id != request.display_graph_id
+                    or binding.scope != scope or self._projects.get(self.principal, scope.project_id) != project):
+                raise ResearchFailure()
+            check()
+            return sources
+
+        records = read()
+        result = search_passages(request, scope, records, check=check, deadline=deadline,
+                                 local_ranker=self._local_ranker, ranker_id=self._ranker_id)
+        if len(result.model_dump_json().encode("utf-8")) > MAX_RESPONSE_BYTES:
+            raise ResearchFailure("result_too_large")
+        if read() != records:
+            raise ResearchFailure()
+        check()
+        return result
 
     async def _fetch(self, request, records, deadline):
         self._remaining(deadline)

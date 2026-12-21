@@ -16,7 +16,18 @@ from .connected_followup_context import freeze_parent, verify_frozen_parent
 from .followup_process import (FollowupProcess, followup_files, prior_conversation,
     reserve_conversation, conversation_document)
 from .report_models import BoundedReportModelFactory
-from .connected_report_context import validate_references
+from .connected_report_context import ReportError, check_input_references, validate_references
+
+
+def _check_selected_history(context, pairs, question=''):
+    if 'source_context' not in context:
+        return
+    try:
+        check_input_references(context, question)
+        for pair in pairs:
+            check_input_references(context, pair['question'], pair.get('answer_prefix', pair.get('answer')))
+    except (ReportError, TypeError, KeyError):
+        raise FollowupError('conflict') from None
 
 
 class DurableFollowupHost:
@@ -107,6 +118,7 @@ class DurableFollowupHost:
             from .evidence_challenge import validate_selection
             validate_selection(payload['question'], context, bundle['full_report.md'].decode('utf-8'))
         history=self.store.latest(self.principal,payload['report_id'],payload['report_plan_sha256'])
+        _check_selected_history(context, history['pairs'], payload['question'])
         if payload['expected_history_sha256'] is not None and payload['expected_history_sha256']!=history['head_sha256']:
             raise FollowupError('history_changed')
         identity=dict(schema_version=1,turn_id=payload['turn_id'],binding=binding,
@@ -126,6 +138,8 @@ class DurableFollowupHost:
             raise FollowupError('model_calls_disabled')
         report=row.frozen['identity']['binding']['report']
         prior=prior_conversation(self.store,self.root,self.principal,report['report_id'],report['plan_sha256'])
+        if 'source_context' in row.frozen.get('context', {}):
+            _check_selected_history(row.frozen['context'], prior, row.frozen['identity']['options']['question'])
         reserve_conversation(row.frozen['identity'],prior)
         from nexaweave_knowledge.contracts import KnowledgeScope
         row,claimed=self.store.queue(self.principal,row.turn_id,row.plan_sha256,
@@ -204,12 +218,20 @@ class DurableFollowupHost:
 
     def history(self,payload):
         payload=validate_payload('history',payload)
-        freeze_parent(self.parent,payload['report_id'],payload['report_plan_sha256'])
+        _, binding, context, _, _ = freeze_parent(self.parent,payload['report_id'],payload['report_plan_sha256'])
         result=self.store.history(self.principal,payload['report_id'],payload['report_plan_sha256'],payload['before_ordinal'])
         if (result['binding']['display_graph_id']!=self.display_graph_id
                 or result['binding']['principal']!=self.principal or result['binding']['scope']!=self.scope_dto):
             raise FollowupError('not_found')
-        return validate_history_page(result,payload)
+        result = validate_history_page(result,payload)
+        if 'source_context' in context:
+            if result['binding'] != binding:
+                raise FollowupError('conflict')
+            _check_selected_history(context, result['pairs'])
+            current = freeze_parent(self.parent,payload['report_id'],payload['report_plan_sha256'])
+            if current[1] != binding or current[2] != context:
+                raise FollowupError('conflict')
+        return result
 
     def _output_root(self,row):
         return self.root/row.turn_id.hex/'output'
@@ -252,6 +274,7 @@ class DurableFollowupHost:
             parent,binding,context,provenance,bundle=self._verified_parent(row,deadline=deadline,tick=tick)
             report=row.frozen['identity']['binding']['report']
             prior=prior_conversation(self.store,self.root,self.principal,report['report_id'],report['plan_sha256'])
+            _check_selected_history(context, prior, row.frozen['identity']['options']['question'])
             reserve_conversation(row.frozen['identity'],prior)
             operation=Path(ensure_directory(str(self.root),row.turn_id.hex))
             ephemeral=dict(row.frozen,parent_manifest=parent.manifest,
@@ -297,6 +320,8 @@ class DurableFollowupHost:
 
     def _publish(self, row, wire, outcome, deadline, checkpoint, tick, report, context, bundle, prior):
         checkpoint(); self._reauthorize(self._row(wire),deadline=deadline,tick=tick)
+        if 'source_context' in context:
+            _check_selected_history(context, prior, row.frozen['identity']['options']['question'])
         with followup_files(self._output_root(row),outcome.manifest) as content:
             answer=content['answer.md'].decode('utf-8')
             validate_references(answer,context,require_native='activity' in context['binding'])

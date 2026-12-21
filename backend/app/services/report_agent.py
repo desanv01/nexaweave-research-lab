@@ -919,6 +919,7 @@ class ReportAgent:
         
         self.neutral_mode = neutral_mode
         self.connected_context = connected_context
+        self.authorize_tool = None
         self.connected_instruction = ''
         if connected_context is not None:
             from .connected_report_context import validate_context
@@ -995,6 +996,10 @@ class ReportAgent:
         }
     
     def _execute_tool(self, tool_name: str, parameters: Dict[str, Any], report_context: str = "") -> str:
+        if self.connected_context is not None and 'source_context' in self.connected_context:
+            if not callable(self.authorize_tool):
+                raise NeutralCapabilityError('binding_mismatch')
+            self.authorize_tool()
         if self.connected_context is not None and tool_name == 'recorded_native_events':
             result = self.recorded_native_events(parameters)
             if len(result.encode('utf-8')) > 65536:

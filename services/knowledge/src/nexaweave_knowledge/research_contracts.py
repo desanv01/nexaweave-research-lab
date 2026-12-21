@@ -131,6 +131,93 @@ class Citation(StrictModel):
         return self
 
 
+class PassageSource(StrictModel):
+    source_revision: UUID
+    source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    # The caller must explicitly choose the full revision (null) or named excerpts.
+    evidence_ids: tuple[UUID, ...] | None = Field(min_length=1, max_length=100)
+    # One half-open codepoint range per ID, in the operator's chosen order.
+    intervals: tuple[tuple[int, int], ...] | None = Field(default=None, min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def limits(self):
+        ids = self.evidence_ids or ()
+        if self.intervals is None:
+            if len(set(ids)) != len(ids):
+                raise ValueError("repeated passage")
+        else:
+            if len(ids) != len(self.intervals):
+                raise ValueError("missing passage or range")
+            cursor = 0
+            for start, end in sorted(self.intervals):
+                if not cursor <= start < end <= 1048576:
+                    raise ValueError("invalid or overlapping passage ranges")
+                cursor = end
+        return self
+
+
+class PassageSearchRequest(StrictModel):
+    schema_version: Literal[3]
+    operation: Literal["passage_search"]
+    display_graph_id: str
+    text: str = Field(min_length=1, max_length=2000)
+    top_k: int = Field(default=10, ge=1, le=100)
+    sources: tuple[PassageSource, ...] = Field(min_length=1, max_length=10)
+    rank_basis: Literal["lexical_bm25", "local_embedding"] = "lexical_bm25"
+
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def version(cls, value):
+        if type(value) is not int or value != 3:
+            raise ValueError("invalid passage search version")
+        return value
+
+    @model_validator(mode="after")
+    def declared_sources(self):
+        display_id(self.display_graph_id)
+        ResearchRequest.query(self.text)
+        ids = [key for source in self.sources for key in set(source.evidence_ids or ())]
+        if (len(set(ids)) != len(ids)
+                or len({s.source_revision for s in self.sources}) != len(self.sources)):
+            raise ValueError("duplicate source or passage")
+        return self
+
+    @property
+    def display_graph_ids(self):
+        return (self.display_graph_id,)
+
+
+class PassageScan(StrictModel):
+    source_revision: UUID
+    source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    retained_passages: int = Field(ge=1, le=100)
+    admitted_passages: int = Field(ge=1, le=100)
+    matched_passages: int = Field(ge=0, le=100)
+    returned_passages: int = Field(ge=0, le=100)
+    retained_codepoints: int = Field(ge=1, le=1048576)
+    admitted_codepoints: int = Field(ge=1, le=1048576)
+    uncovered_codepoints: int = Field(ge=0, le=1048576)
+
+
+class PassageHit(StrictModel):
+    rank: int = Field(ge=1, le=100)
+    score: float = Field(allow_inf_nan=False)
+    citation: Citation
+
+
+class PassageSearchResult(StrictModel):
+    schema_version: Literal[3] = 3
+    operation: Literal["passage_search"] = "passage_search"
+    display_graph_id: str
+    scope: KnowledgeScope
+    rank_basis: Literal["lexical_bm25", "local_embedding"]
+    ranker_id: str = Field(min_length=1, max_length=256)
+    top_k: int = Field(ge=1, le=100)
+    sources: tuple[PassageScan, ...] = Field(min_length=1, max_length=10)
+    hits: tuple[PassageHit, ...] = Field(max_length=100)
+    truncated: Literal[False] = False
+
+
 class ResearchFact(StrictModel):
     provider_id: str
     kind: Literal["edge"] = "edge"

@@ -34,7 +34,7 @@ from nexaweave_execution.native_seed_contracts import (
 
 from .preparation_client import (PreparationError, canonical, digest, encoded, file_names,
     labels, text, uuid_string, validate_payload, validate_receipt, validate_result)
-from .prepared_profile_inspection import PreparationReadAuthority
+from .prepared_profile_inspection import PreparationReadAuthority, _selected_graph
 
 
 class BoundedChat:
@@ -129,22 +129,6 @@ def validate_graph(graph, graph_id):
         raise
     except (KeyError, TypeError, ValueError, UnicodeError):
         raise PreparationError('invalid_reply') from None
-
-
-def _selected_graph(graph, snapshots, check):
-    admitted = {passage['evidence_id'] for source in snapshots for passage in source['passages']}
-
-    def supported(row):
-        check()
-        episodes, evidence = row['episodes'], row['evidence_ids']
-        return (bool(episodes) and len(set(episodes)) == len(episodes)
-                and bool(evidence) and len(set(evidence)) == len(evidence) and admitted.issuperset(evidence))
-
-    nodes = [node for node in graph['nodes'] if supported(node)]
-    node_ids = {node['uuid'] for node in nodes}
-    edges = [edge for edge in graph['edges'] if supported(edge)
-             and edge['source_node_uuid'] in node_ids and edge['target_node_uuid'] in node_ids]
-    return dict(graph_id=graph['graph_id'], nodes=nodes, edges=edges, node_count=len(nodes), edge_count=len(edges))
 
 
 class DurablePreparationHost(PreparationReadAuthority):
@@ -375,7 +359,8 @@ class DurablePreparationHost(PreparationReadAuthority):
         entities = [SimpleNamespace(name=actor['name'], summary=nodes[actor['source_entity_uuid']]['summary'],
                     get_entity_type=lambda label=actor['labels'][0]: label) for actor in public['actors']]
         generator = SimulationConfigGenerator(chat_client=object(), model_name=self.model_name, base_url=self.base_url,
-                                              strict_generation=True, require_complete_document=True)
+                                              strict_generation=True, require_complete_document=True,
+                                              selected_passages=True)
         try:
             generator._build_context(public['options']['simulation_requirement'], frozen['source_text'], entities)
         except ValueError:
@@ -978,7 +963,8 @@ class DurablePreparationHost(PreparationReadAuthority):
                 chat_client=bounded, model_name=self.model_name, base_url=self.base_url,
                 frozen_graph=validate_graph(row.frozen['graph'], self.display_graph_id),
                 selected_entity_uuids=[a['source_entity_uuid'] for a in row.frozen['public']['actors']],
-                require_complete_document=row.frozen['public']['schema_version'] == 2)
+                require_complete_document=row.frozen['public']['schema_version'] == 2,
+                selected_passages='source_context' in row.frozen['public']['options'])
             manager = SimulationManager(preparation=dependencies, simulation_data_dir=attempt)
             opts = row.frozen['public']['options']
             state = manager.create_simulation(str(row.project_id), self.display_graph_id,

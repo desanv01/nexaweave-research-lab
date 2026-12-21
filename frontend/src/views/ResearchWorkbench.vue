@@ -33,7 +33,7 @@ const origin = ref('http://127.0.0.1:5001'), graph = ref(''), token = ref(''), r
 const connected = ref(false), busy = ref(false), status = ref('disconnected'), errorCode = ref('')
 const ingestionRequest = ref('')
 const bannerError = computed(() => {
-  if (errorCode.value && ['unauthorized', 'origin_denied'].includes(errorCode.value)) return safeError(copy.value, errorCode.value)
+  if (errorCode.value && ['unauthorized', 'origin_denied', 'source_denied', 'tombstoned'].includes(errorCode.value)) return safeError(copy.value, errorCode.value)
   if (errorCode.value === 'ontology_ineligible') return ''
   if (ingestionRequest.value && (errorCode.value || status.value === 'cancelled')) return copy.value.ingestionBanner[ingestionRequest.value]
   return errorCode.value ? safeError(copy.value, errorCode.value) : ''
@@ -139,7 +139,7 @@ const reportMethods = Object.freeze(Object.fromEntries([
   ['cancel', 'connectedReportCancel'], ['read', 'connectedReportRead'], ['download', 'connectedReportDownload']
 ].map(([method, name]) => [method, async (...args) => {
   try { return await client[name](...args) }
-  catch (e) { if (['unauthorized', 'origin_denied', 'disconnected'].includes(e?.code)) disconnect(); throw e }
+  catch (e) { if (['unauthorized', 'origin_denied', 'source_denied', 'tombstoned', 'disconnected'].includes(e?.code)) disconnect(); throw e }
 }]).concat([['clear', () => client.clearConnectedReports()]])))
 const followupMethods = Object.freeze(Object.fromEntries([
   ['readParent', 'connectedFollowupParent'],
@@ -148,17 +148,17 @@ const followupMethods = Object.freeze(Object.fromEntries([
   ['history', 'connectedFollowupHistory']
 ].map(([method, name]) => [method, async (...args) => {
   try { return await client[name](...args) }
-  catch (e) { if (['unauthorized', 'origin_denied', 'disconnected'].includes(e?.code)) disconnect(); throw e }
+  catch (e) { if (['unauthorized', 'origin_denied', 'source_denied', 'tombstoned', 'disconnected'].includes(e?.code)) disconnect(); throw e }
 }]).concat([['clear', () => client.clearConnectedFollowups()]])))
 function clearObservations() { observationSelection.value = null; observationReset.value++; client.clearNativeObservations() }
 const observationMethods = Object.freeze({
   page: async (payload, selection, knownPage) => {
     try { return await client.nativeObservationsPage(payload, selection, knownPage) }
-    catch (e) { if (['unauthorized', 'origin_denied', 'disconnected'].includes(e?.code)) disconnect(); throw e }
+    catch (e) { if (['unauthorized', 'origin_denied', 'source_denied', 'tombstoned', 'disconnected'].includes(e?.code)) disconnect(); throw e }
   },
   eventStatus: async (payload, selection, knownPage) => {
     try { return await client.nativeObservationsEventStatus(payload, selection, knownPage) }
-    catch (e) { if (['unauthorized', 'origin_denied', 'disconnected'].includes(e?.code)) disconnect(); throw e }
+    catch (e) { if (['unauthorized', 'origin_denied', 'source_denied', 'tombstoned', 'disconnected'].includes(e?.code)) disconnect(); throw e }
   },
   clear: () => client.clearNativeObservations()
 })
@@ -177,7 +177,7 @@ const nativeMethods = Object.freeze({
     if (busy.value) throw new WorkbenchError('busy')
     try { return await client.nativeLaunchMonitorStatus(payload, options) }
     catch (e) {
-      if (['unauthorized', 'origin_denied', 'disconnected'].includes(e?.code)) {
+      if (['unauthorized', 'origin_denied', 'source_denied', 'tombstoned', 'disconnected'].includes(e?.code)) {
         disconnect()
         if (e.code !== 'disconnected') { errorCode.value = e.code; status.value = 'denied' }
       }
@@ -204,7 +204,7 @@ const ensembleMethods = Object.freeze({
 async function ensembleRequest(action) {
   try { return await action() }
   catch (error) {
-    if (['unauthorized', 'origin_denied', 'disconnected'].includes(error?.code)) {
+    if (['unauthorized', 'origin_denied', 'source_denied', 'tombstoned', 'disconnected'].includes(error?.code)) {
       disconnect()
       if (error.code !== 'disconnected') { errorCode.value = error.code; status.value = 'denied' }
     }
@@ -220,6 +220,8 @@ const ingestionMethods = Object.freeze({
 })
 // Methods capture the single private client. Neither token nor origin is a prop.
 const sourceMethods = Object.freeze({
+  review: payload => operation(() => client.sourceReview(payload), false, true, '', false, true),
+  find: payload => operation(() => client.research(payload), false, true, '', false, true),
   list: () => operation(() => client.sourceList(), false, true),
   get: payload => operation(() => client.sourceGet(payload), false, true),
   retain: payload => operation(() => client.sourceRetain(payload), false, true),
@@ -260,8 +262,8 @@ async function operation(action, connecting = false, source = false, ingestion =
   } catch (e) {
     if (epoch !== generation) { if (source && !graphRefresh) throw e; return }
     errorCode.value = e instanceof WorkbenchError ? e.code : 'invalid_request'
-    status.value = errorCode.value === 'cancelled' ? 'cancelled' : ['unauthorized', 'origin_denied'].includes(errorCode.value) ? 'denied' : 'error'
-    if (connecting || ['unauthorized', 'origin_denied'].includes(errorCode.value) || graphRefresh && errorCode.value === 'disconnected') { client.disconnect(); connected.value = false; token.value = ''; reveal.value = false; clearProtected() }
+    status.value = errorCode.value === 'cancelled' ? 'cancelled' : ['unauthorized', 'origin_denied', 'source_denied', 'tombstoned'].includes(errorCode.value) ? 'denied' : 'error'
+    if (connecting || ['unauthorized', 'origin_denied', 'source_denied', 'tombstoned'].includes(errorCode.value) || graphRefresh && errorCode.value === 'disconnected') { client.disconnect(); connected.value = false; token.value = ''; reveal.value = false; clearProtected() }
     if (source && !graphRefresh) throw e
   } finally { if (epoch === generation) busy.value = false }
 }

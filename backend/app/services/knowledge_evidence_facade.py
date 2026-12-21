@@ -1,7 +1,9 @@
 """Lazy app-shared admission for at most two owned evidence children."""
+from collections import Counter
 from datetime import datetime
 from hashlib import sha256
 import json
+import math
 import re
 import threading
 from uuid import UUID, uuid4
@@ -148,6 +150,70 @@ def _check_two_hop_result(data, payload, scope):
         _check_passage_coverage(passage)
 
 
+def _check_passage_result(data, payload, scope):
+    _exact_object(data, {"schema_version", "operation", "display_graph_id", "scope",
+                         "top_k", "rank_basis", "ranker_id", "sources", "hits", "truncated"})
+    lexical = data["rank_basis"] == "lexical_bm25"
+    if (not _integer(data["schema_version"], 3, 3) or data["operation"] != "passage_search"
+            or data["display_graph_id"] != payload["display_graph_id"]
+            or data["scope"] != scope or scope["layer"] != "source"
+            or not _integer(data["scope"]["schema_version"], 1, 1)
+            or scope.get("run_id") is not None or scope.get("branch_id") is not None
+            or data["rank_basis"] != payload.get("rank_basis", "lexical_bm25")
+            or type(data["ranker_id"]) is not str or not 1 <= len(data["ranker_id"].strip()) <= 256
+            or lexical and data["ranker_id"] != "bm25-nfkc-v1"
+            or not _integer(data["top_k"], 1, 100) or data["top_k"] != payload.get("top_k", 10)
+            or data["truncated"] is not False or type(data["sources"]) is not list
+            or type(data["hits"]) is not list or len(data["hits"]) > data["top_k"]):
+        raise ValueError
+    allowed, scans, returned = {}, {}, Counter()
+    limits = {}
+    for scan, requested in zip(data["sources"], payload["sources"], strict=True):
+        _exact_object(scan, {"source_revision", "source_sha256", "retained_passages", "admitted_passages",
+                             "matched_passages", "returned_passages", "retained_codepoints",
+                             "admitted_codepoints", "uncovered_codepoints"})
+        ids = requested["evidence_ids"]
+        ranges = requested.get("intervals")
+        if ranges is not None:
+            limits[scan["source_revision"]] = {(key, a, b) for key, (a, b) in zip(ids, ranges, strict=True)}
+            if scan["admitted_codepoints"] != sum(b-a for a, b in ranges):
+                raise ValueError
+        if (scan["source_revision"] != requested["source_revision"] or scan["source_sha256"] != requested["source_sha256"]
+                or not _integer(scan["retained_passages"], 1, 100)
+                or not _integer(scan["admitted_passages"], 1, 100 if ranges else scan["retained_passages"])
+                or scan["admitted_passages"] != (len(ids) if ids is not None else scan["retained_passages"])
+                or not _integer(scan["matched_passages"], 0, scan["admitted_passages"])
+                or not lexical and scan["matched_passages"] != scan["admitted_passages"]
+                or not _integer(scan["returned_passages"], 0, scan["matched_passages"])
+                or not _integer(scan["retained_codepoints"], 1, 1048576)
+                or not _integer(scan["admitted_codepoints"], 1, scan["retained_codepoints"])
+                or not _integer(scan["uncovered_codepoints"], 0, scan["retained_codepoints"] - scan["admitted_codepoints"])):
+            raise ValueError
+        allowed[scan["source_revision"]] = ids
+        scans[scan["source_revision"]] = scan
+    seen, previous = set(), math.inf
+    for rank, hit in enumerate(data["hits"], 1):
+        _exact_object(hit, {"rank", "score", "citation"})
+        citation, score = hit["citation"], hit["score"]
+        _check_citation(citation)
+        revision, uid = citation["source_revision"], citation["evidence_id"]
+        identity = (uid, citation["start"], citation["end"]) if revision in limits else uid
+        if (not _integer(hit["rank"], rank, rank) or type(score) not in (float, int) or not math.isfinite(score)
+                or score > previous or (score <= 0 if lexical else not -1 <= score <= 1)
+                or citation["project_id"] != scope["project_id"] or revision not in allowed
+                or citation["source_sha256"] != scans[revision]["source_sha256"]
+                or citation["source_codepoint_length"] != scans[revision]["retained_codepoints"]
+                or revision in limits and identity not in limits[revision]
+                or identity in seen or allowed[revision] is not None and uid not in allowed[revision]):
+            raise ValueError
+        seen.add(identity)
+        returned[revision] += 1
+        previous = score
+    if (any(scan["returned_passages"] != returned[revision] for revision, scan in scans.items())
+            or len(seen) != min(data["top_k"], sum(scan["matched_passages"] for scan in scans.values()))):
+        raise ValueError
+
+
 class KnowledgeEvidenceFacade:
     def __init__(self, settings, *, client_factory=None):
         self._settings = settings
@@ -181,6 +247,12 @@ class KnowledgeEvidenceFacade:
                 raise
             if len(encoded) > RESULT_LIMITS[method]:
                 raise KnowledgeReadError("result_too_large")
+            if method == "research" and payload.get("schema_version") == 3:
+                try:
+                    _check_passage_result(data, payload, self._settings.scope)
+                except (ValueError, TypeError, OverflowError, KeyError):
+                    raise KnowledgeReadError("invalid_reply") from None
+                return data
             if method == "two_hop":
                 try:
                     _check_two_hop_result(data, payload, self._settings.scope)

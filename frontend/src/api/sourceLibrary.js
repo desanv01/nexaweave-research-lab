@@ -167,8 +167,11 @@ function extraction(v, payload, length) {
   for (const k of ['input_digest_persisted', 'blocks_persisted', 'original_document_verified', 'binary_persistently_bound', 'ocr_performed']) if (v[k] !== false) bad()
   if (payload.format !== 'docx') return
   if (JSON.stringify(v.coverage) !== JSON.stringify(['main_body_paragraphs', 'main_body_table_cells']) || JSON.stringify(v.excluded_parts) !== JSON.stringify(['headers', 'footers', 'footnotes', 'endnotes']) || v.deleted_revision_text_included !== false || v.field_instruction_text_included !== false) bad()
+  validateBlocks(v.blocks, length)
+}
+function validateBlocks(blocks, length) {
   let end = 0
-  array(v.blocks, 5000, (b, i) => {
+  array(blocks, 5000, (b, i) => {
     shape(b, 'kind start end table row cell grid_span vertical_merge ordinal empty')
     if (!['paragraph', 'table_cell'].includes(b.kind) || b.ordinal !== i || typeof b.empty !== 'boolean') bad()
     int(b.start, length, end); int(b.end, length, b.start); end = b.end
@@ -179,7 +182,7 @@ function extraction(v, payload, length) {
     else for (const n of [b.table, b.row, b.cell]) int(n, Number.MAX_SAFE_INTEGER)
   })
 }
-export async function validateSourceResult(method, v, request, cryptoImpl = globalThis.crypto) {
+export async function validateSourceResult(method, v, request, cryptoImpl = globalThis.crypto, retainedOriginal = false) {
   try {
     if (method === 'sourceList') {
       shape(v, 'schema_version binary_retained graph_ingestion_executed sources has_more window_limit'); core(v)
@@ -212,7 +215,13 @@ export async function validateSourceResult(method, v, request, cryptoImpl = glob
           await verifyText(v, request.content, cryptoImpl)
         } else {
           // Receipt shape is verified; extracted text hashes need an explicit GET.
-          const declared = v.extraction.blocks.filter(b => !b.empty)
+          const blocks = v.extraction.blocks.filter(b => !b.empty)
+          const declared = []
+          for (const { start, end } of blocks) {
+            const last = declared.at(-1)
+            if (retainedOriginal && blocks.length > 100 && last && end - last.start <= 8192) last.end = end
+            else declared.push({ start, end })
+          }
           if (declared.length !== v.passages.length || v.passages.some((p, i) => p.start !== declared[i].start || p.end !== declared[i].end || p.page !== null)) bad()
         }
         }
@@ -222,14 +231,100 @@ export async function validateSourceResult(method, v, request, cryptoImpl = glob
   } catch (e) { if (e instanceof WorkbenchError && e.code === 'crypto_unavailable') throw e; bad() }
 }
 
-// V2 original-PDF contract. The V1 validators above deliberately keep their
-// accepted false binary flags and exact result shapes.
+export function reviewPayload(payload) {
+  const { retry_page, review_sha256, ...upload } = payload
+  if (upload.format !== 'pdf') bad('invalid_request')
+  sourceOriginalPayload('sourceRetainOriginal', upload)
+  if ('retry_page' in payload || 'review_sha256' in payload) {
+    if (!Number.isInteger(retry_page) || retry_page < 1 || retry_page > 100 || review_sha256 !== upload.input_sha256) bad('invalid_request')
+  }
+  return JSON.stringify(payload)
+}
+
+export function validateReview(data, payload) {
+  shape(data, 'schema_version source_revision input_sha256 ocr_language page_count retained graph_ingestion_executed pages')
+  int(data.page_count, 100, 1)
+  if (data.schema_version !== 1 || data.retained !== false || data.graph_ingestion_executed !== false ||
+      data.source_revision !== payload.source_revision || data.input_sha256 !== payload.input_sha256 ||
+      data.ocr_language !== (payload.ocr_language || 'eng') ||
+      data.pages?.length !== (payload.retry_page ? 1 : data.page_count)) bad()
+  let size = 0
+  array(data.pages, 100, (p, i) => {
+    shape(p, 'page kind native_text ocr_text')
+    if (p.page !== (payload.retry_page || i + 1) || p.page > data.page_count ||
+        !['blank', 'text', 'image_only', 'mixed', 'duplicate_layer', 'conflicting_layer', 'unreadable', 'refused'].includes(p.kind)) bad()
+    str(p.native_text, 32768); str(p.ocr_text, 32768)
+    const n = enc.encode(p.native_text + p.ocr_text).length
+    size += n
+    if (n > 32768 || size > TEXT_LIMIT) bad()
+  })
+  return data
+}
+
+const docxMedia = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+const languages = ['eng', 'chi_sim', 'msa']
+export function originalExtension(media) {
+  return new Map([['application/pdf', 'pdf'], ['text/markdown', 'md'], ['text/plain', 'txt'], [docxMedia, 'docx']]).get(media)
+}
+export function originalRequest(prepared, language) {
+  const p = { ...prepared.payload, schema_version: 2 }
+  if (p.format === 'pdf') {
+    if (language) p.ocr_language = language
+  } else {
+    p.media_type = p.format === 'docx' ? docxMedia : /\.md$/i.test(prepared.filename) ? 'text/markdown' : 'text/plain'
+    if (p.format === 'text') p.content = base64(enc.encode(p.content))
+  }
+  return p
+}
+function originalText(payload) {
+  const bytes = Uint8Array.from(atob(payload.content), c => c.charCodeAt(0))
+  if (bytes.length > TEXT_LIMIT) bad()
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+}
+function analysis(v) {
+  shape(v, 'page_analysis ocr_profile')
+  if (!v.page_analysis?.length) bad()
+  let scans = 0
+  array(v.page_analysis, 100, (page, i) => {
+    shape(page, 'page kind rotation layout regions')
+    if (page.page !== i + 1 || !['text', 'blank', 'image_only', 'mixed'].includes(page.kind) ||
+        ![0, 90, 180, 270].includes(page.rotation) || !['ordinary', 'ordered'].includes(page.layout)) bad()
+    let end = 0
+    array(page.regions, 100, region => {
+      shape(region, 'box crop start end')
+      int(region.start, 32768, end)
+      int(region.end, 32768, region.start + 1)
+      end = region.end
+      for (const rect of [region.box, region.crop]) {
+        array(rect, 4, n => int(n))
+        if (rect.length !== 4 || rect[2] <= rect[0] || rect[3] <= rect[1]) bad()
+      }
+      scans++
+    })
+  })
+  const p = v.ocr_profile
+  if (p !== null) {
+    shape(p, 'language engine dpi data_sha256')
+    if (!languages.includes(p.language) || p.dpi !== 200 || p.engine !== 'PyMuPDF 1.26.7 / Tesseract') bad()
+    hash(p.data_sha256)
+  }
+  if (!!scans !== !!p) bad()
+}
 export function sourceOriginalPayload(method, payload) {
   try {
     if (method === 'sourceRetainOriginal') {
-      shape(payload, 'schema_version source_revision source_name format content input_sha256')
-      if (payload.schema_version !== 2 || payload.format !== 'pdf') bad()
-      sourcePayload({ ...payload, schema_version: 1 })
+      const pdf = payload.format === 'pdf'
+      shape(payload, 'schema_version source_revision source_name format content input_sha256' +
+        (pdf ? ('ocr_language' in payload ? ' ocr_language' : '') : ' media_type'))
+      if (payload.schema_version !== 2 || ('ocr_language' in payload && !languages.includes(payload.ocr_language))) bad()
+      const { media_type, ocr_language, ...body } = payload
+      if (!pdf && (body.format === 'docx' ? media_type !== docxMedia : !['text/plain', 'text/markdown'].includes(media_type))) bad()
+      if (body.format === 'text') {
+        if (typeof body.content !== 'string' || body.content.length > 4 * Math.ceil(TEXT_LIMIT / 3) ||
+            btoa(atob(body.content)) !== body.content) bad()
+        body.content = originalText(payload)
+      }
+      sourcePayload({ ...body, schema_version: 1 })
       return JSON.stringify(payload)
     }
     if (!['sourceOriginalMetadata', 'sourceOriginalRead'].includes(method)) bad()
@@ -240,14 +335,15 @@ export function sourceOriginalPayload(method, payload) {
 
 export async function verifyOriginalPdfInput(payload, cryptoImpl = globalThis.crypto) {
   sourceOriginalPayload('sourceRetainOriginal', payload)
-  return verifySourceInput(payload, cryptoImpl)
+  const bytes = Uint8Array.from(atob(payload.content), c => c.charCodeAt(0))
+  if (await sha256(bytes, cryptoImpl) !== payload.input_sha256) bad('invalid_request')
 }
 
 function originalBinary(binary, source, request) {
   shape(binary, 'contract_version project_id source_revision media_type byte_length sha256')
-  if (binary.contract_version !== 1 || binary.media_type !== 'application/pdf') bad()
+  if (!originalExtension(binary.media_type) || binary.contract_version !== (binary.media_type === 'application/pdf' ? 1 : 2)) bad()
   id(binary.project_id); id(binary.source_revision); hash(binary.sha256)
-  int(binary.byte_length, PDF_LIMIT, 1)
+  int(binary.byte_length, binary.media_type.startsWith('text/') ? TEXT_LIMIT : PDF_LIMIT, 1)
   if (binary.project_id !== source.project_id || binary.source_revision !== source.source_revision ||
       binary.source_revision !== request.source_revision || request.project_id && binary.project_id !== request.project_id) bad()
 }
@@ -259,29 +355,47 @@ export async function validateSourceOriginalResult(method, value, payload, crypt
     const keys = retain
       ? 'schema_version binary_retained graph_ingestion_executed source passages offset_unit extraction binary'
       : 'schema_version binary_retained graph_ingestion_executed source binary' + (read ? ' content_base64' : '')
-    shape(value, keys)
+    const docx = value.binary?.media_type === docxMedia
+    const pdf = value.binary?.media_type === 'application/pdf'
+    shape(value, keys + (!retain && docx ? ' blocks' : !retain && pdf && 'analysis' in value ? ' analysis' : ''))
     if (value.schema_version !== 2 || value.binary_retained !== true || value.graph_ingestion_executed !== false) bad()
     metadata(value.source); originalBinary(value.binary, value.source, payload)
+    if (!retain && docx) validateBlocks(value.blocks, value.source.codepoint_length)
+    if (!retain && 'analysis' in value) analysis(value.analysis)
     if (retain) {
-      if (payload.schema_version !== 2 || payload.format !== 'pdf' || value.binary.sha256 !== payload.input_sha256
+      if (payload.schema_version !== 2 || payload.format !== (pdf ? 'pdf' : docx ? 'docx' : 'text') ||
+          (!pdf && payload.media_type !== value.binary.media_type) || value.binary.sha256 !== payload.input_sha256
           || value.binary.byte_length !== atob(payload.content).length) bad()
       const x = value.extraction
       if (x?.input_hash_verified !== true || x.input_digest_persisted !== true ||
           x.original_document_verified !== true || x.binary_persistently_bound !== true ||
-          x.blocks_persisted !== false || typeof x.ocr_performed !== 'boolean' ||
-          (x.ocr_performed && x.page_count !== 1)) bad()
+          x.blocks_persisted !== docx || typeof x.ocr_performed !== 'boolean' ||
+          (!pdf && x.ocr_performed) || x.input_sha256 !== payload.input_sha256) bad()
+      // Reuse the v1 passage checks only after checking every v2 protection flag.
       const old = { ...value, schema_version: 1, binary_retained: false,
         extraction: { ...x, input_digest_persisted: false, original_document_verified: false,
-          binary_persistently_bound: false, ocr_performed: false } }
+          blocks_persisted: false, binary_persistently_bound: false, ocr_performed: false } }
       delete old.binary
-      await validateSourceResult('sourceRetain', old, { ...payload, schema_version: 1 }, cryptoImpl)
+      if (pdf && 'page_analysis' in x) {
+        analysis({ page_analysis: x.page_analysis, ocr_profile: x.ocr_profile })
+        if (x.page_analysis.length !== x.page_count || !!x.ocr_profile !== x.ocr_performed ||
+            x.ocr_profile && x.ocr_profile.language !== (payload.ocr_language || 'eng')) bad()
+        delete old.extraction.page_analysis
+        delete old.extraction.ocr_profile
+      } else if (payload.ocr_language || (x.ocr_performed && x.page_count !== 1)) bad()
+      const submitted = { ...payload, schema_version: 1 }
+      if (payload.format === 'text') {
+        submitted.content = originalText(payload)
+        submitted.input_sha256 = old.extraction.input_sha256 = await sha256(enc.encode(submitted.content), cryptoImpl)
+      }
+      await validateSourceResult('sourceRetain', old, submitted, cryptoImpl, true)
     }
     if (read) {
       if (typeof value.content_base64 !== 'string' || value.content_base64.length > Math.ceil(PDF_LIMIT / 3) * 4) bad()
       const binary = atob(value.content_base64)
       if (btoa(binary) !== value.content_base64 || binary.length !== value.binary.byte_length) bad()
       const bytes = Uint8Array.from(binary, c => c.charCodeAt(0))
-      pdfBytes(bytes)
+      if (pdf) pdfBytes(bytes)
       if (await sha256(bytes, cryptoImpl) !== value.binary.sha256) bad()
     }
     return value

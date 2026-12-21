@@ -165,10 +165,10 @@ def _selected_window_operation(group, window, payload):
     ordinal, count = window["ordinal"], window["count"]
     page = window["page"]
     if (any(type(item) is not int for item in (start, end, retained_chars, retained_bytes, ordinal, count))
-            or not _PASSAGE_TEXT_LIMIT < retained_chars <= retained_bytes <= _RETAINED_TEXT_BYTE_LIMIT
+            or not 0 < retained_chars <= retained_bytes <= _RETAINED_TEXT_BYTE_LIMIT
+            or (retained_chars <= _PASSAGE_TEXT_LIMIT and count < 2)
             or retained_bytes > 4 * retained_chars or not 0 <= start < end <= retained_chars
             or end - start > _PASSAGE_TEXT_LIMIT or not 1 <= ordinal <= count <= 100
-            or (ordinal == 1) != (start == 0) or (ordinal == count) != (end == retained_chars)
             or start < ordinal - 1 or retained_chars - end < count - ordinal
             or (page is not None and (type(page) is not int or page < 1))):
         raise ValueError

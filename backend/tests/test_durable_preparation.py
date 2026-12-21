@@ -248,15 +248,19 @@ def test_v2_selected_passages_keep_long_source_and_graph_within_owned_evidence(t
     graph = validate_graph(host.reader.graph_data(host.display_graph_id), host.display_graph_id)
     actor, = [node for node in graph['nodes'] if node['uuid'] == uid(10)]
     neighbor = next(node for node in graph['nodes'] if node is not actor)
-    actor.update(evidence_ids=[first, second], episodes=[uid(921), uid(923)])
-    neighbor.update(evidence_ids=[first], episodes=[uid(921)])
+    actor.update(evidence_ids=[first, second], episodes=[uid(921), uid(923)], name=omitted,
+                 labels=['Entity', 'PrivateType', 'Person'], summary=omitted, attributes={'memo': omitted})
+    neighbor.update(evidence_ids=[first], episodes=[uid(921)], name=first_window.excerpt,
+                    summary=omitted, attributes={'memo': omitted})
     admitted = dict(graph['edges'][0], source_node_uuid=neighbor['uuid'], target_node_uuid=actor['uuid'],
-                    evidence_ids=[first], episodes=[uid(921)])
+                    evidence_ids=[first, second], episodes=[uid(921)], name=omitted, fact=first_window.excerpt,
+                    attributes={'memo': omitted}, target_node_name=omitted)
     graph['nodes'] += [dict(neighbor, uuid=uid(930 + i), labels=['Entity', 'Organization'],
                             evidence_ids=[evidence], episodes=[uid(940 + i)], summary=marker)
                        for i, (evidence, marker) in enumerate(((other, omitted), (foreign, 'Foreign graph marker')))]
     graph['edges'] = [admitted, dict(admitted, uuid=uid(950), evidence_ids=[first, other],
-                                   episodes=[uid(921), uid(940)], fact=omitted)]
+                                    episodes=[uid(921), uid(940)]),
+                      dict(admitted, uuid=uid(951), fact=omitted)]
     graph.update(node_count=len(graph['nodes']), edge_count=len(graph['edges']))
     monkeypatch.setattr(host.reader, 'graph_data', lambda _: graph)
     payload = dict(plan_request(str(revision)), schema_version=2, source_revisions=[str(revision)])
@@ -290,10 +294,29 @@ def test_v2_selected_passages_keep_long_source_and_graph_within_owned_evidence(t
         (str(item.evidence_id), item.start, item.end, item.excerpt) for item in (second_window, first_window)
     ]
     assert row.frozen['source_text'] == selected_document_envelope([snapshot])
-    assert set(node['uuid'] for node in row.frozen['graph']['nodes']) == {actor['uuid'], neighbor['uuid']}
-    assert row.frozen['graph']['edges'] == [admitted]
+    assert planned['actors'] == [dict(source_entity_uuid=uid(10), name=uid(10), labels=['Person'])]
+    frozen_actor, frozen_neighbor = row.frozen['graph']['nodes']
+    assert frozen_actor['summary'] == '' and frozen_actor['attributes'] == {}
+    assert frozen_neighbor['name'] == first_window.excerpt and frozen_neighbor['labels'] == ['Entity', 'Organization']
+    assert row.frozen['graph']['edges'] == [dict(uuid=admitted['uuid'], episodes=[uid(921)], evidence_ids=[first],
+        source_node_uuid=neighbor['uuid'], target_node_uuid=actor['uuid'], name='SourcePassage', fact=first_window.excerpt)]
     assert host.plan(payload) == planned
     reopened = status_request(planned)
+
+    # A previously frozen raw projection can have a matching digest. Refuse it before reservation.
+    stale = deepcopy(row.frozen)
+    stale['graph']['nodes'][1]['summary'] = omitted
+    stale['public']['projection_sha256'] = digest(stale['graph'])
+    stale['plan_identity']['projection_sha256'] = stale['public']['projection_sha256']
+    stale['public']['plan_sha256'] = digest(stale['plan_identity'])
+    with monkeypatch.context() as patch:
+        previous = replace(row, frozen=stale, plan_sha256=stale['public']['plan_sha256'])
+        patch.setitem(host.store.rows, planned['operation_id'], previous)
+        for read in (host.status, host.start):
+            with pytest.raises(PreparationError, match='^conflict$'):
+                read(status_request(stale['public']))
+        assert not host.budget.rows and not chat.calls
+
     host.start(reopened)
     host.generate(host.store.get('owner', planned['operation_id']).dispatch.to_wire())
     ready = host.status(reopened)
@@ -301,7 +324,9 @@ def test_v2_selected_passages_keep_long_source_and_graph_within_owned_evidence(t
     assert host.budget.starts == host.budget.settles == 1
     prompts = [call['messages'][-1]['content'] for call in chat.calls]
     assert any(row.frozen['source_text'] in prompt for prompt in prompts)
-    assert all(omitted not in prompt and 'Foreign graph marker' not in prompt for prompt in prompts)
+    grounding = (tmp_path / ready['receipt']['simulation_id'] / 'source_grounding.json').read_text('utf-8')
+    for value in (row.frozen, chat.calls, grounding):
+        assert all(marker not in str(value) for marker in (omitted, 'Foreign graph marker', 'PrivateType'))
     second_window.page = 4
     for read in (host.status, host.start):
         with pytest.raises(PreparationError, match='^conflict$'):

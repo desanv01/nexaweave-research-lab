@@ -74,7 +74,7 @@ def validate_selection(question, context, prose):
     return pins, rest
 
 
-def _lookup(context, pins):
+def _lookup(context, pins, *, authorize_tool=None):
     rows, trace = {}, []
     for prefix, name, tool in (
         ('[[source:', 'source_passages', lambda params: source_passages(context, params)),
@@ -84,6 +84,8 @@ def _lookup(context, pins):
         if not references:
             continue
         parameters = dict(references=references)
+        if authorize_tool is not None:
+            authorize_tool()
         found = tool(parameters)
         if [row['reference'] for row in found] != references:
             raise FollowupError('conflict')
@@ -237,9 +239,11 @@ def _bind_answer(trace, answer):
         entry['observation'] = encoded(observation).decode('utf-8')
 
 
-def run_challenge(identity, context, prose, model):
+def run_challenge(identity, context, prose, model, *, authorize_tool=None):
+    if 'source_context' in context and not callable(authorize_tool):
+        raise FollowupError('conflict')
     pins, question = validate_selection(identity['options']['question'], context, prose)
-    evidence, trace = _lookup(context, pins)
+    evidence, trace = _lookup(context, pins, authorize_tool=authorize_tool)
     reply = model.chat(messages=_prompt(identity, pins, question, evidence), temperature=0)
     missing = _missing_context(identity, context, evidence, question)
     answer = _render(identity, evidence, _quotes_match(reply, evidence), missing)

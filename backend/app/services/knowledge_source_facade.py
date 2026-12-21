@@ -12,7 +12,7 @@ from ..config import Config
 from .knowledge_source_client import (KnowledgeSourceProcessClient, MAX_BYTES, HASH,
     TEXT_BYTES, encoded, text_value, declarations, metadata, validate_payload, validate_result,
     pdf_upload, pdf_receipt, original_result, ONTOLOGY_METHODS, KnowledgeOntologyProcessClient,
-    validate_ontology_result)
+    validate_ontology_result, document_upload, document_receipt)
 from .knowledge_transport import KnowledgeBusy, KnowledgeTransportFailure, _json_object, _uuid
 from .knowledge_reader import KnowledgeReadError
 
@@ -53,6 +53,8 @@ def validate_upload(value):
 
 def validate_original_upload(value):
     try:
+        if type(value) is dict and value.get("format") in {"text", "docx"}:
+            return document_upload(value)
         return pdf_upload(value, version=2)
     except (ValueError, TypeError, KeyError, UnicodeError, RecursionError, OverflowError):
         raise KnowledgeReadError("invalid_request") from None
@@ -60,6 +62,8 @@ def validate_original_upload(value):
 
 def validate_original_public_result(method, data, scope, payload, *, allow_ocr=False):
     try:
+        if method == "retain_document":
+            return document_receipt(data, scope, payload)
         return original_result(method, data, scope, payload, allow_ocr=allow_ocr)
     except (ValueError, TypeError, KeyError, UnicodeError, RecursionError, OverflowError):
         raise KnowledgeTransportFailure(outcome_unknown=True) from None
@@ -152,7 +156,7 @@ class KnowledgeSourceFacade:
         result = _json_object(reply)
         if not result["ok"]:
             code = result["error"]["code"]
-            if (method in {"ontology_save", "retain_pdf_binary_probe", "retain_pdf_binary_ocr"}
+            if (method in {"ontology_save", "retain_pdf_binary_probe", "retain_pdf_binary_ocr", "retain_document"}
                     and code in {"source_unavailable", "result_too_large"}):
                 # These replies do not attest that the mutation did not commit.
                 raise KnowledgeTransportFailure(outcome_unknown=True)
@@ -161,19 +165,56 @@ class KnowledgeSourceFacade:
         data = validate(method, result["result"], self._settings.scope, payload)
         if time.monotonic() > deadline:
             raise KnowledgeTransportFailure(
-                outcome_unknown=method in {"retain", "retain_pdf", "retain_pdf_binary",
+                outcome_unknown=method in {"retain", "retain_document", "retain_pdf", "retain_pdf_binary",
                     "retain_pdf_binary_probe", "retain_pdf_binary_ocr", "ontology_save"},
             )
         return data
+
+    def review_pdf(self, graph_id, payload):
+        """Authorize both sides of the transient review. No source mutation or graph call."""
+        from ..utils.ocr_review import request_bytes, review_file
+        from ..utils.file_parser import ParseError
+        if graph_id != self._settings.display_graph_id:
+            raise KnowledgeReadError("not_found")
+        try:
+            binary = request_bytes(payload)
+        except (TypeError, ValueError, UnicodeError, KeyError, RecursionError, OverflowError):
+            raise KnowledgeReadError("invalid_request") from None
+        if not self._admission.acquire(blocking=False):
+            raise KnowledgeBusy()
+        deadline = time.monotonic() + 60
+        try:
+            self._call("context", {}, deadline)
+            with tempfile.TemporaryDirectory(prefix="nexaweave-pdf-review-") as directory:
+                path = Path(directory) / "review.pdf"
+                with path.open("xb") as stream:
+                    if stream.write(binary) != len(binary):
+                        raise OSError
+                result = review_file(path, payload, Config.SCANNED_PDF_OCR_ENABLED, deadline)
+                with path.open("rb") as stream:
+                    if stream.read(len(binary) + 1) != binary:
+                        raise OSError
+            self._call("context", {}, deadline)
+            return result
+        except ParseError as error:
+            code = {"parser_timeout": "timeout", "limit_exceeded": "limit_exceeded",
+                    "unsupported_document": "invalid_request", "malformed_document": "invalid_request",
+                    "invalid_source": "invalid_request"}.get(error.code, "source_unavailable")
+            raise KnowledgeReadError(code) from None
+        except OSError:
+            raise KnowledgeReadError("source_unavailable") from None
+        finally:
+            self._admission.release()
 
     def _retain_original(self, payload, binary, deadline):
         if not Config.SCANNED_PDF_OCR_ENABLED:
             return self._call("retain_pdf_binary", payload, deadline)
         result = self._call("retain_pdf_binary_probe", payload, deadline)
-        if result.get("kind") != "single_page_blank":
+        if result.get("kind") not in ("single_page_blank", "ocr_required"):
             return result
 
-        from ..utils.parser_process import extract_scanned_pdf_pages_isolated, ParseError
+        from ..utils.parser_process import (
+            extract_scanned_pdf_pages_isolated, extract_pdf_regions_isolated, ParseError)
 
         try:
             with tempfile.TemporaryDirectory(prefix="nexaweave-retained-ocr-") as directory:
@@ -184,7 +225,27 @@ class KnowledgeSourceFacade:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise KnowledgeReadError("timeout")
-                pages = extract_scanned_pdf_pages_isolated(path, timeout_seconds=min(30, remaining))
+                if result["kind"] == "single_page_blank":
+                    pages = extract_scanned_pdf_pages_isolated(path, timeout_seconds=min(30, remaining))
+                    text, = pages["page_text"]
+                    ocr = dict(pages, schema_version=1, text_sha256=hashlib.sha256(text.encode()).hexdigest())
+                else:
+                    stop = min(deadline, time.monotonic() + 30)
+                    readings = []
+                    size = 0
+                    for page in result["targets"]:
+                        remaining = stop - time.monotonic()
+                        if remaining <= 0:
+                            raise KnowledgeReadError("timeout")
+                        reading = extract_pdf_regions_isolated(
+                            path, page=page, page_count=result["page_count"],
+                            input_sha256=payload["input_sha256"], ocr_language=payload.get("ocr_language", "eng"),
+                            timeout_seconds=remaining)
+                        size += sum(len(region["text"].encode()) for region in reading["regions"])
+                        if size > TEXT_BYTES:
+                            raise KnowledgeReadError("limit_exceeded")
+                        readings.append(reading)
+                    ocr = {"schema_version": 2, "readings": readings}
                 with path.open("rb") as stream:
                     if stream.read(len(binary) + 1) != binary:
                         raise OSError
@@ -197,8 +258,6 @@ class KnowledgeSourceFacade:
             raise KnowledgeReadError(code) from None
         except OSError:
             raise KnowledgeReadError("source_unavailable") from None
-        text, = pages["page_text"]
-        ocr = dict(pages, schema_version=1, text_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest())
         return self._call("retain_pdf_binary_ocr", {"upload": payload, "ocr": ocr}, deadline)
 
     def execute(self, method, graph_id, payload):
@@ -209,12 +268,17 @@ class KnowledgeSourceFacade:
         binary = validate_upload(payload) if method == "retain" else None
         if method == "retain_pdf_binary":
             binary = validate_original_upload(payload)
+            if payload["format"] != "pdf":
+                method = "retain_document"
         if method not in {"retain", "retain_pdf_binary"} | ONTOLOGY_METHODS:
             validate_payload(method, payload)
         if not self._admission.acquire(blocking=False):
             raise KnowledgeBusy()
         deadline = time.monotonic() + 60
         try:
+            if method == "retain_document":
+                self._call("context", {}, deadline)
+                return self._call(method, payload, deadline)
             if method not in {"retain", "retain_pdf_binary"}:
                 return self._call(method, payload, deadline)
             self._call("context", {}, deadline)

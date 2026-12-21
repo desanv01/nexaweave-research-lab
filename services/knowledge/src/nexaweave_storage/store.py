@@ -118,7 +118,8 @@ def migrate(connection: psycopg.Connection) -> None:
                               (2, "0002_source_evidence.sql"),
                               (3, "0003_research_imports.sql"),
                               (4, "0004_source_binaries.sql"),
-                              (5, "0005_legacy_reports.sql")):
+                              (5, "0005_legacy_reports.sql"),
+                              (6, "0006_source_documents.sql")):
         sql = files("nexaweave_storage").joinpath("migrations", filename).read_text("utf-8")
         migrations.append((version, sql, hashlib.sha256(sql.encode("utf-8")).hexdigest()))
     try:

@@ -65,7 +65,9 @@ export function ingestionPayload(v, status = false, execute = false) {
     } else {
       if (![1, 2].includes(v?.schema_version)) bad()
       const selector = v.schema_version === 1 ? 'operation_id' : 'evidence_id'
-      shape(v, 'schema_version source_revision ontology ' + selector)
+      const quote = v.schema_version === 2 && 'window_ceiling_microusd' in v
+      shape(v, 'schema_version source_revision ontology ' + selector + (quote ? ' window_ceiling_microusd' : ''))
+      if (quote && (execute ? !validPrice(v.window_ceiling_microusd) : v.window_ceiling_microusd !== null)) bad()
       id(v.source_revision)
       id(v[selector])
       validateOntology(v.ontology)
@@ -89,6 +91,15 @@ function canonical(v) {
   return v
 }
 const windowLimit = 32768
+const validPrice = v => typeof v === 'string' && /^[1-9]\d{0,18}$/.test(v) && BigInt(v) < 2n ** 63n
+
+// A reload or a competing tab reconstructs the very same reviewed batch.
+// The server derives operation IDs from this revision and each exact slice.
+export async function batchOntology(inspected, ontology) {
+  const { revision, ...definition } = validateOntology(ontology)
+  const material = [inspected.source.source_revision, inspected.source.text_sha256, canonical(definition)]
+  return { ...definition, revision: await urlUuid('nexaweave:document-batch:v1:' + JSON.stringify(material)) }
+}
 const retainedByteLimit = 1048576
 
 // The transport verifies the underlying retained text and excerpt hashes.
@@ -96,7 +107,8 @@ export function ingestionPassages(inspected) {
   const source = inspected?.source
   if (!source || typeof inspected.text !== 'string' || !Array.isArray(inspected.passages) ||
       !Number.isSafeInteger(source.codepoint_length) || !Number.isSafeInteger(source.byte_length) ||
-      source.codepoint_length <= windowLimit || source.byte_length < source.codepoint_length ||
+      source.codepoint_length < 1 || source.byte_length < source.codepoint_length ||
+      (source.codepoint_length <= windowLimit && inspected.passages.length < 2) ||
       source.byte_length > retainedByteLimit || source.byte_length > 4 * source.codepoint_length ||
       inspected.passages.length < 1 || inspected.passages.length > 100) return []
 
@@ -104,19 +116,31 @@ export function ingestionPassages(inspected) {
   if (points.length !== source.codepoint_length) return []
   const passages = [...inspected.passages].sort((a, b) => a.start - b.start)
   let end = 0
+  let page = passages[0].page === null ? null : 0
+  const seen = new Set()
   const selectable = []
   for (const [index, passage] of passages.entries()) {
-    if (passage.start !== end || !Number.isSafeInteger(passage.end) || passage.end <= end ||
+    if (seen.has(passage.evidence_id) || !Number.isSafeInteger(passage.start) || passage.start < end ||
+        !Number.isSafeInteger(passage.end) || passage.end <= passage.start ||
         passage.end > points.length) return []
+    seen.add(passage.evidence_id)
+    const gap = points.slice(end, passage.start).join('')
+    if (page === null) {
+      if (passage.page !== null || /[^\n\t]/.test(gap)) return []
+    } else {
+      if (!Number.isSafeInteger(passage.page) || passage.page <= page || /[^ \r\n\t]/.test(gap) ||
+          (gap && gap.split('\n\n').length - 1 < passage.page - Math.max(1, page))) return []
+      page = passage.page
+    }
     end = passage.end
-    if (passage.end - passage.start > windowLimit) continue
+    if (passage.end - passage.start > windowLimit) return []
     const content = points.slice(passage.start, passage.end).join('')
     const byteLength = enc.encode(content).length
-    if (byteLength <= windowLimit) {
-      selectable.push({ ...passage, ordinal: index + 1, count: passages.length, content, byteLength })
-    }
+    if (byteLength > windowLimit) return []
+    selectable.push({ ...passage, ordinal: index + 1, count: passages.length, content, byteLength })
   }
-  return end === points.length ? selectable : []
+  const forbidden = page === null ? /[^\n\t]/ : /[^ \r\n\t]/
+  return forbidden.test(points.slice(end).join('')) ? [] : selectable
 }
 
 async function sourceFingerprint(scope, inspected, payload, sourceFields) {
@@ -171,10 +195,10 @@ async function validateWindow(window, payload, group, operation) {
   if (window.evidence_id !== payload.evidence_id) bad()
   digest(window.sha256); digest(window.retained_sha256)
   const { start, end, page, ordinal, count, retained_codepoint_length: chars, retained_byte_length: bytes } = window
-  int(chars, retainedByteLimit, windowLimit + 1); int(bytes, Math.min(retainedByteLimit, 4 * chars), chars)
+  int(chars, retainedByteLimit, 1); int(bytes, Math.min(retainedByteLimit, 4 * chars), chars)
   int(start, chars - 1); int(end, chars, start + 1); int(count, 100, 1); int(ordinal, count, 1)
-  if (end - start > windowLimit || (ordinal === 1) !== (start === 0) ||
-      (ordinal === count) !== (end === chars) || start < ordinal - 1 || chars - end < count - ordinal) bad()
+  if (end - start > windowLimit || (chars <= windowLimit && count < 2) ||
+      start < ordinal - 1 || chars - end < count - ordinal) bad()
   if (page !== null) int(page, Number.MAX_SAFE_INTEGER, 1)
 
   const identity = [group, payload.source_revision, window.retained_sha256, start, end,
@@ -230,6 +254,16 @@ export async function validateIngestionResult(method, v, context) {
     const planning = method === 'ingestionPlan'
     const savedPlan = planning && context.payload.schema_version === 4
     const selected = method !== 'ingestionStatus' && context.payload.schema_version === 2
+    let ceiling
+    if (selected && 'window_ceiling_microusd' in context.payload) {
+      if (planning) {
+        ceiling = v.window_ceiling_microusd
+        if (!validPrice(ceiling)) bad()
+        v = { ...v }
+        delete v.window_ceiling_microusd
+      } else if (context.payload.window_ceiling_microusd !== context.known?.window_ceiling_microusd ||
+                 String(v.ceiling_microusd) !== context.payload.window_ceiling_microusd) bad()
+    }
     const common = 'schema_version scope operation_id episode_id fingerprint evidence_ids graph_ingestion_executed model_calls_made actual_usage_microusd'
     shape(v, common + (planning ? ' source_revision source_sha256 source_byte_length source_codepoint_length ontology_revision eligibility_codepoint_limit spending_authorized' : ' state budget_state ceiling_microusd receipt') + (selected ? ' window' : '') + (savedPlan ? ' project_revision execution_fingerprint' : ''))
     validateIngestionScope(v.scope); id(v.operation_id); id(v.episode_id); digest(v.fingerprint)
@@ -271,6 +305,7 @@ export async function validateIngestionResult(method, v, context) {
           !same(known.evidence_ids, v.evidence_ids))) bad()
     }
     if (enc.encode(JSON.stringify(v)).length > 262144) bad()
+    if (ceiling) return { ...v, window_ceiling_microusd: ceiling }
     return v
   } catch (e) { if (e.code === 'crypto_unavailable') throw e; bad() }
 }

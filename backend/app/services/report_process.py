@@ -12,7 +12,7 @@ import time
 from types import SimpleNamespace
 from .connected_report_client import (ReportError, BASE_NAMES, DEFAULT_LIMITS, FILE_BYTES, RESULT_BYTES, TOTAL_BYTES, digest,
     artifact_name, encoded, strict_json, validate_identity, validate_manifest)
-from .connected_report_context import validate_context, validate_references
+from .connected_report_context import native_evidence, validate_context, validate_full_report, validate_references
 from .report_models import BoundedReportModelFactory
 
 
@@ -184,7 +184,7 @@ def _append_claim_review(root, sections, context):
 
 def _await_control(connection, cancelled, action, deadline):
     """Prompt action-bound acknowledgement, then grant on the unchanged clock."""
-    if action not in ('go', 'admitted'):
+    if action not in ('go', 'admitted', 'access'):
         raise ReportError('report_uncertain')
     acknowledgement_deadline = min(deadline, time.monotonic() + 10)
     def receive(until):
@@ -250,6 +250,12 @@ def _child(connection, cancelled, frozen, factory, operation, deadline):
             _await_control(connection, cancelled, 'admitted', deadline)
             checkpoint()
 
+        def authorize_access():
+            checkpoint()
+            connection.send(('access',))
+            _await_control(connection, cancelled, 'access', deadline)
+            checkpoint()
+
         # Globals are assigned only in this spawned operation process.
         from .report_agent import ReportManager, ReportStatus
         from ..utils.locale import set_locale
@@ -257,9 +263,16 @@ def _child(connection, cancelled, frozen, factory, operation, deadline):
         ReportManager.REPORTS_DIR = str(output)
         set_locale(identity['options']['output_language'])
         checkpoint()
-        model = factory.create(deadline=deadline, checkpoint=checkpoint, first_call=first_call)
+        # The first call has its own durable admission handshake. Recheck
+        # later requests even when the fixture transport has no gateway.
+        access = {}
+        if 'source_context' in context:
+            access['request_admission'] = lambda number: authorize_access() if number > 1 else None
+        model = factory.create(deadline=deadline, checkpoint=checkpoint, first_call=first_call, **access)
         agent = create_connected_report_agent(context, requirement=identity['options']['requirement'],
             output_language=identity['options']['output_language'], model_client=model, include_claim_review=True)
+        if 'source_context' in context:
+            agent.authorize_tool = authorize_access
         report_id = identity['report_id']
 
         def progress(stage, percent, _message):
@@ -276,21 +289,12 @@ def _child(connection, cancelled, frozen, factory, operation, deadline):
         if report.status != ReportStatus.COMPLETED or report.outline is None:
             raise ReportError('report_failed')
         root = output / report_id
-        native_evidence = dict(schema_version=1, context_sha256=identity['context_sha256'],
-            native=identity['binding']['native'], coverage=identity['binding']['coverage'],
-            reference_keys=identity['binding']['reference_keys'], records=context['native_records'],
-            manifest=context['native_manifest'], search_ranking='lexical_only', semantic_support_status='not_reviewed')
-        if context['schema_version'] == 2:
-            native_evidence.update(schema_version=2, source_set=identity['binding']['source_set'],
-                sources=[{key: source[key] for key in
-                    ('source_revision', 'source_name', 'source_sha256', 'passages')}
-                    for source in context['sources']])
-        (root / 'native_evidence.json').write_bytes(encoded(native_evidence))
+        (root / 'native_evidence.json').write_bytes(encoded(native_evidence(context, identity['context_sha256'])))
         _append_claim_review(root, len(report.outline.sections), context)
         checkpoint()
         manifest = output_manifest(root, len(report.outline.sections))
         with report_files(root, manifest) as content:
-            validate_references(content['full_report.md'].decode('utf-8'), context)
+            validate_full_report(content['full_report.md'].decode('utf-8'), context)
             for name in content:
                 if name.startswith('section_'):
                     validate_references(content[name].decode('utf-8'), context, require_native=False)
@@ -342,6 +346,8 @@ class ReportProcess:
         self.frozen, self.factory, self.root = frozen, model_factory, Path(operation_root)
 
     def run(self, *, checkpoint, first_call, progress, cancelled, heartbeat=None, reauthorize=None, deadline=None):
+        if 'source_context' in self.frozen.get('context', {}) and not callable(reauthorize):
+            raise ReportError('conflict')
         ceiling_deadline = time.monotonic() + self.frozen['identity']['limits']['max_run_seconds']
         deadline = ceiling_deadline if deadline is None else min(deadline, ceiling_deadline)
         if _managed_windows_factory(self.factory):
@@ -417,6 +423,12 @@ class ReportProcess:
                         if reauthorize is not None:
                             reauthorize()
                         admission_checkpoint(); first_call(); admission_checkpoint(); parent.send(('admitted',)); first_admitted = True
+                    elif (message == ('access',) and ready and 'source_context' in self.frozen['context']
+                          and callable(reauthorize)):
+                        parent.send(('checking', 'access'))
+                        reauthorize()
+                        admission_checkpoint()
+                        parent.send(('access',))
                     elif type(message) is tuple and len(message) == 2 and message[0] == 'progress' and ready:
                         progress(message[1])
                     elif type(message) is tuple and len(message) == 2 and message[0] == 'done' and ready and first_admitted:
@@ -705,6 +717,12 @@ class ReportProcess:
                     admission_checkpoint()
                     outgoing.put_nowait(('admitted',))
                     first_admitted = True
+                elif (message == ('access',) and ready and 'source_context' in self.frozen['context']
+                      and callable(reauthorize)):
+                    outgoing.put_nowait(('checking', 'access'))
+                    reauthorize()
+                    admission_checkpoint()
+                    outgoing.put_nowait(('access',))
                 elif len(message) == 2 and message[0] == 'progress' and ready:
                     progress(message[1])
                 elif len(message) == 2 and message[0] == 'done' and ready and first_admitted:

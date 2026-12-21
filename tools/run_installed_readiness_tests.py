@@ -20,7 +20,7 @@ TEST = ROOT / "services/knowledge/tests/test_installed_readiness_http_integratio
 CASE = "test_clean_installed_migrations_and_owned_metadata_restart"
 RETAINED_OCR_CASE = "test_installed_research_local_ocr_upload_and_restart"
 RETAINED_OCR_SELECTION = "NEXAWEAVE_TEST_SCANNED_OCR"
-OCR_SOURCE_VALIDATION_PIN = (2655, "2c934cd4e6abce5f6cd4225be7ed42e4afba0d73ab719a32a0df02f7100ab234")
+OCR_SOURCE_VALIDATION_PIN = (4329, "44118e9367d9caf97d99a16fe4d96f2972b4e3b8ad7f244344da16210ac8df90")
 MANAGED_SELECTION = "NEXAWEAVE_W81_MANAGED_READINESS"
 MANAGED_ADDRESS = "NEXAWEAVE_W81_MANAGED_TEMPORAL_ADDRESS"
 MANAGED_FIXTURE = "127.0.0.1:17233"
@@ -42,7 +42,7 @@ MIGRATIONS = {
         "0002_source_evidence.sql",
         "0003_research_imports.sql",
         "0004_source_binaries.sql",
-        "0005_legacy_reports.sql",
+        "0005_legacy_reports.sql", "0006_source_documents.sql",
     ),
     "nexaweave_knowledge": ("0001_knowledge_operations.sql", "0002_scope_bindings.sql"),
     "nexaweave_execution": (
@@ -54,6 +54,7 @@ MIGRATIONS = {
     ),
 }
 MIGRATION_PINS = {
+    ("nexaweave_storage", "migrations/0006_source_documents.sql"): (3036, "7ead3968932099d1db76d568cfc8a2bd6b53663dfef1dbf5d2c618370ebc8e8c"),
     ("nexaweave_execution", "migrations/activity_0001.sql"): (2960, "8a0caa138d7552ab4ce171283f77c11ee4847f3e3fcf228ad9ee37777fac2593"),
     ("nexaweave_execution", "migrations/actor_0001.sql"): (3545, "9a0ce1f9ace4825e03f5f3dcb45d55061aad086cd3223a87451e261c69affd07"),
     ("nexaweave_execution", "migrations/0002_spending.sql"): (4448, "d55f85d5d0312f312bdf2afbbfb19c892054d04659a8d5d34ed21f1fb963010d"),
@@ -78,10 +79,26 @@ MIGRATION_PINS = {
 }
 DRIVERS = {
     "nexaweave_storage": (
-        ("store.py", 13449, "64274e975932072686d39d9fbc2568cc50fabb0e079617cbbe16133063548d2e"),
+        ("original_pdf.py", 447, "2de9057dc15e53eec58eeb2115ee63cc346cda6bfc58fc2d3529f179921c4905"),
+        ("document_docx.py", 15396, "b479244344eb61bfce5cd6d72ed6964b330793948a339207096168a08220cb4d"),
+        ("document.py", 5714, "c73162d96cf7dc1f4670f3ad1cfa58973021a17572e802d09d813e73fc550036"),
+        ("source.py", 25045, "7a5f70c713a7aefb83c0bcb33c7db14c7a71bc26e8ed26c45e8416642dcd5493"),
+        ("pdf_layout.py", 7181, "171062c963b2fae83c94e7894ef95631ed09e10cde8512a75dfd40b786af607a"),
+        ("pdf_ocr.py", 8462, "d811a32c3f56954fe2b64a34f5dea279a6a5b87feaf678d206f0957c8a9fd541"),
+        ("pdf.py", 7695, "ed26443e42f66caf71d22ba8a0886fb93aa2d698337776d9d1abde189814cda9"),
+        ("store.py", 13513, "74fd17c51fe70db96d5aff0ec4a18a74410fd60983bd42bae4255a153d7c93a4"),
         ("__main__.py", 11634, "401c434163982ebee95aa7c81f761297109cc33c3e339b0c5fc7e20dadb60588"),
     ),
     "nexaweave_knowledge": (
+        ("source_validation.py", 4329, "44118e9367d9caf97d99a16fe4d96f2972b4e3b8ad7f244344da16210ac8df90"),
+        ("source_library.py", 21201, "2709bf31bad11238ebe82a46cac7e624b92f3e94781170ecc9b0d997711ca8d5"),
+        ("passage_research.py", 7089, "918800f5a89100f64c8c514bb24704456facb9ca3c47532e049b95e0d3f8d7b2"),
+        ("source_bridge.py", 12025, "83978fe4162577a6fa26e9028850c655118b1eb04519ae5f0d5511462db22238"),
+        ("research_contracts.py", 13168, "f8dc241b92995b0448d2f63e7e64447c24461688f0e5fbd7a591f7b0d8881f97"),
+        ("research_cli.py", 2698, "77d94fa143ee1029b8c9cffa6599ca99333efccfd7772149eec6c3a943b45888"),
+        ("ingestion_recovery.py", 10539, "039f4baaf1bb070cb0c13e4c850d3068d66a5acb5a90c80b491925d38d76c3ff"),
+        ("evidence_research.py", 26690, "19e08a45c366162cddcf0509bf530cd83516c14ad6fe4626464672329640a687"),
+        ("evidence_dispatcher.py", 6801, "8e79fcbb15949a72440c4b7e72a7dad7f411ad17420b7a063ea7140b59836a29"),
         ("operations.py", 35987, "58a5d0285deac764e6abfb4f2e3baaca6387b93c73897d7422d9ecb4ece9867d"),
         ("provider.py", 29997, "7b12a3b328f26376941e9a77bb8d6a90d90064cae28bb99ff948ec4390157aae"),
         ("provider_metering.py", 10840, "c209d0028090376d82aecf6bc9460361ea28e4caa773f8b56abcffc0b29ac441"),
@@ -113,14 +130,35 @@ DRIVERS = {
     ),
 }
 STARTUP = (
+    ("backend/app/services/prepared_profile_inspection.py", 33390, "f4c3400ac66da939966721aedb5fbca9fa1dfdb66c02854fc61819491f4d3b26"),
+    ("backend/app/services/simulation_config_generator.py", 44876, "cfd61c47082b734ebfddeb8b0a42290f8430999b93d9ad5b9645968ca5a2a7fb"),
+    ("backend/app/services/preparation_dependencies.py", 5535, "2b947e86fce49789fd71aed9b67e189adf7e5d68190fd10eb227868a90240d24"),
+    ("backend/app/utils/ocr_review.py", 8312, "9da9e8bca497111c625fb923ecbdd60ffcca8c074415106ad27c13c9cb444a77"),
+    ("backend/app/utils/ocr_contract.py", 6569, "8c4997a04666e082dd87075d83951ff0083f48c4b09cf028411cf8775b80ca8a"),
+    ("backend/app/utils/parser_worker.py", 6190, "b4b61d13d9263a3a784bb30d1127d5e32181d215e42c49e403a74d302942018e"),
+    ("backend/app/utils/parser_process.py", 16090, "1e471124b670d0ad9a94da66de93903d4dc19ba7811f94a26b7f22332a6cbf76"),
+    ("backend/app/utils/file_parser.py", 39303, "53b968c535f1390ff87c1f2108612972d86adbc996ea2e89ac2bc3e88a3eea9f"),
+    ("backend/app/source_library_api.py", 7737, "e5e78009a6a4cef7a2d3998f56db24cc479a99398744210d67319616e61e0cfc"),
+    ("backend/app/source_ingestion_api.py", 6394, "bdc220217ad0c76b2f640392d2dfd7c7019538bd045b60aace8134a088c6063c"),
+    ("backend/app/services/report_windows_child.py", 6249, "20feff2cedccd016ebcc5bf97f45e6d1969afc4b612a5228dda7aa5f43a1598e"),
+    ("backend/app/services/report_process.py", 39359, "48ee5f7d5694e7f67bac0d2d30a13c143b79392632384123402a12732bada9ee"),
+    ("backend/app/services/report_agent.py", 117811, "791f11b945f4c9162b966b05a2d09f5e8edf0aad44d17b453c6b2155b92f4fbf"),
+    ("backend/app/services/knowledge_source_facade.py", 18039, "95b7f873d1bc569e58dd17ef23e2f1f0ad62e4fafffbcc14954f6854b8b4b2ec"),
+    ("backend/app/services/knowledge_source_client.py", 43802, "a3c5ae6b67191389ab96e0b120c247511a2d95b3d42db38f5220f2cc9c0428c7"),
+    ("backend/app/services/knowledge_ingestion_client.py", 20154, "46c222892e76d2f8f35850cc49ab32cc4cbe5e289b50c63f636ff2d055f57b77"),
+    ("backend/app/services/knowledge_evidence_facade.py", 15565, "ce9530eac7438983efab6570ce3271c4a6439120a470a4957aaa6ee7971e40bd"),
+    ("backend/app/services/knowledge_evidence_client.py", 9943, "c6b403ff7afcc91a99b52298605e721012e8b96f099cfbdf892806fffc733092"),
+    ("backend/app/services/connected_followup_context.py", 5700, "af8b19a2da9d92c730e378b8cf499be6efcb1ace4de942a86520c4074f1d015b"),
+    ("backend/app/knowledge_read_app.py", 15828, "afd3bf0a7da4382d9d756c9199a6d8d0b442419e3ee4cdacf8b7baeecf60492c"),
+    ("backend/app/api/graph.py", 46126, "20817a6d4c5feec2b7c4b8190bd17394d7ac89bdf1810100346982e8e5e33f9e"),
     ("backend/app/services/report_gateway.py", 10386, "3009157f6f513e90d7f6a34ac973268ec5fd4bf8221549feca2e67fb9ec24b32"),
     ("backend/app/services/research_transport.py", 8544, "ac1869e6f82ad38b9a8e86566b60e7afb2697cfc0e040470fd809b16118cd644"),
     ("backend/app/services/native_metering.py", 16099, "9602fb97783b7d1349f7005e00d8e84ab4c506a89d805ac753d2d79b842c9396"),
-    ("backend/app/services/durable_followup_host.py", 24260, "26450d368aedfd762af35d620e80947598d1ada4a352f2966ef0968e052f48f2"),
-    ("backend/app/services/durable_report_host.py", 20469, "d11f90feb1c9733b9c7351c965b5fa029788560ca8224fdadab0dcd74baf22b6"),
+    ("backend/app/services/durable_followup_host.py", 25655, "118af382206e9a52d956c060683afb5866a6795712dacfea2c30a8c4216fae3e"),
+    ("backend/app/services/durable_report_host.py", 21548, "062b0e007c6d87dd7568460fa3b0e328c54561f116882d82af1cbf45d6423a1f"),
     ("backend/app/services/durable_native_launch_host.py", 55878, "f2fe96033a58e6dd6141280fbb7f160878859d84fd9a9cdbc03677800ad39fa1"),
-    ("backend/app/services/durable_preparation_host.py", 62648, "89afd91d939785d4c58c930036ea521f65a310eac4f0fd552c2e3ee1d38e67a1"),
-    ("backend/app/services/evidence_challenge.py", 13919, "f73b91876ef355d6e7db7caf4c5802b7c4aea2509ff0983e7e635ab99c841dca"),
+    ("backend/app/services/durable_preparation_host.py", 61998, "fc953f50735cf57f653ac37967903be670e4f12cda4fe6ef42f78540ef0ebd39"),
+    ("backend/app/services/evidence_challenge.py", 14175, "459c853199979de2b95b14e1d4fc92f0d4066c5ddbcc42c715e6ce5c33eddbcf"),
     ("backend/app/native_launch_api.py", 6413, "443fc5ca4f1abda9812eb1118434cb806fa6f75bc2c24afbc21245b14bfbf914"),
     ("backend/app/services/actor_operations.py", 18368, "b02a85ed40774d45be1470a39d0a511d61d986e18a6745db2591d2ff65820e83"),
     ("backend/app/services/actor_allowance.py", 8426, "be486cb409ab9b13674cf04919cf35d6448f4ef7075913088535b50b5a1b889a"),
@@ -138,9 +176,9 @@ STARTUP = (
     ("backend/app/services/activity_report.py", 5492, "f1b255a7d00861a6b28e7287048d558d039528b8ae0bee4d7bbcff4f52d52a3e"),
     ("backend/app/services/run_activity.py", 8434, "fbdbb13e0db194bde4817c2f26fb59e98bcc8d06cb46b18c4664beee21824377"),
     ("backend/app/services/feed_policy.py", 4380, "05e78b760f14fdb34ebb50cecff889b20c3408ed58c1da35d12d342924c41e9c"),
-    ("backend/app/services/connected_report_context.py", 25355, "a753643735f25cb8cfb1387b951972bed0b43c7b839d3846eda18f776d41ee2d"),
-    ("backend/app/services/connected_report_tools.py", 7588, "9b3db64948d123e10d412613039caf6bff1317d04b6e7cb2713aaa665e01d005"),
-    ("backend/app/services/followup_process.py", 28152, "369a4f6f599dba909c6c25fa2bcac6b714b2b3e7ba8bdad52a01abd8024079e5"),
+    ("backend/app/services/connected_report_context.py", 32289, "2bf3e12764ab389442efb1e6e1e9c295241ff0bc0e8adc2d950cd4080b9cbb5a"),
+    ("backend/app/services/connected_report_tools.py", 9022, "bae4dce9d174aa7452b7b1782196027681d61380a5f0a6c71aca170faf77eff6"),
+    ("backend/app/services/followup_process.py", 28857, "b7783bbe8e88271be52b0c76e7601deb654c2e4a5c002b93a93c733f0fd9f12d"),
     ("backend/app/services/native_observations_host.py", 26184, "0306988cb88fff680d44f50be7ffdca5d09b6cd49c2ad1a0a6a8a83463ddfe03"),
     ("backend/app/services/native_observations_facade.py", 3514, "149dc8d33b4340ab88a6d7b08387043e4100165f1abd27e8f8a355922eeb7837"),
     ("backend/app/services/native_reddit_checkpoint.py", 18900, "41d761553ada64f592bc05b526807960391c9139af537b0e3bff075dd604f4bd"),

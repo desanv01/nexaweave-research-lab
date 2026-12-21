@@ -83,7 +83,8 @@ class _ChildConnection:
                 if frame is None or frame == ['cancel']:
                     self.cancelled.set()
                     return
-                if frame not in (['checking', 'go'], ['go'], ['checking', 'admitted'], ['admitted']):
+                if frame not in (['checking', 'go'], ['go'], ['checking', 'admitted'], ['admitted'],
+                                 ['checking', 'access'], ['access']):
                     raise ValueError
                 self.controls.put_nowait(tuple(frame))
         except (ValueError, OSError, TypeError, queue.Full):
