@@ -683,6 +683,11 @@ async def step_native_round(platform, result, config, db_path, action_logger,
         result.env, config, simulated_hour, round_index,
         simulated_minutes=simulated_minutes, native_dependencies=native_dependencies, activity=activity,
     )
+    # Finish the original sample first. A withheld turn changes only the
+    # interactive actor list, never incoming transfers or the round boundary.
+    exclusion = getattr(native_dependencies, "withheld_turn", None)
+    if exclusion is not None:
+        active_agents = exclusion.select(platform, round_num, simulated_minutes, active_agents)
     if action_logger:
         action_logger.log_round_start(round_num, simulated_hour)
 

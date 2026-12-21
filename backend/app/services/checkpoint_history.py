@@ -45,7 +45,8 @@ def _validated_open(value, graph, scope, principal, ref):
     from .native_launch_client import validate_result
     from .preparation_client import validate_result as validate_ready
 
-    if set(value) != {'schema_version', 'preparation', 'capture', 'continuation', 'checkpoint_info'}:
+    fields = {'schema_version', 'preparation', 'capture', 'continuation', 'checkpoint_info'}
+    if set(value) not in (fields, fields | {'fork'}) or ('fork' in value and type(value['fork']) is not dict):
         raise ValueError
     integer(value['schema_version'], 1, 1)
     parent = validate_result(value['capture'], graph, scope, ref, 'status')
@@ -56,9 +57,9 @@ def _validated_open(value, graph, scope, principal, ref):
     if (ready['state'] != 'ready' or ready['receipt']['artifact_sha256'] != origin['artifact_sha256']
             or ready['options']['platforms'] != req['platforms']):
         raise ValueError
-    info, child = value['checkpoint_info'], value['continuation']
+    info, control, fork = value['checkpoint_info'], value['continuation'], value.get('fork')
     if parent['state'] != 'completed' or parent['cancel_requested']:
-        if child is not None or info is not None:
+        if control is not None or fork is not None or info is not None:
             raise ValueError
         return
     digest = parent['receipt']['evidence_sha256']
@@ -74,16 +75,28 @@ def _validated_open(value, graph, scope, principal, ref):
     else:
         cut = 0 if version == 4 else 1
         integer(info['completed_round'], cut, cut)
-    if child is not None:
-        child_ref = dict(schema_version=version, launch_id=child['request']['run_id'],
+    seen = {req['run_id']}
+    for mode, child in (('continue', control), ('fork', fork)):
+        if child is None:
+            continue
+        child_version = 3 if version == 2 and mode == 'fork' else version
+        child_ref = dict(schema_version=child_version, launch_id=child['request']['run_id'],
                          launch_sha256=child['launch_sha256'])
         child = validate_result(child, graph, scope, child_ref, 'status')
         sub = child['request']
-        if (child['checkpoint']['mode'] != 'continue' or child['preparation'] != origin
-                or sub['source_run_id'] != req['run_id'] or sub['run_id'] == req['run_id']
-                or sub['checkpoint_sha256'] != digest or sub['principal'] != principal
-                or sub['runtime_sha256'] != req['runtime_sha256'] or sub['platforms'] != req['platforms']):
+        if (child['checkpoint']['mode'] != mode or child['preparation'] != origin
+                or sub['source_run_id'] != req['run_id'] or sub['run_id'] in seen
+                or sub['checkpoint_sha256'] != digest
+                or any(sub[key] != req[key] for key in req if key not in ('run_id', 'schema_version'))):
             raise ValueError
+        seen.add(sub['run_id'])
+        if mode == 'fork' and version in (4, 5):
+            change = sub['intervention']
+            actors = len(ready['actors'])
+            if (not 2 <= actors <= 8 or change['actor_id'] >= actors
+                    or (version == 4 and change['actor_id'] == req['seed'] % actors)
+                    or (version == 5 and change['round'] != info['completed_round'] + 1)):
+                raise ValueError
 
 
 def reply_for(method, value, settings, ref):
@@ -205,27 +218,31 @@ def _history(host, offset):
                 next_offset=offset + PAGE if len(page) > PAGE else None)
 
 
-def _child(host, parent):
+def _child(host, parent, *, fork=False):
+    from dataclasses import replace
     from nexaweave_execution.native_launch_store import transaction
     # A claimed child always wins over an abandoned review. A planned child
     # may be reopened for review, never auto-started by a read.
     with transaction(host.connect) as conn:
         selected = conn.execute(
             """SELECT run_id FROM mf_native_launch.plans
-               WHERE principal=%s AND source_run_id=%s AND intervention IS NULL
-                 AND (dispatch_claimed OR state='planned')
+               WHERE principal=%s AND source_run_id=%s AND (intervention IS NOT NULL)=%s
+                 AND (intervention IS NOT NULL OR dispatch_claimed OR state='planned')
                ORDER BY dispatch_claimed DESC,updated_at DESC,run_id DESC LIMIT 1""",
-            (host.principal, parent.run_id)).fetchone()
+            (host.principal, parent.run_id, fork)).fetchone()
         if selected is None:
             return None
         row = host.store._get(conn, host.principal, selected[0])
     identity = row.frozen['identity']
     source = parent.frozen['identity']
+    version = 3 if fork and source['schema_version'] == 2 else source['schema_version']
+    original = replace(row.request, schema_version=1, run_id=parent.run_id,
+                       source_run_id=None, checkpoint_sha256=None, intervention=None)
     if (row.source_run_id != parent.run_id or parent.state != 'completed'
+            or identity['schema_version'] != version or original != parent.request
+            or identity['checkpoint']['mode'] != ('fork' if fork else 'continue')
             or row.request.checkpoint_sha256 != parent.receipt['evidence_sha256']
-            or any(identity[key] != source[key] for key in
-                   ('schema_version', 'scope', 'display_graph_id', 'preparation'))
-            or row.request.runtime_sha256 != parent.request.runtime_sha256):
+            or any(identity[key] != source[key] for key in ('scope', 'display_graph_id', 'preparation'))):
         raise NativeLaunchError('conflict')
     return row
 
@@ -306,7 +323,7 @@ def _open(host, ref):
     if row.state != parent['state'] or row.receipt != parent['receipt']:
         raise NativeLaunchError('conflict')
     ready = host.preparation.status(descriptor)
-    child, info = None, None
+    child, fork, info = None, None, None
     if row.state == 'completed' and not row.cancel_requested:
         if row.workflow is None:
             raise NativeLaunchError('native_launch_uncertain')
@@ -314,10 +331,16 @@ def _open(host, ref):
         linked = _child(host, row)
         if linked is not None:
             child = host.status(_ref(linked))
+        alternate = _child(host, row, fork=True)
+        if alternate is not None:
+            fork = host.status(_ref(alternate))
     if _capture(host, ref)[0] != row:
         raise NativeLaunchError('conflict')
-    return dict(schema_version=1, preparation=ready, capture=parent, continuation=child,
-                checkpoint_info=info)
+    result = dict(schema_version=1, preparation=ready, capture=parent, continuation=child,
+                  checkpoint_info=info)
+    if fork is not None:
+        result['fork'] = fork
+    return result
 
 
 def retire_stop(host, row):

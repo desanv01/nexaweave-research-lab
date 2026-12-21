@@ -24,6 +24,10 @@ class NativeObservationsFacade:
     def execute(self, graph_id, payload):
         return self._execute(graph_id, validate_payload(payload))
 
+    def experiment(self, graph_id, operation, payload):
+        from .experiment_recording import validate_request
+        return self._execute(graph_id, validate_request(operation, payload), operation=operation)
+
     def activity(self, graph_id, payload):
         from .run_activity import validate_activity
         return self._execute(graph_id, validate_activity(payload), operation='activity')

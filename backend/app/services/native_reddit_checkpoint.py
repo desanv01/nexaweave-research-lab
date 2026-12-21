@@ -197,10 +197,17 @@ def _observe_seed(seed, cursor, producer=None):
                  simulated_minutes=1, data=data))
 
 
-async def _advance(env, clock, cursor, actor_id, content):
+async def _advance(env, clock, cursor, actor_id, content, *, intervention=None):
     platform = env.platform
     await _idle(platform)
     clock.advance()
+    decision = None
+    if intervention is not None:
+        from .native_interventions import record_commenter
+
+        decision = record_commenter(intervention, actor_id, intervention.actor_id,
+                                    clock.elapsed_seconds // 60)
+        actor_id = intervention.actor_id
     await platform.update_rec_table()
     actor = env.agent_graph.get_agent(actor_id)
     result = await actor.perform_action_by_data("create_comment", post_id=1, content=content)
@@ -224,8 +231,11 @@ async def _advance(env, clock, cursor, actor_id, content):
                  action='CREATE_COMMENT', outcome='committed', native_id=cursor + 1,
                  simulated_minutes=clock.elapsed_seconds // 60,
                  data=dict(post_id=1, comment_id=1, content=content)))
-    return {"trace_cursor": cursor + 1, "actor_id": actor_id, "post_id": 1, "comment_id": 1,
+    step = {"trace_cursor": cursor + 1, "actor_id": actor_id, "post_id": 1, "comment_id": 1,
             "clock": clock.wire()}
+    if decision is not None:
+        step["intervention_event"] = decision
+    return step
 
 
 async def _close(env):
@@ -329,7 +339,7 @@ def _restore_manifest(checkpoint, expected_digest, producer_pid, producer_scope,
 
 
 async def restore_reddit_checkpoint(prepared, request, *, producer_request, producer_pid,
-                                    checkpoint_dir, expected_digest, child_dir, deadline):
+                                    checkpoint_dir, expected_digest, child_dir, deadline, intervention=None):
     import oasis
     from oasis.social_agent.agents_generator import connect_platform_channel
     from oasis.social_platform.channel import Channel
@@ -347,6 +357,10 @@ async def restore_reddit_checkpoint(prepared, request, *, producer_request, prod
     _disjoint_native_paths(root, checkpoint, child)
     manifest, clock, raw = _restore_manifest(checkpoint, expected_digest, producer_pid, _scope(prepared, producer_request),
                                              config_digest, profiles, actor_id, deadline)
+    if intervention is not None:
+        from .native_interventions import reddit_commenter
+
+        reddit_commenter(intervention, manifest["next_command"]["actor_id"], len(profiles))
     graph = _agent_graph(prepared, profiles)
     _remaining(deadline)
     child.mkdir(mode=0o700)
@@ -383,7 +397,7 @@ async def restore_reddit_checkpoint(prepared, request, *, producer_request, prod
         try:
             async with asyncio.timeout(_remaining(deadline)):
                 env.platform_task = asyncio.create_task(platform.running())
-                step = await _advance(env, clock, cursor, actor_id, content)
+                step = await _advance(env, clock, cursor, actor_id, content, intervention=intervention)
         finally:
             if hasattr(env, "platform_task"):
                 await _close(env)

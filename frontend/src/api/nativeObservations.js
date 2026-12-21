@@ -3,6 +3,7 @@ import { WorkbenchError, uniqueJson } from './workbench.js'
 import { nativeLaunchIdentity, observableNativeLaunch, validateNativeLaunchResult } from './nativeLaunch.js'
 import { sha256 } from './sourceLibrary.js'
 import { redditCheckpointText } from './simulationPreparation.js'
+import { labRequest, validateLabReply, verifyLabWire } from './experimentLab.js'
 const encoder = new TextEncoder()
 const fail = (code = 'invalid_reply') => { throw new WorkbenchError(code) }
 const fields = (v, keys) => { if (!v || Object.getPrototypeOf(v) !== Object.prototype || Object.keys(v).sort().join('|') !== keys.split(' ').sort().join('|')) fail() }
@@ -30,8 +31,8 @@ export function nativeObservationsPayload(value) {
   try {
     fields(value, 'schema_version launch_id launch_sha256 platform offset limit')
     const reddit = value.schema_version === REDDIT_VERSION
-    const platforms = reddit ? ['reddit'] : value.schema_version === 2 ? ['twitter'] : ['twitter', 'reddit']
-    if (![1, 2, REDDIT_VERSION, PAIRED_VERSION].includes(value.schema_version) || !canonicalUuid(value.launch_id) || !platforms.includes(value.platform)) fail()
+    const platforms = reddit ? ['reddit'] : [2, 3].includes(value.schema_version) ? ['twitter'] : ['twitter', 'reddit']
+    if (![1, 2, 3, REDDIT_VERSION, PAIRED_VERSION].includes(value.schema_version) || !canonicalUuid(value.launch_id) || !platforms.includes(value.platform)) fail()
     hash(value.launch_sha256); integer(value.offset, reddit ? REDDIT_TRACE_RECORDS : 10000); integer(value.limit, 20, 1)
     const raw = JSON.stringify(value); if (encoder.encode(raw).length > 4096) fail()
     return raw
@@ -45,7 +46,7 @@ export async function nativeObservationSelection(value, graph) {
     const launch = await validateNativeLaunchResult(value.launch, { graph, payload: nativeLaunchIdentity(value.launch), preparation: value.preparation, known: value.launch })
     if (!observableNativeLaunch(launch)) fail()
     if (Object.hasOwn(value, 'checkpoint_info')) {
-      if (launch.checkpoint?.mode !== 'continue') fail()
+      if (!['continue', 'fork'].includes(launch.checkpoint?.mode)) fail()
       const r = launch.request
       validateBoundary(value.checkpoint_info, r.source_run_id, r.checkpoint_sha256, r.platforms, launch.schema_version, r.max_rounds)
       return { launch, preparation: value.preparation, checkpoint_info: value.checkpoint_info }
@@ -88,7 +89,7 @@ export function parseObservationRecord(raw) {
   inspect(value, 1)
   return value
 }
-function validateRedditRecord(record, index, actorCount, preparation) {
+function validateRedditRecord(record, index, actorCount, preparation, commenter) {
   fields(record, 'index trace_id actor_id action simulated_at data')
   integer(record.index, index, index)
   integer(record.trace_id, index + 1, index + 1)
@@ -113,7 +114,7 @@ function validateRedditRecord(record, index, actorCount, preparation) {
   fields(record.data, id + ' content')
   integer(record.data[id], 1, 1)
   redditCheckpointText(record.data.content)
-  if (record.actor_id !== (post ? checkpoint.seed_post.poster_agent_id : seed % actorCount)
+  if (record.actor_id !== (post ? checkpoint.seed_post.poster_agent_id : commenter ?? seed % actorCount)
       || record.data.content !== (post ? checkpoint.seed_post.content : checkpoint.comment)) fail()
 }
 
@@ -131,7 +132,7 @@ function validateRedditPage(value, launch, preparation, knownPage) {
   const end = Math.min(total, value.offset + value.limit)
   if (value.offset > total || !Array.isArray(value.records) || value.records.length !== end - value.offset
       || value.next_offset !== (end < total ? end : null)) fail()
-  for (const [i, record] of value.records.entries()) validateRedditRecord(record, value.offset + i, actorCount, preparation)
+  for (const [i, record] of value.records.entries()) validateRedditRecord(record, value.offset + i, actorCount, preparation, launch.request.intervention?.actor_id)
   if (!knownPage) return
   if (knownPage.schema_version !== REDDIT_VERSION || knownPage.platform !== value.platform
       || knownPage.total_records !== total || ascii(knownPage.evidence) !== ascii(value.evidence)
@@ -431,7 +432,7 @@ export async function validateNativeObservationsResult(value, { graph, payload, 
       validateRedditPage(value, launch, selected.preparation, knownPage)
       return value
     }
-    const restored = launch.schema_version === 2
+    const restored = [2, 3].includes(launch.schema_version)
     await validateOutputManifest(value.manifest, launch.request.platforms, restored, launch.receipt.evidence_sha256)
     integer(value.total_records, 10000)
     if (value.offset > value.total_records || !Array.isArray(value.records) || value.records.length !== Math.min(value.limit, value.total_records - value.offset)) fail()
@@ -603,11 +604,12 @@ async function validateEventStatusResult(value, payload, selection, recordedAt) 
   } catch { fail() }
 }
 
-export function createNativeObservationsChannel({ fetchImpl, deadlineMs, connection, denied }) {
+export function createNativeObservationsChannel({ fetchImpl, deadlineMs, connection, denied, plans }) {
   let epoch = 0, active = null
   function clear() { epoch++; active?.abort(); active = null }
   async function read(operation, payload, selection, knownPage) {
     const event = operation === 'event-status'
+    const lab = ['recording', 'compare', 'experiment-report'].includes(operation)
     const current = connection()
     if (!current) fail('disconnected')
     // A separate finite epoch covers both transport and asynchronous hashes.
@@ -626,9 +628,23 @@ export function createNativeObservationsChannel({ fetchImpl, deadlineMs, connect
       }, reject).finally(() => controller.signal.removeEventListener('abort', aborted))
     })
     try {
-      const raw = event ? eventStatusPayload(payload) : nativeObservationsPayload(payload)
-      payload = JSON.parse(raw); selection = detach(selection); if (knownPage) knownPage = detach(knownPage)
-      const admitted = await guarded(nativeObservationSelection(selection, current.graph)); owned()
+      let readPlans = plans
+      if (lab && !readPlans) {
+        // An opened Recent operation can authorize this recording read only.
+        // Keep it out of the plan registry used by Start and Cancel.
+        if (operation !== 'recording') fail('invalid_request')
+        const { launch } = await guarded(nativeObservationSelection(selection, current.graph)); owned()
+        if (launch.schema_version !== 1) fail('invalid_request')
+        readPlans = new Map([[launch.request.run_id, { plan: launch }]])
+      }
+      const raw = lab ? labRequest(operation, payload, readPlans, current.graph) :
+        event ? eventStatusPayload(payload) : nativeObservationsPayload(payload)
+      payload = JSON.parse(raw)
+      let admitted
+      if (!lab) {
+        selection = detach(selection); if (knownPage) knownPage = detach(knownPage)
+        admitted = await guarded(nativeObservationSelection(selection, current.graph)); owned()
+      }
       let recordedAt
       if (event) {
         if (!knownPage || [REDDIT_VERSION, PAIRED_VERSION].includes(admitted.launch.schema_version)) fail('invalid_request')
@@ -640,15 +656,15 @@ export function createNativeObservationsChannel({ fetchImpl, deadlineMs, connect
         const record = page.records.find(item => item.index === payload.record_index)
         if (ascii(nativeObservationEventLocator(page, record, payload.schema_version)) !== ascii(payload)) fail('invalid_request')
         if (payload.schema_version === EVENT_TIMING_VERSION) recordedAt = parseObservationRecord(record.raw_json).recorded_at_utc
-      } else if (payload.schema_version !== admitted.launch.schema_version
+      } else if (!lab && (payload.schema_version !== admitted.launch.schema_version
           || payload.launch_id !== admitted.launch.request.run_id || payload.launch_sha256 !== admitted.launch.launch_sha256
-          || !admitted.launch.request.platforms.includes(payload.platform)) fail('invalid_request')
+          || !admitted.launch.request.platforms.includes(payload.platform))) fail('invalid_request')
       const response = await guarded(fetchImpl(`${current.origin}/api/native-observations/${operation}/${current.graph}`, { method: 'POST', headers: { Authorization: `Bearer ${current.token}`, 'Content-Type': 'application/json' }, body: raw, signal: controller.signal, redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' }))
       responseBody = response.body; owned()
       if ([401, 403].includes(response.status)) { denied(); fail(response.status === 401 ? 'unauthorized' : 'origin_denied') }
       if ([404, 501, 503].includes(response.status) && !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '')) fail('observations_unavailable')
       if (response.redirected || response.type === 'opaqueredirect' || !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '') || !response.body?.getReader) fail()
-      const cap = 262272, length = response.headers.get('content-length')
+      const cap = lab ? 2 * 1024 * 1024 : 262272, length = response.headers.get('content-length')
       if (length && (!/^\d+$/.test(length) || Number(length) > cap)) fail('result_too_large')
       reader = response.body.getReader(); const decoder = new TextDecoder('utf-8', { fatal: true }); let size = 0, body = ''
       while (true) {
@@ -665,6 +681,12 @@ export function createNativeObservationsChannel({ fetchImpl, deadlineMs, connect
         fail(value.error.code)
       }
       fields(value, 'success data')
+      if (lab) {
+        if (response.status !== 200) fail()
+        const reply = validateLabReply(operation, value.data, payload, readPlans, current.graph)
+        await guarded(verifyLabWire(operation, reply, body, payload)); owned()
+        return reply
+      }
       const reddit = !event && payload.schema_version === REDDIT_VERSION
       const paired = !event && payload.schema_version === PAIRED_VERSION
       const dynamic = !event && Object.hasOwn(admitted.preparation.options, 'dynamic_bridge')
@@ -695,6 +717,9 @@ export function createNativeObservationsChannel({ fetchImpl, deadlineMs, connect
   return {
     page: (payload, selection, knownPage) => read('page', payload, selection, knownPage),
     eventStatus: (payload, selection, knownPage) => read('event-status', payload, selection, knownPage),
+    recording: (payload, selection) => read('recording', payload, selection),
+    compare: payload => read('compare', payload),
+    report: payload => read('experiment-report', payload),
     clear,
   }
 }

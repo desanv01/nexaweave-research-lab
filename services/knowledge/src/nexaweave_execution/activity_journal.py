@@ -71,8 +71,20 @@ def migrate(connection):
             if not exists:
                 connection.execute('INSERT INTO mf_activity.schema_migrations VALUES(1,%s,%s)',
                                    (checksum, catalog))
-            rows = connection.execute('SELECT * FROM mf_activity.schema_migrations').fetchall()
-            _require(rows == [(1, checksum, catalog)], 'activity_migration_mismatch')
+            rows = connection.execute('SELECT * FROM mf_activity.schema_migrations ORDER BY version').fetchall()
+            upgrade = files('nexaweave_execution').joinpath('migrations/activity_0002.sql').read_text('utf-8')
+            upgrade_digest = sha256(upgrade.encode()).hexdigest()
+            if len(rows) == 1:
+                _require(rows == [(1, checksum, catalog)], 'activity_migration_mismatch')
+                connection.execute(upgrade)
+                catalog = _catalog_v3_receipt(connection, 'mf_activity', rows, _definitions)
+                connection.execute('INSERT INTO mf_activity.schema_migrations VALUES(2,%s,%s)',
+                                   (upgrade_digest, catalog))
+            else:
+                _require(len(rows) == 2 and rows[0][:2] == (1, checksum)
+                         and rows[1] == (2, upgrade_digest, _catalog_v3_receipt(
+                             connection, 'mf_activity', rows[:1], _definitions)),
+                         'activity_migration_mismatch')
     except (OSError, psycopg.Error):
         raise ActivityError('activity_migration_mismatch') from None
 

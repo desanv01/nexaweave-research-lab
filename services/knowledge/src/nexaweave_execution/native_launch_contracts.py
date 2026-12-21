@@ -6,7 +6,7 @@ import math
 import struct
 from uuid import uuid5, NAMESPACE_URL
 from .preparation_contracts import canonical, digest, identifier, sha
-from .native_run_contracts import NativeRunRequest, NativeRunReceipt, InvalidNativeRun, SwapActiveActorV1
+from .native_run_contracts import NativeRunRequest, NativeRunReceipt, InvalidNativeRun, fork_intervention
 
 IDENTITY = ('schema_version', 'display_graph_id', 'scope', 'preparation', 'request',
             'limits', 'ceiling_microusd', 'model_label')
@@ -59,7 +59,7 @@ def _checkpoint(value, run_id, version):
         return None
     keys = {'mode', 'source_run_id', 'checkpoint_sha256'}
     mode = 'continue'
-    if version == 3:
+    if version == 3 or (version in (4, 5) and value['mode'] == 'fork'):
         keys.add('intervention')
         mode = 'fork'
     if value['mode'] != mode or set(value) != keys:
@@ -69,7 +69,7 @@ def _checkpoint(value, run_id, version):
     source = identifier(value['source_run_id'])
     if source == run_id:
         raise ValueError
-    intervention = SwapActiveActorV1.from_wire(value['intervention']) if version == 3 else None
+    intervention = fork_intervention(version, value['intervention']) if mode == 'fork' else None
     return source, sha(value['checkpoint_sha256']), intervention
 
 

@@ -84,6 +84,9 @@ class NativeRedditCheckpointFactory:
             _restore_manifest(checkpoint, request.checkpoint_sha256, self.producer.process_id,
                               _scope(self.prepared, self.producer_record.request),
                               config_digest, profiles, actor_id, deadline)
+            if request.intervention is not None:
+                from app.services.native_interventions import reddit_commenter
+                reddit_commenter(request.intervention, actor_id, len(profiles))
         _disjoint_native_paths(root, checkpoint, output)
         if os.path.lexists(output) or (self.producer is None and os.path.lexists(checkpoint)):
             raise ValueError("protected Reddit checkpoint output already exists")
@@ -103,6 +106,7 @@ class _RedditCheckpointSession:
     def __init__(self, factory, request):
         self._factory, self._request = factory, request
         self._result = None
+        self.intervention_event = None
 
     def start(self):
         from app.services.native_reddit_checkpoint import produce_reddit_checkpoint, restore_reddit_checkpoint
@@ -120,7 +124,10 @@ class _RedditCheckpointSession:
                 factory.prepared, base, producer_request=factory.producer_record.request,
                 producer_pid=factory.producer.process_id, checkpoint_dir=factory.checkpoint_dir,
                 expected_digest=request.checkpoint_sha256, child_dir=factory.output_dir, deadline=deadline,
+                intervention=request.intervention,
             ))
+            if request.intervention is not None:
+                self.intervention_event = proof["step"]["intervention_event"]
             self._result = proof['database']['sha256']
 
     def close(self):

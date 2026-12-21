@@ -150,7 +150,8 @@ def _event_window(selection):
 
 def _activity_window(selection):
     exact(selection, ('launch_version', 'seq', 'platform_index', 'platform', 'round', 'event_id', 'sha256'))
-    if integer(selection['launch_version'], 1, 5) == 3 or selection['platform'] not in ('twitter', 'reddit'):
+    integer(selection['launch_version'], 1, 5)
+    if selection['platform'] not in ('twitter', 'reddit'):
         raise ValueError
     uuid_string(selection['event_id'])
     sha(selection['sha256'])

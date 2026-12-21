@@ -9,6 +9,7 @@ from datetime import timedelta
 import json
 import hashlib
 import math
+import os
 import pickle
 from pathlib import Path
 from time import monotonic
@@ -156,6 +157,10 @@ class DurableNativeLaunchHost:
                            == self.model_factory.backend_factory.terms_sha256)
             if row is not None:
                 identity = row.frozen['identity']
+                if row.state == 'planned' and row.request.intervention is not None:
+                    enabled = enabled and os.getenv('NEXAWEAVE_DISABLE_FORKS') != '1'
+                if row.request.schema_version in (4, 5) and row.request.intervention is not None:
+                    enabled = enabled and self.activity is not None
                 enabled = enabled and (identity['limits']==self.limits and identity['model_label']==self.model_label
                     and identity['ceiling_microusd']==str(self.ceiling)
                     and row.request.runtime_sha256==self.runtime_sha256
@@ -222,8 +227,7 @@ class DurableNativeLaunchHost:
         valid_rounds = opts['max_rounds'] >= 2 if paired else opts['max_rounds'] == 1
         if (opts['platforms'] != platforms or not valid_rounds
                 or (reddit_checkpoint_option(opts) is not None) != reddit
-                or (reddit and (prep.frozen['public']['schema_version'] != 2 or checkpoint['mode'] == 'fork'))
-                or (paired and checkpoint['mode'] == 'fork')):
+                or (reddit and prep.frozen['public']['schema_version'] != 2)):
             raise NativeLaunchError('conflict')
         wire = {'schema_version': 1, 'principal': self.principal, 'project_id': str(prep.project_id),
                 'project_revision': prep.project_revision, 'simulation_id': prep.receipt['simulation_id'],
@@ -235,7 +239,16 @@ class DurableNativeLaunchHost:
                         source_run_id=checkpoint['source_run_id'],
                         checkpoint_sha256=checkpoint['checkpoint_sha256'])
         if checkpoint['mode'] == 'fork':
-            wire.update(schema_version=3, intervention=checkpoint['intervention'])
+            change = checkpoint['intervention']
+            if reddit or paired:
+                actors = len(prep.frozen['public']['actors'])
+                if (not 2 <= actors <= 8 or not 0 <= change['actor_id'] < actors
+                        or (reddit and change['actor_id'] == opts['seed'] % actors)
+                        or (paired and change['round'] > opts['max_rounds'])):
+                    raise NativeLaunchError('conflict')
+            else:
+                wire['schema_version'] = 3
+            wire['intervention'] = change
         return NativeRunRequest.from_wire(wire)
 
     def _checkpoint_producer(self, request, preparation, *, historical=False):
@@ -276,6 +289,15 @@ class DurableNativeLaunchHost:
                 or native.fingerprint != original.fingerprint or native.receipt != receipt
                 or native.child is None or native.child.instance_id != receipt.instance_id):
             raise NativeLaunchError('conflict')
+        if request.intervention is not None and not historical:
+            from .experiment_recording import validate_selection
+            from .native_observations_client import NativeObservationsError
+            selection = getattr(request.intervention, 'selected_event', None)
+            try:
+                validate_selection(self, producer, selection.to_wire() if selection is not None else None)
+            except NativeObservationsError as error:
+                code = error.code if error.code in ('unauthorized', 'not_found', 'tombstoned') else 'conflict'
+                raise NativeLaunchError(code) from None
         return native
 
     def _checkpoint_factory(self, prep, ref, request, checkpoint, *, preflight=False):
@@ -437,6 +459,8 @@ class DurableNativeLaunchHost:
         from nexaweave_execution.native_launch_contracts import verify_fork_archive
 
         payload = validate_payload('fork_preview', payload)
+        if os.getenv('NEXAWEAVE_DISABLE_FORKS') == '1':
+            raise NativeLaunchError('conflict')
         source_ref = {key: payload[key] for key in ('schema_version', 'launch_id', 'launch_sha256')}
         source = self._row(source_ref)
         if (source.state != 'completed' or source.frozen['identity'].get('checkpoint') != {'mode': 'capture'}
@@ -446,6 +470,19 @@ class DurableNativeLaunchHost:
         launch_id = payload['fork_launch_id']
         selector = {'mode': 'continue', 'source_run_id': source_ref['launch_id'],
                     'checkpoint_sha256': source.receipt['evidence_sha256']}
+        version = source_ref['schema_version']
+        if version in (4, 5):
+            checkpoint = dict(selector, mode='fork', intervention=payload['intervention'])
+            request = self._checkpoint_request(prep, launch_id, checkpoint,
+                                               reddit=version == 4, paired=version == 5)
+            self._checkpoint_factory(prep, ref, request, checkpoint, preflight=True)
+            current = self._row(source_ref)
+            if current != source or self._current(current) != (prep, ref):
+                raise NativeLaunchError('conflict')
+            return validate_fork_preview_result({
+                'schema_version': version, 'launch_id': launch_id, 'checkpoint': checkpoint,
+                'preparation': {key: ref[key] for key in ('operation_id', 'plan_sha256')},
+            }, payload)
         probe = self._checkpoint_request(prep, launch_id, selector)
         restoration = self._checkpoint_factory(prep, ref, probe, selector)
         archive = self._read_fork_archive(restoration, probe)
@@ -489,7 +526,16 @@ class DurableNativeLaunchHost:
         data.update(launch_sha256=row.launch_sha256,state=row.state,error_code=row.error_code,
                     authorization=self.authorization(row),workflow=row.workflow,receipt=row.receipt,
                     cancel_requested=row.cancel_requested,cleanup=cleanup)
-        return validate_result(data,self.display_graph_id,self.scope_dto,payload,method)
+        result = validate_result(data,self.display_graph_id,self.scope_dto,payload,method)
+        if row.state == 'completed' and row.receipt is not None:
+            # A recording failure must never roll back settlement or make a
+            # completed launch appear retryable. Discovery reports seal errors.
+            try:
+                from .experiment_recording import seal_completed
+                seal_completed(self, row)
+            except Exception:
+                pass
+        return result
 
     def plan(self,payload):
         from nexaweave_execution.native_launch_contracts import LaunchAuthorityError
@@ -527,7 +573,7 @@ class DurableNativeLaunchHost:
             request = self._checkpoint_request(prep, payload['launch_id'], checkpoint, reddit=reddit,
                                                paired=payload['schema_version'] == 5)
             restoration = self._checkpoint_factory(prep, ref, request, checkpoint)
-            if request.intervention is not None:
+            if request.schema_version == 3:
                 archive = self._fork_archive(restoration, request)
         identity = {'schema_version':payload['schema_version'],'display_graph_id':self.display_graph_id,'scope':self.scope_dto,
             'preparation':self._preparation_descriptor(prep),
@@ -559,7 +605,7 @@ class DurableNativeLaunchHost:
         fork = row.request.intervention is not None
         if checkpoint is not None:
             restoration = self._checkpoint_factory(prep, ref, row.request, checkpoint, preflight=not fork)
-            if fork:
+            if row.request.schema_version == 3:
                 self._fork_archive(restoration, row.request)
         version = row.frozen['identity']['schema_version']
         if fork or version in (4, 5):

@@ -110,7 +110,7 @@ def _assert_v1_catalog_upgrade(factory, source, legacy_wire, legacy_fingerprint)
     with factory() as conn:
         current_catalog = conn.execute(migrations).fetchall()
         conn.rollback()
-        assert [row[0] for row in current_catalog] == [1, 2, 3]
+        assert [row[0] for row in current_catalog] == [1, 2, 3, 4]
         original_catalog_receipt = current_catalog[0]
         assert original_catalog_receipt[1] == checksum
         with conn.transaction(force_rollback=True):

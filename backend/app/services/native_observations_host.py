@@ -26,6 +26,18 @@ class NativeObservationsHost:
         self.event_verifier = event_verifier
         self.completed_event_reader = completed_event_reader
 
+    def recording(self, payload):
+        from .experiment_recording import recording
+        return recording(self.launch, payload)
+
+    def experiment_report(self, payload):
+        from .experiment_recording import experiment_report
+        return experiment_report(self.launch, payload)
+
+    def compare(self, payload):
+        from .experiment_recording import compare
+        return compare(self.launch, payload)
+
     def activity(self, payload):
         from .run_activity import snapshot
         return snapshot(self, payload)
@@ -62,13 +74,13 @@ class NativeObservationsHost:
         dto = validate_launch(dto, self.display_graph_id, self.scope_dto, launch_reference(payload), 'status')
         if dto['request']['principal'] != self.principal:
             raise NativeObservationsError('unauthorized')
-        if dto['schema_version'] in (2, PAIRED_OBSERVATION_VERSION):
-            if (dto['checkpoint']['mode'] != 'continue' or row.cancel_requested or native.cancel_requested
+        if dto['schema_version'] in (2, 3, PAIRED_OBSERVATION_VERSION):
+            if (dto['checkpoint']['mode'] not in ('continue', 'fork') or row.cancel_requested or native.cancel_requested
                     or (dto['schema_version'] == PAIRED_OBSERVATION_VERSION and native.lease_until is not None)):
                 raise NativeObservationsError('conflict')
             self.launch._checkpoint_producer(row.request, row.frozen['identity']['preparation'], historical=True)
         if dto['schema_version'] == REDDIT_OBSERVATION_VERSION:
-            if (dto['checkpoint']['mode'] != 'continue' or row.cancel_requested or native.cancel_requested
+            if (dto['checkpoint']['mode'] not in ('continue', 'fork') or row.cancel_requested or native.cancel_requested
                     or row.request.runtime_sha256 != self.launch.runtime_sha256 or native.lease_until is not None):
                 raise NativeObservationsError('conflict')
         if prep.frozen['public']['schema_version'] == 2:
@@ -87,7 +99,7 @@ class NativeObservationsHost:
             return self._read_reddit_page(payload, row, prep, native, launch, prepared_root)
         if self._artifacts(prep, prepared_root) != prep.receipt:
             raise NativeObservationsError('conflict')
-        restored = launch['schema_version'] == 2
+        restored = launch['schema_version'] in (2, 3)
         if launch['schema_version'] == PAIRED_OBSERVATION_VERSION:
             output_root = base / ('native_paired_run_' + row.run_id.hex)
         else:
@@ -151,7 +163,8 @@ class NativeObservationsHost:
         if self._artifacts(prep, prepared_root) != prep.receipt:
             raise NativeObservationsError('conflict')
         output = prepared_root.parent / ('native_reddit_run_' + row.run_id.hex)
-        with self.reddit_reader.page(output, payload['offset'], payload['limit'], row.request.seed,
+        commenter = launch['checkpoint'].get('intervention', {}).get('actor_id', row.request.seed)
+        with self.reddit_reader.page(output, payload['offset'], payload['limit'], commenter,
                                      row.receipt['evidence_sha256']) as observed:
             if (self._authority(payload) != (row, prep, native, launch) or self._reddit_producer(row) != producer
                     or self._artifacts(prep, prepared_root) != prep.receipt):

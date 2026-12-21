@@ -25,7 +25,7 @@ def _authorize(action, name, column, database, source):
     return sqlite3.SQLITE_DENY
 
 
-def _trace_page(blob, offset, limit, seed):
+def _trace_page(blob, offset, limit, seed, *, capture=False):
     try:
         # Only the rollback-format main file is admitted. SQLite never receives
         # its path or an external WAL, journal, or auxiliary database.
@@ -60,7 +60,8 @@ def _trace_page(blob, offset, limit, seed):
                 "FROM main.trace ORDER BY rowid LIMIT ?", (REDDIT_TRACE_RECORDS + 1,),
             ).fetchall()
         total = len(rows)
-        if not 4 <= total <= REDDIT_TRACE_RECORDS:
+        expected = total + int(capture)
+        if not 4 <= expected <= REDDIT_TRACE_RECORDS:
             raise ValueError
         records = []
         for index, (trace_id, actor_id, action, simulated_at, info) in enumerate(rows):
@@ -72,7 +73,7 @@ def _trace_page(blob, offset, limit, seed):
                 data = json.loads(info, object_pairs_hook=_unique)
             record = dict(index=index, trace_id=trace_id, actor_id=actor_id, action=action,
                           simulated_at=simulated_at, data=data)
-            validate_reddit_trace_record(record, index, total, seed)
+            validate_reddit_trace_record(record, index, expected, seed)
             records.append(record)
         if not 0 <= offset <= total:
             raise NativeObservationsError('invalid_request')

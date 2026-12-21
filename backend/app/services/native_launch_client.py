@@ -29,7 +29,31 @@ class NativeLaunchError(RuntimeError):
         super().__init__(self.code)
 
 
-def _fork_intervention(value):
+def _fork_intervention(value, version=3):
+    if version in (4, 5):
+        fields = {'kind', 'actor_id'}
+        if version == 5:
+            fields |= {'platform', 'round'}
+        kind = 'replace_commenter_v1' if version == 4 else 'withhold_turn_v1'
+        if type(value) is not dict or value.get('kind') != kind:
+            raise ValueError
+        if 'selected_event' in value:
+            fields.add('selected_event')
+            event = value['selected_event']
+            allowed = ('reddit',) if version == 4 else ('twitter', 'reddit')
+            if (type(event) is not dict or set(event) != {'platform', 'index', 'sha256'}
+                    or event['platform'] not in allowed):
+                raise ValueError
+            integer(event['index'], 0, 2147483647)
+            sha(event['sha256'])
+        if set(value) != fields:
+            raise ValueError
+        integer(value['actor_id'], 0, 7)
+        if version == 5:
+            if value['platform'] not in ('twitter', 'reddit'):
+                raise ValueError
+            integer(value['round'], 2, 24)
+        return value
     if (type(value) is not dict or set(value) != {'kind', 'manifest_sha256', 'runner_state_sha256'}
             or type(value['kind']) is not str or value['kind'] != 'swap_active_actor_v1'):
         raise ValueError
@@ -44,14 +68,15 @@ def _checkpoint(value, launch_id, version):
     if version in (2, 4, 5) and value['mode'] == 'capture' and set(value) == {'mode'}:
         return None
     fields = {'mode'} | _CONTINUATION_KEYS
-    if version == 3:
+    fork = version == 3 or (version in (4, 5) and value['mode'] == 'fork')
+    if fork:
         fields.add('intervention')
-    if value['mode'] != ('fork' if version == 3 else 'continue') or set(value) != fields:
+    if value['mode'] != ('fork' if fork else 'continue') or set(value) != fields:
         raise ValueError
     source_run_id = uuid_string(value['source_run_id'])
     if source_run_id == launch_id:
         raise ValueError
-    intervention = _fork_intervention(value['intervention']) if version == 3 else None
+    intervention = _fork_intervention(value['intervention'], version) if fork else None
     return source_run_id, sha(value['checkpoint_sha256']), intervention
 
 
@@ -64,9 +89,15 @@ def validate_payload(method, value):
                 raise ValueError
             return result
         if method == 'fork_preview':
-            if type(value) is not dict or set(value) != {'schema_version', 'launch_id', 'launch_sha256', 'fork_launch_id'}:
+            if type(value) is not dict:
                 raise ValueError
-            integer(value['schema_version'], 2, 2)
+            version = integer(value['schema_version'], 2, 5)
+            fields = {'schema_version', 'launch_id', 'launch_sha256', 'fork_launch_id'}
+            if version in (4, 5):
+                fields.add('intervention')
+                _fork_intervention(value['intervention'], version)
+            if version == 3 or set(value) != fields:
+                raise ValueError
             if uuid_string(value['launch_id']) == uuid_string(value['fork_launch_id']):
                 raise ValueError
             sha(value['launch_sha256'])
@@ -105,7 +136,11 @@ def validate_fork_preview_result(value, payload):
         declaration = validate_payload('plan', value)
     except NativeLaunchError:
         raise NativeLaunchError('invalid_reply') from None
-    if (declaration['schema_version'] != 3 or declaration['launch_id'] != payload['fork_launch_id']
+    source_version = payload['schema_version']
+    if (declaration['schema_version'] != (3 if source_version == 2 else source_version)
+            or declaration['launch_id'] != payload['fork_launch_id']
+            or declaration['checkpoint']['mode'] != 'fork'
+            or (source_version in (4, 5) and declaration['checkpoint']['intervention'] != payload['intervention'])
             or declaration['checkpoint']['source_run_id'] != payload['launch_id']):
         raise NativeLaunchError('invalid_reply')
     return declaration
@@ -169,7 +204,7 @@ def validate_result(value, graph_id, scope, payload, method):
         request_version = 1 if checkpoint is None else version
         request_keys = (_NATIVE_REQUEST_KEYS if request_version == 1
                         else _NATIVE_REQUEST_KEYS | _CONTINUATION_KEYS)
-        if request_version == 3:
+        if checkpoint is not None and checkpoint[2] is not None:
             request_keys |= {'intervention'}
         req = value['request']
         if type(req) is not dict or set(req) != request_keys:
@@ -193,7 +228,9 @@ def validate_result(value, graph_id, scope, payload, method):
             profile_matches = req['platforms'] == [platform] and req['max_rounds'] == 1
         if version >= 2 and not profile_matches:
             raise ValueError
-        intervention = _fork_intervention(req['intervention']) if request_version == 3 else None
+        intervention = _fork_intervention(req['intervention'], request_version) if 'intervention' in req else None
+        if intervention is not None and version == 5 and intervention['round'] > req['max_rounds']:
+            raise ValueError
         if checkpoint is not None and checkpoint != (
                 uuid_string(req['source_run_id']), sha(req['checkpoint_sha256']), intervention):
             raise ValueError

@@ -122,7 +122,7 @@ class NativePairedCheckpointFactory:
         root = self.prepared._root()
         config = json.loads(_regular_bound_file(root, "simulation_config.json", _INPUT_LIMIT))
         validate_native_seed_plan(config)
-        planned, _ = paired_checkpoint_plan(config, request.max_rounds)
+        planned, actors = paired_checkpoint_plan(config, request.max_rounds)
         bridge_policy = paired_bridge_policy(config, request.max_rounds)
         output = _new_native_directory(self.output_dir)
         if self.producer_record is None:
@@ -144,6 +144,9 @@ class NativePairedCheckpointFactory:
             )
             if not 1 <= completed <= planned:
                 raise ValueError("invalid protected paired checkpoint cut")
+            if request.intervention is not None:
+                from app.services.native_interventions import WithheldTurn
+                WithheldTurn(request.intervention, actors, completed)
 
     def create_session(self, request):
         self.check_request(request)
@@ -160,6 +163,7 @@ class _ProtectedPairedSession:
     def __init__(self, factory, request):
         self._factory, self._request = factory, request
         self._session = None
+        self.intervention_event = None
 
     def start(self):
         from app.services.native_paired_checkpoint_bundle import PREPARED_FILES, paired_checkpoint_plan
@@ -184,6 +188,8 @@ class _ProtectedPairedSession:
                         "capture_stop": _capture_stop_reader(prepared, request)}
         else:
             transfer = {"restore": (factory.checkpoint_dir, request.checkpoint_sha256)}
+            if request.intervention is not None:
+                transfer["intervention"] = request.intervention
         if factory.producer_record is not None and os.getpid() == factory.producer_record.child.process_id:
             raise ValueError("paired continuation requires a fresh process")
         self._session = NativePairedCheckpointSession(
@@ -193,6 +199,8 @@ class _ProtectedPairedSession:
             scope=factory._scope(request, for_child=True), **transfer,
         )
         self._session.start()
+        if request.intervention is not None:
+            self.intervention_event = self._session.withheld_turn.event
 
     def close(self):
         session = self._session

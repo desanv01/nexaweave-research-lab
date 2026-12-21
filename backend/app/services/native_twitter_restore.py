@@ -1074,6 +1074,14 @@ async def _run_fresh_restored_twitter(
         raise RecordingError()
     _remaining(deadline)
     from .activity_channel import publish
+    if intervention is not None:
+        replacement = action['agent_id']
+        publish(dict(platform='twitter', round=position[0] + 1, actor_id=replacement,
+                     kind='diagnostic', action='', outcome='observed', native_id=None,
+                     simulated_minutes=position[3] + position[2],
+                     data=dict(intervention=intervention.to_wire(), status='applied',
+                               natural_selection=[1 - replacement], effective_selection=[replacement],
+                               reason='actor_swapped')))
     publish(dict(platform='twitter', round=position[0] + 1, actor_id=action['agent_id'],
                  kind='action', action='CREATE_POST', outcome='committed',
                  native_id=trace, simulated_minutes=position[3] + position[2],

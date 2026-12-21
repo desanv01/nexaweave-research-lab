@@ -44,7 +44,11 @@ def register_native_observations_routes(app, settings, *, native_observations_fa
             if len(raw) != request.content_length or len(raw) > REQUEST_BYTES:
                 raise NativeObservationsError('invalid_request')
             value = _json_object(raw)
-            if operation == 'activity':
+            if operation in ('recording', 'compare', 'experiment_report'):
+                from .services.experiment_recording import validate_request
+                payload = validate_request(operation, value)
+                data = facade.experiment(graph_id, operation, payload)
+            elif operation == 'activity':
                 from .services.run_activity import validate_activity
                 payload = validate_activity(value)
                 data = facade.activity(graph_id, payload)
@@ -70,6 +74,18 @@ def register_native_observations_routes(app, settings, *, native_observations_fa
             return failure('invalid_request')
         except Exception:
             return failure('internal_error')
+
+    @app.post('/api/native-observations/recording/<graph_id>')
+    def recording(graph_id):
+        return run(graph_id, operation='recording')
+
+    @app.post('/api/native-observations/experiment-report/<graph_id>')
+    def experiment_report(graph_id):
+        return run(graph_id, operation='experiment_report')
+
+    @app.post('/api/native-observations/compare/<graph_id>')
+    def compare(graph_id):
+        return run(graph_id, operation='compare')
 
     @app.post('/api/native-observations/page/<graph_id>')
     def observations_page(graph_id):

@@ -126,9 +126,11 @@ def migrate_native_runs(connection: psycopg.Connection) -> None:
         sql_v1 = migrations.joinpath("native_runs_0001.sql").read_text("utf-8")
         sql_v2 = migrations.joinpath("native_runs_0002.sql").read_text("utf-8")
         sql_v3 = migrations.joinpath("native_runs_0003.sql").read_text("utf-8")
+        sql_v4 = migrations.joinpath("native_runs_0004.sql").read_text("utf-8")
         checksum_v1 = hashlib.sha256(sql_v1.encode("utf-8")).hexdigest()
         checksum_v2 = hashlib.sha256(sql_v2.encode("utf-8")).hexdigest()
         checksum_v3 = hashlib.sha256(sql_v3.encode("utf-8")).hexdigest()
+        checksum_v4 = hashlib.sha256(sql_v4.encode("utf-8")).hexdigest()
         with connection.transaction():
             connection.execute("SET LOCAL statement_timeout = '10s'")
             connection.execute("SET LOCAL lock_timeout = '3s'")
@@ -145,7 +147,7 @@ def migrate_native_runs(connection: psycopg.Connection) -> None:
                 raise NativeRunMigrationMismatch()
             rows = connection.execute(_MIGRATION_SELECT).fetchall()
             versions = [row[0] for row in rows]
-            if versions not in ([1], [1, 2], [1, 2, 3]) or rows[0][1] != checksum_v1:
+            if versions not in ([1], [1, 2], [1, 2, 3], [1, 2, 3, 4]) or rows[0][1] != checksum_v1:
                 raise NativeRunMigrationMismatch()
             prior_v1 = rows[0]
             if versions == [1]:
@@ -165,8 +167,18 @@ def migrate_native_runs(connection: psycopg.Connection) -> None:
                 chain = _catalog_v3_receipt(connection, 'mf_native_execution', previous, _catalog)
                 connection.execute(_MIGRATION_INSERT, (3, checksum_v3, chain))
                 rows = connection.execute(_MIGRATION_SELECT).fetchall()
-            chain = _catalog_v3_receipt(connection, 'mf_native_execution', previous, _catalog)
-            if rows != [*previous, (3, checksum_v3, chain)]:
+            if rows[:2] != previous or rows[2][:2] != (3, checksum_v3):
+                raise NativeRunMigrationMismatch()
+            history = rows[:3]
+            if len(rows) == 3:
+                if rows[2][2] != _catalog_v3_receipt(connection, 'mf_native_execution', previous, _catalog):
+                    raise NativeRunMigrationMismatch()
+                connection.execute(sql_v4)
+                chain = _catalog_v3_receipt(connection, 'mf_native_execution', history, _catalog)
+                connection.execute(_MIGRATION_INSERT, (4, checksum_v4, chain))
+                rows = connection.execute(_MIGRATION_SELECT).fetchall()
+            chain = _catalog_v3_receipt(connection, 'mf_native_execution', history, _catalog)
+            if rows != [*history, (4, checksum_v4, chain)]:
                 raise NativeRunMigrationMismatch()
     except (OSError, psycopg.Error):
         raise NativeRunMigrationMismatch() from None
@@ -187,7 +199,9 @@ def _row(value: tuple) -> NativeRunRecord:
             wire.update(schema_version=checkpoint_version, source_run_id=source_run_id,
                         checkpoint_sha256=None if checkpoint is None else checkpoint.strip())
         if intervention is not None:
-            wire.update(schema_version=3, intervention=intervention)
+            if wire["schema_version"] == 2:
+                wire["schema_version"] = 3
+            wire["intervention"] = intervention
         request = NativeRunRequest.from_wire(wire)
         if request.fingerprint != fingerprint.strip():
             raise InvalidNativeRun()
@@ -260,7 +274,10 @@ def _verify_typed_checkpoint_mode(conn, request, expected):
             raise NativeRunDenied() from None
         raise NativeRunUnavailable() from None
     identity = launch.frozen['identity']
-    if (identity['schema_version'] != launch_version or identity['checkpoint']['mode'] != expected.value
+    # The typed host uses CONTINUE for both forms of restoration. Only the
+    # separately frozen intervention can authorize a fork within that mode.
+    mode = "fork" if expected.value == "continue" and request.intervention is not None else expected.value
+    if (identity['schema_version'] != launch_version or identity['checkpoint']['mode'] != mode
             or launch.request != request or not launch.dispatch_claimed or launch.budget_attempt_id is None):
         raise NativeRunDenied()
 
