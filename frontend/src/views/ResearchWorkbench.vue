@@ -59,6 +59,43 @@ async function investigate(payload) {
 function investigationTurn(operation, turn) {
   return investigate({ schema_version: 4, display_graph_id: graphData.value.graph_id, operation, turn })
 }
+const ReportReview = defineAsyncComponent(() => import('../components/workbench/ReportReview.vue'))
+const reviewOpen = ref(false), reviewTarget = ref(null)
+const reviewLabel = computed(() => ({
+  en: 'Challenge a report', zh: '质询报告', ms: 'Semak laporan', es: 'Cuestionar un informe',
+  fr: 'Examiner un rapport', pt: 'Questionar um relatório', ru: 'Проверить отчёт', de: 'Bericht prüfen'
+})[locale.value] || 'Challenge a report')
+function showReview(target = null) {
+  reviewTarget.value = target
+  reviewOpen.value = true
+  nextTick(() => document.getElementById('report-reader')?.focus())
+}
+function reviewRecord(review) {
+  return investigate({ schema_version: 4, display_graph_id: graphData.value.graph_id, operation: 'review', review })
+}
+async function reviewOriginal(item) {
+  const current = graphData.value
+  try {
+    const data = await client.sourceOriginalRead({ source_revision: item.source_revision })
+    if (!connected.value || current !== graphData.value || !reviewOpen.value) return
+    if (data.source.source_revision !== item.source_revision ||
+        (item.source_sha256 && data.source.text_sha256 !== item.source_sha256) ||
+        (item.project_id && data.source.project_id !== item.project_id)) throw new WorkbenchError('invalid_reply')
+    const type = data.binary.media_type
+    const bytes = Uint8Array.from(atob(data.content_base64), c => c.charCodeAt(0))
+    const url = URL.createObjectURL(new Blob([bytes], { type }))
+    try {
+      const a = document.createElement('a')
+      a.download = item.source_revision + (type === 'application/pdf' ? '.pdf' : type.includes('wordprocessingml') ? '.docx' : '.txt')
+      a.href = url
+      a.click()
+    } finally { setTimeout(() => URL.revokeObjectURL(url), 0) }
+  } catch (error) {
+    if (current !== graphData.value) return
+    if (['unauthorized', 'origin_denied', 'source_denied', 'tombstoned'].includes(error?.code)) disconnect()
+    else errorCode.value = 'evidence_unavailable'
+  }
+}
 const RecentOperations = defineAsyncComponent(() => import('../components/workbench/RecentOperations.vue'))
 const recentCopy = computed(() => operationsCopyFor(locale.value))
 const recentOpen = ref(false), sourcePane = ref(null), recentToggle = ref(null)
@@ -260,7 +297,7 @@ const populationMethods = Object.freeze({
 let generation = 0
 const reviewReset = ref(0)
 const graphEntries = computed(() => graphData.value?.[graphKind.value] || [])
-function clearProtected() { clearRecovered(); activityChannel.clear(); actorSelection.value = null; actors.clear(); recentOpen.value = false; recent.clear(); spending.clear(); clearNativeViews(); sourceCatalog.value = null; sourceReset.value++; populationReset.value++; preparationReset.value++; nativeReset.value++; nativeReady.value = null; inspectedSource.value = null; graphData.value = null; result.value = null; graphPage.value = 0 }
+function clearProtected() { reviewOpen.value = false; reviewTarget.value = null; clearRecovered(); activityChannel.clear(); actorSelection.value = null; actors.clear(); recentOpen.value = false; recent.clear(); spending.clear(); clearNativeViews(); sourceCatalog.value = null; sourceReset.value++; populationReset.value++; preparationReset.value++; nativeReset.value++; nativeReady.value = null; inspectedSource.value = null; graphData.value = null; result.value = null; graphPage.value = 0 }
 function disconnect() { generation++; client.disconnect(); token.value = ''; reveal.value = false; connected.value = false; busy.value = false; clearProtected(); errorCode.value = ''; ingestionRequest.value = ''; status.value = 'disconnected' }
 function cancel() { generation++; twoHopReset.value++; reviewReset.value++; experimentCancel.value++; populationReset.value++; client.ensemble.cancel(); client.cancel(); busy.value = false; status.value = 'cancelled'; errorCode.value = ''; if (!connected.value) { client.disconnect(); token.value = ''; clearProtected() } }
 async function operation(action, connecting = false, source = false, ingestion = '', population = false, preserveProtected = false, graphRefresh = false) {
@@ -420,9 +457,15 @@ onBeforeUnmount(disconnect)
           :connected="connected" :busy="busy" :reset-version="nativeReset" :locale="locale" />
       </details>
       <NativeObservations :methods="observationMethods" :selection="observationSelection" :connected="connected" :busy="busy" :reset-version="observationReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" />
-      <ConnectedReports ref="reportsPane" :methods="reportMethods" :selection="reportSelection" :source-catalog="sourceCatalog" :connected="connected" :busy="busy" :reset-version="reportReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" @followup="followupSelection = $event" />
-      <ConnectedFollowup ref="followupPane" :methods="followupMethods" :selection="followupSelection" :connected="connected" :busy="busy" :reset-version="followupReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" />
-    <InvestigationPanel v-if="connected && graphData" :key="graphData.graph_id" :locale="locale"
+      <ConnectedReports :review-label="reviewLabel" @review="showReview" ref="reportsPane" :methods="reportMethods" :selection="reportSelection" :source-catalog="sourceCatalog" :connected="connected" :busy="busy" :reset-version="reportReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" @followup="followupSelection = $event" />
+      <ConnectedFollowup :review-label="reviewLabel" @review="showReview" ref="followupPane" :methods="followupMethods" :selection="followupSelection" :connected="connected" :busy="busy" :reset-version="followupReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" />
+    <section v-if="connected && graphData" class="query-section" id="report-reader" tabindex="-1">
+      <button type="button" id="open-report-review" :aria-expanded="reviewOpen" @click="reviewOpen ? (reviewOpen = false) : showReview()">{{ reviewLabel }}</button>
+      <ReportReview v-if="reviewOpen" :key="graphData.graph_id" :locale="locale" :review="reviewRecord"
+        :target="reviewTarget" :connected="connected" :reset="reviewReset" :graph-id="graphData.graph_id"
+        @open-original="reviewOriginal" />
+    </section>
+    <InvestigationPanel :review-label="reviewLabel" @review="showReview" v-if="connected && graphData" :key="graphData.graph_id" :locale="locale"
       :request="investigate" :graph-id="graphData.graph_id" :graph-data="graphData" :inspected="inspectedSource"
       :disabled="!connected || busy" :original="payload => client.sourceOriginalRead(payload)"
       :discuss="turn => investigationTurn('discuss', turn)" :discussion="turn => investigationTurn('discussion', turn)" />
@@ -433,7 +476,10 @@ onBeforeUnmount(disconnect)
           <button type="button" class="advanced-button" :aria-expanded="advanced" aria-controls="advanced-options" @click="advanced = !advanced">{{ copy.advanced }}</button>
           <div v-show="advanced" id="advanced-options" class="advanced"><label for="top-k">{{ copy.topK }}<input id="top-k" v-model.number="topK" type="number" min="1" max="100" required></label><label for="valid-at">{{ copy.validAt }}<input id="valid-at" v-model="validAt" type="text" placeholder="2026-10-01T00:00:00Z" aria-describedby="utc-help"></label><label for="recorded-before">{{ copy.recordedBefore }}<input id="recorded-before" v-model="recordedBefore" type="text" placeholder="2026-10-01T00:00:00Z" aria-describedby="utc-help"></label><p id="utc-help" class="help">{{ copy.utcHint }}</p></div><div class="actions"><button class="primary" type="submit">{{ copy.submit }}</button></div>
         </fieldset></form>
-      </section><EvidenceResults :result="result" :locale="locale" :review-source="verifyDossierSource" :review-reset="reviewReset" :display-graph-id="graphData?.graph_id || ''" />
+      </section>
+      <button v-if="result?.mode === 'model_free_evidence_dossier'" type="button"
+        @click="showReview({ kind: 'dossier', request: result.request, input_sha256: result.input_sha256, records_sha256: result.records_sha256 })">{{ reviewLabel }}</button>
+      <EvidenceResults :result="result" :locale="locale" :review-source="verifyDossierSource" :review-reset="reviewReset" :display-graph-id="graphData?.graph_id || ''" />
     </main>
   </div>
 </template>

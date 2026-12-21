@@ -4,7 +4,9 @@ import { investigationCopy } from '../../i18n/investigation.js'
 import { investigationMethods, investigationPayload, investigationReply, investigationAnswer, verifyInvestigationCitations } from '../../api/investigation.js'
 import { originalExtension } from '../../api/sourceLibrary.js'
 
+const emit = defineEmits(['review'])
 const props = defineProps({
+  reviewLabel: String,
   graphId: { type: String, required: true }, graphData: Object, inspected: Object,
   request: { type: Function, required: true }, discuss: Function, discussion: Function,
   original: Function, disabled: Boolean, locale: { type: String, required: true },
@@ -549,6 +551,7 @@ function exportRecord(json) {
             <small>{{ refIndex.get(id).source_revision }} · {{ refIndex.get(id).start }}–{{ refIndex.get(id).end }}</small>
             <blockquote>{{ refIndex.get(id).excerpt }}</blockquote>
           </details>
+          <button v-if="reviewLabel" type="button" @click="emit('review', { kind: 'investigation', investigation_id: result.operation_id, operation_id: turn.operation_id })">{{ reviewLabel }}</button>
           <small>{{ turn.operation_id }} · {{ t.held }} {{ turn.cost.held_microusd }} μUSD · {{ t.estimated }} {{ turn.cost.estimated_microusd }} μUSD</small>
         </article>
         <form @submit.prevent="talk">

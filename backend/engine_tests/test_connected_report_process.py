@@ -217,6 +217,18 @@ def test_actual_inherited_child_react_assembly_native_refs_locale_and_isolation(
     with report_files(root/'output'/frozen['identity']['report_id'], outcome.manifest) as content:
         assert len(outcome.manifest['files']) == 7
         assert b'[[native:' in content['full_report.md'] and b'[[source:' in content['full_report.md']
+        from app.services.review_artifacts import _native
+        raw = content['full_report.md'].decode('utf-8')
+        # The process fixture owns the artifact and context. Only stand in for
+        # the authenticated facade that ordinarily loads these two records.
+        facade = SimpleNamespace(host=SimpleNamespace(_row=lambda _: SimpleNamespace(frozen=frozen)),
+                                 execute=lambda *_: dict(content=raw))
+        target = dict(kind='report', report_id=frozen['identity']['report_id'], plan_sha256='a'*64)
+        original_text, claims, sources, _ = _native(target, [facade, facade], 'display')
+        assert original_text == raw and claims
+        assert {item['kind'] for item in sources} == {'source', 'simulation'}
+        assert all(raw.startswith(c['text'], c['start']) for c in claims)
+        assert {key for c in claims for key in c['refs']} <= {item['id'] for item in sources}
         evidence = json.loads(content['native_evidence.json'])
         assert evidence['semantic_support_status'] == 'not_reviewed'
         assert evidence['context_sha256'] == digest(frozen['context'])

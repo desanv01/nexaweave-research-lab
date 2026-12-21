@@ -42,7 +42,7 @@ MIGRATIONS = {
         "0002_source_evidence.sql",
         "0003_research_imports.sql",
         "0004_source_binaries.sql",
-        "0005_legacy_reports.sql", "0006_source_documents.sql", "0007_investigations.sql",
+        "0005_legacy_reports.sql", "0006_source_documents.sql", "0007_investigations.sql", "0008_report_reviews.sql",
     ),
     "nexaweave_knowledge": ("0001_knowledge_operations.sql", "0002_scope_bindings.sql"),
     "nexaweave_execution": (
@@ -54,6 +54,7 @@ MIGRATIONS = {
     ),
 }
 MIGRATION_PINS = {
+    ("nexaweave_storage", "migrations/0008_report_reviews.sql"): (4000, "e6d2a8815b6daf960df5782336e22a31360a754b294553a918afbe927590d0fd"),
     ("nexaweave_storage", "migrations/0007_investigations.sql"): (1951, "86c122a4ac826bac5e873845b1a653cbdf2fe65074678b2e5ed1a0ae63f6fe5e"),
     ("nexaweave_storage", "migrations/0006_source_documents.sql"): (3036, "7ead3968932099d1db76d568cfc8a2bd6b53663dfef1dbf5d2c618370ebc8e8c"),
     ("nexaweave_execution", "migrations/activity_0001.sql"): (2960, "8a0caa138d7552ab4ce171283f77c11ee4847f3e3fcf228ad9ee37777fac2593"),
@@ -80,6 +81,7 @@ MIGRATION_PINS = {
 }
 DRIVERS = {
     "nexaweave_storage": (
+        ("report_reviews.py", 14149, "9935d166ecfaabc7d0ea7da2a8ec684f2d7e8e14dd486d319a32bf3016c00acb"),
         ("original_pdf.py", 447, "2de9057dc15e53eec58eeb2115ee63cc346cda6bfc58fc2d3529f179921c4905"),
         ("document_docx.py", 15396, "b479244344eb61bfce5cd6d72ed6964b330793948a339207096168a08220cb4d"),
         ("document.py", 5714, "c73162d96cf7dc1f4670f3ad1cfa58973021a17572e802d09d813e73fc550036"),
@@ -87,7 +89,7 @@ DRIVERS = {
         ("pdf_layout.py", 7181, "171062c963b2fae83c94e7894ef95631ed09e10cde8512a75dfd40b786af607a"),
         ("pdf_ocr.py", 8462, "d811a32c3f56954fe2b64a34f5dea279a6a5b87feaf678d206f0957c8a9fd541"),
         ("pdf.py", 7695, "ed26443e42f66caf71d22ba8a0886fb93aa2d698337776d9d1abde189814cda9"),
-        ("store.py", 13575, "a9b8910061082728d96da67514462927f9b87894704810ed3c62105cb5ff8dad"),
+        ("store.py", 13637, "79d0dadfb40e2a8fedf0e4cad3197612f129974bb172c2aa03c6b8f1043c5fef"),
         ("__main__.py", 11634, "401c434163982ebee95aa7c81f761297109cc33c3e339b0c5fc7e20dadb60588"),
     ),
     "nexaweave_knowledge": (
@@ -136,6 +138,9 @@ DRIVERS = {
     ),
 }
 STARTUP = (
+    ("backend/app/services/review_research.py", 41110, "1612f9f713ed453ea4eb69cba21f8a9d864e48337e584a8ecb09962832c40758"),
+    ("backend/app/services/review_artifacts.py", 6744, "2c92961d36947b039ba2ad1e51eb29d4b9fef236544addb0d99940a037903da1"),
+    ("backend/app/services/report_reviews.py", 16776, "498ef0085f4a2087cd1413b4deadf432b564bc0dc0f39adc1088024f556199a7"),
     ("backend/app/services/investigation_validation.py", 5503, "c7cbc21ef6bd9bff2a7e52c418d5a1b24406d9ceff03614e34a2a510d13d4c4d"),
     ("backend/app/services/investigation_report.py", 17291, "4bcb02b1cf2b204dda3cbc016f30a560da659edcab1b5a639329aff7f2d87d8f"),
     ("backend/app/services/prepared_profile_inspection.py", 33390, "f4c3400ac66da939966721aedb5fbca9fa1dfdb66c02854fc61819491f4d3b26"),
@@ -157,10 +162,10 @@ STARTUP = (
     ("backend/app/services/knowledge_evidence_facade.py", 15992, "bab90b39a6598de69004df0c7f162b0c58c7da98d77c4536201c809017d1214c"),
     ("backend/app/services/knowledge_evidence_client.py", 10560, "e65619f07996f2163a9baef771518ffdf465c4cb9ead1574e50cbe11c4500f59"),
     ("backend/app/services/connected_followup_context.py", 5700, "af8b19a2da9d92c730e378b8cf499be6efcb1ace4de942a86520c4074f1d015b"),
-    ("backend/app/knowledge_read_app.py", 17588, "a2548b69f2793f69b312fde8768602519d89cffeec256b44d6d375d1100c2e71"),
+    ("backend/app/knowledge_read_app.py", 18550, "a1c0b8b9c9cbe01de31bbed33e2c11d948d21a71fbe08db2578bb39f8dd8a713"),
     ("backend/app/api/graph.py", 46126, "20817a6d4c5feec2b7c4b8190bd17394d7ac89bdf1810100346982e8e5e33f9e"),
     ("backend/app/services/report_gateway.py", 10386, "3009157f6f513e90d7f6a34ac973268ec5fd4bf8221549feca2e67fb9ec24b32"),
-    ("backend/app/services/research_transport.py", 8544, "ac1869e6f82ad38b9a8e86566b60e7afb2697cfc0e040470fd809b16118cd644"),
+    ("backend/app/services/research_transport.py", 8579, "04418ee2a9f7e5acd1a7938c0e266723e409023b20db6321ec3a26ffbd64052b"),
     ("backend/app/services/native_metering.py", 16099, "9602fb97783b7d1349f7005e00d8e84ab4c506a89d805ac753d2d79b842c9396"),
     ("backend/app/services/durable_followup_host.py", 25655, "118af382206e9a52d956c060683afb5866a6795712dacfea2c30a8c4216fae3e"),
     ("backend/app/services/durable_report_host.py", 21548, "062b0e007c6d87dd7568460fa3b0e328c54561f116882d82af1cbf45d6423a1f"),

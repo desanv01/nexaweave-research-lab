@@ -210,7 +210,22 @@ def create_read_app(config_class, *, facade=None, evidence_facade=None, source_f
             version4 = method == "research" and type(payload) is dict and payload.get("schema_version") == 4
             if version4 and mode != "research_local":
                 raise KnowledgeReadError("unauthorized")
-            if version4 and payload.get("operation") in ("discuss", "discussion"):
+            if version4 and payload.get("operation") == "review":
+                if (set(payload) != {"display_graph_id", "operation", "schema_version", "review"}
+                        or payload["display_graph_id"] != graph_id or type(payload["review"]) is not dict):
+                    raise KnowledgeReadError("invalid_request")
+                from .services.report_reviews import Reviews
+                from nexaweave_storage.report_reviews import ReviewConflict
+                try:
+                    data = Reviews(settings, evidence_reader(), connected_report_facade,
+                                   connected_followup_facade).execute(payload["review"])
+                except ReviewConflict:
+                    raise KnowledgeReadError("conflict") from None
+                except KnowledgeReadError:
+                    raise
+                except Exception:
+                    raise KnowledgeReadError("evidence_unavailable") from None
+            elif version4 and payload.get("operation") in ("discuss", "discussion"):
                 if (payload.get("display_graph_id") != graph_id or
                         set(payload) != {"display_graph_id", "operation", "schema_version", "turn"}
                         or type(payload["turn"]) is not dict):
