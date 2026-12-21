@@ -467,7 +467,7 @@ function exportRecord(json) {
         </article>
         <article v-for="event in result.events" :key="event.id" class="entry">
           <strong>{{ t.simulation }} · {{ event.platform }} · {{ t.round }} {{ event.round }}</strong>
-          <p>{{ event.actor || t.unknown }} · {{ event.actor_id }} · {{ event.action }} · {{ event.outcome }}</p>
+          <p>{{ event.actor || t.unknown }} · {{ event.actor_id }} · {{ event.action || event.kind }} · {{ event.outcome }}</p>
           <blockquote v-if="event.content">{{ event.content }}</blockquote>
           <small>{{ event.display_graph_id }} · {{ t.recorded }} {{ event.recorded_at }} · {{ event.id }}</small>
           <details>

@@ -181,7 +181,9 @@ function result(v, request) {
   for (const e of v.events) {
     shape(e, 'display_graph_id layer id action actor actor_id platform round evidence episode_id run_id branch_id source_run_id checkpoint_sha256 seq native_id sha256 graph_sha256 kind outcome recorded_at completed_at content')
     check(scopes.get(e.display_graph_id)?.layer === 'simulation' && e.layer === 'simulation' &&
-      uuid(e.run_id) && optional(e.branch_id, uuid) && text(e.id) && text(e.action) && count(e.round) &&
+      uuid(e.run_id) && optional(e.branch_id, uuid) && text(e.id) && count(e.round) &&
+      ['action', 'initial_follow', 'seed', 'transfer', 'exposure', 'selection', 'diagnostic', 'round_start', 'round_end'].includes(e.kind) &&
+      (text(e.action) || (e.action === '' && ['selection', 'diagnostic', 'round_start', 'round_end'].includes(e.kind))) &&
       optional(e.actor, name => typeof name === 'string') && optional(e.content, body => typeof body === 'string') &&
       hash(e.sha256) && hash(e.graph_sha256) && ['twitter', 'reddit'].includes(e.platform) &&
       instant(e.recorded_at) <= known && instant(e.completed_at) <= known &&

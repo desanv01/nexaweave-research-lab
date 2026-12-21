@@ -41,6 +41,25 @@ function reply(query = request) {
     routes: { status: 'not_requested', paths: [] }, usage: { local_embedding_inputs: 0, local_reranking_inputs: 0 },
   }
 }
+test('shows a selection without inventing an action, refuses unnamed actions and foreign rounds', () => {
+  const q = { ...request, platform: 'twitter', round_number: 1 }
+  const v = reply(q)
+  v.coverage[0].layer = 'simulation'
+  v.hits = []
+  v.citations = []
+  const event = {
+    display_graph_id: graph, layer: 'simulation', id: randomUUID(), action: '', actor: '0', actor_id: 0,
+    platform: 'twitter', round: 1, evidence: randomUUID(), episode_id: randomUUID(), run_id: randomUUID(),
+    branch_id: null, source_run_id: null, checkpoint_sha256: null, seq: 1, native_id: null,
+    sha256: digest('event'), graph_sha256: digest('receipt'), kind: 'selection', outcome: 'selected',
+    recorded_at: day, completed_at: day, content: null,
+  }
+  v.events.push(event)
+  assert.equal(investigationReply(v, q).events[0].kind, 'selection')
+  for (const change of [{ kind: 'action' }, { kind: 'other' }, { round: 2 }, { platform: 'reddit' }]) {
+    assert.throws(() => investigationReply({ ...v, events: [{ ...event, ...change }] }, q))
+  }
+})
 test('all eight investigation locales provide the complete operator vocabulary', () => {
   const titles = new Set()
   for (const key of ['en','zh','ms','es','fr','pt','ru','de']) {
