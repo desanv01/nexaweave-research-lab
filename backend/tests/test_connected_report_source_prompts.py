@@ -42,6 +42,10 @@ def test_prompt_keeps_literal_per_document_provenance_and_admitted_reference_ord
     before = deepcopy(context)
     admitted = validate_context(context)
     instruction = connected_instruction(admitted, language)
+    assert 'numerator/denominator' in instruction
+    assert 'effective dates from recording dates' in instruction
+    assert 'Never move numbers between items' in instruction
+    assert 'recheck the parent against the evidence' in instruction
     passages = prompt_passages(instruction)
     expected_sources = ([dict(context['binding']['source'], passages=context['passages'])]
                         if version == 1 else context['sources'])

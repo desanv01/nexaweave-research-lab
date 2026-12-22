@@ -182,6 +182,8 @@ def create_read_app(config_class, *, facade=None, evidence_facade=None, source_f
     has_owner = any(getattr(component, "host", None) is not None
                     for component in (preparation_facade, native_launch_facade))
     register_project_access(app, settings, mode, _failure, in_process=has_owner)
+    from .services.quality_results import register_quality
+    register_quality(app, _failure)
 
     def execute(call):
         try:

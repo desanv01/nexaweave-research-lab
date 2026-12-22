@@ -1,6 +1,8 @@
 <script setup>
 import { computed, defineAsyncComponent, getCurrentInstance, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { createAccessGuard, discoverProject, initializeProject, mayDeliver } from '../api/access14.js'
+import { createQualityReader } from '../api/quality.js'
+import { qualityCopy } from '../i18n/quality.js'
 import { journeyCopy } from '../i18n/journey.js'
 import { createRecentOperationsChannel } from '../api/recentOperations.js'
 import { createRunActivityChannel } from '../api/runActivity.js'
@@ -43,6 +45,13 @@ const labels = computed(() => journeyCopy[locale.value])
 const project = ref(null), manualSettings = ref(false), accessMessage = ref('')
 const readOnly = computed(() => (project.value?.mode || guard.mode.value) === 'graphiti_readonly')
 const guard = createAccessGuard({ denied })
+const QualityResult = defineAsyncComponent(() => import('../components/workbench/QualityResult.vue'))
+const qualityOpen = ref(false), qualityToggle = ref(null)
+const quality = ref(null)
+function closeQuality() {
+  qualityOpen.value = false
+  nextTick(() => qualityToggle.value?.focus())
+}
 const hidden = guard.hidden
 const stage = ref(0), detailed = ref(false), allowanceOpen = ref(false)
 const panels = [
@@ -477,6 +486,8 @@ const selectionDetails = computed(() => {
   ].filter(([, value]) => value != null && value !== '')
 })
 function clearProtected() {
+  qualityOpen.value = false
+  quality.value = null
   recentTrigger = null
   allowanceOpen.value = false
   stage.value = 0
@@ -626,6 +637,7 @@ async function readProject(credentials) {
   const data = await operation(() => client.connect(credentials), true)
   if (epoch === generation && connected.value && data) {
     if (!journey.value) guard.bind(credentials)
+    quality.value = createQualityReader(credentials, guard.fetch)
     if (readOnly.value) {
       layouts.value[0] = 'graph'
       chosen.value[0] = 'question'
@@ -767,6 +779,15 @@ onBeforeUnmount(disconnect)
         <div id="recent-panel">
           <RecentOperations v-if="recentOpen" :methods="recentMethods" :graph="graphData.graph_id"
             :locale="locale" :busy="busy" :context="graphData" :reset-version="sourceReset" @close="closeRecent" />
+        </div>
+      </div>
+      <div v-if="connected && graphData && quality" class="operations-entry">
+        <button ref="qualityToggle" type="button" :aria-expanded="qualityOpen" aria-controls="quality-panel"
+          @click="qualityOpen = !qualityOpen">{{ qualityCopy(locale).title }}</button>
+        <div id="quality-panel">
+          <QualityResult v-if="qualityOpen && quality" :read="quality" :locale="locale"
+            :review-label="connected && graphData ? reviewLabel : undefined" @review="showReview()"
+            :advanced="!journey || detailed" @close="closeQuality" />
         </div>
       </div>
       <div id="portable-panel">
@@ -972,6 +993,8 @@ onBeforeUnmount(disconnect)
 }
 .workspace, #project-allowance, .panes, .editor, .editor > * { min-width: 0 }
 #project-allowance { flex-basis: 100% }
+#quality-panel:not(:empty) { flex-basis: 100%; min-width: 0 }
+#quality-panel:empty { display: none }
 .revalidating :deep(dialog), .revalidating :deep(dialog::backdrop) { visibility: hidden !important }
 .checking { margin: 2rem auto; text-align: center }
 .journey {

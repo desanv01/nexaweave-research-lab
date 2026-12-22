@@ -58,8 +58,8 @@
     {
       "imported_path": "backend/app/config.py",
       "original_sha256": "a85580b4551724b3c2fff419565c9aa11f6dba1992f5981ed34037a264c2a2f3",
-      "current_sha256": "af4cc31f93e9ba5a3c2a195d7e443d36df9fcb821228067260c8737420d723e6",
-      "reason": "U02d explicit origins retained. U03i separate read-only host validation without Zep/model credentials; inherited legacy validation unchanged. U13a adds DOCX to the inherited allowed-extension list only. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W7.2 enables one optional owned Windows OCR recovery for eligible scanned PDF uploads with bounded recognition and verified original bytes.",
+      "current_sha256": "3999d0579c5ca89796c42db5db6a3382bf46c7f540ba4c6df428c23038a28f72",
+      "reason": "U02d explicit origins retained. U03i separate read-only host validation without Zep/model credentials; inherited legacy validation unchanged. U13a adds DOCX to the inherited allowed-extension list only. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W7.2 enables one optional owned Windows OCR recovery for eligible scanned PDF uploads with bounded recognition and verified original bytes. W6.4 reads an optional operator-pinned synthetic results file and digest.",
       "phase": "NexaWeave canonical rebrand"
     },
     {

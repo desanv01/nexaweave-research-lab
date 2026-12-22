@@ -1,6 +1,7 @@
 """Rank only the caller's eligible snapshot. A match is never a claim verdict."""
 from collections import defaultdict
 import math
+import re
 import sys
 
 from .passage_research import _tokens, lexical_scores
@@ -134,6 +135,25 @@ def _ordered(scores):
     return sorted(scores, key=lambda key: (-scores[key], key))
 
 
+def _page_votes(question, passages):
+    """An explicit page is a hint within the already authorized snapshot.
+
+    Short OCR rows often lack the column heading. Do not concatenate a
+    neighbouring heading (possibly excluded), or replace the cited text.
+    """
+    locator = re.compile(
+        r"\b(?:page|halaman)\s+([1-9][0-9]{0,5})\b|第\s*([1-9][0-9]{0,5})\s*页",
+        flags=re.IGNORECASE)
+    pages = {int(n) for pair in locator.findall(question) for n in pair if n}
+    if not pages:
+        return {}
+    terms = _specific_terms(locator.sub(" ", question)) - _QUESTION_WORDS
+    terms = {t for t in terms if not t.isdecimal()}
+    return {key: 0.5 for key, row in passages.items()
+            if row.get("declared_page") in pages and
+            not terms.isdisjoint(_tokens(_normalize_days(row["excerpt"])))}
+
+
 def _rankings(question, passages, edges, methods, limit, check, embed, rerank):
     check()
     if (not _text(question, 2000) or type(limit) is not int or not 1 <= limit <= 1000
@@ -174,9 +194,10 @@ def _rankings(question, passages, edges, methods, limit, check, embed, rerank):
         # Short lists need head separation. Missing lexical / graph votes
         # must not overwhelm a strong semantic match without those terms.
         weights = {"embedding": 2, "lexical": 1, "graph": 0.5}
+        page_votes = _page_votes(question, by_id)
         scores["hybrid"] = {
             key: math.fsum(weights[name] / (3 + ranks[name][key])
-                           for name in components if key in ranks[name])
+                           for name in components if key in ranks[name]) + page_votes.get(key, 0.0)
             for key in ids
         }
         order = _ordered(scores["hybrid"])
