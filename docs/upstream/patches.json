@@ -329,9 +329,10 @@
     {
       "imported_path": "backend/uv.lock",
       "original_sha256": "877281f85fe26eb120149503b0b99021fd7e3e577d026f584857d03839595b09",
-      "current_sha256": "6a260c1082acef957f59a2ec978a8f27ebe02394a832640e4b17d24c7351298a",
-      "reason": "Main adds pinned opt-in PostgreSQL and Temporal runtime for trusted prepared native hosting; inherited third-party package records and notices retained. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities.",
-      "phase": "NexaWeave canonical rebrand"
+      "current_sha256": "b2c7d96b81de618878dc5c2a91bd387c1f98a544742f92a56df2ac7fdfa02021",
+      "reason": "Main adds pinned opt-in PostgreSQL and Temporal runtime for trusted prepared native hosting; inherited third-party package records and notices retained. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W8.3 refreshes the locked dependency selection for distribution review.",
+      "phase": "NexaWeave canonical rebrand / W8.3",
+      "review_status": "Distribution candidate. Exact hosted checks pending."
     },
     {
       "imported_path": "docker-compose.yml",
@@ -351,16 +352,18 @@
     {
       "imported_path": "frontend/package-lock.json",
       "original_sha256": "a4a188daf04a442b8e23c3291d9062b4e00faa5ff49503db759c85e67c4037be",
-      "current_sha256": "b33f6150f14b4b59b012223dc4b03e6e19bb9fd04fc0fd23c04353ab87e66269",
-      "reason": "Main locks renderer/test dependency closure and updates PostCSS/nanoid within existing ranges to address current advisories; adds exact dependencyless playwright-core 1.64.1 for the real research browser journey. Uses the pinned official Chrome 156 stable runtime and supported Chrome channel for the matched browser check. Pins DOMPurify 3.4.17 for the reviewed sanitizer security update. Updates the remaining advisory-affected frontend dependencies and their required compiler dependencies while preserving the runtime and browser pins.",
-      "phase": "U07i"
+      "current_sha256": "058ac8a3d1730aa4f1fd29e2fa25b31cd87b0b10761b517ea992831e154efc94",
+      "reason": "Main locks renderer/test dependency closure and updates PostCSS/nanoid within existing ranges to address current advisories; adds exact dependencyless playwright-core 1.64.1 for the real research browser journey. Uses the pinned official Chrome 156 stable runtime and supported Chrome channel for the matched browser check. Pins DOMPurify 3.4.17 for the reviewed sanitizer security update. Updates the remaining advisory-affected frontend dependencies and their required compiler dependencies while preserving the runtime and browser pins. W8.3 pins reviewed frontend and tooling updates and limits development exposure.",
+      "phase": "U07i / W8.3",
+      "review_status": "Distribution candidate. Exact hosted checks pending."
     },
     {
       "imported_path": "frontend/package.json",
       "original_sha256": "f972113d3cca752acc44f7e63d97fec138b2a34388b173f85f847bf7108fe852",
-      "current_sha256": "5fdc0d5638e529b866fea98c82ac7684a032bf5eae32e1d5bc6d9b7154febeec",
-      "reason": "Main pins Markdown-it/DOMPurify runtime and jsdom test dependency; adds node:test script without changing frontend framework versions, plus exact playwright-core 1.64.1 and the real research browser driver command. Uses the pinned official Chrome 156 stable runtime and supported Chrome channel for the matched browser check. Pins DOMPurify 3.4.17 for the reviewed sanitizer security update. Updates the remaining advisory-affected frontend dependencies and their required compiler dependencies while preserving the runtime and browser pins.",
-      "phase": "U07i"
+      "current_sha256": "d4f620720ea76a6f25057bed51a165dbd92cf88f4bd200ec06e0e99ceb77ad20",
+      "reason": "Main pins Markdown-it/DOMPurify runtime and jsdom test dependency; adds node:test script without changing frontend framework versions, plus exact playwright-core 1.64.1 and the real research browser driver command. Uses the pinned official Chrome 156 stable runtime and supported Chrome channel for the matched browser check. Pins DOMPurify 3.4.17 for the reviewed sanitizer security update. Updates the remaining advisory-affected frontend dependencies and their required compiler dependencies while preserving the runtime and browser pins. W8.3 pins reviewed frontend and tooling updates and limits development exposure.",
+      "phase": "U07i / W8.3",
+      "review_status": "Distribution candidate. Exact hosted checks pending."
     },
     {
       "imported_path": "frontend/src/api/graph.js",
@@ -545,18 +548,18 @@
     {
       "imported_path": "package-lock.json",
       "original_sha256": "8a4bcce87e9e5ab7f27f498ad8d3d4d53ad3862fa894dfc0918092f7039edcbd",
-      "reason": "Main applies human-authorized visible NexaWeave branding/public repository links; preserves legal provenance, behavior and persisted compatibility.",
-      "phase": "U00-NexaWeave",
-      "current_sha256": "468e26c128ee60b5f568ea52706977af66adc66b1c2fc6738b5c2f962ed63da3",
-      "review_status": "Main reviewed exact branding source; relevant build/export/browser and exact hosted acceptance pending."
+      "reason": "Main applies human-authorized visible NexaWeave branding/public repository links; preserves legal provenance, behavior and persisted compatibility. W8.3 pins reviewed frontend and tooling updates and limits development exposure.",
+      "phase": "U00-NexaWeave / W8.3",
+      "current_sha256": "d939cbcfd977fc95bd6f85f3297df20ed5d821605ecf1a08ee89f83cc4591818",
+      "review_status": "Distribution candidate. Exact hosted checks pending."
     },
     {
       "imported_path": "package.json",
       "original_sha256": "f2b8cc90bc21b0b4990d5192b5e7c09161982760dede52cb743862d908526715",
-      "reason": "Main applies human-authorized visible NexaWeave branding/public repository links; preserves legal provenance, behavior and persisted compatibility.",
-      "phase": "U00-NexaWeave",
-      "current_sha256": "490cc01fd06e9ba7e04c1691a098e6e7c98fda2475488359c87f473870f2f8b0",
-      "review_status": "Main reviewed exact branding source; relevant build/export/browser and exact hosted acceptance pending."
+      "reason": "Main applies human-authorized visible NexaWeave branding/public repository links; preserves legal provenance, behavior and persisted compatibility. W8.3 pins reviewed frontend and tooling updates and limits development exposure.",
+      "phase": "U00-NexaWeave / W8.3",
+      "current_sha256": "1fa5cd6dd7e53183e2ee37b4f6d1231d67c4e7b73d78590eb7d5f60141b5bf1f",
+      "review_status": "Distribution candidate. Exact hosted checks pending."
     },
     {
       "imported_path": "scripts/fetch_star_count.py",
