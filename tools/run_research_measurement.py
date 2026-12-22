@@ -46,7 +46,8 @@ def measure(snapshot, pin, output):
                 with timing:
                     authorized = set(job["authorized"])
                     ids = {p["evidence_id"] for p in job["passages"]}
-                    if (ids != authorized or not ids or
+                    if (ids != authorized or not ids or len(ids) != len(job["passages"]) or
+                            len(authorized) != len(job["authorized"]) or
                             any(not set(e["evidence_ids"]) <= ids for e in job["edges"])):
                         timing.status = "refused"
                     else:

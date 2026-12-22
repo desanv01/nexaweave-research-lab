@@ -786,6 +786,7 @@ onBeforeUnmount(disconnect)
           @click="qualityOpen = !qualityOpen">{{ qualityCopy(locale).title }}</button>
         <div id="quality-panel">
           <QualityResult v-if="qualityOpen && quality" :read="quality" :locale="locale"
+            :review-label="connected && graphData ? reviewLabel : undefined" @review="showReview()"
             :advanced="!journey || detailed" @close="closeQuality" />
         </div>
       </div>

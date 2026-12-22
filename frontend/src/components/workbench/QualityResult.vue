@@ -6,12 +6,14 @@ import { qualityCopy } from '../../i18n/quality.js'
 const props = defineProps({
   locale: { type: String, required: true },
   read: { type: Function, required: true },
+  reviewLabel: String,
   advanced: Boolean
 })
-const emit = defineEmits(['close'])
+const emit = defineEmits(['close', 'review'])
 const t = computed(() => qualityCopy(props.locale))
 const heading = ref(null), state = ref('loading'), file = ref(null), record = shallowRef(null)
 const result = computed(() => record.value?.result)
+const example = computed(() => result.value.attempts.find(row => row.evidence))
 const completed = computed(() => result.value.attempts.filter(row => row.status === 'completed').length)
 const support = computed(() => result.value.metrics.find(row => row.name === 'support_pct')?.candidate)
 const longest = computed(() => result.value.attempts.reduce((best, row) =>
@@ -101,6 +103,16 @@ onBeforeUnmount(() => { pending?.abort(); pending = null })
       <p v-if="uncertain"><strong>{{ t.uncertain }}</strong></p>
       <p v-if="needsReview">{{ t.check }}</p>
       <p>{{ t.private }}</p>
+      <template v-if="example && !advanced">
+        <h3>{{ t.operations[example.operation] }} · {{ t.attempt }} {{ example.attempt }}</h3>
+        <dl class="inputs">
+          <div v-for="key in ['report', 'decisive', 'opposing']" :key="key">
+            <dt>{{ t[key] }} · SHA-256</dt><dd><code>{{ value(example.evidence[key]) }}</code></dd>
+          </div>
+        </dl>
+      </template>
+      <button v-if="example && reviewLabel" type="button" data-review :disabled="busy"
+        @click="emit('review')">{{ reviewLabel }}</button>
       <div class="tools">
         <button type="button" data-export="json" :aria-disabled="busy" @click="load('json')">{{ t.save }} JSON</button>
         <button type="button" data-export="markdown" :aria-disabled="busy" @click="load('markdown')">{{ t.save }} Markdown</button>

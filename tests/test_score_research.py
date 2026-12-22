@@ -1,7 +1,41 @@
 """Small, independently calculated retrieval and blind-grading controls."""
 from unittest import TestCase
+from pathlib import Path
+import json
+import tempfile
+from unittest.mock import patch
+from types import ModuleType
 
 from tools.score_research import COMPONENTS, DIMENSIONS, fingerprint, grade, score
+
+
+class SnapshotTests(TestCase):
+    def test_snapshot_binds_exact_population_and_keeps_failed_attempts(self):
+        from tools.run_research_measurement import measure
+        job = dict(id="first", question="seats", authorized=["p"], edges=[],
+                   passages=[dict(evidence_id="p", excerpt="five")], vectors={"five": [1], "seats": [1]})
+        snapshot = dict(version=1, jobs=[job, dict(job, id="duplicate", authorized=["p", "p"]),
+                                        dict(job, id="missing", vectors={})])
+        module = ModuleType("nexaweave_knowledge.investigation_rank")
+
+        def compare(question, passages, edges, *, limit, check, embed):
+            self.assertEqual(embed([question, passages[0]["excerpt"]]), [[1], [1]])
+            return dict.fromkeys(COMPONENTS, passages)
+
+        module.compare = compare
+        with tempfile.TemporaryDirectory() as folder, patch.dict("sys.modules", {module.__name__: module}):
+            output = Path(folder) / "results.jsonl"
+            with self.assertRaises(ValueError):
+                measure(snapshot, "0" * 64, output)
+            self.assertFalse(output.exists())
+            measure(snapshot, fingerprint(snapshot), output)
+            rows = [json.loads(x) for x in output.read_text().splitlines()]
+            self.assertEqual([r["status"] for r in rows], ["completed", "refused", "failed"])
+            self.assertEqual(rows[0]["rankings"]["hybrid"], ["p"])
+            self.assertNotIn("rankings", rows[1])
+            self.assertNotIn("rankings", rows[2])
+            with self.assertRaises(FileExistsError):
+                measure(snapshot, fingerprint(snapshot), output)
 
 
 class ScoreTests(TestCase):

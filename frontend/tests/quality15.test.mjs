@@ -16,6 +16,7 @@ const result = {
   ],
   attempts: [
     { operation: 'search', attempt: 1, status: 'completed', receipt: digest('receipt'), elapsed_ms: 47,
+      evidence: { report: digest('report'), decisive: digest('source'), opposing: null },
       ranks: { lexical: [1, 0], embedding: null, hybrid: [1, 2], graph: null } },
     { operation: 'save', attempt: 1, status: 'uncertain', elapsed_ms: null, receipt: null, ranks: null }
   ]
@@ -76,7 +77,9 @@ test('mounted Quality and cost shares a localized result, verifies both files an
   })
 
   const locale = ref('en'), advanced = ref(false), open = ref(false)
+  let reviews = 0
   const app = createApp({ render: () => open.value && h(Reader, {
+    reviewLabel: 'Challenge a report', onReview: () => { reviews++ },
     locale: locale.value, advanced: advanced.value, read, onClose: () => { open.value = false }
   }) })
   const root = document.querySelector('main'), find = selector => root.querySelector(selector)
@@ -90,6 +93,9 @@ test('mounted Quality and cost shares a localized result, verifies both files an
   assert.match(root.textContent, /0 USD/)
   assert.match(root.textContent, /Unavailable/)
   assert.equal(find('table'), null)
+  assert.ok(root.textContent.includes(digest('source')))
+  find('[data-review]').click()
+  assert.equal(reviews, 1)
   advanced.value = true
   for (const [lang, title, missing] of [['en', 'Quality and cost', 'Missing'], ['zh', '质量与成本', '未找到'], ['ms', 'Kualiti dan kos', 'Tiada']]) {
     locale.value = lang
