@@ -23,7 +23,11 @@ Operation states and attempts remain queryable through fresh Ledger instances. R
 ## Tests and current limit
 
 The candidate uses Psycopg/binary3.3.6 in the isolated knowledge lock and the
-official PostgreSQL18.6-bookworm image pinned by digest in the test Compose file.
+official PostgreSQL 18.7 Bookworm image pinned by digest in the test Compose file.
+This disposable Linux amd64 fixture includes the [18.7 fixes](https://www.postgresql.org/support/security/18/).
+Keep it separate from existing volumes and the Windows CI fixture. Use new
+synthetic data or an isolated restore for verification. Updating this pin
+does not upgrade an existing database.
 [Psycopg package metadata](https://pypi.org/project/psycopg/3.3.6/) declares
 LGPL-3.0-only; binary dependencies and notices must remain in the release SBOM/
 redistribution review. This does not change the inherited application license.
