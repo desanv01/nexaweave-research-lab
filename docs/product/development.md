@@ -31,14 +31,16 @@ selected case exercises them.
 
 ## Local operator bootstrap and protected startup (W8.1)
 
-Use the locked backend and separate knowledge environments with Python 3.12.13
-and uv 0.11.25. Install the knowledge package non-editably in its own
+Use uv 0.11.25 with separate locked environments. The Windows distribution
+uses Python 3.11.15 for OASIS and Python 3.12.13 for knowledge. Follow the
+[distribution procedure](../release/distribution.md) for the complete native profile.
+Install the knowledge package non-editably in its own
 environment. Set `KNOWLEDGE_PYTHON` and `BACKEND_PYTHON` to the absolute
 interpreter paths for the two environments on your platform.
 
 ```sh
-uv sync --locked --project backend --python 3.12.13
-uv sync --locked --project services/knowledge --python 3.12.13 --extra source-pdf
+uv sync --locked --project backend --python 3.11.15
+uv sync --locked --project services/knowledge --python 3.12.13 --extra graph --extra source-pdf
 uv pip install --python "$KNOWLEDGE_PYTHON" --no-deps --reinstall services/knowledge
 ```
 
