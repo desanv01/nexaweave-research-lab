@@ -117,7 +117,9 @@ def child(partition=None) -> int:
             "--ignore", str(ROOT / "backend" / "engine_tests" / "test_native_seed_ensemble.py"),
             "--ignore", str(ROOT / "backend" / "engine_tests" / "test_protected_reddit_checkpoint.py"),
             "--ignore", str(ROOT / "backend" / "engine_tests" / "test_protected_paired_checkpoint.py"),
-            # Requires the additional installed Neo4j fixture. Run via --siblings.
+            # These suites require Neo4j in addition to PostgreSQL and Temporal.
+            # Run via run_native_launch_tests.py --controlled or --siblings.
+            "--ignore", str(ROOT / "backend" / "engine_tests" / "test_controlled_experiments12.py"),
             "--ignore", str(ROOT / "backend" / "engine_tests" / "test_experiment_siblings11.py"),
             "--ignore", str(ROOT / "backend" / "engine_tests" / "test_connected_native_observations.py"),
             "--ignore", str(ROOT / "backend" / "engine_tests" / "test_connected_report_process.py"),

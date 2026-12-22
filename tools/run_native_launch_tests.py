@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.run_unit_tests import LoopbackOnlySockets, _unit_environment
 
+CONTROLLED_TARGET = ROOT / 'backend/engine_tests/test_controlled_experiments12.py'
 SIBLING_TARGET = ROOT / 'backend/engine_tests/test_experiment_siblings11.py'
 FORK_TARGET = ROOT / 'services/knowledge/tests/test_fork_plans11.py'
 NEW_TARGETS = (
@@ -146,10 +147,11 @@ def child(mode: str) -> int:
             targets = (NEW_TARGETS[-1],)
             selection = 'native_launch_temporal'
             required = ('test_temporal_connected_launch.py',)
-        elif mode == 'siblings':
-            targets = (SIBLING_TARGET,)
+        elif mode in ('siblings', 'controlled'):
+            target = SIBLING_TARGET if mode == 'siblings' else CONTROLLED_TARGET
+            targets = (target,)
             selection = 'native_launch_engine'
-            required = (SIBLING_TARGET.name,)
+            required = (target.name,)
         elif mode == 'paired-recovery':
             targets = (PAIRED_CHECKPOINT_TARGET,)
             selection = 'native_launch_engine'
@@ -178,7 +180,7 @@ def child(mode: str) -> int:
             '-k' if mode == 'fixture' else '-m', selection, *map(str, targets),
         ], plugins=[proof]))
         complete = proof.collected > 0 and proof.skipped == 0 and all(proof.targets[n] > 0 for n in required)
-        if mode == 'siblings':
+        if mode in ('siblings', 'controlled'):
             complete = complete and result == 0 and proof.passed == proof.collected == 6
         if mode == 'paired-recovery':
             complete = complete and result == 0 and proof.passed == proof.collected == 1
@@ -212,7 +214,7 @@ def child(mode: str) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
-    for mode in ('unit', 'fixture', 'integration', 'temporal', 'engine', 'paired-recovery', 'siblings', *ENGINE_PARTS):
+    for mode in ('unit', 'fixture', 'integration', 'temporal', 'engine', 'paired-recovery', 'siblings', 'controlled', *ENGINE_PARTS):
         group.add_argument('--' + mode, dest='mode', action='store_const', const=mode)
     group.add_argument('--hosted-integration', dest='mode', action='store_const',
                        const='hosted-integration', help=argparse.SUPPRESS)
@@ -242,7 +244,7 @@ def main() -> int:
             str(ROOT / 'services/knowledge/tests')))
         env.update(HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', HF_HUB_DISABLE_TELEMETRY='1',
                    DO_NOT_TRACK='1', NEXAWEAVE_NATIVE_TEST_OFFLINE='1')
-        if mode == 'siblings':
+        if mode in ('siblings', 'controlled'):
             if not os.environ.get('KNOWLEDGE_TEST_PASSWORD') or os.environ.get('KNOWLEDGE_INTEGRATION') != '1':
                 parser.error('explicit disposable Neo4j fixture required')
             env.update(KNOWLEDGE_INTEGRATION='1', KNOWLEDGE_TEST_PASSWORD=os.environ['KNOWLEDGE_TEST_PASSWORD'],
@@ -261,7 +263,7 @@ def main() -> int:
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         try:
             # The separate sibling target runs six complete capture/control/fork journeys.
-            return process.wait(timeout=180 if mode in ('unit', 'fixture') else 6 * 600 if mode == 'siblings' else 600)
+            return process.wait(timeout=180 if mode in ('unit', 'fixture') else 6 * 600 if mode in ('siblings', 'controlled') else 600)
         except subprocess.TimeoutExpired:
             print('native_launch_qualification_timeout', file=sys.stderr)
             return 1

@@ -66,6 +66,37 @@ def register_native_launch_routes(app, settings, *, native_launch_facade=None):
     app.add_url_rule('/api/native-launch/actors/<action>/<graph_id>', 'native_launch_actors',
                      actors, methods=['POST'])
 
+    def experiments(graph_id):
+        from .services.controlled_experiments import validate, MAX_REQUEST, MAX_RESPONSE
+        from .services.preparation_client import canonical
+        try:
+            if graph_id != settings.display_graph_id:
+                raise NativeLaunchError('not_found')
+            scope = settings.scope
+            if scope['layer'] != 'source' or scope['branch_id'] is not None or scope['run_id'] is not None:
+                raise NativeLaunchError('unauthorized')
+            if (request.args or request.mimetype != 'application/json' or request.headers.get('Transfer-Encoding')
+                    or request.headers.get('Content-Encoding') or request.content_length is None
+                    or not 0 < request.content_length <= MAX_REQUEST):
+                raise NativeLaunchError('invalid_request')
+            raw = request.stream.read(MAX_REQUEST + 1)
+            if len(raw) != request.content_length:
+                raise NativeLaunchError('invalid_request')
+            data = facade.execute('experiments', graph_id, validate(_json_object(raw)))
+            result = canonical({'success': True, 'data': data})
+            if len(result) > MAX_RESPONSE:
+                raise NativeLaunchError('result_too_large')
+            return Response(result, content_type='application/json')
+        except NativeLaunchError as error:
+            return failure(error.code)
+        except (BadRequest, ValueError, TypeError, UnicodeError, RecursionError):
+            return failure('invalid_request')
+        except Exception:
+            return failure('internal_error')
+
+    app.add_url_rule('/api/native-launch/experiments/<graph_id>', 'controlled_experiments',
+                     experiments, methods=['POST'])
+
     def run(method, graph_id):
         try:
             if graph_id != settings.display_graph_id:

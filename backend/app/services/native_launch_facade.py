@@ -19,7 +19,10 @@ class NativeLaunchFacade:
 
     def execute(self, method, graph_id, payload):
         history = method in checkpoint_history.METHODS
-        if method.startswith('actors:'):
+        if method == 'experiments':
+            from .controlled_experiments import validate
+            payload = validate(payload)
+        elif method.startswith('actors:'):
             from .actor_protocol import validate
             payload = validate(method[7:], payload)
         else:
@@ -32,6 +35,9 @@ class NativeLaunchFacade:
         if not self._calls.acquire(blocking=False):
             raise NativeLaunchError('busy')
         try:
+            if method == 'experiments':
+                from .controlled_experiments import execute
+                return execute(self.host, payload)
             if method.startswith('actors:'):
                 from .actor_operations import ActorOperations
                 return ActorOperations(self.host).execute(method[7:], payload)

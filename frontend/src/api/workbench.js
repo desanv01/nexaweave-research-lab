@@ -15,6 +15,7 @@ import { createConnectedFollowupsChannel } from './connectedFollowups.js'
 import { twoHopPayload, validateTwoHopResult } from './twoHop.js'
 import { investigationPayload, investigationReply } from './investigation.js'
 import { createNativeEnsembleChannel, guardWorkbenchPromise } from './nativeEnsemble.js'
+import { controlledPayload, controlledReply } from './controlledExperiments.js'
 
 export class WorkbenchError extends Error {
   constructor(code) { super(code); this.name = 'WorkbenchError'; this.code = code }
@@ -352,6 +353,11 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     const original = ['sourceRetainOriginal', 'sourceOriginalMetadata', 'sourceOriginalRead'].includes(method)
     const preparation = method.startsWith('preparation')
     const native = method.startsWith('nativeLaunch')
+    const controlled = method === 'controlled'
+    if (controlled) {
+      const ready = preparationPlans.get(payload?.preparation?.operation_id)
+      payload = controlledPayload(payload, ingestionContext, ready, connection.graph)
+    }
     const checkpointRoute = checkpointRoutes[method]
     const previewingFork = method === 'nativeLaunchForkPreview'
     const admittedFork = forkPreview
@@ -452,7 +458,8 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     const review = method === 'sourceReview'
     const originalRaw = original ? sourceOriginalPayload(method, payload) : undefined
     const ontologyRequest = ontology ? reviewedOntologyRequest(method, payload, ingestionContext?.known, ingestionContext?.project) : undefined
-    const raw = review ? reviewPayload(payload) : twoHop ? twoHopPayload(payload, connection.graph, fail) : ontology ? ontologyRequest.raw : native ? nativeRaw : preparation ? preparationRaw : population ? JSON.stringify(populationRequest) : experiment ? experimentRequest?.raw : ingestion ? (method === 'ingestionStatus' ? undefined : ingestionRaw) : original ? (method === 'sourceRetainOriginal' ? originalRaw : undefined) : method === 'graph' || method === 'sourceList' || method === 'sourceGet' ? undefined : method === 'sourceRetain' ? sourcePayload(payload) : requestPayload(method, payload, connection.graph)
+    const raw = controlled ? JSON.stringify(payload)
+      : review ? reviewPayload(payload) : twoHop ? twoHopPayload(payload, connection.graph, fail) : ontology ? ontologyRequest.raw : native ? nativeRaw : preparation ? preparationRaw : population ? JSON.stringify(populationRequest) : experiment ? experimentRequest?.raw : ingestion ? (method === 'ingestionStatus' ? undefined : ingestionRaw) : original ? (method === 'sourceRetainOriginal' ? originalRaw : undefined) : method === 'graph' || method === 'sourceList' || method === 'sourceGet' ? undefined : method === 'sourceRetain' ? sourcePayload(payload) : requestPayload(method, payload, connection.graph)
     if (population && encoder.encode(raw).length > 16384) fail('invalid_request')
     const sourceRequest = review ? JSON.parse(raw) : original ? (method === 'sourceRetainOriginal' ? JSON.parse(originalRaw) : originalRaw) : method === 'sourceGet' ? sourceReadRequest(payload) : method === 'sourceRetain' ? JSON.parse(raw) : undefined
     const requestedPath = twoHop ? JSON.parse(raw) : null
@@ -460,7 +467,8 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     if (background) monitor = controller
     else { active = controller; activeMethod = method }
     let timedOut = false, reader, responseBody
-    const timer = setTimeout(() => { timedOut = true; controller.abort() }, deadlineMs)
+    const timeout = controlled ? (['plan', 'report', 'read'].includes(payload.action) ? 120000 : 60000) : deadlineMs
+    const timer = setTimeout(() => { timedOut = true; controller.abort() }, timeout)
     const callerAbort = () => controller.abort()
     if (options.signal?.aborted) callerAbort()
     else options.signal?.addEventListener('abort', callerAbort, { once: true })
@@ -495,7 +503,8 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       }
       const sourcePaths = { sourceReview: 'review-pdf', sourceList: 'library', sourceGet: 'item', sourceRetain: 'retain', sourceRetainOriginal: 'retain-original', sourceOriginalMetadata: 'original-metadata', sourceOriginalRead: 'original', sourceOntologyLoad: 'ontology', sourceOntologySave: 'ontology' }
       const ingestionPaths = { ingestionPlan: 'plan', ingestionExecute: 'execute', ingestionStatus: 'operation' }
-      const path = checkpointRoute ? `/api/native-launch/${checkpointRoute}/${current.graph}` : native ? `/api/native-launch/${{ nativeLaunchPlan: 'plan', nativeLaunchForkPreview: 'fork-preview', nativeLaunchStart: 'start', nativeLaunchStatus: 'status', nativeLaunchCancel: 'cancel' }[method]}/${current.graph}` : preparation ? `/api/preparation/${current.graph}/${{ preparationPlan: 'plan', preparationStart: 'start', preparationStatus: 'status', preparationProfiles: 'profiles', preparationConfiguration: 'configuration' }[method]}` : population ? `/api/graph/population/${current.graph}/${method === 'populationPreview' ? 'preview' : 'export'}` : experiment ? `/api/experiments/${method === 'experimentCatalog' ? 'catalog' : 'compare'}` : ingestion ? `/api/source/ingestion/${ingestionPaths[method]}/${current.graph}${method === 'ingestionStatus' ? '/' + payload.operation_id : ''}` : source ? `/api/source/${sourcePaths[method]}/${current.graph}${['sourceGet', 'sourceOriginalMetadata', 'sourceOriginalRead'].includes(method) ? '/' + sourceRequest.source_revision : ''}` : `/api/graph/${paths[method]}/${current.graph}`
+      const path = controlled ? `/api/native-launch/experiments/${current.graph}`
+        : checkpointRoute ? `/api/native-launch/${checkpointRoute}/${current.graph}` : native ? `/api/native-launch/${{ nativeLaunchPlan: 'plan', nativeLaunchForkPreview: 'fork-preview', nativeLaunchStart: 'start', nativeLaunchStatus: 'status', nativeLaunchCancel: 'cancel' }[method]}/${current.graph}` : preparation ? `/api/preparation/${current.graph}/${{ preparationPlan: 'plan', preparationStart: 'start', preparationStatus: 'status', preparationProfiles: 'profiles', preparationConfiguration: 'configuration' }[method]}` : population ? `/api/graph/population/${current.graph}/${method === 'populationPreview' ? 'preview' : 'export'}` : experiment ? `/api/experiments/${method === 'experimentCatalog' ? 'catalog' : 'compare'}` : ingestion ? `/api/source/ingestion/${ingestionPaths[method]}/${current.graph}${method === 'ingestionStatus' ? '/' + payload.operation_id : ''}` : source ? `/api/source/${sourcePaths[method]}/${current.graph}${['sourceGet', 'sourceOriginalMetadata', 'sourceOriginalRead'].includes(method) ? '/' + sourceRequest.source_revision : ''}` : `/api/graph/${paths[method]}/${current.graph}`
       // Fence before invoking fetch, including synchronous throws and lost replies.
       if (method === 'preparationStart') preparationStarted.add(payload.operation_id)
       if (method === 'nativeLaunchStart' || method === 'nativeLaunchCancel') nativeStarted.add(payload.launch_id)
@@ -504,7 +513,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       responseBody = response.body
       owned()
       if (response.status === 401) { disconnect(); fail('unauthorized') }
-      if ((method === 'graph' || twoHop || experiment || population || preparation || native) && response.status === 403) { disconnect(); fail('origin_denied') }
+      if ((method === 'graph' || twoHop || experiment || population || preparation || native || controlled) && response.status === 403) { disconnect(); fail('origin_denied') }
       if (native && [404, 501, 503].includes(response.status) && !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '')) fail('native_launch_unavailable')
       if (preparation && [404, 501, 503].includes(response.status) && !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '')) fail('preparation_unavailable')
       if ((source || ingestion) && response.status === 404 && !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '')) fail('source_unavailable')
@@ -513,7 +522,8 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       const reportOk = comparisonExport && response.status === 200 && response.headers.get('content-type') === reportMedia
       if (method === 'populationExport' && response.ok && !exportOk || comparisonExport && response.ok && !reportOk) fail()
       if (response.redirected || response.type === 'opaqueredirect' || (!exportOk && !reportOk && !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '')) || !response.body?.getReader) fail()
-      const cap = comparisonExport ? comparisonReportBytes : checkpointRoute ? 409600 : native ? 65664 : preparation ? 263168 : population ? 2097152 + (method === 'populationPreview' ? 1024 : 0) : experiment ? (method === 'experimentCatalog' ? 32768 : 524288) + 16384 : ingestion ? 263168 : (source || method === 'dossier' ? 4194304 : 2097152) + 1024
+      const cap = controlled ? 2097152
+        : comparisonExport ? comparisonReportBytes : checkpointRoute ? 409600 : native ? 65664 : preparation ? 263168 : population ? 2097152 + (method === 'populationPreview' ? 1024 : 0) : experiment ? (method === 'experimentCatalog' ? 32768 : 524288) + 16384 : ingestion ? 263168 : (source || method === 'dossier' ? 4194304 : 2097152) + 1024
       const length = response.headers.get('content-length')
       if (length && (!/^\d+$/.test(length) || Number(length) > cap)) fail('result_too_large')
       reader = response.body.getReader()
@@ -551,6 +561,8 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       if (!obj(value) || typeof value.success !== 'boolean') fail()
       if (!response.ok || !value.success) {
         shape(value, 'success error'); shape(value.error, 'code')
+        if (controlled && !value.success && !response.ok && NATIVE_LAUNCH_CODES.has(value.error.code) &&
+            response.status === NATIVE_ERROR_STATUS[value.error.code]) fail(value.error.code)
         // Batch execution may only dispatch after a definitive missing status.
         if (method === 'ingestionStatus' && value.error.code === 'not_found' && response.status !== 404) fail()
         if (ingestion && (response.status === 422 || value.error.code === 'ontology_ineligible')) {
@@ -564,6 +576,12 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       }
       if ((twoHop || ontology || preparationInspection || previewingFork) && response.status !== 200) fail()
       shape(value, 'success data')
+      if (controlled) {
+        if (response.status !== 200) fail()
+        const checked = await guarded(controlledReply(value.data, payload, ingestionContext, body))
+        owned()
+        return checked
+      }
       let result
       if (review) {
         result = validateReview(value.data, sourceRequest)
@@ -649,6 +667,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
   }
   return {
     ensemble,
+    controlled: (payload, context, signal) => request('controlled', payload, context, { signal }),
     async connect({ origin, graph, token }) {
       disconnect()
       const canonical = localOrigin(origin); displayId(graph)

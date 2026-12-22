@@ -539,13 +539,15 @@ class DurableNativeLaunchHost:
 
     def plan(self,payload):
         from nexaweave_execution.native_launch_contracts import LaunchAuthorityError
+        from nexaweave_execution.native_launch_store import ControlledMember
         payload = validate_payload('plan',payload)
         prep,ref = self._preparation(payload['preparation'])
         if not prep.model_calls_started:
-            member = self.store.seed_member(prep.operation_id)
+            member = self.store.bound_member(prep.operation_id)
             if (member is None or payload['schema_version'] != 1
                     or payload['launch_id'] != str(member[2])
                     or str(self.account_id) != str(member[4])
+                    or isinstance(member, ControlledMember) and self.model_label != member.model_label
                     or 'checkpoint' in payload):
                 raise NativeLaunchError('conflict')
         try:
@@ -590,13 +592,19 @@ class DurableNativeLaunchHost:
                              **({'fork_archive': archive} if archive is not None else {}))
         return self._dto(row, 'plan', payload)
 
-    def start(self,payload):
+    def start(self,payload,*,controlled=False):
         from nexaweave_execution.native_launch_contracts import LaunchAuthorityError
+        from nexaweave_execution.native_launch_store import ControlledMember
         from nexaweave_knowledge.contracts import KnowledgeScope
         from nexaweave_execution.budget import ReservationState
         payload = validate_payload('start',payload)
         row = self._row(payload)
         prep, ref = self._current(row)
+        # Only the roster coordinator may start a controlled slot. This flag
+        # is not a wire field. Queue repeats the check under the launch lock.
+        member = None if prep.model_calls_started else self.store.bound_member(prep.operation_id)
+        if controlled is not isinstance(member, ControlledMember):
+            raise NativeLaunchError('conflict')
         if row.state!='planned':
             return self._dto(self._recover(row),'start',payload)
         if not self.authorization(row)['model_calls_enabled']:
@@ -624,7 +632,8 @@ class DurableNativeLaunchHost:
             attempt_id = row.budget_attempt_id
         elif not prep.model_calls_started:
             try:
-                row, queued = self.store.queue(self.principal, row.run_id, row.launch_sha256)
+                row, queued = self.store.queue(self.principal, row.run_id, row.launch_sha256,
+                                               controlled=controlled)
             except LaunchAuthorityError as error:
                 code = 'native_launch_uncertain' if error.code == 'native_launch_unavailable' else error.code
                 raise NativeLaunchError(code) from None

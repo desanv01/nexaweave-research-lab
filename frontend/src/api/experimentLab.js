@@ -39,6 +39,15 @@ function canonical(value) {
   return JSON.stringify(value).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
 }
 const digest = raw => sha256(new TextEncoder().encode(raw))
+
+// v3 keeps the same Python canonical number tokens and ASCII escaping as the lab.
+export async function canonicalReportJson(raw, trusted, envelope = false) {
+  const parsed = lexicalJson(raw)
+  const exact = envelope ? parsed.data : parsed
+  const { digest: receipt, ...content } = exact
+  ensure(hash(trusted) && receipt === trusted && await digest(canonical(content)) === trusted)
+  return canonical(exact)
+}
 const eventBytes = Symbol('eventBytes')
 const comparisonBytes = Symbol('comparisonBytes')
 export const comparisonJson = data => data[comparisonBytes]
