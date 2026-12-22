@@ -108,6 +108,7 @@ class FollowupBrowserSession:
         self.requests = set()
         self.events = deque()
         self.event_count = 0
+        self.save_rechecks = {'OPTIONS': 0, 'POST': 0}
         self.event_bytes = 0
         self.failures = []
         self.children = []
@@ -141,7 +142,15 @@ class FollowupBrowserSession:
         return '/api/connected-' + family + '/' + method + '/' + self.prep.display_graph_id
 
     def _count_event(self, method, path):
-        require(self.event_count < EVENTS, 'followup_browser_witness_bound')
+        # Two turns x two artifacts, before and after restart. Only a second
+        # read in the same export command can use the Save recheck budget.
+        if (self.active == 'followup-export' and path == self._route('followup', 'download')
+                and any(e['method'] == 'POST' and e['path'] == path for e in self.events)):
+            require(method in self.save_rechecks and self.save_rechecks[method] < 8,
+                    'followup_browser_save_bound')
+            self.save_rechecks[method] += 1
+            return
+        require(self.event_count < EVENTS, 'followup_browser_event_bound')
         self.event_count += 1
 
     def _allowed(self, stage, payload):
@@ -375,7 +384,7 @@ class FollowupBrowserSession:
                     response_sha256=sha(raw), response_bytes=len(raw))
                 cost = len(raw) + len(encoded(metadata))
                 with self.lock:
-                    require(self.event_bytes + cost <= EVENT_BYTES, 'followup_browser_witness_bound')
+                    require(self.event_bytes + cost <= EVENT_BYTES, 'followup_browser_byte_bound')
                     self._count_event(method, request.path)
                     self.event_bytes += cost
                     if method == 'POST' and request.path in {
@@ -383,8 +392,12 @@ class FollowupBrowserSession:
                         require(not any(event['method'] == method and event['path'] == request.path
                                         for event in self.events), 'followup_browser_duplicate_mutation')
                     self.events.append(dict(metadata, data=data))
-            except Exception:
-                self._failure('followup_browser_witness_refused')
+            except Exception as exc:
+                code = str(exc) if isinstance(exc, RuntimeError) else ''
+                self._failure(code if code in {
+                    'followup_browser_byte_bound', 'followup_browser_event_bound',
+                    'followup_browser_save_bound', 'followup_browser_allowance_bound',
+                } else 'followup_browser_witness_refused')
             return response
         return app
 
@@ -796,7 +809,8 @@ class FollowupBrowserSession:
             require(self.requests_condition.wait_for(lambda: not self.requests,
                 timeout=max(0, end - time.monotonic())), 'followup_browser_request_not_closed')
         with self.lock:
-            require(not self.failures)
+            if self.failures:
+                raise RuntimeError(self.failures[0])
             events = list(self.events)
         self.last_proof = reply['result']
         result = self._verify(stage, value, self.last_proof, events)
