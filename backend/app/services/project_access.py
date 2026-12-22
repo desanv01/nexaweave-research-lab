@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-import sys
 
 from flask import g, jsonify, request
 
@@ -27,11 +26,11 @@ class _GrantReader(KnowledgeProcessClient):
             raise ValueError("invalid access result")
 
 
-def live_access(settings, mode, initialize=None):
+def live_access(settings, mode, initialize=None, *, in_process=False):
     env = settings.child_environment
     # A running native/managed owner already has the store SDK. A minimal
     # HTTP host must never try to import it, even as a capability probe.
-    if "nexaweave_knowledge.bindings" in sys.modules:
+    if in_process:
         from nexaweave_knowledge.project_access import ReadSettings, resolve
         value = resolve(ReadSettings.from_mapping(env), mode, initialize)
     else:
@@ -50,9 +49,11 @@ def live_access(settings, mode, initialize=None):
     return value
 
 
-def register_project_access(app, settings, mode, failure):
+def register_project_access(app, settings, mode, failure, *, in_process=False):
     def read(initialize=None):
         try:
+            if settings.access_reader is live_access:
+                return live_access(settings, mode, initialize, in_process=in_process)
             return settings.access_reader(settings, mode, initialize)
         except Exception:
             return "evidence_unavailable"

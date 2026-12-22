@@ -176,7 +176,12 @@ def create_read_app(config_class, *, facade=None, evidence_facade=None, source_f
         return response
 
     from .services.project_access import register_project_access
-    register_project_access(app, settings, mode, _failure)
+    # Only a composed owner with its own installed runtime may use the
+    # in-process store. A standalone Flask reader stays isolated even when
+    # an embedding application has already imported database packages.
+    has_owner = any(getattr(component, "host", None) is not None
+                    for component in (preparation_facade, native_launch_facade))
+    register_project_access(app, settings, mode, _failure, in_process=has_owner)
 
     def execute(call):
         try:
