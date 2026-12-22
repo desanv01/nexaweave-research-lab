@@ -14,6 +14,7 @@ from .native_run_contracts import NativeRunRequest, NativeRunReceipt, InvalidNat
 from .native_run_store import (NativeRunRecord, _catalog_v3_receipt, _lock_checkpoint_run_id,
     _SELECT as _NATIVE_COLUMNS, _row as _native_record)
 from uuid import UUID
+from typing import NamedTuple
 
 
 @contextmanager
@@ -252,9 +253,33 @@ def _seed_member(conn, preparation_id):
     ).fetchone()
 
 
+class ControlledMember(NamedTuple):
+    experiment_id: UUID
+    ordinal: int
+    launch_id: UUID
+    seed: int
+    account_id: UUID
+    model_label: str
+
+
+def _bound_member(conn, preparation_id):
+    pair = _seed_member(conn, preparation_id)
+    if pair is not None or not conn.execute(
+            "SELECT to_regclass('mf_preparation.controlled_members') IS NOT NULL").fetchone()[0]:
+        return pair
+    row = conn.execute(
+        'SELECT m.experiment_id,m.ordinal,m.launch_id,m.seed,e.account_id,m.model_label '
+        'FROM mf_preparation.controlled_members m '
+        'JOIN mf_preparation.plans p ON p.operation_id=m.operation_id AND p.controlled_id=m.experiment_id '
+        'JOIN mf_preparation.controlled_variants e ON e.experiment_id=m.experiment_id AND e.principal=p.principal '
+        'WHERE m.operation_id=%s', (preparation_id,),
+    ).fetchone()
+    return ControlledMember(*row) if row is not None else None
+
+
 def _verify_current_preparation(conn, request, identity, *, recovering=False):
     descriptor = identity['preparation']
-    member = _seed_member(conn, identifier(descriptor['operation_id']))
+    member = _bound_member(conn, identifier(descriptor['operation_id']))
     reddit = identity['schema_version'] == 4
     tight_checkpoint = identity['schema_version'] in (4, 5)
     verify_binding = recovering or request.intervention is not None or member is not None or tight_checkpoint
@@ -290,6 +315,9 @@ def _verify_current_preparation(conn, request, identity, *, recovering=False):
     if member is not None and (identity['schema_version'] != 1 or request.run_id != member[2]
                                or request.seed != member[3] or request.source_run_id is not None
                                or 'checkpoint' in identity):
+        raise LaunchAuthorityError('conflict')
+    if isinstance(member, ControlledMember) and (
+            identity['model_label'] != member.model_label or 'retain_actors' in identity or prep[8]):
         raise LaunchAuthorityError('conflict')
     if recovering and identity['schema_version'] == 1 and not prep[8] and member is None:
         raise LaunchAuthorityError('conflict')
@@ -470,6 +498,10 @@ class NativeLaunchStore:
         with transaction(self._connect) as conn:
             return _seed_member(conn, identifier(preparation_id))
 
+    def bound_member(self, preparation_id):
+        with transaction(self._connect) as conn:
+            return _bound_member(conn, identifier(preparation_id))
+
     def put(self, principal, declaration, identity, *, configuration=None, fork_archive=None):
         identity = validate_identity(identity)
         declaration = validate_declaration(declaration)
@@ -489,7 +521,7 @@ class NativeLaunchStore:
         preparation_id = identifier(descriptor['operation_id'])
         version = declaration['schema_version']
         with transaction(self._connect) as conn:
-            seed_member = _seed_member(conn, preparation_id)
+            seed_member = _bound_member(conn, preparation_id)
             if seed_member is not None and configuration['account_id'] != str(seed_member[4]):
                 raise LaunchAuthorityError('conflict')
             if version == 1 and seed_member is None:
@@ -608,7 +640,7 @@ class NativeLaunchStore:
                      (identifier(attempt_id), row.run_id))
         return self._get(conn, row.principal, row.run_id)
 
-    def queue(self, principal, run_id, launch_sha256, budget_attempt_id=None):
+    def queue(self, principal, run_id, launch_sha256, budget_attempt_id=None, *, controlled=False):
         with transaction(self._connect) as conn:
             row = self._get(conn, principal, run_id, True)
             if (row.launch_sha256 != sha(launch_sha256) or row.intervention is not None
@@ -619,6 +651,8 @@ class NativeLaunchStore:
             req = row.request
             identity = row.frozen['identity']
             member = _verify_current_preparation(conn, req, identity)
+            if controlled is not isinstance(member, ControlledMember):
+                raise LaunchAuthorityError('conflict')
             if row.source_run_id is None:
                 other = conn.execute(
                     'SELECT run_id FROM mf_native_launch.plans WHERE principal=%s AND preparation_id=%s '
@@ -730,7 +764,12 @@ class NativeLaunchStore:
         from nexaweave_knowledge.contracts import KnowledgeScope
         from .budget import BudgetError, BudgetLedger, ReservationState
 
-        self._verify_seed_sequence(conn, row, member)
+        if isinstance(member, ControlledMember):
+            if (row.frozen['configuration']['account_id'] != str(member.account_id)
+                    or row.frozen['identity']['ceiling_microusd'] is None):
+                raise LaunchAuthorityError('conflict')
+        else:
+            self._verify_seed_sequence(conn, row, member)
         identity = row.frozen['identity']
         scope = KnowledgeScope.model_validate_json(json.dumps(identity['scope']))
         try:
@@ -757,7 +796,7 @@ class NativeLaunchStore:
             member = _verify_current_preparation(conn, row.request, row.frozen['identity'])
             if member is None or row.frozen['configuration']['account_id'] != str(member[4]):
                 raise LaunchAuthorityError('conflict')
-            if member[1] == 2:
+            if not isinstance(member, ControlledMember) and member[1] == 2:
                 self._verify_seed_sequence(conn, row, member)
 
     def begin_handoff(self, principal, expected, account_id):

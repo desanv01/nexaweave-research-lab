@@ -692,7 +692,7 @@ class DurablePreparationHost(PreparationReadAuthority):
                        request_sha256=digest(frozen['request']), frozen=frozen, receipt=None,
                        attempt_id=None, budget_attempt_id=None, model_calls_started=False)
 
-    def _publish_seed_alternate(self, donor, alternate, *, replay, check):
+    def _publish_seed_alternate(self, donor, alternate, *, replay, check, project_file=None):
         from nexaweave_execution.native_owned_binding import _regular_bound_file, _safe_ancestors
 
         if not _safe_ancestors(self.root) or self.root.resolve(strict=True) != self.root or not self.root.is_dir():
@@ -709,7 +709,11 @@ class DurablePreparationHost(PreparationReadAuthority):
             raw = _regular_bound_file(source, name, 2097152)
             if len(raw) != item['size'] or hashlib.sha256(raw).hexdigest() != item['sha256']:
                 raise PreparationError('preparation_uncertain')
-            if name in {'state.json', 'simulation_config.json'}:
+            if project_file is not None:
+                raw = project_file(alternate, name, raw)
+                if not 1 <= len(raw) <= 2097152:
+                    raise PreparationError('result_too_large')
+            elif name in {'state.json', 'simulation_config.json'}:
                 data = json.loads(raw)
                 data['simulation_id'] = simulation_id
                 raw = encoded(data)
@@ -743,6 +747,15 @@ class DurablePreparationHost(PreparationReadAuthority):
         # only when all exact bytes and inherited artifact contracts agree.
         if self._artifacts(alternate, destination) != receipt:
             raise PreparationError('preparation_uncertain')
+        if project_file is not None:
+            # A rollback orphan must be cold. Only an already committed slot
+            # can have acquired native output files since publication.
+            if not replay and {path.name for path in destination.iterdir()} != set(contents):
+                raise PreparationError('preparation_uncertain')
+            for name in contents:
+                details = (destination / name).lstat()
+                if details.st_nlink != 1 or details.st_mode & 0o222:
+                    raise PreparationError('preparation_uncertain')
         check()
         return receipt
 

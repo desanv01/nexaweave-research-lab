@@ -79,18 +79,26 @@ def _connection_factory(database, role):
     return connect
 
 
-def _migrate(connect, *, restored_ready_reconstruction=False):
+def _migrate(connect, *, restored_ready_reconstruction=False, controlled_experiments=False):
     with connect() as conn:
         for schema, driver in _DRIVERS:
             if schema == "mf_native_execution" and conn.execute(
                     "SELECT pg_catalog.to_regclass('mf_app.project_revisions') IS NOT NULL"
             ).fetchone() != (True,):
                 raise Refused("project_revision_authority_missing")
-            if schema == "mf_preparation" and restored_ready_reconstruction:
+            if schema == "mf_preparation" and controlled_experiments:
+                driver(conn, controlled_variants=True)
+            elif schema == "mf_preparation" and restored_ready_reconstruction:
                 driver(conn, restored_ready_reconstruction=True)
             else:
                 driver(conn)
-    return {"schema_version": 1, "status": "ready", "catalogs": [schema for schema, _ in _DRIVERS]}
+    catalogs = [schema for schema, _ in _DRIVERS]
+    if controlled_experiments:
+        from .controlled_store import migrate
+        with connect() as conn:
+            migrate(conn)
+        catalogs.append("mf_experiment")
+    return {"schema_version": 1, "status": "ready", "catalogs": catalogs}
 
 
 def _bind_source(connect, args):
@@ -133,6 +141,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     migrate = commands.add_parser("migrate", help="install or verify the eight catalogs")
+    migrate.add_argument("--controlled-experiments", action="store_true",
+                         help="install controlled variants and the experiment history catalog")
     migrate.add_argument(_RECONSTRUCTION_FLAG, action="store_true",
                          help="explicitly install or verify restored READY reconstruction authority")
     bind = commands.add_parser("bind-source", help="bind an owned project's source-layer scope")
@@ -156,12 +166,15 @@ def main(argv=None):
         abbreviated = [token for token in arguments
                        if token.startswith("--") and 2 < len(token) < len(_RECONSTRUCTION_FLAG)
                        and _RECONSTRUCTION_FLAG.startswith(token)]
+        if args.controlled_experiments and "--controlled-experiments" not in arguments:
+            parser.error("spell --controlled-experiments in full")
         if abbreviated:
             parser.error("unrecognized arguments: " + " ".join(abbreviated))
     try:
         connect = _connection_factory(args.database, args.owner_role)
         if args.command == "migrate":
-            receipt = _migrate(connect, restored_ready_reconstruction=args.restored_ready_reconstruction)
+            extra = {"controlled_experiments": True} if args.controlled_experiments else {}
+            receipt = _migrate(connect, restored_ready_reconstruction=args.restored_ready_reconstruction, **extra)
         elif args.command == "bind-source":
             receipt = _bind_source(connect, args)
         elif args.command == "register-legacy-report":

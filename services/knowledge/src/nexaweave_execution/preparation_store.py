@@ -67,9 +67,11 @@ def _require_restored_catalog(conn, rows, versions):
         raise PreparationAuthorityError('preparation_unavailable')
 
 
-def migrate(connection, *, seed_ensembles=False, restored_ready=False, restored_ready_reconstruction=False):
+def migrate(connection, *, seed_ensembles=False, restored_ready=False, restored_ready_reconstruction=False,
+            controlled_variants=False):
     """Verify the preparation schema and opt into additive authority as requested."""
     try:
+        restored_ready_reconstruction = restored_ready_reconstruction or controlled_variants
         restored_ready = restored_ready or restored_ready_reconstruction
         migrations = files('nexaweave_execution').joinpath('migrations')
         original = migrations.joinpath('preparations_0001.sql').read_text('utf-8')
@@ -101,11 +103,12 @@ def migrate(connection, *, seed_ensembles=False, restored_ready=False, restored_
                 reconstruction_checksum = hashlib.sha256(reconstruction.encode()).hexdigest()
                 versions.append((5, reconstruction_checksum))
 
-            if len(rows) >= 5:
-                _require_restored_catalog(connection, rows, versions)
-                return
-            if len(rows) == 4:
-                _require_restored_catalog(connection, rows, versions[:4])
+            if len(rows) >= 6 or controlled_variants:
+                variants = migrations.joinpath('preparations_0006.sql').read_text('utf-8')
+                variants_checksum = hashlib.sha256(variants.encode()).hexdigest()
+                versions.append((6, variants_checksum))
+            if len(rows) >= 4:
+                _require_restored_catalog(connection, rows, versions[:len(rows)])
             else:
                 catalog = _catalog(connection)
                 if len(rows) == 3:
@@ -133,10 +136,16 @@ def migrate(connection, *, seed_ensembles=False, restored_ready=False, restored_
                     connection.execute('INSERT INTO mf_preparation.schema_migrations VALUES(4,%s,%s)',
                                        (restoration_checksum, chained))
                     rows.append((4, restoration_checksum, chained))
-            if restored_ready_reconstruction:
+            if restored_ready_reconstruction and len(rows) < 5:
                 connection.execute(reconstruction)
+                chained = _chained_catalog(_catalog(connection, restored=True), rows)
                 connection.execute('INSERT INTO mf_preparation.schema_migrations VALUES(5,%s,%s)',
-                                   (reconstruction_checksum, _chained_catalog(_catalog(connection, restored=True), rows)))
+                                   (reconstruction_checksum, chained))
+                rows.append((5, reconstruction_checksum, chained))
+            if controlled_variants and len(rows) < 6:
+                connection.execute(variants)
+                connection.execute('INSERT INTO mf_preparation.schema_migrations VALUES(6,%s,%s)',
+                                   (variants_checksum, _chained_catalog(_catalog(connection, restored=True), rows)))
     except (OSError, psycopg.Error):
         raise PreparationAuthorityError('preparation_unavailable') from None
 
@@ -561,18 +570,18 @@ class PreparationStore:
             return row
 
     def require_restored_ready_reconstruction(self):
-        """Read the exact v5 receipt and live catalog without upgrading the schema."""
+        """Verify v5 or its controlled extension without upgrading the schema."""
         try:
             migrations = files('nexaweave_execution').joinpath('migrations')
-            versions = []
-            for version in range(1, 6):
-                sql = migrations.joinpath(f'preparations_{version:04}.sql').read_text('utf-8')
-                versions.append((version, hashlib.sha256(sql.encode()).hexdigest()))
             with transaction(self._connect) as conn:
                 rows = conn.execute(
                     'SELECT version,checksum,schema_checksum FROM mf_preparation.schema_migrations '
-                    'ORDER BY version LIMIT 6'
+                    'ORDER BY version LIMIT 7'
                 ).fetchall()
+                versions = []
+                for version in range(1, 7 if len(rows) == 6 else 6):
+                    sql = migrations.joinpath(f'preparations_{version:04}.sql').read_text('utf-8')
+                    versions.append((version, hashlib.sha256(sql.encode()).hexdigest()))
                 _require_restored_catalog(conn, rows, versions)
         except (OSError, UnicodeError):
             raise PreparationAuthorityError('preparation_unavailable') from None
@@ -955,6 +964,77 @@ class PreparationStore:
                     'INSERT INTO mf_preparation.seed_ensemble_members(ensemble_id,ordinal,operation_id,launch_id,seed) '
                     'VALUES(%s,%s,%s,%s,%s)', (ensemble_id, *metadata))
             return result
+
+    def issue_controlled_variants(self, donor, account_id, scope, experiment_id, specs, members, publish):
+        """Commit all cold bindings together, or verify a complete prior publication."""
+        key = identifier(experiment_id)
+        identity = (key, donor.principal, identifier(account_id), donor.operation_id,
+                    donor.plan_sha256, donor.receipt['artifact_sha256'], digest(specs))
+        operations = [variant.operation_id for variant, _ in members]
+        if (not 2 <= len(members) <= 16 or len(members) != len(specs)
+                or len(set(operations)) != len(members) or donor.operation_id in operations
+                or len({launch for _, launch in members}) != len(members)):
+            raise PreparationAuthorityError('conflict')
+        metadata = []
+        for ordinal, ((variant, launch), spec) in enumerate(zip(members, specs, strict=True), 1):
+            public = variant.frozen['public']
+            if (variant.principal != donor.principal or variant.project_id != donor.project_id
+                    or variant.project_revision != donor.project_revision
+                    or variant.display_graph_id != donor.display_graph_id
+                    or public['scope'] != donor.frozen['public']['scope']
+                    or public['options']['seed'] != spec['seed'] or public['options']['max_rounds'] != spec['rounds']
+                    or len(public['actors']) != spec['actors']
+                    or public['actors'] != donor.frozen['public']['actors'][:spec['actors']]):
+                raise PreparationAuthorityError('conflict')
+            if len(json.dumps(variant.frozen, ensure_ascii=True, allow_nan=False,
+                              separators=(',', ':'))) > 16 * 1024 * 1024:
+                raise PreparationAuthorityError('result_too_large')
+            metadata.append((ordinal, variant.operation_id, launch, spec['seed'], spec['model']))
+        with transaction(self._connect) as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(720107, hashtext(%s))", (str(key),))
+            for operation in sorted(operations):
+                self._lock_operation(conn, operation)
+            if _reserved_restore_operation(conn, operations):
+                raise PreparationAuthorityError('conflict')
+            self._lock_settled_seed_donor(conn, donor, account_id, scope)
+            saved = conn.execute(
+                'SELECT experiment_id,principal,account_id,donor_operation_id,donor_plan_sha256,'
+                'donor_artifact_sha256,request_sha256 FROM mf_preparation.controlled_variants '
+                'WHERE experiment_id=%s', (key,)).fetchone()
+            if saved is not None:
+                if saved != identity:
+                    raise PreparationAuthorityError('conflict')
+                actual = conn.execute(
+                    'SELECT ordinal,operation_id,launch_id,seed,model_label FROM mf_preparation.controlled_members '
+                    'WHERE experiment_id=%s ORDER BY ordinal', (key,)).fetchall()
+                if actual != metadata:
+                    raise PreparationAuthorityError('preparation_uncertain')
+            else:
+                if conn.execute(
+                    'SELECT operation_id FROM mf_preparation.plans WHERE operation_id=ANY(%s) '
+                    'UNION ALL SELECT alternate_operation_id FROM mf_preparation.seed_pairs '
+                    'WHERE alternate_operation_id=ANY(%s)', (operations, operations),
+                ).fetchone():
+                    raise PreparationAuthorityError('conflict')
+                conn.execute(
+                    'INSERT INTO mf_preparation.controlled_variants(experiment_id,principal,account_id,'
+                    'donor_operation_id,donor_plan_sha256,donor_artifact_sha256,request_sha256) '
+                    'VALUES(%s,%s,%s,%s,%s,%s,%s)', identity)
+            for (variant, _), fields in zip(members, metadata, strict=True):
+                receipt = publish(variant, replay=saved is not None)
+                if saved is None:
+                    conn.execute(
+                        'INSERT INTO mf_preparation.plans(operation_id,principal,project_id,project_revision,'
+                        'display_graph_id,request_sha256,plan_sha256,frozen,state,stage,completed,receipt,controlled_id) '
+                        "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'ready','ready',100,%s,%s)",
+                        (variant.operation_id, variant.principal, variant.project_id,
+                         variant.project_revision, variant.display_graph_id, variant.request_sha256,
+                         variant.plan_sha256, Jsonb(variant.frozen), Jsonb(receipt), key))
+                    conn.execute(
+                        'INSERT INTO mf_preparation.controlled_members(experiment_id,ordinal,operation_id,'
+                        'launch_id,seed,model_label) VALUES(%s,%s,%s,%s,%s,%s)', (key, *fields))
+                if self._get(conn, donor.principal, variant.operation_id) != replace(variant, receipt=receipt):
+                    raise PreparationAuthorityError('preparation_uncertain')
 
     def queue(self, principal, operation_id, plan_sha256, budget_attempt_id):
         with transaction(self._connect) as conn:

@@ -21,6 +21,8 @@ _COMPARISON_REPORT_NODES = (
     "test_cited_report_matches_mixed_recorded_directions_and_incomplete_pair",
     "backend/native_store_tests/test_native_experiment_http.py::"
     "test_actual_catalog_selected_comparison_no_writes",
+    "backend/native_store_tests/test_native_experiment_socket.py::"
+    "test_actual_separate_http_cited_attachment_and_restart",
 )
 
 

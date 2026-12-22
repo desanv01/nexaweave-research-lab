@@ -24,7 +24,11 @@ import ConnectedReports from '../components/workbench/ConnectedReports.vue'
 import ConnectedFollowup from '../components/workbench/ConnectedFollowup.vue'
 import { populationCopyFor } from '../i18n/populationWorkbench.js'
 import { nativeEnsembleCopyFor } from '../i18n/nativeEnsemble.js'
+import { controlledCopy } from '../i18n/controlledExperiments.js'
 import { uiLocale as locale } from '../i18n/index.js'
+const ControlledExperiments = defineAsyncComponent(() => import('../components/workbench/ControlledExperiments.vue'))
+const experimentsOpened = ref(false)
+const controlled = (payload, context, signal) => ensembleRequest(() => client.controlled(payload, context, signal))
 const copy = computed(() => copyFor(locale.value))
 const NativeEnsemble = defineAsyncComponent(() => import('../components/workbench/NativeEnsemble.vue'))
 const ensembleCopy = computed(() => nativeEnsembleCopyFor(locale.value))
@@ -481,6 +485,12 @@ onBeforeUnmount(disconnect)
         </button>
         <ActorInteractions v-if="actorSelection" :channel="actors" :locale="locale" :selection="actorSelection" />
       </div>
+      <details id="controlled-experiments" class="controlled-panel" @toggle="experimentsOpened = $event.currentTarget.open">
+        <summary>{{ controlledCopy(locale).title }}</summary>
+        <ControlledExperiments v-if="experimentsOpened" :request="controlled" :ready="nativeReady"
+          :source="inspectedSource?.source || null" :display-graph-id="graphData?.graph_id || ''"
+          :connected="connected" :busy="busy" :reset-version="nativeReset" :locale="locale" />
+      </details>
       <details class="ensemble-panel" @toggle="openEnsemble">
         <summary>{{ ensembleCopy.title }}</summary>
         <NativeEnsemble v-if="ensembleOpened" :methods="ensembleMethods" :ready="nativeReady"
@@ -519,8 +529,8 @@ onBeforeUnmount(disconnect)
 .two-hop-node-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .two-hop-node-actions [aria-pressed="true"] { background: var(--primary); color: white; }
 .actor-entry{margin-block:1.5rem}.actor-toggle{margin-block-end:.75rem}
-.ensemble-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px clamp(16px, 3vw, 24px); margin-bottom: 24px; }
-.ensemble-panel > summary { font-weight: 650; }
+.controlled-panel, .ensemble-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px clamp(16px, 3vw, 24px); margin-bottom: 24px; }
+.controlled-panel > summary, .ensemble-panel > summary { font-weight: 650; }
 .operations-entry{margin-bottom:24px;display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap}
 .operations-entry .help{margin:0}.operations-entry #recent-panel{flex-basis:100%;min-width:0}
 .recent-toggle{display:inline-flex;align-items:center;gap:10px}.recent-toggle[aria-expanded=true]{border-color:var(--primary)}
