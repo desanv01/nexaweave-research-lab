@@ -766,6 +766,35 @@ test('failed, cancelled and uncertain native outcomes never expose completed obs
   for (const state of ['running', 'failed', 'cancelled', 'uncertain']) {
     let known, inspections = 0
     const m = mount({ onInspect: () => { inspections++ }, methods: { plan: async (p, ready) => known = planned(p, ready), status: async () => observed(known, state) } })
-    try { await review(m); m.root.querySelector('.refresh').click(); await settle(); assert.equal(m.root.querySelector('.inspect'), null); assert.equal(inspections, 0) } finally { m.cleanup() }
+    // Wait for Vue to publish the verified plan and then the requested state.
+    // A fixed number of timers can finish before WebCrypto on a busy runner.
+    async function activate(selector, ready) {
+      const button = m.root.querySelector(selector)
+      assert.ok(button && !button.disabled)
+      button.click()
+      await nextTick()
+      if (ready()) return
+      await new Promise((resolve, reject) => {
+        const observer = new window.MutationObserver(() => {
+          if (ready()) {
+            observer.disconnect()
+            clearTimeout(deadline)
+            resolve()
+          }
+        })
+        const deadline = setTimeout(() => {
+          observer.disconnect()
+          reject(new Error('Native launch state did not settle after ' + selector))
+        }, 2000)
+        observer.observe(m.root, { subtree: true, attributes: true, childList: true, characterData: true })
+      })
+    }
+    try {
+      await activate('.review', () => !!m.root.querySelector('.refresh:enabled'))
+      await activate('.refresh', () => !!m.root.querySelector('.refresh:enabled') &&
+        [...m.root.querySelectorAll('h3')].some(el => el.textContent.trim() === nativeLaunchCopy.en.states[state]))
+      assert.equal(m.root.querySelector('.inspect'), null)
+      assert.equal(inspections, 0)
+    } finally { m.cleanup() }
   }
 })

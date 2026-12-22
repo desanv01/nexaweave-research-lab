@@ -1,14 +1,14 @@
 // Main-owned opt-in real /research journey. No HTTP mutation outside UI controls.
 import { chromium } from 'playwright-core'
 import { createHash } from 'node:crypto'
-import { lstat, realpath, readdir, mkdtemp, mkdir, rm, open } from 'node:fs/promises'
+import { lstat, realpath, readdir, mkdtemp, mkdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { installBodyObserver, ontologyStages } from './research-browser-ontology.mjs'
 import { inspectPreparedProfiles } from './research-browser-prepared-profiles.mjs'
 import { browserMode, fillSeedBridge, inspectReadyConfiguration, nativeStages, readSeedBridge, suggestPlatforms, validateBridgeOptions } from './research-browser-ready-configuration.mjs'
 import { inspectDossierSupport } from './research-browser-support-review.mjs'
 import { checkConnectSources, retainBrowserFiles } from './research-browser-intake.mjs'
-import { inspectPdfPages, readOriginalPdf, runResearchBrowserRestart } from './research-browser-restart.mjs'
+import { hashBrowserFile, checkBrowserDelivery, inspectPdfPages, readOriginalPdf, runResearchBrowserRestart } from './research-browser-restart.mjs'
 
 const WIRE = 7200
 const FRONTEND = 'http://127.0.0.1:4317'
@@ -240,19 +240,7 @@ async function settled(target = page) {
 let exchangeId = 0, cleanupError = null, projectRevision
 // The bounded body observer follows the artifact. Observe the separate
 // delivery authorization by headers so it cannot displace that observer.
-async function checkedDelivery(action) {
-  const url = connection.api_origin + '/api/projects/binding'
-  const [response] = await Promise.all([
-    page.waitForResponse(reply => reply.url() === url && reply.request().method() === 'GET', { timeout: 15000 }),
-    action()
-  ])
-  const request = response.request(), headers = response.headers()
-  requireTrue(request.postData() === null && request.headers().authorization === 'Bearer ' + connection.token)
-  requireTrue(response.status() === 200 && headers['x-project-revision'] === projectRevision)
-  requireTrue(/^application\/json(?:\s*;|$)/i.test(headers['content-type'] || '') &&
-    /^\d+$/.test(headers['content-length'] || '') && !headers['content-encoding'])
-  integer(Number(headers['content-length']), 2048, 1)
-}
+const checkedDelivery = action => checkBrowserDelivery(action, { connection, page, projectRevision, requireTrue, integer })
 async function exchange(target, route, method, action, cap, status = 200) {
   clock()
   const end = Math.min(Date.now() + 15000, deadline), id = ++exchangeId
@@ -449,24 +437,8 @@ async function connectForm(target, token = connection.token, expectedStatus = 20
   }
   return received
 }
-async function hashDownload(download, name, cap) {
-  requireTrue(await download.failure() === null)
-  const saved = path.join(downloadRoot, name); inside(downloadRoot, saved)
-  await download.saveAs(saved)
-  await physical(saved)
-  const file = await open(saved, 'r')
-  try {
-    const before = await file.stat(); requireTrue(before.isFile()); integer(before.size, cap, 1)
-    const hashing = createHash('sha256'), buffer = Buffer.alloc(32768); let total = 0
-    while (true) {
-      const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, cap + 1 - total), null)
-      if (bytesRead === 0) break
-      total += bytesRead; requireTrue(total <= cap); hashing.update(buffer.subarray(0, bytesRead))
-    }
-    const after = await file.stat(); requireTrue(total === before.size && after.size === before.size && after.mtimeMs === before.mtimeMs && after.ino === before.ino)
-    return { size: total, sha256: hashing.digest('hex') }
-  } finally { await file.close(); await download.delete() }
-}
+const hashDownload = (download, name, cap) => hashBrowserFile(download, name, cap,
+  { downloadRoot, inside, physical, requireTrue, integer })
 const readPdf = () => readOriginalPdf({ page, pdf, stage, setPhase: value => { phase = value },
   exchange, sourceRoute, enabled, hashDownload, requireTrue, checkedDelivery })
 

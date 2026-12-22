@@ -5,35 +5,41 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-import subprocess
-import tempfile
+import sys
 
 from flask import g, jsonify, request
 
-from .knowledge_transport import _json_object, _private_environment
+from .knowledge_transport import _json_object, KnowledgeProcessClient
+
+
+class _GrantReader(KnowledgeProcessClient):
+    """A short, one-frame PG-only check in the isolated store interpreter."""
+
+    def _response_limit(self, raw):
+        return 2048
+
+    def _validate_request(self, raw):
+        if not 0 < len(raw) <= 256:
+            raise ValueError("invalid access request")
+
+    def _validate_reply(self, raw, request_id):
+        if not isinstance(_json_object(raw), dict):
+            raise ValueError("invalid access result")
 
 
 def live_access(settings, mode, initialize=None):
     env = settings.child_environment
-    try:
+    # A running native/managed owner already has the store SDK. A minimal
+    # HTTP host must never try to import it, even as a capability probe.
+    if "nexaweave_knowledge.bindings" in sys.modules:
         from nexaweave_knowledge.project_access import ReadSettings, resolve
-    except ModuleNotFoundError as error:
-        if error.name not in ("nexaweave_knowledge", "psycopg"):
-            raise
-        # Base Flask installations keep the store driver in the dedicated
-        # knowledge interpreter. Only the fixed installed helper is callable.
-        script = Path(settings.bootstrap).with_name("project_access.py")
-        if script.is_symlink() or not script.is_file():
-            raise ValueError("missing access reader")
-        with tempfile.TemporaryDirectory() as directory:
-            result = subprocess.run(
-                [settings.python, "-I", "-B", str(script)], cwd=directory,
-                env=_private_environment(directory, settings.python, env),
-                input=json.dumps(dict(mode=mode, initialize=initialize)).encode(),
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=12)
-            value = json.loads(result.stdout)
-    else:
         value = resolve(ReadSettings.from_mapping(env), mode, initialize)
+    else:
+        script = Path(settings.bootstrap).with_name("project_access.py")
+        child = {k: v for k, v in env.items() if not k.startswith("KNOWLEDGE_NEO4J_")}
+        reader = _GrantReader(settings.python, str(script), timeout_seconds=12, child_environment=child)
+        raw = reader.call(json.dumps(dict(mode=mode, initialize=initialize)).encode())
+        value = _json_object(raw)["result"]
     if isinstance(value, dict) and (
             value.get("graph_id") != settings.display_graph_id
             or value.get("project_id") != settings.scope["project_id"]

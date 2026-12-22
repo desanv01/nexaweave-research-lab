@@ -105,7 +105,7 @@ DRIVERS = {
         ("__main__.py", 11634, "401c434163982ebee95aa7c81f761297109cc33c3e339b0c5fc7e20dadb60588"),
     ),
     "nexaweave_knowledge": (
-        ("project_access.py", 3921, "f5be2097cbca74c767d47a14e7f3af0eef5887b053d71292c755e78f72d5a1d0"),
+        ("project_access.py", 4598, "4c2862f4ec52839505c59f41f7877300fa123626e3dac3093ad194b1bf5b8a99"),
         ("portable_ready_episode_read.py", 8298, "7c78166d5d335429fc005adc08e7b6cb418dc1d3deb367713f3622f1695d3a3c"),
         ("graph_page_provider.py", 3465, "7499b0e7bb3ea4b724ca53c5e0ceaf44c814b5fa588e15709eefba2580cb742d"),
         ("investigation_history.py", 17942, "6fac08ecf731b9ecbd6c0010fc09b1c26aef2580ee65051889f4db136a845d29"),
@@ -204,7 +204,7 @@ STARTUP = (
     ("backend/app/services/knowledge_evidence_facade.py", 15992, "bab90b39a6598de69004df0c7f162b0c58c7da98d77c4536201c809017d1214c"),
     ("backend/app/services/knowledge_evidence_client.py", 10560, "e65619f07996f2163a9baef771518ffdf465c4cb9ead1574e50cbe11c4500f59"),
     ("backend/app/services/connected_followup_context.py", 5776, "395e73002d908c23fc771eda3cb2e31719fa10ebdfddd93771304f5e6ff2fcad"),
-    ("backend/app/services/project_access.py", 5721, "be168229d4d46c5b4a10e0a4fd6b92c7fbdaa90613951ea4ccd239e58e1edaf3"),
+    ("backend/app/services/project_access.py", 5831, "8ff35ed1be4d32bf47c07bcc77fc4f58f852f896c427ad16401299ec08b39943"),
     ("backend/app/connected_report_api.py", 6017, "c0da1226c2452607805d9871569bea7ae591939239c3e4cfb6073913c1dda254"),
     ("backend/app/connected_followup_api.py", 5753, "30f4e1c8423b78b9de4107d843527926b3620fbeff2feee2682b191640e5f0f3"),
     ("backend/app/knowledge_read_app.py", 19046, "79096c8d6c2bacbdfcf562fe369985158916cf34fe4a333957ba8f76a9af9c2a"),

@@ -44,7 +44,11 @@ event_lock=threading.Lock()
 def emit(value):
     with event_lock:
         print(json.dumps(value,separators=(',',':')),flush=True)
+from tools.observe_project_access import GrantProcesses
+grants = GrantProcesses()
 def observe(frame,event,arg):
+    if grants.observe(frame, event):
+        return
     module=frame.f_globals.get('__name__','')
     name=frame.f_code.co_name
     if event=='return' and module=='subprocess' and name=='__init__':
@@ -89,6 +93,7 @@ try:
 finally:
     server.server_close()
     sys.setprofile(None);threading.setprofile(None)
+    grants.verify()
     emit({'event':'shutdown','loopback_blocked':guard.blocked_attempts})
     guard.restore()
 '''

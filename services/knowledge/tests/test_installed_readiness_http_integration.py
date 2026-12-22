@@ -494,7 +494,11 @@ def observe_late_reply(frame, event, result):
             mark_shutdown(b"late_owner_unclosed")
 
 
+from tools.observe_project_access import GrantProcesses
+grants = GrantProcesses()
 def observe(frame, event, _result):
+    if grants.observe(frame, event):
+        return
     global shutdown_socket, late_socket, direct_report_child, direct_report_owner
     module, name = frame.f_globals.get("__name__", ""), frame.f_code.co_name
     if observe_report:
@@ -849,6 +853,7 @@ finally:
         server.server_close()
     sys.setprofile(None)
     threading.setprofile(None)
+    grants.verify()
     emit({"event": "shutdown", "loopback_blocked": guard.blocked_attempts})
     guard.restore()
 '''

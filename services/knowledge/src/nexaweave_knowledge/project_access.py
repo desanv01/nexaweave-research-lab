@@ -70,9 +70,23 @@ def resolve(settings, mode, initialize=None):
 def main():
     """Private pipe fallback for the split-interpreter installation."""
     import sys
-    request = json.loads(sys.stdin.buffer.read(256))
-    result = resolve(ReadSettings.from_environment(), **request)
-    sys.stdout.buffer.write(json.dumps(result, allow_nan=False).encode())
+    from types import SimpleNamespace
+    from nexaweave_knowledge.source_library import SourceSettings
+    from nexaweave_knowledge.stdio import _read_exact
+    stream = sys.stdin.buffer
+    size = int.from_bytes(_read_exact(stream, 4), "big")
+    if not 0 < size <= 256:
+        raise ValueError
+    request = json.loads(_read_exact(stream, size))
+    if stream.read(1) or set(request) != {"mode", "initialize"}:
+        raise ValueError
+    source = SourceSettings.from_environment()
+    settings = SimpleNamespace(principal=source.principal, display_graph_id=source.display_graph_id,
+                               scope=source.scope, connection=source.connect)
+    result = resolve(settings, **request)
+    raw = json.dumps(dict(result=result), allow_nan=False).encode()
+    sys.stdout.buffer.write(len(raw).to_bytes(4, "big") + raw)
+    sys.stdout.buffer.flush()
 
 
 if __name__ == "__main__":

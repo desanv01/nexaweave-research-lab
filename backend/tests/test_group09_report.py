@@ -1,5 +1,6 @@
 """Report boundary tests. No PostgreSQL, provider calls or real credentials."""
 from contextlib import nullcontext
+from datetime import datetime, timezone
 import hashlib
 import json
 from types import SimpleNamespace
@@ -101,14 +102,36 @@ def test_both_links_required_even_when_only_one_passage_ranked(case):
 
 
 class _Store:
-    """Only emulate the durable turn rows, leaving request and receipt validation intact."""
-    def __init__(self):
+    """Emulate a locked grant and durable turns, keeping request and receipt validation intact."""
+    def __init__(self, settings):
         self.rows = {}
+        self.settings = settings
+        self.granted = True
+        self.stamp = datetime.now(timezone.utc)
 
     def transaction(self):
         return nullcontext(self)
 
-    def execute(self, statement, args):
+    def execute(self, statement, args=None):
+        if args is None:
+            assert statement in {"SET LOCAL statement_timeout = '5s'", "SET LOCAL lock_timeout = '2s'",
+                                 "SET LOCAL idle_in_transaction_session_timeout = '10s'"}
+            return
+        from nexaweave_knowledge.contracts import KnowledgeScope
+        scope = KnowledgeScope.model_validate_json(json.dumps(self.settings.scope))
+        if statement.startswith("SELECT 1 FROM mf_knowledge.scopes"):
+            assert args == (scope.group_id,) and statement.endswith("FOR SHARE")
+            return SimpleNamespace(fetchone=lambda: (1,))
+        if "FROM mf_knowledge.scope_bindings" in statement:
+            assert args[:2] == (self.settings.principal, self.settings.display_graph_id)
+            if len(args) == 3:
+                assert args[2] == scope.group_id and statement.endswith("FOR SHARE OF b")
+            grant = (*args[:2], scope.group_id, self.stamp, scope.model_dump(mode="json"), False)
+            return SimpleNamespace(fetchone=lambda: grant if self.granted else None)
+        if statement.startswith("SELECT 1 FROM mf_app.projects"):
+            assert args == (scope.project_id, scope.workspace_id, self.settings.principal)
+            assert statement.endswith("FOR SHARE")
+            return SimpleNamespace(fetchone=lambda: (1,))
         if statement.startswith("SELECT operation_id"):
             keys = [(k[0],) for k, row in reversed(self.rows.items()) if k[1:] == args and row[1]]
             return SimpleNamespace(fetchall=lambda: keys)
@@ -129,7 +152,7 @@ class _Store:
 def host(case, monkeypatch):
     from app.services import research_transport as rt
     from nexaweave_execution import budget, spending
-    db = _Store()
+    db = _Store(case.settings)
     monkeypatch.setattr(report, "_connect", lambda _: nullcontext(db))
     budget_mock, ledger = Mock(), Mock()
     budget_mock.reserve_prepared.return_value.attempt_id = uuid4()
@@ -198,6 +221,20 @@ def test_revocation_after_send_suppresses_publication(case, host):
     with pytest.raises(PermissionError):
         report.discuss(case.settings, case.payload, reopen, hosts=host.hosts)
     assert report.history(case.settings, case.payload["investigation_id"], case.reopen) == []
+    host.budget.mark_uncertain.assert_called_once()
+    host.budget.settle_prepared.assert_not_called()
+
+
+def test_binding_withdrawn_during_send_cannot_publish(case, host):
+    from nexaweave_knowledge.operations import NotFound
+    def withdraw(*args):
+        host.db.granted = False
+        return host.sender.return_value
+    host.sender.side_effect = withdraw
+    with pytest.raises(NotFound):
+        report.discuss(case.settings, case.payload, case.reopen, hosts=host.hosts)
+    assert report.history(case.settings, case.payload["investigation_id"], case.reopen) == []
+    host.sender.assert_called_once()
     host.budget.mark_uncertain.assert_called_once()
     host.budget.settle_prepared.assert_not_called()
 
