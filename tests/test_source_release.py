@@ -496,6 +496,17 @@ class SourceBundleTests(unittest.TestCase):
     def test_git_output_bound(self):
         self.rejects("git_output_limit", bundle._Git(self.repo.path).read, ["rev-parse", "HEAD"], 1)
 
+    def test_batch_requires_exact_order_sizes_and_terminators(self):
+        git = bundle._Git(self.repo.path)
+        rows = [("a", "100644", "a" * 40, 3), ("b", "100755", "b" * 40, 0)]
+        one = b"a" * 40 + b" blob 3\na\x00b\n"
+        two = b"b" * 40 + b" blob 0\n\n"
+        with patch.object(git, "read", return_value=one + two):
+            self.assertEqual(git.blobs(rows), {"a": ("100644", b"a\x00b"), "b": ("100755", b"")})
+        for raw in (two + one, one, one + two[:-1], one + two + b"\n", one.replace(b"3", b"4") + two):
+            with patch.object(git, "read", return_value=raw):
+                self.rejects("git_blob_invalid", git.blobs, rows)
+
     def test_git_deadline(self):
         git = bundle._Git(self.repo.path)
         git.deadline = 0

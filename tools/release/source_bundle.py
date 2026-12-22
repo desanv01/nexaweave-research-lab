@@ -13,6 +13,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tomllib
@@ -169,7 +170,7 @@ class _Git:
         self.root = root
         self.deadline = time.monotonic() + BUILD_TIMEOUT
 
-    def read(self, args: list[str], cap: int) -> bytes:
+    def read(self, args: list[str], cap: int, *, stdin=subprocess.DEVNULL) -> bytes:
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             fail("git_timeout")
@@ -184,7 +185,7 @@ class _Git:
         errors = []
         try:
             process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                       stdin=subprocess.DEVNULL, env=env, shell=False)
+                                       stdin=stdin, env=env, shell=False)
         except OSError:
             fail("git_failed")
 
@@ -225,6 +226,28 @@ class _Git:
             process.stdout.close()
             if thread.ident is not None:
                 thread.join(timeout=1)
+
+    def blobs(self, admitted):
+        """Read only the validated tree IDs. Bound the complete batch including framing."""
+        with tempfile.TemporaryFile() as names:
+            cap = 0
+            for _, _, oid, size in admitted:
+                names.write(oid.encode("ascii") + b"\n")
+                cap += len(f"{oid} blob {size}\n") + size + 1
+            names.seek(0)
+            stream = io.BytesIO(self.read(["cat-file", "--batch"], cap, stdin=names))
+        files = {}
+        for name, mode, oid, size in admitted:
+            header = f"{oid} blob {size}\n".encode("ascii")
+            if stream.read(len(header)) != header:
+                fail("git_blob_invalid")
+            data = stream.read(size)
+            if len(data) != size or stream.read(1) != b"\n":
+                fail("git_blob_invalid")
+            files[name] = (mode, data)
+        if stream.read(1):
+            fail("git_blob_invalid")
+        return files
 
     def clean(self, revision: str) -> None:
         if self.read(["rev-parse", "--verify", "HEAD"], 128) != (revision + "\n").encode():
@@ -487,12 +510,7 @@ def build_bundle(repository: str | Path, revision: str, output: str | Path) -> d
         raise
     except (UnicodeError, ValueError):
         fail("git_tree_invalid")
-    files = {}
-    for name, mode, oid, size in admitted:
-        data = git.read(["cat-file", "blob", oid], size)
-        if len(data) != size:
-            fail("git_blob_invalid")
-        files[name] = (mode, data)
+    files = git.blobs(admitted)
     artifact = _zip(files, _metadata(files, revision, tree))
     git.clean(revision)
     trusted_path(target, new=True)

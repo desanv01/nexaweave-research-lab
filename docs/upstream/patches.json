@@ -240,9 +240,10 @@
     {
       "imported_path": "backend/pyproject.toml",
       "original_sha256": "e923fa98056d1b6085ab789993a1d05f31bfc1e8cbbb6b9aa17d49663253c1a2",
-      "current_sha256": "b882c9021a29881de131da7fa4d28fc3047700058faacf3637a6a29cd7672eed",
-      "reason": "Main adds pinned opt-in PostgreSQL and Temporal runtime for trusted prepared native hosting; inherited third-party package records and notices retained. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities.",
-      "phase": "NexaWeave canonical rebrand"
+      "current_sha256": "d3d6743c17e4f7c11d0b96ec3ad49997f3b9e1ed19c7a66dc2bb4d58ee8c2522",
+      "reason": "Main adds pinned opt-in PostgreSQL and Temporal runtime for trusted prepared native hosting; inherited third-party package records and notices retained. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. Retain the MCP 1.x server interface used by the pinned CAMEL toolkit.",
+      "phase": "NexaWeave canonical rebrand / W8.3",
+      "review_status": "Distribution candidate. Exact hosted checks pending."
     },
     {
       "imported_path": "backend/requirements.txt",
@@ -329,8 +330,8 @@
     {
       "imported_path": "backend/uv.lock",
       "original_sha256": "877281f85fe26eb120149503b0b99021fd7e3e577d026f584857d03839595b09",
-      "current_sha256": "b2c7d96b81de618878dc5c2a91bd387c1f98a544742f92a56df2ac7fdfa02021",
-      "reason": "Main adds pinned opt-in PostgreSQL and Temporal runtime for trusted prepared native hosting; inherited third-party package records and notices retained. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W8.3 refreshes the locked dependency selection for distribution review.",
+      "current_sha256": "15f5e8ee7a98abd8a1277f9dc8cf957aa8533021de23f43d35b3ce5afde370e0",
+      "reason": "Main adds pinned opt-in PostgreSQL and Temporal runtime for trusted prepared native hosting; inherited third-party package records and notices retained. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W8.3 refreshes the locked dependency selection for distribution review. Retain the MCP 1.x server interface used by the pinned CAMEL toolkit.",
       "phase": "NexaWeave canonical rebrand / W8.3",
       "review_status": "Distribution candidate. Exact hosted checks pending."
     },
