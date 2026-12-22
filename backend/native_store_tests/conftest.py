@@ -1,6 +1,7 @@
 """Guarded PostgreSQL and native cohort fixtures shared by this suite."""
 
 from dataclasses import replace
+import json
 import os
 from pathlib import Path
 from uuid import uuid4
@@ -78,6 +79,10 @@ def protected_fixture(experiment_python, connection_factory, cohort_fixture, tmp
     from nexaweave_execution.native_run_store import NativeRunStore
     from psycopg.conninfo import conninfo_to_dict
     from types import SimpleNamespace
+    from nexaweave_knowledge.bindings import ScopeBindingStore
+    from nexaweave_knowledge.contracts import KnowledgeScope
+    from nexaweave_knowledge.operations import migrate as migrate_grants
+    from nexaweave_knowledge.project_access import resolve
     from test_native_experiments import install_offline_boundary
 
     install_offline_boundary(monkeypatch)
@@ -113,12 +118,32 @@ def protected_fixture(experiment_python, connection_factory, cohort_fixture, tmp
     pg = conninfo_to_dict(os.environ['PROJECT_STORE_POSTGRES_TEST_DSN'])
     environment = {f'KNOWLEDGE_PG_{k}': pg[v] for k, v in (
         ('HOST', 'host'), ('PORT', 'port'), ('DATABASE', 'dbname'), ('USER', 'user'), ('PASSWORD', 'password'))}
-    scope = {'schema_version': 1, 'workspace_id': str(uuid4()),
+    # The cohort already owns a project. Bind that exact workspace in both
+    # the Flask adapter and the separately launched HTTP host.
+    with connection_factory() as conn:
+        migrate_grants(conn)
+        workspace, = conn.execute(
+            'SELECT workspace_id FROM mf_app.projects WHERE principal=%s AND project_id=%s',
+            ('owner', cohort.members[0].request.project_id)).fetchone()
+    scope = {'schema_version': 1, 'workspace_id': str(workspace),
         'project_id': str(cohort.members[0].request.project_id), 'graph_id': str(uuid4()),
         'run_id': None, 'branch_id': None, 'layer': 'source'}
+    display = 'http-' + uuid4().hex
+    grant = KnowledgeScope.model_validate_json(json.dumps(scope))
+    ScopeBindingStore(connection_factory).bind('owner', display, grant)
+
+    def read_grant(host, mode, initialize):
+        # The negative experiment transport case changes only its child PG
+        # port. The host must still check its independent live project grant.
+        access = SimpleNamespace(principal=host.principal, display_graph_id=host.display_graph_id,
+                                 scope=KnowledgeScope.model_validate_json(json.dumps(host.scope)),
+                                 connection=connection_factory)
+        return resolve(access, mode, initialize)
+
     token = '0123456789abcdef'*4
     settings = SimpleNamespace(python=experiment_python, principal='owner', scope=scope,
-        child_environment=environment, token=token, display_graph_id='http-fixture', bootstrap='unused')
+        child_environment=environment, token=token, display_graph_id=display, bootstrap='unused',
+        access_reader=read_grant)
     monkeypatch.setenv('KNOWLEDGE_EXPERIMENT_MANIFEST', str(manifest))
     monkeypatch.setenv('KNOWLEDGE_EXPERIMENT_MANIFEST_SHA256', sha(raw))
     binding = ExperimentSettings.capture(settings)
