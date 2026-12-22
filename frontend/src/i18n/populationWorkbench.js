@@ -20,7 +20,7 @@ populationCopy.en.emptySelection = 'No typed actors match this selection. Choose
 populationCopy.zh.emptySelection = '没有类型化参与者符合此选择。请选择其他类型并重新预览。'
 populationCopy.ms.emptySelection = 'Tiada pelaku berjenis sepadan dengan pilihan ini. Pilih jenis lain dan pratonton semula.'
 export function populationErrorKey(code) {
-  if (['unauthorized', 'origin_denied'].includes(code)) return 'denied'
+  if (['unauthorized', 'origin_denied', 'source_denied', 'tombstoned'].includes(code)) return 'denied'
   if (['invalid_request', 'limit_exceeded'].includes(code)) return 'invalid'
   if (['invalid_reply', 'result_too_large'].includes(code)) return 'invalidReply'
   if (['cancelled', 'disconnected'].includes(code)) return 'cancelled'

@@ -2,13 +2,14 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { populationOptions, populationTypeLabels, validatePopulationPreview, validatePopulationExport } from '../../api/populationWorkbench.js'
 import { populationCopyFor, populationErrorKey } from '../../i18n/populationWorkbench.js'
+import { mayDeliver, saveBytes } from '../../api/access14.js'
 const props = defineProps({ methods: { type: Object, required: true }, connected: Boolean, busy: Boolean, resetVersion: Number, locale: { type: String, default: 'en' }, typeLabels: { type: Array, default: () => [] } })
 const copy = computed(() => populationCopyFor(props.locale))
 const types = computed(() => populationTypeLabels(props.typeLabels))
 const selectedTypes = ref([]), maximum = ref('10'), seed = ref('0'), preview = ref(null), submitted = ref(null), pending = ref(false), feedback = ref(''), page = ref(0), selected = ref(null)
 const inspector = ref(null), feedbackNode = ref(null)
-const preparedUrl = ref(null), preparedPlatform = ref('')
-let generation = 0, returnFocus = null, ownedUrl = null, timer = null
+const prepared = ref(null)
+let generation = 0, returnFocus = null
 const disabled = computed(() => !props.connected || props.busy || pending.value)
 const message = computed(() => pending.value ? copy.value.working : feedback.value ? copy.value[feedback.value] : props.connected ? copy.value.empty : copy.value.disconnected)
 const whole = (value, min, max) => typeof value === 'string' && /^(0|[1-9][0-9]*)$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) >= min && Number(value) <= max
@@ -16,9 +17,7 @@ const maximumInvalid = computed(() => !whole(maximum.value, 1, 100))
 const seedInvalid = computed(() => !whole(seed.value, 0, 4294967295))
 const ground = computed(() => selected.value && preview.value?.grounding[selected.value.source_entity_uuid])
 function cleanup() {
-  if (timer !== null) { clearTimeout(timer); timer = null }
-  preparedUrl.value = null; preparedPlatform.value = ''
-  if (ownedUrl !== null) { const url = ownedUrl; ownedUrl = null; try { URL.revokeObjectURL(url) } catch { /* owned browser resource */ } }
+  prepared.value = null
 }
 function invalidate(changed = false) { generation++; cleanup(); preview.value = null; submitted.value = null; selected.value = null; returnFocus = null; page.value = 0; pending.value = false; feedback.value = changed ? 'changed' : '' }
 watch(() => [props.connected, props.resetVersion], () => invalidate(), { flush: 'sync' })
@@ -50,33 +49,57 @@ async function close() { selected.value = null; await nextTick(); if (returnFocu
 const organizationTypes = ['mediaoutlet', 'socialmediaplatform', 'university', 'governmentagency', 'ngo', 'organization']
 const individualTypes = ['student', 'alumni', 'publicfigure', 'expert', 'faculty']
 function category(type) { const value = type.toLowerCase(); return copy.value[organizationTypes.includes(value) ? 'organization' : individualTypes.includes(value) ? 'individual' : 'other'] }
+async function readExport({ platform, snapshot, admitted }) {
+  const output = await props.methods.export(platform, populationOptions(snapshot), validatePopulationPreview(admitted, admitted.graph_id, snapshot))
+  try {
+    const expectedMime = platform === 'twitter' ? /^text\/csv\s*;\s*charset=utf-8$/i : /^application\/json\s*;\s*charset=utf-8$/i
+    if (!(output.bytes instanceof Uint8Array) || output.bytes.byteLength > 2097152 || !expectedMime.test(output.mime)) throw new Error('invalid_reply')
+    const bytes = new Uint8Array(output.bytes)
+    const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+    validatePopulationExport(raw, platform, admitted)
+    return { bytes, mime: output.mime }
+  } catch { throw { code: 'invalid_reply' } }
+}
+function exportError(error, epoch) {
+  if (epoch !== generation || !props.connected) return
+  cleanup()
+  const code = populationErrorKey(error?.code || 'invalid_reply')
+  if (code === 'denied') invalidate()
+  feedback.value = code
+  nextTick(() => { if (feedback.value === code) feedbackNode.value?.focus() })
+}
 async function prepareExport(platform) {
   if (disabled.value || !preview.value || !submitted.value) return
   cleanup(); feedback.value = ''; const epoch = ++generation; pending.value = true
   const admitted = preview.value, snapshot = populationOptions(submitted.value)
   try {
-    const output = await props.methods.export(platform, snapshot, admitted)
+    const request = { platform, snapshot, admitted }
+    const output = await readExport(request)
     if (epoch !== generation || !props.connected || preview.value !== admitted) return
-    try {
-      const expectedMime = platform === 'twitter' ? /^text\/csv\s*;\s*charset=utf-8$/i : /^application\/json\s*;\s*charset=utf-8$/i
-      if (!(output.bytes instanceof Uint8Array) || output.bytes.byteLength > 2097152 || !expectedMime.test(output.mime)) throw new Error('invalid_reply')
-      const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(output.bytes)
-      validatePopulationExport(raw, platform, admitted)
-    } catch {
-      const error = new Error('invalid_reply'); error.code = 'invalid_reply'; throw error
-    }
-    if (epoch !== generation || !props.connected) return
-    ownedUrl = URL.createObjectURL(new Blob([output.bytes], { type: output.mime }))
-    preparedUrl.value = ownedUrl; preparedPlatform.value = platform; feedback.value = 'prepared'
-  } catch (error) { if (epoch === generation && props.connected) { cleanup(); const code = populationErrorKey(error.code || 'invalid_reply'); if (code === 'denied') invalidate(); feedback.value = code } }
+    prepared.value = { ...output, request, platform,
+      name: platform === 'twitter' ? 'oasis-twitter-profiles.csv' : 'oasis-reddit-profiles.json' }
+    feedback.value = 'prepared'
+  } catch (error) { exportError(error, epoch) }
   finally { if (epoch === generation) pending.value = false }
 }
-function savePrepared(event) {
-  if (disabled.value || !preview.value || !submitted.value || !ownedUrl || preparedUrl.value !== ownedUrl || event.currentTarget.getAttribute('href') !== ownedUrl) { event.preventDefault(); return }
-  // Keep the actual native link alive through its default click action. Only
-  // this immediate user action starts a download; preparation never clicks it.
-  if (timer !== null) clearTimeout(timer)
-  feedback.value = 'requested'; timer = setTimeout(cleanup, 1000)
+async function savePrepared() {
+  if (disabled.value || !preview.value || !submitted.value || !prepared.value) return
+  const epoch = generation, item = prepared.value
+  pending.value = true
+  try {
+    const output = await readExport(item.request)
+    if (epoch !== generation || item !== prepared.value || !props.connected || props.busy) return
+    // Row validation permits different encodings of the same data. Save only the exact prepared file.
+    if (output.mime !== item.mime || output.bytes.length !== item.bytes.length ||
+        !output.bytes.every((byte, i) => byte === item.bytes[i])) throw { code: 'invalid_reply' }
+    const allowed = await mayDeliver()
+    if (epoch !== generation || item !== prepared.value || !props.connected || props.busy) return
+    if (!allowed) throw { code: 'unauthorized' }
+    saveBytes(output.bytes, output.mime, item.name)
+    cleanup()
+    feedback.value = 'requested'
+  } catch (error) { exportError(error, epoch) }
+  finally { if (epoch === generation) pending.value = false }
 }
 </script>
 <template>
@@ -94,7 +117,7 @@ function savePrepared(event) {
       <p>{{ copy.counts }}: {{ preview.selected_count }} / {{ preview.eligible_count }} · {{ copy.date }}: {{ preview.profile_date }}</p>
       <ul class="profiles"><li v-for="profile in preview.profiles.slice(page * 10, (page + 1) * 10)" :key="profile.source_entity_uuid"><p><strong>{{ profile.name }}</strong> · {{ profile.source_entity_type }} · {{ category(profile.source_entity_type) }}</p><button type="button" :aria-expanded="selected?.source_entity_uuid === profile.source_entity_uuid" aria-controls="population-inspector" @click="inspect(profile, $event)">{{ copy.inspect }} — {{ profile.user_name }}</button></li></ul>
       <nav v-if="preview.profiles.length > 10" class="actions" :aria-label="copy.title"><button type="button" :disabled="page === 0" @click="page--">{{ copy.previous }}</button><span>{{ copy.page }} {{ page + 1 }} / {{ Math.ceil(preview.profiles.length / 10) }}</span><button type="button" :disabled="(page + 1) * 10 >= preview.profiles.length" @click="page++">{{ copy.next }}</button></nav>
-      <div class="actions"><button class="twitter-download" type="button" :disabled="disabled" @click="prepareExport('twitter')">{{ copy.prepareTwitter }}</button><button class="reddit-download" type="button" :disabled="disabled" @click="prepareExport('reddit')">{{ copy.prepareReddit }}</button><a v-if="preparedUrl" class="save-link" :href="preparedUrl" :download="preparedPlatform === 'twitter' ? 'oasis-twitter-profiles.csv' : 'oasis-reddit-profiles.json'" :aria-disabled="disabled" :tabindex="disabled ? -1 : 0" @click="savePrepared">{{ preparedPlatform === 'twitter' ? copy.saveTwitter : copy.saveReddit }}</a></div><p class="help">{{ copy.exportLimit }}</p>
+      <div class="actions"><button class="twitter-download" type="button" :disabled="disabled" @click="prepareExport('twitter')">{{ copy.prepareTwitter }}</button><button class="reddit-download" type="button" :disabled="disabled" @click="prepareExport('reddit')">{{ copy.prepareReddit }}</button><a v-if="prepared" class="save-link" href="#" :download="prepared.name" :aria-disabled="disabled" :tabindex="disabled ? -1 : 0" @click.prevent="savePrepared">{{ prepared.platform === 'twitter' ? copy.saveTwitter : copy.saveReddit }}</a></div><p class="help">{{ copy.exportLimit }}</p>
     </template>
     <aside v-if="selected && ground" id="population-inspector" ref="inspector" tabindex="-1" aria-labelledby="population-inspector-title" @keydown.esc.stop.prevent="close">
       <h3 id="population-inspector-title">{{ copy.inspect }} — {{ selected.name }}</h3><button type="button" @click="close">{{ copy.close }}</button>

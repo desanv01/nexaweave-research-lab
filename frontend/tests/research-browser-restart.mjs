@@ -1,3 +1,7 @@
+import path from 'node:path'
+import { open } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+
 // Restart-only acceptance: recover one exact retained source revision through
 // the authenticated inspector before any catalog load, then preserve the
 // existing old-PDF and origin-denial assertions.
@@ -100,7 +104,7 @@ export async function runResearchBrowserRestart({
   }
 }
 
-export async function readOriginalPdf({ page, pdf, stage, setPhase, exchange, sourceRoute, enabled, hashDownload, requireTrue }) {
+export async function readOriginalPdf({ page, pdf, stage, setPhase, exchange, sourceRoute, enabled, hashDownload, requireTrue, checkedDelivery }) {
   setPhase('pdf-metadata')
   await page.locator('#source-original-revision').fill(pdf.source_revision)
   const panel = page.locator('.source-library .source-form').filter({ has: page.locator('#source-original-revision') })
@@ -114,7 +118,7 @@ export async function readOriginalPdf({ page, pdf, stage, setPhase, exchange, so
   const downloadButton = panel.locator('button').nth(1)
   await enabled(downloadButton)
   const pending = page.waitForEvent('download', { timeout: 15000 }).then(download => ({ download }), () => ({ failed: true }))
-  const content = await exchange(page, sourceRoute('original', pdf.source_revision), 'GET', () => downloadButton.click(), 4195328)
+  const content = await exchange(page, sourceRoute('original', pdf.source_revision), 'GET', () => checkedDelivery(() => downloadButton.click()), 4195328)
   requireTrue(content.value.source.source_revision === pdf.source_revision && content.value.binary.byte_length === pdf.size && content.value.binary.sha256 === pdf.sha256)
   const result = await pending; requireTrue(!result.failed)
   const proof = await hashDownload(result.download, stage === 'connect' ? 'original-before.pdf' : 'original-after.pdf', 2097152)
@@ -155,4 +159,36 @@ export async function inspectPdfPages({ page, item, revision, sha, requireTrue }
     await panel.waitFor({ state: 'hidden' })
   }
   return { source_revision: revision, text_sha256: source.text_sha256, pages }
+}
+
+export async function hashBrowserFile(download, name, cap, { downloadRoot, inside, physical, requireTrue, integer }) {
+  requireTrue(await download.failure() === null)
+  const saved = path.join(downloadRoot, name); inside(downloadRoot, saved)
+  await download.saveAs(saved)
+  await physical(saved)
+  const file = await open(saved, 'r')
+  try {
+    const before = await file.stat(); requireTrue(before.isFile()); integer(before.size, cap, 1)
+    const hashing = createHash('sha256'), buffer = Buffer.alloc(32768); let total = 0
+    while (true) {
+      const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, cap + 1 - total), null)
+      if (bytesRead === 0) break
+      total += bytesRead; requireTrue(total <= cap); hashing.update(buffer.subarray(0, bytesRead))
+    }
+    const after = await file.stat(); requireTrue(total === before.size && after.size === before.size && after.mtimeMs === before.mtimeMs && after.ino === before.ino)
+    return { size: total, sha256: hashing.digest('hex') }
+  } finally { await file.close(); await download.delete() }
+}
+export async function checkBrowserDelivery(action, { connection, page, projectRevision, requireTrue, integer }) {
+  const url = connection.api_origin + '/api/projects/binding'
+  const [response] = await Promise.all([
+    page.waitForResponse(reply => reply.url() === url && reply.request().method() === 'GET', { timeout: 15000 }),
+    action()
+  ])
+  const request = response.request(), headers = response.headers()
+  requireTrue(request.postData() === null && request.headers().authorization === 'Bearer ' + connection.token)
+  requireTrue(response.status() === 200 && headers['x-project-revision'] === projectRevision)
+  requireTrue(/^application\/json(?:\s*;|$)/i.test(headers['content-type'] || '') &&
+    /^\d+$/.test(headers['content-length'] || '') && !headers['content-encoding'])
+  integer(Number(headers['content-length']), 2048, 1)
 }

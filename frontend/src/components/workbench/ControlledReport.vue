@@ -1,9 +1,14 @@
 <script setup>
+import { outputCopy } from '../../i18n/outputLanguage.js'
+import { nativeObservationsCopyFor } from '../../i18n/nativeObservations.js'
+import { activityCopyFor } from '../../i18n/runActivity.js'
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { controlledCopy } from '../../i18n/controlledExperiments.js'
 
 const props = defineProps({ report: { type: Object, required: true }, locale: String })
 const t = computed(() => controlledCopy(props.locale))
+const transfers = computed(() => nativeObservationsCopyFor(props.locale).propagation)
+const activity = computed(() => activityCopyFor(props.locale))
 const platform = ref(props.report.platforms[0])
 const windowMode = ref('shared')
 const rows = computed(() => props.report.metrics.filter(r => r.platform === platform.value))
@@ -44,6 +49,7 @@ const groups = computed(() => [...props.report.distributions, ...props.report.pa
 <template>
   <section class="cx-report" :aria-label="t.summary" :data-digest="report.digest">
     <h3>{{ t[report.question] }} · #{{ report.left }} → #{{ report.right }}</h3>
+    <p>{{ t.language }} · {{ outputCopy(locale)[report.language] }}</p>
     <p><strong>{{ t.logged_actions }} · {{ t[report.direction] }}</strong></p>
     <p class="answer" :lang="report.language">{{ report.answer }}</p>
     <p>SHA-256 <code>{{ report.digest }}</code></p>
@@ -111,7 +117,7 @@ const groups = computed(() => [...props.report.distributions, ...props.report.pa
                     <p v-if="row[side + '_omitted']">{{ t.omitted }} · {{ row[side + '_omitted'] }} <code>{{ row[side + '_occurrence_sha256'] }}</code></p>
                     <p v-if="!references(side).length">{{ t.empty }}</p>
                     <details v-for="key in references(side)" :key="key" :data-citation="key">
-                      <summary>{{ key }} · {{ report.citations[key].kind }} · {{ t.round }} {{ report.citations[key].round ?? '—' }} · {{ t.actor }} {{ report.citations[key].actor_id ?? '—' }}</summary>
+                      <summary>{{ key }} · {{ activity[report.citations[key].kind] ?? metric(report.citations[key].kind) }} · {{ t.round }} {{ report.citations[key].round ?? '—' }} · {{ t.actor }} {{ report.citations[key].actor_id ?? '—' }}</summary>
                       <code>{{ report.roster[report[side] - 1].recording_revision }}</code>
                       <pre>{{ JSON.stringify(report.citations[key], null, 2) }}</pre>
                     </details>
@@ -154,7 +160,7 @@ const groups = computed(() => [...props.report.distributions, ...props.report.pa
     <details v-if="report.transfers.length">
       <summary>{{ t.transfers }} · {{ report.transfers.length }}</summary>
       <details v-for="(entry, i) in report.transfers" :key="i">
-        <summary>#{{ entry.ordinal }} · {{ entry.source }} → {{ entry.destination }} · {{ entry.status }} · {{ t.exposures }} {{ entry.exposure_count ?? '—' }}</summary>
+        <summary>#{{ entry.ordinal }} · {{ transfers.source[entry.source] }} → {{ transfers.source[entry.destination] }} · {{ transfers.status[entry.status] ?? reasonLabel(entry.status) }} · {{ t.exposures }} {{ entry.exposure_count ?? '—' }}</summary>
         <pre>{{ JSON.stringify(entry, null, 2) }}</pre>
       </details>
     </details>

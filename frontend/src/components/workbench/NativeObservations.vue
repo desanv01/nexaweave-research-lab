@@ -1,4 +1,5 @@
 <script setup>
+import { mayDeliver } from '../../api/access14.js'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { CHECKPOINT_EVIDENCE_BYTES, checkpointReport, includeCheckpointPage, openCheckpointEvidence,
   phaseOf } from '../../api/checkpointEvidence.js'
@@ -152,6 +153,7 @@ async function handleTrace(event) {
     }
     const report = await propagationReport(selected.value, page.value)
     if (!owns()) return
+    if (!await mayDeliver() || !owns()) return
     const blob = new Blob([JSON.stringify(report)], { type: 'application/json' })
     if (blob.size > PROPAGATION_FILE_BYTES) throw new Error()
     const url = URL.createObjectURL(blob)
@@ -165,8 +167,10 @@ async function handleTrace(event) {
     if (owns()) fileError.value = file ? 'badPair' : 'exportFailed'
   }
 }
-function exportBridge() {
+async function exportBridge() {
   if (locked.value || stale.value || !bridge.value) return
+  const life = ++fileEpoch
+  if (!await mayDeliver() || life !== fileEpoch || locked.value || stale.value || !bridge.value) return
   const report = bridgeReport(selected.value, page.value)
   const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }))
   const link = document.createElement('a')

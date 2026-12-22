@@ -343,10 +343,10 @@
     {
       "imported_path": "frontend/index.html",
       "original_sha256": "69ce89b9ce4f5995064453fe2709da0a68e518c9a9aae29dde26226c036eef36",
-      "reason": "Main applies human-authorized visible NexaWeave branding/public repository links; preserves legal provenance, behavior and persisted compatibility.",
-      "phase": "U00-NexaWeave",
-      "current_sha256": "60d04cd45b9e74a0bb3d2dd6782489782349ae0b0090e868d8ffa451aedf224b",
-      "review_status": "Main reviewed exact branding source; relevant build/export/browser and exact hosted acceptance pending."
+      "reason": "Retain NexaWeave branding. Remove external font requests and safely apply the saved interface language before mount.",
+      "phase": "Group 14",
+      "current_sha256": "99c544fb69212d77ed9859659dde5c4818cc48a4c1b7a0688c900b0b415f5838",
+      "review_status": "Main reviewed the change against the accepted Group 13 revision."
     },
     {
       "imported_path": "frontend/package-lock.json",
@@ -444,17 +444,17 @@
     {
       "imported_path": "frontend/src/i18n/index.js",
       "original_sha256": "9dcd879a4408530b52524fdeb956f50f3a93e10ac6813d183e881555d54d838c",
-      "current_sha256": "098cfaddd9e6ccd9e324510b52c0e38c18c92485a3fbc7140855975e4906a4fa",
-      "reason": "Validate and persist the shared UI locale across original routes and the research workbench, tolerate unavailable storage and synchronize document language; explicit generation output language remains independent.",
-      "phase": "Shared EN/ZH/MS locale foundation and unattended browser operation"
+      "current_sha256": "e8103de1535c8dc216a9c0ad8b2f520bdf2f89a091fc64e9ac501d9d11413c87",
+      "reason": "Validate locale keys, name Simplified Chinese explicitly and synchronize document language and title without changing output language or depending on storage.",
+      "phase": "Group 14"
     },
     {
       "imported_path": "frontend/src/router/index.js",
       "original_sha256": "f97c15b4318d0b2b765ebd66e7adfbef91c13023add038cabaed4f2461506d93",
-      "current_sha256": "77fdea05fc8b8c52127f474b704a592b4b84c7640bbcbb07f65fe3a3798a68d6",
-      "reason": "U11b adds one lazy /research route while preserving all inherited routes.",
-      "phase": "U11b",
-      "review_status": "Main source reviewed; pending U11b exact-revision CI acceptance"
+      "current_sha256": "d59d5d15551f3c5b752b5e833f3c6ea3a569cbf1507b2bc552285384f1b8ef6a",
+      "reason": "Offer the protected project journey from Home, retain the inherited interface at /original and keep the /research entry.",
+      "phase": "Group 14",
+      "review_status": "Main reviewed the change against the accepted Group 13 revision."
     },
     {
       "imported_path": "frontend/src/views/Home.vue",

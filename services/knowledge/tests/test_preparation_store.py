@@ -354,6 +354,17 @@ print(json.dumps([str(prefix), str(bootstrap)]))
     return bootstrap
 
 
+def _verify_access_checks(checks, reader_python):
+    from pathlib import Path
+    import os
+    for owner, child, argv, cwd, keys in checks:
+        assert Path(argv[0]) == reader_python and argv[1:3] == ('-I', '-u')
+        assert len(argv) == 4 and Path(argv[3]).name == 'project_access.py'
+        assert owner.closed and child.poll() == 0 and not cwd.exists()
+        assert os.name != 'nt' or owner.tree_empty
+        assert not {'KNOWLEDGE_READ_TOKEN', 'KNOWLEDGE_NEO4J_PASSWORD', 'PYTHONPATH'} & keys
+
+
 def assert_installed_prepared_profile(host, ready, original, source_revision, monkeypatch, tmp_path):
     import os
     from pathlib import Path
@@ -388,11 +399,15 @@ def assert_installed_prepared_profile(host, ready, original, source_revision, mo
     route = '/api/preparation/' + host.display_graph_id
     auth = {'Authorization': 'Bearer ' + token, 'Origin': 'http://localhost:3000'}
 
-    started = []
+    started, access_checks = [], []
     start = OwnedProcess.start
     def observe_start(owner, popen, argv, **kwargs):
         child = start(owner, popen, argv, **kwargs)
-        started.append((owner, child, tuple(argv), Path(kwargs['cwd']), set(kwargs['env'])))
+        record = (owner, child, tuple(argv), Path(kwargs['cwd']), set(kwargs['env']))
+        if Path(argv[-1]) == Path(bootstrap).with_name('project_access.py'):
+            access_checks.append(record)
+        else:
+            started.append(record)
         return child
 
     with monkeypatch.context() as configured:
@@ -422,6 +437,8 @@ def assert_installed_prepared_profile(host, ready, original, source_revision, mo
             assert config.headers['Cache-Control'] == 'no-store'
             assert config.headers['X-Content-Type-Options'] == 'nosniff'
     assert len(started) == 2
+    assert len(access_checks) == 6  # two successful reads and one malformed selector
+    _verify_access_checks(access_checks, reader_python)
     for owner, child, argv, cwd, keys in started:
         assert Path(argv[0]) == reader_python and argv[1] == '-I' and set(argv[2:4]) == {'-B', '-u'}
         assert len(argv) == 5 and Path(argv[4]).name == 'prepared_profile_inspection_child.py'
@@ -577,11 +594,15 @@ def test_pg_restart_duplicate_race_and_actual_inherited_publication(factory, tmp
             raise AssertionError('default profile route imported a split-reader dependency')
         return native_import(name, *args, **kwargs)
 
-    started = []
+    started, access_checks = [], []
     start = OwnedProcess.start
     def observe_start(owner, popen, argv, **kwargs):
         child = start(owner, popen, argv, **kwargs)
-        started.append((owner, child, tuple(argv), Path(kwargs['cwd']), set(kwargs['env'])))
+        record = (owner, child, tuple(argv), Path(kwargs['cwd']), set(kwargs['env']))
+        if Path(argv[-1]) == Path(bootstrap).with_name('project_access.py'):
+            access_checks.append(record)
+        else:
+            started.append(record)
         return child
 
     def refuse_tamper(client, url, selection, filename, changed=None):
@@ -662,12 +683,14 @@ def test_pg_restart_duplicate_race_and_actual_inherited_publication(factory, tmp
                         ('owner', host.display_graph_id, scope.group_id))
                     assert removed.rowcount == 1
             try:
+                prior = len(started), len(access_checks)
                 closed = client.post(route, headers=auth, json=selector)
-                assert closed.status_code == 503
-                assert closed.json == {'success': False, 'error': {'code': 'preparation_unavailable'}}
+                assert closed.status_code == 403
+                assert closed.json == {'success': False, 'error': {'code': 'source_denied'}}
                 closed_config = client.post(config_url, headers=auth, json=config_selector)
-                assert closed_config.status_code == 503
-                assert closed_config.json == {'success': False, 'error': {'code': 'preparation_unavailable'}}
+                assert closed_config.status_code == 403
+                assert closed_config.json == {'success': False, 'error': {'code': 'source_denied'}}
+                assert (len(started), len(access_checks)) == (prior[0], prior[1] + 2)
             finally:
                 with configured.context() as fixture_store:
                     fixture_store.setattr(builtins, '__import__', native_import)
@@ -681,7 +704,10 @@ def test_pg_restart_duplicate_race_and_actual_inherited_publication(factory, tmp
             assert stale_project.status_code == 409
             assert stale_project.json == {'success': False, 'error': {'code': 'conflict'}}
     assert not blocked_imports
-    assert len(started) == 12
+    # Both revoked requests now stop at admission before either file reader.
+    assert len(started) == 10
+    assert len(access_checks) == 34  # 16 admitted requests plus two denied at entry
+    _verify_access_checks(access_checks, reader_python)
     for owner, child, argv, cwd, keys in started:
         assert Path(argv[0]) == reader_python and argv[1] == '-I' and set(argv[2:4]) == {'-B', '-u'}
         assert len(argv) == 5 and Path(argv[4]).name == 'prepared_profile_inspection_child.py'

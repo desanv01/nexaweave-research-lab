@@ -91,7 +91,8 @@ for (const {scope,nodes,edges} of props.project.graphs) {
 for (const row of props.project.legacy) add('legacy', row)
 records.sort((a,b) => b.time - a.time || a.index - b.index)
 const kinds = [...new Set(records.map(r => r.kind))]
-const label = key => ['nodes','edges','legacy'].includes(key) ? props.labels[key] : key
+const label = key => Object.hasOwn(props.labels, key) && typeof props.labels[key] === 'string'
+  ? props.labels[key] : props.labels.otherRecords
 const needle = computed(() => query.value.trim().toLowerCase())
 const match = value => !needle.value || JSON.stringify(value).toLowerCase().includes(needle.value)
 const filtered = computed(() => records.filter(row => (!category.value || category.value === row.kind) && match(row.value)))
@@ -144,12 +145,12 @@ watch([category, query], () => { page.value = 0; indexed.value = active.value = 
       </div>
       <div v-if="frame" class="controls">
         <button type="button" :disabled="!cursor" @click="cursor--">{{ labels.previous }}</button>
-        <span role="status">{{ cursor + 1 }} / {{ recording[stream].length }} · {{ frame.platform }} · {{ frame.kind }}
+        <span role="status">{{ cursor + 1 }} / {{ recording[stream].length }} · {{ frame.platform }} · {{ labels.eventLabel(frame.kind) }}
           <span v-if="frame.round != null"> · {{ labels.round }} {{ frame.round }}</span>
         </span>
         <button type="button" :disabled="cursor + 1 >= recording[stream].length" @click="cursor++">{{ labels.next }}</button>
       </div>
-      <pre tabindex="0">{{ JSON.stringify(frame, null, 2) }}</pre>
+      <pre tabindex="0" role="region" :aria-label="labels.raw">{{ JSON.stringify(frame, null, 2) }}</pre>
     </template>
   </details>
   <form @submit.prevent="searchIndex">
@@ -199,12 +200,12 @@ watch([category, query], () => { page.value = 0; indexed.value = active.value = 
       <strong>{{ label(row.kind) }}</strong>
       <p v-if="row.summary"><bdi>{{ row.summary }}</bdi></p>
       <div class="controls">
-        <button type="button" :aria-expanded="expanded === row.index" @click="expanded = expanded === row.index ? null : row.index">{{ labels.record }}</button>
+        <button type="button" :aria-expanded="expanded === row.index" :aria-label="labels.record + ' · ' + label(row.kind) + ' #' + (row.index + 1)" @click="expanded = expanded === row.index ? null : row.index">{{ labels.record }}</button>
         <button v-for="item in row.references" :key="item.passage.evidence_id" type="button" class="follow-citation" :disabled="busy" @click="follow(item,$event)">
           {{ labels.citation }} · <bdi>{{ item.doc.name }}</bdi> · {{ item.passage.start }}–{{ item.passage.end }}
         </button>
       </div>
-      <pre v-if="expanded === row.index" tabindex="0">{{ JSON.stringify(row.value, null, 2) }}</pre>
+      <pre v-if="expanded === row.index" tabindex="0" role="region" :aria-label="labels.raw">{{ JSON.stringify(row.value, null, 2) }}</pre>
     </article>
     <div v-if="filtered.length > pageSize" class="controls">
       <button type="button" :disabled="page === 0 || busy" @click="page--">{{ labels.previous }}</button>

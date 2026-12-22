@@ -105,6 +105,7 @@ DRIVERS = {
         ("__main__.py", 11634, "401c434163982ebee95aa7c81f761297109cc33c3e339b0c5fc7e20dadb60588"),
     ),
     "nexaweave_knowledge": (
+        ("project_access.py", 4598, "4c2862f4ec52839505c59f41f7877300fa123626e3dac3093ad194b1bf5b8a99"),
         ("portable_ready_episode_read.py", 8298, "7c78166d5d335429fc005adc08e7b6cb418dc1d3deb367713f3622f1695d3a3c"),
         ("graph_page_provider.py", 3465, "7499b0e7bb3ea4b724ca53c5e0ceaf44c814b5fa588e15709eefba2580cb742d"),
         ("investigation_history.py", 17942, "6fac08ecf731b9ecbd6c0010fc09b1c26aef2580ee65051889f4db136a845d29"),
@@ -157,10 +158,10 @@ DRIVERS = {
     ),
 }
 STARTUP = (
-    ("backend/app/transfer_api.py", 4521, "7640653e2b4790526d4c1110554e939070d115aeae540dfe55a55c738490d5db"),
+    ("backend/app/transfer_api.py", 4838, "9189c2204536f365d45c5182a2fe84ff6631bfe908198216f38c2af497d29ade"),
     ("backend/app/services/transfer_graph.py", 12373, "9f11abf901c32214179cd4a3d702810e2f6d9cb969abababb93807a897b162b8"),
     ("backend/app/services/research_transfer_cli.py", 5438, "63c511a83a1bb7fe0b50680bee976e45539e79b35dc6ac7c910747dc6b77f2e5"),
-    ("backend/app/services/research_transfer.py", 18033, "da10c5dbb43f5ff873126e3de9a30c4eb4b78c8312d8cff6f838941594e0a53d"),
+    ("backend/app/services/research_transfer.py", 18322, "04c913647bcc1c4171e2cbe70dfa4f739b0806b13a37eaae7481955443279b95"),
     ("backend/app/services/research_package.py", 12195, "e7aa94d419cd7dd6a243bd21a879bb9f8ba9836c2ba43a288431c2e2fe536cd3"),
     ("backend/app/services/portable_ready_restore_cli.py", 13245, "b665d1c81bb4eb8f652e70fac85603f7454b95203d8add0d7cb43618eaa24ebf"),
     ("backend/app/services/portable_history_rows.py", 10724, "9a9d0a860100ae08ec76da010279e7033cbd6c7d64b687da731cfe5a34ee511e"),
@@ -183,7 +184,7 @@ STARTUP = (
     ("backend/app/services/review_artifacts.py", 6744, "2c92961d36947b039ba2ad1e51eb29d4b9fef236544addb0d99940a037903da1"),
     ("backend/app/services/report_reviews.py", 16776, "498ef0085f4a2087cd1413b4deadf432b564bc0dc0f39adc1088024f556199a7"),
     ("backend/app/services/investigation_validation.py", 5503, "c7cbc21ef6bd9bff2a7e52c418d5a1b24406d9ceff03614e34a2a510d13d4c4d"),
-    ("backend/app/services/investigation_report.py", 17291, "4bcb02b1cf2b204dda3cbc016f30a560da659edcab1b5a639329aff7f2d87d8f"),
+    ("backend/app/services/investigation_report.py", 18331, "6dac616a795cab1ec7e0c20723560896fce381a254ebe85d88ed152befad0d8e"),
     ("backend/app/services/prepared_profile_inspection.py", 33905, "332a34cdd0481bed86ddb25634e0698b6016a121a19b34caaba292943ca07787"),
     ("backend/app/services/simulation_config_generator.py", 44876, "cfd61c47082b734ebfddeb8b0a42290f8430999b93d9ad5b9645968ca5a2a7fb"),
     ("backend/app/services/preparation_dependencies.py", 5535, "2b947e86fce49789fd71aed9b67e189adf7e5d68190fd10eb227868a90240d24"),
@@ -202,8 +203,11 @@ STARTUP = (
     ("backend/app/services/knowledge_ingestion_client.py", 20154, "46c222892e76d2f8f35850cc49ab32cc4cbe5e289b50c63f636ff2d055f57b77"),
     ("backend/app/services/knowledge_evidence_facade.py", 15992, "bab90b39a6598de69004df0c7f162b0c58c7da98d77c4536201c809017d1214c"),
     ("backend/app/services/knowledge_evidence_client.py", 10560, "e65619f07996f2163a9baef771518ffdf465c4cb9ead1574e50cbe11c4500f59"),
-    ("backend/app/services/connected_followup_context.py", 5700, "af8b19a2da9d92c730e378b8cf499be6efcb1ace4de942a86520c4074f1d015b"),
-    ("backend/app/knowledge_read_app.py", 18657, "bcf15018d9a7d590d50064d744da6999845cec7cfedab762947b09b6805bfd89"),
+    ("backend/app/services/connected_followup_context.py", 5776, "395e73002d908c23fc771eda3cb2e31719fa10ebdfddd93771304f5e6ff2fcad"),
+    ("backend/app/services/project_access.py", 5967, "7661da751962f905eb27426e85f595da2ab5e4f95804d5f241c45d6f740886ab"),
+    ("backend/app/connected_report_api.py", 6017, "c0da1226c2452607805d9871569bea7ae591939239c3e4cfb6073913c1dda254"),
+    ("backend/app/connected_followup_api.py", 5753, "30f4e1c8423b78b9de4107d843527926b3620fbeff2feee2682b191640e5f0f3"),
+    ("backend/app/knowledge_read_app.py", 19431, "3122580403dea06817f7558f0e2b997593e603d8000689e759a288834b043b0f"),
     ("backend/app/api/graph.py", 46126, "20817a6d4c5feec2b7c4b8190bd17394d7ac89bdf1810100346982e8e5e33f9e"),
     ("backend/app/services/report_gateway.py", 10386, "3009157f6f513e90d7f6a34ac973268ec5fd4bf8221549feca2e67fb9ec24b32"),
     ("backend/app/services/research_transport.py", 8579, "04418ee2a9f7e5acd1a7938c0e266723e409023b20db6321ec3a26ffbd64052b"),
@@ -230,7 +234,7 @@ STARTUP = (
     ("backend/app/services/activity_report.py", 5492, "f1b255a7d00861a6b28e7287048d558d039528b8ae0bee4d7bbcff4f52d52a3e"),
     ("backend/app/services/run_activity.py", 8434, "fbdbb13e0db194bde4817c2f26fb59e98bcc8d06cb46b18c4664beee21824377"),
     ("backend/app/services/feed_policy.py", 4380, "05e78b760f14fdb34ebb50cecff889b20c3408ed58c1da35d12d342924c41e9c"),
-    ("backend/app/services/connected_report_context.py", 32289, "2bf3e12764ab389442efb1e6e1e9c295241ff0bc0e8adc2d950cd4080b9cbb5a"),
+    ("backend/app/services/connected_report_context.py", 34413, "ac088e42099f5a993bcadba7b7973acb3961c979ee60911bf033202055a0a054"),
     ("backend/app/services/connected_report_tools.py", 9022, "bae4dce9d174aa7452b7b1782196027681d61380a5f0a6c71aca170faf77eff6"),
     ("backend/app/services/followup_process.py", 28857, "b7783bbe8e88271be52b0c76e7601deb654c2e4a5c002b93a93c733f0fd9f12d"),
     ("backend/app/services/native_observations_host.py", 26732, "defaf3974eac2dd13ace2620ac0f549886aa6b231a98203ac4f11088112e384d"),
@@ -248,8 +252,7 @@ STARTUP = (
     ("backend/run.py", 2562, "07e6dd51ac86f117ab9f84e8468c1c7b2ac694ea1cd9041a405f829753f6833c"),
     ("backend/app/services/managed_research_startup.py", 35476, "9b09b9a994198584dfbcc71ba2622a5a07414aceb96ec2f1d796ffd6b4f135f1"),
     ("backend/app/config.py", 4021, "af4cc31f93e9ba5a3c2a195d7e443d36df9fcb821228067260c8737420d723e6"),
-    ("backend/app/services/knowledge_read_facade.py", 8858,
-     "259a6169b16a13182931776971766bde546eda3c04ab1f11d05bef9a22739039"),
+    ("backend/app/services/knowledge_read_facade.py", 9471, "2b037627636226aae3b0ac52e58bc6d70d1bfa803fb1fcf393a7fa721d782cd4"),
 )
 PG_HOST, PG_PORT = "127.0.0.1", 15432
 PG_DATABASE, PG_USER = "mirofish_operations_test", "mirofish_fixture"

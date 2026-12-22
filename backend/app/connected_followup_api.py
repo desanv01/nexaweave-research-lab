@@ -68,23 +68,26 @@ def register_connected_followup_routes(app,settings,*,followup_facade=None):
             payload=validate_payload(method,strict_json(raw))
             try: active=trusted_facade()
             except ImportError: raise FollowupError('followup_unavailable') from None
-            data=active.execute(method,graph_id,payload)
-            if method=='history':
-                data=validate_history_page(data,payload)
-                binding=data['binding']
-                if (binding['display_graph_id']!=graph_id or binding['principal']!=settings.principal
-                        or binding['scope']!=settings.scope):
-                    raise FollowupError('invalid_reply')
-            elif method=='read':
-                data=validate_read(data,graph_id,settings.scope,payload,settings.principal)
-            elif method=='download':
-                if not callable(getattr(active,'known_turn',None)):
-                    raise FollowupError('invalid_reply')
-                known=validate_result(active.known_turn(graph_id,payload),graph_id,settings.scope,
-                    payload,'download',settings.principal)
-                data=validate_download(data,payload,known)
-            else:
-                data=validate_result(data,graph_id,settings.scope,payload,method,settings.principal)
+            from .services.knowledge_read_facade import KnowledgeReadFacade
+            reader = getattr(getattr(getattr(active, 'host', None), 'parent', None), 'reader', None)
+            with KnowledgeReadFacade.delivery_session(reader, method):
+                data=active.execute(method,graph_id,payload)
+                if method=='history':
+                    data=validate_history_page(data,payload)
+                    binding=data['binding']
+                    if (binding['display_graph_id']!=graph_id or binding['principal']!=settings.principal
+                            or binding['scope']!=settings.scope):
+                        raise FollowupError('invalid_reply')
+                elif method=='read':
+                    data=validate_read(data,graph_id,settings.scope,payload,settings.principal)
+                elif method=='download':
+                    if not callable(getattr(active,'known_turn',None)):
+                        raise FollowupError('invalid_reply')
+                    known=validate_result(active.known_turn(graph_id,payload),graph_id,settings.scope,
+                        payload,'download',settings.principal)
+                    data=validate_download(data,payload,known)
+                else:
+                    data=validate_result(data,graph_id,settings.scope,payload,method,settings.principal)
             body=encoded(dict(success=True,data=data))
             if len(body)>(CONTENT_BYTES if method in ('read','download') else RESULT_BYTES):
                 raise FollowupError('result_too_large')

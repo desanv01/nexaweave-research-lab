@@ -3,6 +3,8 @@ import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue
 import { newNativeLaunchId } from '../../api/nativeLaunch.js'
 import { factors, nextMember, terminal, validDesign, verifyControlledFile } from '../../api/controlledExperiments.js'
 import { controlledCopy } from '../../i18n/controlledExperiments.js'
+import { draftLanguage, outputCopy, outputLanguages } from '../../i18n/outputLanguage.js'
+import { mayDeliver } from '../../api/access14.js'
 import AllowanceReview from './AllowanceReview.js'
 import ControlledReport from './ControlledReport.vue'
 
@@ -12,10 +14,17 @@ const props = defineProps({
   resetVersion: Number, displayGraphId: String, locale: String
 })
 const t = computed(() => controlledCopy(props.locale))
+const output = computed(() => outputCopy(props.locale))
 const saved = shallowRef(null), plan = shallowRef(null), report = shallowRef(null), summary = shallowRef(null)
 const title = ref(''), factor = ref('seed'), draft = ref([])
 const left = ref(1), right = ref(2), language = ref('en')
 const notice = ref(''), pending = shallowRef(null), status = ref(null)
+const feedback = computed(() => {
+  const key = notice.value
+  if (!key) return ''
+  return Object.hasOwn(t.value.native.errors, key) ? t.value.native.errors[key] : t.value[key]
+})
+const canFollow = computed(() => summary.value?.language === language.value)
 const file = shallowRef(null), trusted = ref(''), fileResult = ref('')
 const offset = ref(0)
 const next = computed(() => plan.value && nextMember(plan.value.members))
@@ -63,7 +72,7 @@ function clearPlan() {
   plan.value = null
   left.value = 1
   right.value = 2
-  language.value = ['en', 'zh', 'ms'].includes(props.locale) ? props.locale : 'en'
+  language.value = draftLanguage(props.locale)
 }
 function reset() {
   pending.value?.abort()
@@ -104,6 +113,7 @@ async function run(query, context = {}, format) {
       factor.value = 'seed'
       design()
     } else if (format) {
+      if (!await mayDeliver() || owner !== pending.value || owner.signal.aborted || report.value?.digest !== query.digest) return
       saveFile(data, format)
     } else if (['read', 'report'].includes(query.action)) {
       const r = data.report
@@ -132,14 +142,14 @@ async function run(query, context = {}, format) {
         declaration = null
       }
     }
-    notice.value = format ? t.value.verified : t.value.loaded
+    notice.value = format ? 'verified' : 'loaded'
   } catch (error) {
     if (owner !== pending.value) return
     clearPlan()
     if (['not_found', 'tombstoned', 'source_denied', 'unauthorized', 'origin_denied', 'invalid_reply'].includes(error?.code)) saved.value = null
-    const feedback = t.value.native.errors[error?.code]
-    notice.value = error?.code === 'cancelled' ? t.value.stoppedRead :
-      ['conflict', 'deadline', 'transport_failure'].includes(error?.code) ? t.value.stale : feedback || t.value.error
+    notice.value = error?.code === 'cancelled' ? 'stoppedRead' :
+      ['conflict', 'deadline', 'transport_failure'].includes(error?.code) ? 'stale' :
+      Object.hasOwn(t.value.native.errors, error?.code) ? error.code : 'error'
   } finally {
     if (pending.value === owner) {
       pending.value = null
@@ -165,7 +175,7 @@ function update(action, args) {
   return run({ action, experiment_id, revision, ...args }, { plan: plan.value, summary: summary.value })
 }
 function compare(question = 'summary') {
-  if (!compatible.value) return
+  if (!compatible.value || question !== 'summary' && !canFollow.value) return
   return update('report', { left: left.value, right: right.value, language: language.value, question,
     parent_revision: question === 'summary' ? null : summary.value.digest })
 }
@@ -199,7 +209,7 @@ async function verify() {
       <button v-if="plan" type="button" :disabled="locked" @click="clearPlan(); title = ''; design()">{{ t.newPlan }}</button>
       <button v-if="pending" type="button" class="cx-stop" @click="pending.abort()">{{ t.cancel }}</button>
     </div>
-    <p ref="status" role="status" aria-live="polite" tabindex="-1" class="cx-status">{{ pending ? t.native.pending : notice }}</p>
+    <p ref="status" role="status" aria-live="polite" tabindex="-1" class="cx-status">{{ pending ? t.native.pending : feedback }}</p>
     <template v-if="saved">
       <div v-if="saved.more || offset" class="tools">
         <button type="button" :disabled="locked || !offset" @click="run({ action: 'list', offset: offset - 50 })">{{ t.prevPage }}</button>
@@ -302,10 +312,12 @@ async function verify() {
           <label>{{ t.alternative }}<select v-model="right" class="cx-right" :disabled="locked" @change="clearReport">
             <option v-for="m in plan.members" :key="m.ordinal" :value="m.ordinal">{{ label(m) }}</option>
           </select></label>
-          <label>{{ t.language }}<select v-model="language" class="cx-language" :disabled="locked" @change="clearReport">
-            <option value="en">English</option><option value="zh">中文</option><option value="ms">Bahasa Melayu</option>
+          <label>{{ t.language }}<select v-model="language" class="cx-language" :disabled="locked"
+            :aria-describedby="summary && !canFollow ? 'cx-new-summary' : undefined">
+            <option v-for="(name, key) in outputLanguages" :key="key" :lang="key" :value="key">{{ name }}</option>
           </select></label>
         </div>
+        <p v-if="summary && !canFollow" id="cx-new-summary" role="status">{{ output.newSummary }}</p>
         <p v-if="!compatible">{{ t.mismatch }}</p>
         <div class="tools">
           <button type="button" class="cx-swap" :disabled="locked" @click="swap">{{ t.swap }}</button>
@@ -320,13 +332,13 @@ async function verify() {
           </div>
           <div class="tools">
             <button v-for="r in plan.reports" :key="r.digest" type="button" class="cx-read" :data-digest="r.digest" :disabled="locked"
-              @click="read(r)">{{ t.reopen }} · #{{ r.left }} → #{{ r.right }} · {{ r.language }} · {{ t[r.question] }} · {{ r.digest.slice(0, 12) }}</button>
+              @click="read(r)">{{ t.reopen }} · #{{ r.left }} → #{{ r.right }} · {{ output[r.language] }} · {{ t[r.question] }} · {{ r.digest.slice(0, 12) }}</button>
           </div>
         </section>
         <template v-if="report">
           <div class="tools">
-            <button v-if="summary" type="button" class="cx-followup" :disabled="locked" @click="compare('followup')">{{ t.followup }}</button>
-            <button v-if="summary" type="button" class="cx-challenge" :disabled="locked" @click="compare('challenge')">{{ t.challenge }}</button>
+            <button v-if="summary" type="button" class="cx-followup" :disabled="locked || !canFollow" @click="compare('followup')">{{ t.followup }}</button>
+            <button v-if="summary" type="button" class="cx-challenge" :disabled="locked || !canFollow" @click="compare('challenge')">{{ t.challenge }}</button>
             <button type="button" class="cx-json" :disabled="locked" @click="read(report, 'json')">{{ t.export }} JSON</button>
             <button type="button" class="cx-markdown" :disabled="locked" @click="read(report, 'md')">{{ t.export }} Markdown</button>
           </div>

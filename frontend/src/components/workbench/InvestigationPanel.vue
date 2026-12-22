@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { investigationCopy } from '../../i18n/investigation.js'
+import { mayDeliver } from '../../api/access14.js'
 import { investigationMethods, investigationPayload, investigationReply, investigationAnswer, verifyInvestigationCitations } from '../../api/investigation.js'
 import { originalExtension } from '../../api/sourceLibrary.js'
 
@@ -280,6 +281,7 @@ function original(c) {
     if (!current()) return
     if (data.source.source_revision !== c.source_revision || data.source.text_sha256 !== c.source_sha256 ||
       data.source.project_id !== c.project_id) throw { code: 'invalid_reply' }
+    if (!await mayDeliver() || !current() || result.value !== item) return
     locations.value[c.evidence_id] = (data.blocks || []).filter(b => b.start < c.end && b.end > c.start)
     const bytes = Uint8Array.from(atob(data.content_base64), char => char.charCodeAt(0))
     download(bytes, c.source_revision + '.' + originalExtension(data.binary.media_type), data.binary.media_type)
@@ -301,7 +303,7 @@ function plain(item, answers) {
     ...item.edges.map(e => [e.provider_id, copy[e.layer], e.display_graph_id, e.source_node_id, e.name, e.target_node_id, e.fact,
       e.valid_at, e.invalid_at, e.expired_at, e.evidence_ids.join(' ')].join(' · ')),
     ...item.events.map(e => [copy.simulation, e.platform, e.round, e.actor, e.id, e.run_id, e.branch_id, e.recorded_at, e.content].join(' · ')),
-    ...answers.flatMap(a => [a.question, a.answer, a.references.join(' ')]),
+    ...answers.flatMap(a => [a.question, a.references.length ? a.answer : copy.insufficient_evidence, a.references.join(' ')]),
     copy.evidence, ...item.citations.flatMap(c => [c.evidence_id, [c.source_name, c.source_revision,
       c.declared_page && copy.page + ' ' + c.declared_page, c.start + '–' + c.end].filter(Boolean).join(' · '), c.excerpt]),
   ].join('\n\n')
@@ -321,6 +323,7 @@ function exportRecord(json) {
           JSON.stringify(found.references) !== JSON.stringify(a.references)) throw { code: 'invalid_reply' }
       }
     }
+    if (!await mayDeliver() || !current() || item !== result.value || answers !== turns.value) return
     if (json) download(JSON.stringify({ investigation: data, answers }, null, 2), data.operation_id + '.json', 'application/json')
     else download(plain(data, answers), data.operation_id + '.txt', 'text/plain;charset=utf-8')
   })
@@ -541,6 +544,7 @@ function exportRecord(json) {
         </div>
       </section>
       <section v-if="discuss && canAsk" class="entry">
+        <p id="investigation-quote-language">{{ t.quoteLanguage }}</p>
         <button type="button" v-if="discussion" :disabled="busy" @click="restore">{{ t.restore }}</button>
         <article v-for="turn in turns" :key="turn.operation_id" class="entry">
           <strong>{{ turn.question }}</strong>
@@ -556,7 +560,7 @@ function exportRecord(json) {
         </article>
         <form @submit.prevent="talk">
           <label>{{ turns.length ? t.ask : t.question }}
-            <textarea id="investigation-followup" v-model="answer" :disabled="disabled" required rows="2" maxlength="2000" @compositionstart="cancel"></textarea>
+            <textarea id="investigation-followup" v-model="answer" aria-describedby="investigation-quote-language" :disabled="disabled" required rows="2" maxlength="2000" @compositionstart="cancel"></textarea>
           </label>
           <button id="investigation-ask" :disabled="busy || !answer.trim()">{{ turnId ? t.retry : t.generate }}</button>
           <small v-if="turnId">{{ turnId }}</small>

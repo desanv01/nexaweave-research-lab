@@ -12,7 +12,8 @@ def freeze_parent(parent_host, report_id, report_plan_sha256, *, deadline=None, 
     from .knowledge_read_facade import KnowledgeReadFacade
     from .knowledge_transport import KnowledgeCooperativeAbort
     session = (parent_host.reader.parent_verification_session(deadline=deadline, tick=tick)
-               if isinstance(getattr(parent_host, 'reader', None), KnowledgeReadFacade) else nullcontext())
+               if isinstance(getattr(parent_host, 'reader', None), KnowledgeReadFacade)
+               and not parent_host.reader.has_parent_verification_session() else nullcontext())
     try:
         with session:
             return _freeze_parent(parent_host, report_id, report_plan_sha256, deadline=deadline, tick=tick)

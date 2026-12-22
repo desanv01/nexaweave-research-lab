@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { displayUSD, parseUSD, projection } from '../../api/allowance.js'
 import { allowanceCopy } from '../../i18n/allowance.js'
+import { mayDeliver } from '../../api/access14.js'
 
 const props = defineProps({ snapshot: { type: Object, required: true }, locale: String })
 const copy = computed(() => allowanceCopy(props.locale))
@@ -16,7 +17,9 @@ function revoke() {
 }
 watch(() => props.snapshot, revoke, { flush: 'sync' })
 onBeforeUnmount(revoke)
-function save(op) {
+async function save(op) {
+  const selected = props.snapshot
+  if (!await mayDeliver() || props.snapshot !== selected) return
   revoke()
   // Only validated cost fields. No parent content or project context.
   const receipt = { schema_version: 1, currency: 'USD', unit: 'microUSD', checked_at: new Date(props.snapshot.time).toISOString(), operation: op }
@@ -25,6 +28,7 @@ function save(op) {
   link.href = url
   link.download = 'cost-' + op.operation_id + '.json'
   link.click()
+  revoke()
 }
 </script>
 

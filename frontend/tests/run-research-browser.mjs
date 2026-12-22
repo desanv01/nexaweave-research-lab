@@ -1,14 +1,14 @@
 // Main-owned opt-in real /research journey. No HTTP mutation outside UI controls.
 import { chromium } from 'playwright-core'
 import { createHash } from 'node:crypto'
-import { lstat, realpath, readdir, mkdtemp, mkdir, rm, open } from 'node:fs/promises'
+import { lstat, realpath, readdir, mkdtemp, mkdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { installBodyObserver, ontologyStages } from './research-browser-ontology.mjs'
 import { inspectPreparedProfiles } from './research-browser-prepared-profiles.mjs'
 import { browserMode, fillSeedBridge, inspectReadyConfiguration, nativeStages, readSeedBridge, suggestPlatforms, validateBridgeOptions } from './research-browser-ready-configuration.mjs'
 import { inspectDossierSupport } from './research-browser-support-review.mjs'
 import { checkConnectSources, retainBrowserFiles } from './research-browser-intake.mjs'
-import { inspectPdfPages, readOriginalPdf, runResearchBrowserRestart } from './research-browser-restart.mjs'
+import { hashBrowserFile, checkBrowserDelivery, inspectPdfPages, readOriginalPdf, runResearchBrowserRestart } from './research-browser-restart.mjs'
 
 const WIRE = 7200
 const FRONTEND = 'http://127.0.0.1:4317'
@@ -237,7 +237,10 @@ async function settled(target = page) {
   }, null, { timeout: 15000 })
   clock()
 }
-let exchangeId = 0, cleanupError = null
+let exchangeId = 0, cleanupError = null, projectRevision
+// The bounded body observer follows the artifact. Observe the separate
+// delivery authorization by headers so it cannot displace that observer.
+const checkedDelivery = action => checkBrowserDelivery(action, { connection, page, projectRevision, requireTrue, integer })
 async function exchange(target, route, method, action, cap, status = 200) {
   clock()
   const end = Math.min(Date.now() + 15000, deadline), id = ++exchangeId
@@ -268,6 +271,13 @@ async function exchange(target, route, method, action, cap, status = 200) {
     requireTrue(response.status() === status)
     if (status !== 200) return { status }
     const headers = response.headers()
+    if (route === graphRoute()) {
+      projectRevision = headers['x-project-revision']
+      digest(projectRevision)
+    } else if (route === reportRoute('download') || route.startsWith('/api/source/original/')) {
+      requireTrue(headers['x-project-revision'] === projectRevision &&
+        response.request().headers()['x-project-revision'] === projectRevision)
+    }
     requireTrue(/^\d+$/.test(headers['content-length'] || '') && !headers['content-encoding'])
     const length = Number(headers['content-length']); integer(length, cap, 1)
     requireTrue(/^application\/json(?:\s*;|$)/i.test(headers['content-type'] || ''))
@@ -427,26 +437,10 @@ async function connectForm(target, token = connection.token, expectedStatus = 20
   }
   return received
 }
-async function hashDownload(download, name, cap) {
-  requireTrue(await download.failure() === null)
-  const saved = path.join(downloadRoot, name); inside(downloadRoot, saved)
-  await download.saveAs(saved)
-  await physical(saved)
-  const file = await open(saved, 'r')
-  try {
-    const before = await file.stat(); requireTrue(before.isFile()); integer(before.size, cap, 1)
-    const hashing = createHash('sha256'), buffer = Buffer.alloc(32768); let total = 0
-    while (true) {
-      const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, cap + 1 - total), null)
-      if (bytesRead === 0) break
-      total += bytesRead; requireTrue(total <= cap); hashing.update(buffer.subarray(0, bytesRead))
-    }
-    const after = await file.stat(); requireTrue(total === before.size && after.size === before.size && after.mtimeMs === before.mtimeMs && after.ino === before.ino)
-    return { size: total, sha256: hashing.digest('hex') }
-  } finally { await file.close(); await download.delete() }
-}
+const hashDownload = (download, name, cap) => hashBrowserFile(download, name, cap,
+  { downloadRoot, inside, physical, requireTrue, integer })
 const readPdf = () => readOriginalPdf({ page, pdf, stage, setPhase: value => { phase = value },
-  exchange, sourceRoute, enabled, hashDownload, requireTrue })
+  exchange, sourceRoute, enabled, hashDownload, requireTrue, checkedDelivery })
 
 async function inspectSelectedSource(layoutPdf) {
   const prior = orderedSources ? sourceProof() : null
@@ -588,9 +582,13 @@ async function reportDownload(kind, expected) {
   const observed = await exchange(page, reportRoute('download'), 'POST', () => scope.locator('.report-download').click(), 4194304)
   const artifact = observed.value.artifact
   requireTrue(observed.value.report_id === report.report_id && observed.value.plan_sha256 === report.plan_sha256 && artifact.name === expected.name && artifact.sha256 === expected.sha256)
-  await enabled(scope.locator('.report-save'))
+  const save = scope.locator('.report-save')
+  await enabled(save)
+  requireTrue(await save.getAttribute('href') === '#' && await save.getAttribute('download') === expected.name)
   const waiting = page.waitForEvent('download', { timeout: 15000 }).then(download => ({ download }), () => ({ failed: true }))
-  await scope.locator('.report-save').click(); const received = await waiting; requireTrue(!received.failed)
+  const fresh = await exchange(page, reportRoute('download'), 'POST', () => checkedDelivery(() => save.click()), 4194304)
+  requireTrue(fresh.request_sha256 === observed.request_sha256 && same(fresh.value, observed.value))
+  const received = await waiting; requireTrue(!received.failed)
   const downloaded = await hashDownload(received.download, kind + '-verified.bin', 2097152)
   requireTrue(downloaded.size === expected.size && downloaded.sha256 === expected.sha256)
   return downloaded

@@ -1,4 +1,43 @@
+import { activityCopyFor } from './runActivity.js'
+
 const labels = {
+  origin: ['Original project', '原项目', 'Projek asal'],
+  archives: ['Archived files', '归档文件', 'Fail diarkibkan'],
+  otherRecords: ['Other records', '其他记录', 'Rekod lain'],
+  'mf_preparation.plans': ['Preparation plans', '准备方案', 'Pelan persediaan'],
+  'mf_preparation.restored_ready': ['Restored preparations', '已恢复的准备结果', 'Persediaan dipulihkan'],
+  'mf_preparation.restored_ready_reconstruction_claims': ['Reconstruction records', '重建记录', 'Rekod pembinaan semula'],
+  'mf_preparation.seed_pairs': ['Seed pairs', '种子对', 'Pasangan benih'],
+  'mf_preparation.seed_ensembles': ['Seed groups', '种子组', 'Kumpulan benih'],
+  'mf_preparation.seed_ensemble_members': ['Seed group members', '种子组成员', 'Ahli kumpulan benih'],
+  'mf_preparation.controlled_variants': ['Controlled variants', '受控变体', 'Varian terkawal'],
+  'mf_preparation.controlled_members': ['Controlled runs', '受控运行', 'Larian terkawal'],
+  'mf_native_launch.plans': ['Launch plans', '启动方案', 'Pelan pelancaran'],
+  'mf_native_execution.runs': ['Simulation runs', '模拟运行', 'Larian simulasi'],
+  'mf_activity.events': ['Activity events', '活动事件', 'Peristiwa aktiviti'],
+  'mf_activity.recordings': ['Sealed recordings', '封存记录', 'Rakaman termeterai'],
+  'mf_activity.comparisons': ['Run comparisons', '运行对比', 'Perbandingan larian'],
+  'mf_actor.operations': ['Actor interactions', '角色互动', 'Interaksi pelaku'],
+  'mf_actor.slots': ['Individual replies', '个人回复', 'Jawapan individu'],
+  'mf_actor.conversations': ['Actor conversations', '角色对话', 'Perbualan pelaku'],
+  'mf_report.plans': ['Report plans', '报告方案', 'Pelan laporan'],
+  'mf_followup.histories': ['Conversation histories', '对话历史', 'Sejarah perbualan'],
+  'mf_followup.turns': ['Report follow-ups', '报告追问', 'Soalan susulan laporan'],
+  'mf_experiment.plans': ['Experiment plans', '实验方案', 'Pelan eksperimen'],
+  'mf_experiment.reports': ['Experiment reports', '实验报告', 'Laporan eksperimen'],
+  'mf_execution.accounts': ['Project allowances', '项目额度', 'Peruntukan projek'],
+  'mf_execution.reservations': ['Reserved amounts', '预留金额', 'Amaun ditempah'],
+  'mf_spending.cap_increases': ['Allowance increases', '额度增加记录', 'Penambahan peruntukan'],
+  'mf_spending.preparation_terms': ['Preparation cost terms', '准备费用条款', 'Syarat kos persediaan'],
+  'mf_spending.operations': ['Spending records', '支出记录', 'Rekod perbelanjaan'],
+  'mf_spending.calls': ['Model calls', '模型调用', 'Panggilan model'],
+  'mf_spending.events': ['Charge events', '计费事件', 'Peristiwa caj'],
+  'mf_app.investigations': ['Investigations', '调查', 'Siasatan'],
+  'mf_app.investigation_claims': ['Investigated claims', '已调查的主张', 'Dakwaan disiasat'],
+  'mf_app.investigation_turns': ['Investigation questions', '调查提问', 'Soalan siasatan'],
+  'mf_app.report_assessments': ['Claim assessments', '主张评估', 'Penilaian dakwaan'],
+  'mf_app.report_review_intents': ['Report review requests', '报告审核请求', 'Permintaan semakan laporan'],
+  'mf_app.report_review_results': ['Report review results', '报告审核结果', 'Hasil semakan laporan'],
   historical_inputs_only: ['Historical inputs only. No run can be started.', '仅保留历史输入，无法启动模拟。', 'Input sejarah sahaja. Simulasi tidak boleh dimulakan.'],
   historical_records_only: ['Recovered as historical records only.', '仅作为历史记录恢复。', 'Dipulihkan sebagai rekod sejarah sahaja.'],
   historical_references_unverified: ['Original file links are unverified.', '原始文件链接未经验证。', 'Pautan fail asal belum disahkan.'],
@@ -93,5 +132,9 @@ const labels = {
 }
 export function transferCopy(locale) {
   const index = locale === 'zh' ? 1 : locale === 'ms' ? 2 : 0
-  return Object.fromEntries(Object.entries(labels).map(([key, values]) => [key, values[index]]))
+  const activity = activityCopyFor(locale)
+  return {
+    ...Object.fromEntries(Object.entries(labels).map(([key, values]) => [key, values[index]])),
+    eventLabel: key => Object.hasOwn(activity, key) ? activity[key] : activity.event,
+  }
 }

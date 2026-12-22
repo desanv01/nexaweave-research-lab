@@ -11,7 +11,8 @@ import { sha256 } from '../src/api/sourceLibrary.js'
 import { ingestionFingerprint, ingestionIdentities } from '../src/api/sourceIngestion.js'
 import { copyFor, safeError, workbenchCopy } from '../src/i18n/workbench.js'
 import { registerTemporalClaimsTest } from './workbench-temporal-claims.mjs'
-const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:5173/research' })
+import { bindingReply, revision as projectRevision } from './workbench-reader-fixture.mjs'
+const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:5173/research', pretendToBeVisual: true })
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true })
 for (const name of ['window', 'document', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Document', 'ShadowRoot']) globalThis[name] = name === 'window' ? dom.window : dom.window[name]
 globalThis.localStorage = dom.window.localStorage
@@ -432,26 +433,32 @@ test('actual nested experiment comparison downloads one bounded current protecte
     Buffer.from(canonical({ ...value, report_digest: digest }), 'ascii')
   const original = attachment(projection)
   const replyReport = (body = original, type = media, extra = {}) =>
-    new Response(body, { headers: { 'Content-Type': type, ...extra } })
+    new Response(body, { headers: { 'Content-Type': type, 'X-Project-Revision': projectRevision, ...extra } })
   const previousFetch = globalThis.fetch, priorCreate = URL.createObjectURL, priorRevoke = URL.revokeObjectURL
   const priorClick = dom.window.HTMLAnchorElement.prototype.click
-  const calls = [], blobs = [], clicks = [], revoked = []
+  const calls = [], checks = [], blobs = [], clicks = [], revoked = []
   let nextAttachment = () => replyReport()
   let nextCited = () => replyReport(attachment(citedProjection), citedMedia)
   globalThis.fetch = async (url, options) => {
-    calls.push({ url, options })
+    if (url.endsWith('/api/projects/binding')) {
+      checks.push(calls.length)
+      return bindingReply(url, options, 'secret', uuid)
+    }
+    const headers = new Headers(options.headers)
+    calls.push({ url, options, headers })
     if (url.endsWith('/api/graph/data/graph_1')) return response(graphResult)
     if (url.endsWith('/api/experiments/catalog')) return response(cat)
+    if (checks.length) assert.equal(headers.get('X-Project-Revision'), projectRevision)
     assert.equal(url, 'http://127.0.0.1:5001/api/experiments/compare')
     assert.equal(options.method, 'POST')
     assert.deepEqual(JSON.parse(options.body), selection)
-    assert.equal(options.headers.Authorization, 'Bearer secret')
-    assert.equal(options.headers['Content-Type'], 'application/json')
+    assert.equal(headers.get('Authorization'), 'Bearer secret')
+    assert.equal(headers.get('Content-Type'), 'application/json')
     assert.equal(options.redirect, 'error'); assert.equal(options.credentials, 'omit')
     assert.equal(options.cache, 'no-store'); assert.equal(options.referrerPolicy, 'no-referrer')
-    if (options.headers.Accept === undefined) return response(comparison)
-    if (options.headers.Accept === citedMedia) return nextCited()
-    assert.equal(options.headers.Accept, media)
+    if (!headers.has('Accept')) return response(comparison)
+    if (headers.get('Accept') === citedMedia) return nextCited()
+    assert.equal(headers.get('Accept'), media)
     return nextAttachment()
   }
   URL.createObjectURL = blob => { blobs.push(blob); return 'blob:comparison-fixture' }
@@ -510,8 +517,8 @@ test('actual nested experiment comparison downloads one bounded current protecte
     const sectionsBefore = document.querySelectorAll('a').length
     button().focus(); button().click(); button().click()
     await waitFor(() => feedback() === copyFor('en').exports.requested && !button().disabled)
-    assert.equal(calls.length, 4)
-    assert.equal(calls[3].options.headers.Accept, media)
+    assert.equal(calls.length, 4); assert.deepEqual(checks, [4])
+    assert.equal(calls[3].headers.get('Accept'), media)
     assert.equal(calls[3].url, calls[2].url)
     assert.equal(calls[3].options.body, calls[2].options.body)
     assert.deepEqual(clicks, [{ href: 'blob:comparison-fixture', filename }])
@@ -552,7 +559,7 @@ test('actual nested experiment comparison downloads one bounded current protecte
     citationButton().click(); citationButton().click()
     await waitFor(() => citationDirection() === 'Comparison unavailable' && !citationButton().disabled)
     assert.equal(calls.length, beforeCitations + 1)
-    assert.equal(calls.at(-1).options.headers.Accept, citedMedia)
+    assert.equal(calls.at(-1).headers.get('Accept'), citedMedia)
     assert.equal(calls.at(-1).options.body, calls[2].options.body)
     assert.deepEqual(citationRows(), [])
 
@@ -603,7 +610,8 @@ test('actual nested experiment comparison downloads one bounded current protecte
     citedDownloadButton().focus(); citedDownloadButton().click(); citedDownloadButton().click()
     await waitFor(() => feedback() === copyFor('en').exports.requested && !citedDownloadButton().disabled)
     assert.equal(calls.length, beforeCitedDownload + 1)
-    assert.equal(calls.at(-1).options.headers.Accept, citedMedia)
+    assert.deepEqual(checks, [4, calls.length])
+    assert.equal(calls.at(-1).headers.get('Accept'), citedMedia)
     assert.equal(calls.at(-1).options.body, calls[2].options.body)
     assert.deepEqual(clicks.at(-1), { href: 'blob:comparison-fixture', filename: 'nexaweave-cited-comparison-report.json' })
     assert.equal(blobs.length, 2); assert.equal(clicks.length, 2)
@@ -648,11 +656,15 @@ test('actual nested experiment comparison downloads one bounded current protecte
     dom.window.HTMLAnchorElement.prototype.click = priorClick
   }
 })
-test('actual route admits dossier then exports locally; new request, disconnect, authorization failure and unmount clean its URL', async () => {
+test('actual route checks reader access before each dossier export and cleans URL on request, disconnect, denial and unmount', async () => {
   for (const lifecycle of ['request', 'disconnect', 'authorization', 'unmount']) {
     const previousFetch = globalThis.fetch, priorCreate = URL.createObjectURL, priorRevoke = URL.revokeObjectURL, priorClick = dom.window.HTMLAnchorElement.prototype.click
-    const calls = [], blobs = [], clicks = [], revoked = []; let pending, pendingSignal
+    const calls = [], checks = [], blobs = [], clicks = [], revoked = []; let pending, pendingSignal
     globalThis.fetch = async (url, options) => {
+      if (url.endsWith('/api/projects/binding')) {
+        checks.push(clicks.length)
+        return bindingReply(url, options, 'test-token', uuid)
+      }
       calls.push({ url, options })
       if (calls.length === 1) return response(graphResult)
       if (calls.length === 2) return response(retainedExportDossier(JSON.parse(options.body)))
@@ -675,12 +687,14 @@ test('actual route admits dossier then exports locally; new request, disconnect,
       const exports = mounted.root.querySelector('.dossier-export'); assert.ok(exports)
       exports.querySelector('button').click(); await settle()
       assert.equal(clicks[0].filename, 'nexaweave-evidence-dossier.md'); assert.equal(calls.length, 2)
+      assert.deepEqual(checks, [0])
       const mdBytes = new Uint8Array(await blobs[0].arrayBuffer())
       input(mounted.root, '#workbench-language', 'zh'); await settle()
       assert.equal(exports.querySelector('button').textContent, copyFor('zh').exports.markdown)
-      assert.equal(clicks.length, 1); assert.equal(calls.length, 2)
+      assert.equal(clicks.length, 1); assert.equal(calls.length, 2); assert.deepEqual(checks, [0])
       exports.querySelectorAll('button')[1].click(); await settle()
       assert.equal(clicks[1].filename, 'nexaweave-evidence-dossier.json'); assert.equal(calls.length, 2)
+      assert.deepEqual(checks, [0, 1])
       const dto = JSON.parse(await blobs[1].text()); assert.deepEqual(mdBytes, new TextEncoder().encode(dto.markdown))
       assert.deepEqual(revoked, ['blob:route-1'])
       if (lifecycle === 'disconnect') [...mounted.root.querySelectorAll('button')].find(b => b.textContent === copyFor('zh').disconnect).click()

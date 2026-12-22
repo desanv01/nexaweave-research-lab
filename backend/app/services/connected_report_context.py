@@ -321,6 +321,31 @@ def _completed_native_event(completed_event, payload, scope, row, observed, dead
 
 @contextmanager
 def freeze_context(observations, read_facade, payload, *, deadline=None, tick=None, completed_event=None):
+    # Both projections must be read independently. Reuse only the installed
+    # interpreter, never an authorization result, graph page or transaction.
+    from .knowledge_read_facade import KnowledgeReadFacade
+    from .knowledge_transport import KnowledgeCooperativeAbort, KnowledgeTransportFailure
+    with ExitStack() as stack:
+        if (type(payload) is dict and payload.get('schema_version') == 2
+                and type(read_facade) is KnowledgeReadFacade and read_facade._client_factory is None
+                and not read_facade.has_parent_verification_session()):
+            limit = time.monotonic() + 15
+            deadline = limit if deadline is None else min(deadline, limit)
+            stack.enter_context(read_facade.parent_verification_session(deadline=deadline, tick=tick))
+        try:
+            with _snapshot_context(observations, read_facade, payload, deadline=deadline, tick=tick,
+                                   completed_event=completed_event) as context:
+                # Finish the child before passing an admissible snapshot to a writer.
+                stack.close()
+                yield context
+        except KnowledgeCooperativeAbort as error:
+            raise ReportError(error.code) from None
+        except KnowledgeTransportFailure:
+            raise ReportError('report_unavailable') from None
+
+
+@contextmanager
+def _snapshot_context(observations, read_facade, payload, *, deadline=None, tick=None, completed_event=None):
     """Keep native file and selected event leases through final snapshot comparison."""
     multiple = type(payload) is dict and payload.get('schema_version') == 2
     selected_event = type(payload) is dict and 'native_event' in payload
@@ -329,11 +354,21 @@ def freeze_context(observations, read_facade, payload, *, deadline=None, tick=No
         refusal_deadline = time.monotonic() + 15
         deadline = refusal_deadline if deadline is None else min(deadline, refusal_deadline)
         caller_tick = tick
-        def selected_tick():
-            if caller_tick is not None:
-                caller_tick()
-            if time.monotonic() >= deadline:
+        # Checking each in-memory record must not open a new database
+        # connection per passage and per event. Keep the deadline on every
+        # iteration. Poll the owner during long copies and fence both ends
+        # unconditionally. The source, grant and publication checks are separate.
+        next_poll = 0.0
+        def selected_tick(*, force=False):
+            nonlocal next_poll
+            now = time.monotonic()
+            if now >= deadline:
                 raise ReportError('timeout')
+            if caller_tick is not None and (force or now >= next_poll):
+                caller_tick()
+                next_poll = now + 0.2
+                if time.monotonic() >= deadline:
+                    raise ReportError('timeout')
         tick = selected_tick
         tick()
         payload = validate_payload('plan', payload)
@@ -582,6 +617,8 @@ def freeze_context(observations, read_facade, payload, *, deadline=None, tick=No
             tick()
         if activity and selected_record(observations, reference, row, payload['activity']) != observed:
             raise ReportError('conflict')
+        if multiple or selected_event or activity:
+            selected_tick(force=True)
         yield context
 
 

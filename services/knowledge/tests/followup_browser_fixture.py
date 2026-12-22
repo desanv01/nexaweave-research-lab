@@ -108,6 +108,7 @@ class FollowupBrowserSession:
         self.requests = set()
         self.events = deque()
         self.event_count = 0
+        self.save_rechecks = {'OPTIONS': 0, 'POST': 0}
         self.event_bytes = 0
         self.failures = []
         self.children = []
@@ -141,7 +142,15 @@ class FollowupBrowserSession:
         return '/api/connected-' + family + '/' + method + '/' + self.prep.display_graph_id
 
     def _count_event(self, method, path):
-        require(self.event_count < EVENTS, 'followup_browser_witness_bound')
+        # Two turns x two artifacts, before and after restart. Only a second
+        # read in the same export command can use the Save recheck budget.
+        if (self.active == 'followup-export' and path == self._route('followup', 'download')
+                and any(e['method'] == 'POST' and e['path'] == path for e in self.events)):
+            require(method in self.save_rechecks and self.save_rechecks[method] < 8,
+                    'followup_browser_save_bound')
+            self.save_rechecks[method] += 1
+            return
+        require(self.event_count < EVENTS, 'followup_browser_event_bound')
         self.event_count += 1
 
     def _allowed(self, stage, payload):
@@ -319,6 +328,18 @@ class FollowupBrowserSession:
             if not request.path.startswith('/api/'):
                 return response
             try:
+                if request.path == '/api/projects/binding':
+                    # A focus change or a file-save recheck can occur between
+                    # stages. It may never trigger a new follow-up operation.
+                    require(not request.query_string and request.headers.getlist('Origin') == [ORIGIN])
+                    if request.method == 'OPTIONS':
+                        require(request.headers.get('Access-Control-Request-Method') == 'GET'
+                                and response.status_code == 204)
+                    else:
+                        require(request.method == 'GET' and response.status_code == 200)
+                        require(hmac.compare_digest(request.headers.get('Authorization', ''), 'Bearer ' + self.token))
+                        require(response.get_json()['data']['graph_id'] == self.prep.display_graph_id)
+                    return response
                 stage = g.followup_browser_stage
                 command = g.followup_browser_command
                 require(stage in STAGES and type(command) is dict)
@@ -332,7 +353,7 @@ class FollowupBrowserSession:
                     requested = request.headers.get('Access-Control-Request-Method')
                     require((requested, request.path) in allowed and response.status_code == 204)
                     names = request.headers.get('Access-Control-Request-Headers', '').split(',')
-                    require(all(name.strip().lower() in {'authorization', 'content-type'} for name in names))
+                    require(all(name.strip().lower() in {'authorization', 'content-type', 'x-project-revision'} for name in names))
                     raw = b''
                     body = data = None
                 else:
@@ -363,7 +384,7 @@ class FollowupBrowserSession:
                     response_sha256=sha(raw), response_bytes=len(raw))
                 cost = len(raw) + len(encoded(metadata))
                 with self.lock:
-                    require(self.event_bytes + cost <= EVENT_BYTES, 'followup_browser_witness_bound')
+                    require(self.event_bytes + cost <= EVENT_BYTES, 'followup_browser_byte_bound')
                     self._count_event(method, request.path)
                     self.event_bytes += cost
                     if method == 'POST' and request.path in {
@@ -371,8 +392,12 @@ class FollowupBrowserSession:
                         require(not any(event['method'] == method and event['path'] == request.path
                                         for event in self.events), 'followup_browser_duplicate_mutation')
                     self.events.append(dict(metadata, data=data))
-            except Exception:
-                self._failure('followup_browser_witness_refused')
+            except Exception as exc:
+                code = str(exc) if isinstance(exc, RuntimeError) else ''
+                self._failure(code if code in {
+                    'followup_browser_byte_bound', 'followup_browser_event_bound',
+                    'followup_browser_save_bound', 'followup_browser_allowance_bound',
+                } else 'followup_browser_witness_refused')
             return response
         return app
 
@@ -614,7 +639,11 @@ class FollowupBrowserSession:
     def _one(self, events, family, method):
         found = [event for event in events
                  if event['method'] == 'POST' and event['path'] == self._route(family, method)]
-        require(len(found) == 1, 'followup_browser_http_witness_missing')
+        if method == 'download':
+            require(len(found) == 2 and found[0]['request'] == found[1]['request']
+                    and found[0]['data'] == found[1]['data'], 'followup_browser_save_mismatch')
+        else:
+            require(len(found) == 1, 'followup_browser_http_witness_missing')
         return found[0]
 
     def _turn(self, data, value, *, read=False):
@@ -780,7 +809,8 @@ class FollowupBrowserSession:
             require(self.requests_condition.wait_for(lambda: not self.requests,
                 timeout=max(0, end - time.monotonic())), 'followup_browser_request_not_closed')
         with self.lock:
-            require(not self.failures)
+            if self.failures:
+                raise RuntimeError(self.failures[0])
             events = list(self.events)
         self.last_proof = reply['result']
         result = self._verify(stage, value, self.last_proof, events)

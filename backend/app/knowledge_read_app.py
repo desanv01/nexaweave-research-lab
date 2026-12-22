@@ -27,7 +27,7 @@ _STATUS = {"invalid_request": 400, "invalid_reply": 502, "not_found": 404,
            "inconsistent_graph": 409, "unsupported": 501,
            "empty_selection": 422,
            "internal_error": 500}
-_HEADERS = frozenset({"authorization", "content-type"})
+_HEADERS = frozenset({"authorization", "content-type", "x-project-revision"})
 _TYPE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}\Z")
 _REQUEST_BYTES = 16 * 1024
 _RESPONSE_BYTES = 2 * 1024 * 1024
@@ -160,7 +160,7 @@ def create_read_app(config_class, *, facade=None, evidence_facade=None, source_f
 
     @app.after_request
     def cors(response):
-        if request.path.startswith("/api/"):
+        if request.path.startswith("/api/") or request.path == "/health":
             response.vary.add("Origin")
             response.headers["Cache-Control"] = "no-store"
             values = request.headers.getlist("Origin")
@@ -171,7 +171,17 @@ def create_read_app(config_class, *, facade=None, evidence_facade=None, source_f
                     response.headers["Access-Control-Allow-Methods"] = ", ".join(
                         method for method in ("GET", "POST", "OPTIONS") if method in allowed)
                     response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+                    if "x-project-revision" in request.headers.get("Access-Control-Request-Headers", "").lower():
+                        response.headers["Access-Control-Allow-Headers"] += ", X-Project-Revision"
         return response
+
+    from .services.project_access import register_project_access
+    # Only a composed owner with its own installed runtime may use the
+    # in-process store. A standalone Flask reader stays isolated even when
+    # an embedding application has already imported database packages.
+    has_owner = any(getattr(component, "host", None) is not None
+                    for component in (preparation_facade, native_launch_facade))
+    register_project_access(app, settings, mode, _failure, in_process=has_owner)
 
     def execute(call):
         try:

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { JSDOM } from 'jsdom'
+import { authorizedComponentImport, observeDownloads as downloadHooks } from './workbench-reader-fixture.mjs'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import { populationCopy, populationCopyFor, populationErrorKey } from '../src/i18n/populationWorkbench.js'
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:5173/research' })
@@ -21,7 +22,11 @@ async function compile(path, replacements = {}) {
   const url = `data:text/javascript;base64,${Buffer.from(`${code}\nexport default __component`).toString('base64')}`
   return { component: (await import(url)).default, url }
 }
-const population = await compile('../src/components/workbench/PopulationWorkbench.vue')
+const populationPath = '../src/components/workbench/PopulationWorkbench.vue'
+const population = await compile(populationPath, {
+  '../../api/access14.js': authorizedComponentImport('../../api/access14.js', new URL(populationPath, import.meta.url))
+})
+const connectedPopulation = await compile(populationPath)
 const preparation = await compile('../src/components/workbench/SimulationPreparation.vue')
 const nativeLaunch = await compile('../src/components/workbench/NativeLaunch.vue')
 const nativeObservations = await compile('../src/components/workbench/NativeObservations.vue')
@@ -38,7 +43,7 @@ const workbench = await compile('../src/views/ResearchWorkbench.vue', {
   '../components/workbench/InvestigationPanel.vue': investigation.url, '../components/workbench/TwoHopResearch.vue': twoHop.url,
   '../i18n/index.js': localeUrl,
   '../components/workbench/ConnectedFollowup.vue': connectedFollowup.url,
-  '../components/workbench/PopulationWorkbench.vue': population.url, '../components/workbench/SimulationPreparation.vue': preparation.url, '../components/workbench/NativeLaunch.vue': nativeLaunch.url, '../components/workbench/NativeObservations.vue': nativeObservations.url, '../components/workbench/ConnectedReports.vue': connectedReports.url,
+  '../components/workbench/PopulationWorkbench.vue': connectedPopulation.url, '../components/workbench/SimulationPreparation.vue': preparation.url, '../components/workbench/NativeLaunch.vue': nativeLaunch.url, '../components/workbench/NativeObservations.vue': nativeObservations.url, '../components/workbench/ConnectedReports.vue': connectedReports.url,
   '../components/workbench/EvidenceResults.vue': evidence.url,
   '../components/workbench/SourceLibrary.vue': sources.url,
   '../components/workbench/SourceIngestion.vue': ingestion.url,
@@ -74,16 +79,9 @@ function exportFixture(preview, platform) {
   } else raw = JSON.stringify(preview.profiles.map(p => ({ user_id: p.user_id, username: p.user_name, name: p.name, bio: p.bio, persona: p.persona, karma: p.karma, created_at: p.created_at, ...(p.age ? { age: p.age } : {}), ...(p.gender ? { gender: p.gender } : {}) })))
   return { bytes: new TextEncoder().encode(raw), mime: platform === 'twitter' ? 'text/csv; charset=utf-8' : 'application/json; charset=utf-8', filename: '../../evil.html' }
 }
-function downloadHooks() {
-  const originalCreate = URL.createObjectURL, originalRevoke = URL.revokeObjectURL, originalClick = dom.window.HTMLAnchorElement.prototype.click
-  const created = [], revoked = [], clicked = []
-  URL.createObjectURL = blob => { created.push(blob); return `blob:owned-${created.length}` }
-  URL.revokeObjectURL = url => revoked.push(url)
-  dom.window.HTMLAnchorElement.prototype.click = function () {
-    const allowed = this.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }))
-    if (allowed) clicked.push({ href: this.href, name: this.download, connected: this.isConnected })
-  }
-  return { created, revoked, clicked, restore() { URL.createObjectURL = originalCreate; URL.revokeObjectURL = originalRevoke; dom.window.HTMLAnchorElement.prototype.click = originalClick } }
+async function settleDownloads() {
+  await settle()
+  await new Promise(resolve => setTimeout(resolve, 0))
 }
 test('mounted panel is explicit, disconnected, uses native controls, and makes no mount or locale request', async () => {
   let calls = 0
@@ -127,25 +125,32 @@ test('strict integer form errors stay local; zero and maximum seed are submitted
     assert.equal(mounted.root.querySelector('.twitter-download'), null)
   } finally { mounted.cleanup() }
 })
-test('Prepare validates exact bytes without downloading; explicit native Save uses fixed names and no new request', async () => {
+test('Prepare keeps bytes private and explicit Save rechecks the same export before delivering a fixed filename', async () => {
   const p = previewFixture(), exports = [], hooks = downloadHooks(), feedback = []
   const mounted = mount(population.component, { methods: { preview: async () => p, export: async (platform, options, admitted) => { exports.push({ platform, options }); return exportFixture(admitted, platform) }, feedback: code => feedback.push(code) }, connected: true, resetVersion: 0, typeLabels: ['Person', 'Organization'] })
   try {
     input(mounted.root, '#population-seed', '4294967295'); submit(mounted.root); await settle()
     mounted.root.querySelector('.twitter-download').click(); await settle()
-    assert.equal(hooks.clicked.length, 0); assert.equal(feedback.at(-1), 'prepared')
+    assert.equal(hooks.clicked.length, 0); assert.equal(hooks.created.length, 0); assert.equal(feedback.at(-1), 'prepared')
     let link = mounted.root.querySelector('a.save-link')
     assert.equal(link.download, 'oasis-twitter-profiles.csv'); assert.equal(link.hidden, false); assert.equal(link.textContent, populationCopy.en.saveTwitter)
-    link.focus(); assert.equal(document.activeElement, link); link.click(); await settle()
-    assert.equal(hooks.clicked.length, 1); assert.equal(exports.length, 1); assert.equal(feedback.at(-1), 'requested')
+    assert.equal(link.getAttribute('href'), '#')
+    link.focus(); assert.equal(document.activeElement, link); link.click(); await settleDownloads()
+    assert.equal(hooks.clicked.length, 1); assert.equal(exports.length, 2); assert.equal(feedback.at(-1), 'requested')
+    assert.deepEqual(exports[1], exports[0])
     mounted.root.querySelector('.reddit-download').click(); await settle()
     assert.equal(hooks.clicked.length, 1); assert.equal(feedback.at(-1), 'prepared'); assert.equal(hooks.revoked.length, 1)
     link = mounted.root.querySelector('a.save-link'); assert.equal(link.download, 'oasis-reddit-profiles.json'); assert.equal(link.textContent, populationCopy.en.saveReddit)
-    link.click(); await settle(); assert.equal(exports.length, 2)
-    assert.deepEqual(exports.map(e => e.platform), ['twitter', 'reddit']); assert.equal(exports[1].options.seed, 4294967295)
-    assert.deepEqual(hooks.clicked.map(c => c.name), ['oasis-twitter-profiles.csv', 'oasis-reddit-profiles.json']); assert.ok(hooks.clicked.every(c => c.connected))
-    assert.equal(mounted.root.querySelectorAll('a[download]').length, 1); assert.equal(feedback.at(-1), 'requested')
+    assert.equal(link.getAttribute('href'), '#'); assert.equal(hooks.created.length, 1)
+    link.click(); await settleDownloads()
+    assert.deepEqual(exports.map(e => e.platform), ['twitter', 'twitter', 'reddit', 'reddit'])
+    assert.deepEqual(exports[3], exports[2]); assert.ok(exports.every(e => e.options.seed === 4294967295))
+    assert.deepEqual(hooks.clicked, [{ name: 'oasis-twitter-profiles.csv', href: 'blob:owned-1' },
+      { name: 'oasis-reddit-profiles.json', href: 'blob:owned-2' }])
+    assert.equal(mounted.root.querySelectorAll('a[download]').length, 0); assert.equal(feedback.at(-1), 'requested')
     assert.deepEqual(new Uint8Array(await hooks.created[0].arrayBuffer()), exportFixture(p, 'twitter').bytes)
+    assert.deepEqual(new Uint8Array(await hooks.created[1].arrayBuffer()), exportFixture(p, 'reddit').bytes)
+    assert.deepEqual(hooks.revoked, ['blob:owned-1', 'blob:owned-2'])
     input(mounted.root, '#population-maximum', '20'); await settle()
     assert.equal(mounted.root.querySelector('.twitter-download'), null); assert.equal(mounted.root.querySelector('a.save-link'), null); assert.equal(hooks.revoked.length, 2)
     submit(mounted.root); await settle(); mounted.props.resetVersion++; await settle()
@@ -198,39 +203,64 @@ test('all surface copy keys exist in EN/ZH/MS and unknown raw errors select fixe
   for (const locale of ['zh', 'ms']) assert.deepEqual(Object.keys(populationCopy[locale]).sort(), Object.keys(populationCopy.en).sort())
   assert.equal(populationErrorKey('raw secret traceback'), 'failed'); assert.equal(populationErrorKey('empty_selection'), 'emptySelection')
 })
-test('prepared Save link survives waiting; the 1000ms owned cleanup starts only after explicit activation', async () => {
+test('prepared Save survives waiting without a URL and revokes the transient URL after activation', async () => {
   const hooks = downloadHooks(), calls = []
   const mounted = mount(population.component, { methods: { preview: async () => previewFixture(), export: async (platform, options, p) => { calls.push({ platform, options }); return exportFixture(p, platform) } }, connected: true })
   try {
     submit(mounted.root); await settle(); mounted.root.querySelector('.twitter-download').click(); await settle()
     await new Promise(resolve => setTimeout(resolve, 1050)); await settle()
-    assert.equal(hooks.revoked.length, 0); assert.equal(hooks.clicked.length, 0); assert.ok(mounted.root.querySelector('a.save-link'))
-    mounted.root.querySelector('a.save-link').click(); await settle()
-    assert.equal(hooks.clicked.length, 1); assert.equal(calls.length, 1); assert.ok(mounted.root.textContent.includes(populationCopy.en.requested))
-    await new Promise(resolve => setTimeout(resolve, 1050)); await settle()
+    assert.equal(hooks.created.length, 0); assert.equal(hooks.revoked.length, 0); assert.equal(hooks.clicked.length, 0)
+    assert.equal(mounted.root.querySelector('a.save-link').getAttribute('href'), '#')
+    mounted.root.querySelector('a.save-link').click(); await settleDownloads()
+    assert.equal(hooks.clicked.length, 1); assert.equal(calls.length, 2); assert.ok(mounted.root.textContent.includes(populationCopy.en.requested))
     assert.deepEqual(hooks.revoked, ['blob:owned-1']); assert.equal(mounted.root.querySelector('a.save-link'), null)
   } finally { mounted.cleanup(); hooks.restore() }
 })
-test('one prepared URL is replaced and cleared on option edit, reset, disconnect and unmount', async () => {
+test('only one preparation survives replacement and option edit, reset, disconnect or unmount clears it', async () => {
   const hooks = downloadHooks()
   try {
     for (const action of ['edit', 'reset', 'disconnect', 'unmount']) {
       const mounted = mount(population.component, { methods: { preview: async () => previewFixture(), export: async (platform, _options, p) => exportFixture(p, platform) }, connected: true, resetVersion: 0 })
       submit(mounted.root); await settle(); mounted.root.querySelector('.twitter-download').click(); await settle()
       assert.equal(mounted.root.querySelectorAll('a.save-link').length, 1)
-      const previousUrl = mounted.root.querySelector('a.save-link').getAttribute('href')
+      assert.equal(mounted.root.querySelector('a.save-link').download, 'oasis-twitter-profiles.csv')
       mounted.root.querySelector('.reddit-download').click(); await settle()
-      assert.ok(hooks.revoked.includes(previousUrl)); assert.equal(mounted.root.querySelectorAll('a.save-link').length, 1)
-      const url = mounted.root.querySelector('a.save-link').getAttribute('href')
+      assert.equal(mounted.root.querySelectorAll('a.save-link').length, 1)
+      assert.equal(mounted.root.querySelector('a.save-link').download, 'oasis-reddit-profiles.json')
+      assert.equal(mounted.root.querySelector('a.save-link').getAttribute('href'), '#')
       if (action === 'edit') input(mounted.root, '#population-seed', '1')
       else if (action === 'reset') mounted.props.resetVersion++
       else if (action === 'disconnect') mounted.props.connected = false
       else mounted.cleanup()
-      await settle(); assert.ok(hooks.revoked.includes(url)); assert.equal(mounted.root.querySelector('a.save-link'), null)
+      await settle(); assert.equal(mounted.root.querySelector('a.save-link'), null)
       if (action !== 'unmount') mounted.cleanup()
     }
-    assert.equal(hooks.clicked.length, 0); assert.equal(hooks.created.length, 8); assert.equal(hooks.revoked.length, 8)
+    assert.equal(hooks.clicked.length, 0); assert.equal(hooks.created.length, 0); assert.equal(hooks.revoked.length, 0)
   } finally { hooks.restore() }
+})
+test('Save rejects a withdrawn or changed export even when the project still permits reads', async () => {
+  for (const failure of ['unauthorized', 'changed']) {
+    const hooks = downloadHooks(); let calls = 0
+    const mounted = mount(population.component, { connected: true, methods: {
+      preview: async () => previewFixture(),
+      export: async (platform, _options, p) => {
+        const output = exportFixture(p, platform)
+        if (++calls === 2) {
+          if (failure === 'unauthorized') throw { code: 'unauthorized' }
+          output.bytes = new Uint8Array([...output.bytes, 32]) // Same JSON, different bytes.
+        }
+        return output
+      }
+    } })
+    try {
+      submit(mounted.root); await settle(); mounted.root.querySelector('.reddit-download').click(); await settle()
+      mounted.root.querySelector('a.save-link').click(); await settleDownloads()
+      assert.equal(calls, 2); assert.equal(mounted.root.querySelector('.save-link'), null)
+      assert.ok(mounted.root.querySelector('.feedback').textContent.includes(
+        failure === 'unauthorized' ? populationCopy.en.denied : populationCopy.en.invalidReply))
+      assert.equal(hooks.created.length, 0); assert.equal(hooks.clicked.length, 0)
+    } finally { mounted.cleanup(); hooks.restore() }
+  }
 })
 test('Save labels and prepared feedback follow locale without preparing again; disabled Save prevents default', async () => {
   const hooks = downloadHooks(); let calls = 0
@@ -245,7 +275,9 @@ test('Save labels and prepared feedback follow locale without preparing again; d
     assert.equal(calls, 1); assert.equal(hooks.clicked.length, 0)
     mounted.props.busy = true; await settle(); const link = mounted.root.querySelector('a.save-link')
     assert.equal(link.getAttribute('aria-disabled'), 'true'); assert.equal(link.getAttribute('tabindex'), '-1'); link.click(); await settle(); assert.equal(hooks.clicked.length, 0)
-    mounted.props.busy = false; await settle(); link.click(); await settle(); assert.equal(hooks.clicked.length, 1); assert.equal(calls, 1)
+    assert.equal(calls, 1); assert.equal(hooks.created.length, 0)
+    mounted.props.busy = false; await settle(); link.click(); await settleDownloads()
+    assert.equal(hooks.clicked.length, 1); assert.equal(calls, 2)
   } finally { mounted.cleanup(); hooks.restore() }
 })
 test('actual parent connects, previews explicitly, forwards status and clears population on malformed 401', async () => {
@@ -276,7 +308,10 @@ test('typed selection uses admitted checkbox labels and edits invalidate the adm
   const calls = [], mounted = mount(population.component, { methods: { preview: async options => { calls.push(options); return p } }, connected: true, typeLabels: ['Entity', 'Person', 'Organization'] })
   try {
     const person = [...mounted.root.querySelectorAll('.type-choices label')].find(label => label.textContent === 'Person').querySelector('input')
-    person.click(); input(mounted.root, '#population-maximum', '1'); submit(mounted.root); await settle()
+    person.click(); await settle()
+    assert.equal(person.checked, true)
+    input(mounted.root, '.population-workbench form input[id="population-maximum"]', '1')
+    await settle(); submit(mounted.root); await settle()
     assert.deepEqual(calls[0], { max_agents: 1, seed: 0, types: ['Person'] }); assert.equal(mounted.root.querySelectorAll('.profiles li').length, 1)
     person.click(); await settle(); assert.equal(mounted.root.querySelector('.twitter-download'), null)
   } finally { mounted.cleanup() }

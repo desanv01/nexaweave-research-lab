@@ -8,7 +8,8 @@ import { parse, compileScript } from '@vue/compiler-sfc'
 import { copyFor } from '../src/i18n/workbench.js'
 
 globalThis.crypto ||= webcrypto
-const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:5173/research' })
+import { bindingReply } from './workbench-reader-fixture.mjs'
+const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:5173/research', pretendToBeVisual: true })
 for (const name of ['window', 'document', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Document', 'ShadowRoot']) globalThis[name] = name === 'window' ? dom.window : dom.window[name]
 globalThis.localStorage = dom.window.localStorage
 const { createApp, h, nextTick, reactive } = await import('vue')
@@ -264,6 +265,7 @@ test('locale changes preserve held PDF lookup, revision, binary identity and exp
   const calls = [], blobs = []; let held, release
   globalThis.fetch = async (url, request) => {
     calls.push({ url, request })
+    if (url.endsWith('/api/projects/binding')) return bindingReply(url, request, 'private-token', metadata.source.project_id)
     if (url.includes('/data/')) return reply({ graph_id: 'graph_1', nodes: [], edges: [], node_count: 0, edge_count: 0 })
     if (url.includes('/source/original-metadata/')) return new Promise(resolve => { held = request.signal; release = () => resolve(reply(metadata)) })
     if (url.includes('/source/original/')) return reply({ ...metadata, content_base64: original.toString('base64') })
@@ -289,6 +291,8 @@ test('locale changes preserve held PDF lookup, revision, binary identity and exp
     panel.querySelectorAll('button')[1].click(); await waitFor(() => blobs.length === 1)
     assert.deepEqual(Buffer.from(await blobs[0].arrayBuffer()), original)
     assert.equal(calls.filter(call => call.url.includes('/source/original/')).length, 1)
+    assert.equal(calls.length, before + 2)
+    assert.ok(calls.at(-1).url.endsWith('/api/projects/binding'))
   } finally { m.cleanup(); release?.(); globalThis.fetch = previous; URL.createObjectURL = oldCreate; URL.revokeObjectURL = oldRevoke; dom.window.HTMLAnchorElement.prototype.click = oldClick; shared.setUiLocale('en') }
 })
 

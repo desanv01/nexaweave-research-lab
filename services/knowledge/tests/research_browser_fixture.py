@@ -301,6 +301,11 @@ class ResearchBrowserSession:
                 require(len(raw) <= 262144, 'research_browser_witness_bytes')
                 value = json.loads(raw, object_pairs_hook=pairs)
                 require(type(value) is dict and value.get('success') is True and 'data' in value)
+                if path == '/api/projects/binding':
+                    require(request.method == 'GET' and not request.query_string
+                            and value['data']['graph_id'] == self.prep.display_graph_id
+                            and response.headers['X-Project-Revision'] == value['data']['revision'])
+                    return response
                 if path == '/api/connected-report/plan/' + self.prep.display_graph_id:
                     require(value['data']['state'] == 'planned' and not self.report_log.exists(),
                             'research_browser_report_plan_dispatched')

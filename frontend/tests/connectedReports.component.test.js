@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createHash, webcrypto } from 'node:crypto'
 import { JSDOM } from 'jsdom'
+import { authorizedComponentImport, observeDownloads } from './workbench-reader-fixture.mjs'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import { connectedReportsCopy, connectedReportsCopyFor } from '../src/i18n/connectedReports.js'
 import { validateConnectedReportRead, validateConnectedReportResult } from '../src/api/connectedReports.js'
@@ -15,7 +16,7 @@ const file = new URL('../src/components/workbench/ConnectedReports.vue', import.
 const { descriptor } = parse(readFileSync(file, 'utf8'), { filename: file.pathname })
 const compiled = compileScript(descriptor, { id: 'connected-reports', inlineTemplate: true, genDefaultAs: '__component' })
 let source = compiled.content.replace(/from (['"])vue\1/g, `from ${JSON.stringify(import.meta.resolve('vue'))}`)
-source = source.replace(/from (['"])(\.{1,2}\/[^'"]+)\1/g, (_m, _q, relative) => `from ${JSON.stringify(new URL(relative, file).href)}`)
+source = source.replace(/from (['"])(\.{1,2}\/[^'"]+)\1/g, (_m, _q, relative) => `from ${JSON.stringify(authorizedComponentImport(relative, file))}`)
 const activeReadValidations = new Set(); let readValidations = 0
 globalThis.__u07gTrackReadValidation = (...args) => {
   readValidations++; const promise = validateConnectedReportRead(...args); activeReadValidations.add(promise)
@@ -206,6 +207,31 @@ test('mounted selection, options and locale switching never fetch or generate im
     assert.equal(m.root.querySelector('.feedback').getAttribute('aria-atomic'), 'true'); assert.equal(document.activeElement, m.root.querySelector('.feedback'))
   } finally { m.cleanup() }
 })
+test('all nine interface and output pairs preserve the exact report plan across a locale change', async () => {
+  const languages = ['en', 'zh', 'ms']
+  for (const locale of languages) for (const output of languages) {
+    const requests = []
+    const m = mount({ locale, selection: selection(), methods: {
+      plan: async payload => { requests.push(payload); return report(payload) }, clear: () => {}
+    } })
+    try {
+      await waitFor(() => !m.root.querySelector('fieldset').disabled)
+      input(m, '#report-output-language', output)
+      await reviewed(m)
+      assert.equal(requests.length, 1)
+      assert.equal(requests[0].output_language, output)
+      const id = requests[0].report_id
+      for (const ui of [locale, languages[(languages.indexOf(locale) + 1) % 3]]) {
+        m.props.locale = ui
+        await nextTick()
+        assert.equal(m.root.querySelector('#report-output-language').value, output)
+        assert.ok(m.root.querySelector('.report-record').textContent.includes(id))
+        assert.equal(m.root.querySelector('#report-requirement').value, hostile)
+        assert.equal(requests.length, 1)
+      }
+    } finally { m.cleanup() }
+  }
+})
 test('lost Start retains original identity across option changes and permits only same-ID Refresh', async () => {
   let starts = 0, known; const m = mount({ selection: selection(), methods: { plan: async p => known = report(p), start: async () => { starts++; throw { code: 'transport_failure' } }, status: async () => ({ ...clone(known), state: 'uncertain', error_code: 'report_uncertain', progress: { stage: 'uncertain', percent: 0, completed_sections: 0, total_sections: 0 } }), clear: () => {} } })
   try {
@@ -226,16 +252,43 @@ test('mounted manual recovery displays the exact signed-64 ceiling without JSON 
   const m = mount({ methods: { status: async () => known, clear: () => {} } })
   try { await recover(m, known); assert.ok(m.root.textContent.includes('9223372036854775807')); m.root.querySelector('.report-refresh').click(); await waitFor(() => m.root.querySelector('section').getAttribute('aria-busy') === 'false'); assert.ok(m.root.querySelector('.report-record')); assert.equal(m.root.querySelector('.report-start'), null) } finally { m.cleanup() }
 })
-test('validated Markdown stays inert, download URLs are owned and revoked on change/clear/unmount', async () => {
-  const created = [], revoked = [], oldCreate = URL.createObjectURL, oldRevoke = URL.revokeObjectURL
-  URL.createObjectURL = blob => { assert.ok(blob instanceof Blob); const url = 'blob:report-' + created.length; created.push(url); return url }; URL.revokeObjectURL = url => revoked.push(url)
-  const known = done(), m = mount({ methods: { status: async () => known, read: async () => ({ schema_version: 1, report: known, content: prose }), download: async p => downloadReply(known, p), clear: () => {} } })
+test('Markdown stays inert and Save verifies the same report before issuing a transient URL', async () => {
+  const hooks = observeDownloads(), calls = []
+  const known = done(), m = mount({ methods: { status: async () => known, read: async () => ({ schema_version: 1, report: known, content: prose }),
+    download: async (payload, pinned) => { calls.push(clone({ payload, pinned })); return downloadReply(known, payload) }, clear: () => {} } })
   try {
     await recover(m); m.root.querySelector('.report-read').click(); await waitFor(() => m.root.querySelector('.narrative')); assert.equal(m.root.querySelector('.narrative img,.narrative script,.narrative [onerror],.narrative a[href^="javascript:"]'), null); assert.ok(m.root.textContent.includes('中😀')); assert.ok(m.root.textContent.includes(connectedReportsCopy.en.interpretation))
-    m.root.querySelector('.report-download').click(); await waitFor(() => m.root.querySelector('.report-save')); assert.equal(created.length, 1); assert.equal(m.root.querySelector('.report-save').download, 'full_report.md')
-    const select = m.root.querySelector('.download-controls select'); select.value = 'native_evidence'; select.dispatchEvent(new dom.window.Event('change', { bubbles: true })); await nextTick(); assert.deepEqual(revoked, [created[0]]); assert.equal(m.root.querySelector('.report-save'), null)
-    m.root.querySelector('.report-download').click(); await waitFor(() => m.root.querySelector('.literal-artifact')); assert.ok(m.root.querySelector('.literal-artifact').textContent.includes('{}')); m.cleanup(); assert.deepEqual(revoked, created)
-  } finally { m.cleanup(); URL.createObjectURL = oldCreate; URL.revokeObjectURL = oldRevoke }
+    m.root.querySelector('.report-download').click(); await waitFor(() => m.root.querySelector('.report-save'))
+    const save = m.root.querySelector('.report-save')
+    assert.equal(hooks.created.length, 0); assert.equal(calls.length, 1)
+    assert.equal(save.download, 'full_report.md'); assert.equal(save.getAttribute('href'), '#')
+    save.click(); await waitFor(() => hooks.revoked.length === 1)
+    assert.equal(calls.length, 2); assert.deepEqual(calls[1], calls[0])
+    assert.deepEqual(hooks.clicked, [{ name: 'full_report.md', href: 'blob:owned-1' }])
+    assert.deepEqual(hooks.revoked, ['blob:owned-1']); assert.equal(await hooks.created[0].text(), prose)
+    const select = m.root.querySelector('.download-controls select'); select.value = 'native_evidence'
+    select.dispatchEvent(new dom.window.Event('change', { bubbles: true })); await nextTick()
+    assert.equal(m.root.querySelector('.report-save'), null)
+    m.root.querySelector('.report-download').click(); await waitFor(() => m.root.querySelector('.literal-artifact'))
+    assert.ok(m.root.querySelector('.literal-artifact').textContent.includes('{}')); m.cleanup()
+    assert.equal(hooks.created.length, 1); assert.equal(calls.length, 3)
+  } finally { m.cleanup(); hooks.restore() }
+})
+test('a changed final report read clears Save without creating a URL', async () => {
+  const hooks = observeDownloads(), known = done(); let reads = 0
+  const m = mount({ methods: { status: async () => known, clear: () => {},
+    download: async payload => {
+      const value = downloadReply(known, payload)
+      if (++reads === 2) value.artifact.content_base64 = Buffer.from('changed').toString('base64')
+      return value
+    } } })
+  try {
+    await recover(m); m.root.querySelector('.report-download').click(); await waitFor(() => m.root.querySelector('.report-save'))
+    m.root.querySelector('.report-save').click()
+    await waitFor(() => m.root.textContent.includes(connectedReportsCopy.en.errors.invalid_reply))
+    assert.equal(reads, 2); assert.equal(m.root.querySelector('.report-save'), null)
+    assert.equal(hooks.created.length, 0); assert.equal(hooks.clicked.length, 0)
+  } finally { m.cleanup(); hooks.restore() }
 })
 test('corrupt read/download never creates content or a Blob URL', async () => {
   const known = done(); let urls = 0, oldCreate = URL.createObjectURL
@@ -254,20 +307,20 @@ test('clear/disconnect/reset/selection/unmount fence late read replies and relea
     } finally { m.cleanup() }
   }
 })
-test('owned download URL is revoked on clear, disconnect, reset and authorization failure', async () => {
-  const oldCreate = URL.createObjectURL, oldRevoke = URL.revokeObjectURL
+test('clear, disconnect, reset and authorization failure discard preparation without creating any URL', async () => {
+  const hooks = observeDownloads()
   try {
     for (const action of ['clear', 'disconnect', 'reset', 'authorization']) {
-      const revoked = []; URL.createObjectURL = () => 'blob:owned-' + action; URL.revokeObjectURL = url => revoked.push(url)
       const known = done(); let denied = false
       const m = mount({ methods: { status: async () => { if (denied) throw { code: 'unauthorized' }; return known }, download: async p => downloadReply(known, p), clear: () => {} } })
       try {
         await recover(m); m.root.querySelector('.report-download').click(); await waitFor(() => m.root.querySelector('.report-save'))
         if (action === 'clear') m.root.querySelector('.report-clear').click(); else if (action === 'disconnect') m.props.connected = false; else if (action === 'reset') m.props.resetVersion++; else { denied = true; m.root.querySelector('.report-refresh').click() }
-        await waitFor(() => !m.root.querySelector('.report-save')); assert.deepEqual(revoked, ['blob:owned-' + action])
+        await waitFor(() => !m.root.querySelector('.report-save'))
+        assert.equal(hooks.created.length, 0); assert.equal(hooks.clicked.length, 0)
       } finally { m.cleanup() }
     }
-  } finally { URL.createObjectURL = oldCreate; URL.revokeObjectURL = oldRevoke }
+  } finally { hooks.restore() }
 })
 test('cancellation intent and auth failure display honest recovery and clear protected records', async () => {
   const known = report(); let denied = false

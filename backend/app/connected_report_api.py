@@ -75,19 +75,22 @@ def register_connected_report_routes(app, settings, connected_report_facade=None
                 facade = trusted_facade()
             except ImportError:
                 raise ReportError('report_unavailable') from None
-            data = facade.execute(method, graph_id, payload)
-            if method == 'read':
-                data = validate_read(data, graph_id, settings.scope, payload, settings.principal)
-            elif method == 'download':
-                # Trusted facade must return a full known result separately for
-                # allowlist/hash validation; no runtime/status polling required.
-                if not callable(getattr(facade, 'known_report', None)):
-                    raise ReportError('invalid_reply')
-                known = validate_result(facade.known_report(graph_id, payload), graph_id, settings.scope,
-                    payload, 'download', settings.principal)
-                data = validate_download(data, payload, known)
-            else:
-                data = validate_result(data, graph_id, settings.scope, payload, method, settings.principal)
+            from .services.knowledge_read_facade import KnowledgeReadFacade
+            reader = getattr(getattr(facade, 'host', None), 'reader', None)
+            with KnowledgeReadFacade.delivery_session(reader, method):
+                data = facade.execute(method, graph_id, payload)
+                if method == 'read':
+                    data = validate_read(data, graph_id, settings.scope, payload, settings.principal)
+                elif method == 'download':
+                    # Trusted facade must return a full known result separately for
+                    # allowlist/hash validation; no runtime/status polling required.
+                    if not callable(getattr(facade, 'known_report', None)):
+                        raise ReportError('invalid_reply')
+                    known = validate_result(facade.known_report(graph_id, payload), graph_id, settings.scope,
+                        payload, 'download', settings.principal)
+                    data = validate_download(data, payload, known)
+                else:
+                    data = validate_result(data, graph_id, settings.scope, payload, method, settings.principal)
             body = encoded(dict(success=True, data=data))
             if len(body) > (CONTENT_BYTES if method in ('read', 'download') else RESULT_BYTES):
                 raise ReportError('result_too_large')

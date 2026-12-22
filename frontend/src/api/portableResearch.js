@@ -83,7 +83,8 @@ function bodyFor(action, input) {
   if (action === 'export') {
     if (!count(revision) || selection !== null && (!Array.isArray(selection) || !selection.length ||
         !selection.every(id) || new Set(selection).size !== selection.length)) fail('invalid_request')
-    return JSON.stringify({ revision, selection })
+    if (expected !== undefined && !hash(expected)) fail('invalid_request')
+    return JSON.stringify({ revision, selection, expected })
   }
   if (!['status', 'resume', 'cancel', 'open', 'reexport', 'original', 'archive', 'search', 'replay'].includes(action)) fail('invalid_request')
   receipt(known)
@@ -213,6 +214,7 @@ export function createTransferChannel({ fetchImpl = globalThis.fetch, denied, de
       if (binary) {
         const digest = zip ? response.headers.get('x-archive-sha256') : expected.sha256
         if (!hash(digest) || !size || expected && size !== expected.byte_length) fail()
+        if (action === 'export' && context.expected !== undefined && context.expected !== digest) fail('conflict')
         const blob = new Blob(chunks, { type: zip ? type : 'application/octet-stream' })
         chunks.length = 0
         if (digest !== await guard(blob.arrayBuffer().then(bytes => sha256(bytes)))) fail()

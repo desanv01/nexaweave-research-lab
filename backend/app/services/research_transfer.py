@@ -130,7 +130,7 @@ class Transfer:
             return dict(revision=revision, sources=[dict(source_revision=str(s), name=n) for s,n in sources],
                         operations=[_receipt(r) for r in receipts])
 
-    def export(self, revision, selection=None):
+    def export(self, revision, selection=None, *, expected=None):
         from nexaweave_storage.portable_documents import export_documents
         from nexaweave_storage.portable_legacy import export_legacy
         from .portable_history import export_history
@@ -165,11 +165,16 @@ class Transfer:
             digest = sha(result)
             receipt = uuid5(self.binding, "export:" + digest)
             selection_digest = sha(encode(sorted(selection) if limited else None))
-            gate.execute("INSERT INTO mf_transfer.exports "
-                         "(operation_id,principal,workspace_id,anchor,graph_id,anchor_revision,digest,"
-                         "selection_sha256,byte_length) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) "
-                         "ON CONFLICT (operation_id) DO NOTHING",
-                         (receipt,*self.keys,current,digest,selection_digest,len(result)))
+            if expected is not None:
+                # Final Save verifies an existing receipt. Never admit a new
+                # export if source membership, access or contents changed.
+                _assert(digest == expected)
+            else:
+                gate.execute("INSERT INTO mf_transfer.exports "
+                             "(operation_id,principal,workspace_id,anchor,graph_id,anchor_revision,digest,"
+                             "selection_sha256,byte_length) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+                             "ON CONFLICT (operation_id) DO NOTHING",
+                             (receipt,*self.keys,current,digest,selection_digest,len(result)))
             _assert(gate.execute("SELECT principal,workspace_id,anchor,graph_id,anchor_revision,digest,"
                                  "selection_sha256,byte_length FROM mf_transfer.exports WHERE operation_id=%s",
                                  (receipt,)).fetchone() == (*self.keys,current,digest,selection_digest,len(result)))
