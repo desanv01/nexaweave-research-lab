@@ -22,7 +22,8 @@ def child(integration, *, cold_ready=False):
     if cold_ready:
         targets = [COLD_READY_FILE]
     elif integration:
-        targets.append('test_research_bundle_postgres.py')
+        targets.extend(['test_research_bundle_postgres.py', 'test_portable_documents.py',
+                        'test_portable_legacy.py'])
     test_dir = ROOT / 'services/knowledge/tests'
     selection = [str(test_dir / name) for name in targets]
     if cold_ready:

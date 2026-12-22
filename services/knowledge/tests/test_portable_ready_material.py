@@ -73,6 +73,22 @@ def replace_member(raw, name, changed):
     return canonical(transfer)
 
 
+def test_portable_ranked_controls_preserve_exact_percentage():
+    from nexaweave_storage.portable_ready_material import portable_execution_controls
+    controls = {"schema_version": 1, "recommendation_presets": {"twitter": "following_only"},
+                "initial_follows": {"twitter": [{"follower_agent_id": 1, "followee_agent_id": 0}]},
+                "agent_activity": [{"agent_id": 0, "activity_probability": 0.29}]}
+    config = {"execution_controls": controls, "feed_policy_version": 1}
+    restored = portable_execution_controls(config, ["twitter"], 2)
+    assert restored["ranked"] and restored["agent_activity"][0]["probability_percent"] == 29
+    assert controls["agent_activity"][0]["activity_probability"] == 0.29
+    for invalid in ({"feed_policy_version": 1}, dict(config, feed_policy_version=True),
+                    dict(config, execution_controls=dict(controls, agent_activity=[
+                        {"agent_id": 0, "activity_probability": 0.299}]))):
+        with pytest.raises(ValueError):
+            portable_execution_controls(invalid, ["twitter"], 2)
+
+
 def test_local_cli_round_trips_owned_files_and_refuses_unsafe_material(ready, tmp_path, monkeypatch):
     root = tmp_path / "owned"
     blobs, directory = prepare_files(ready, root)

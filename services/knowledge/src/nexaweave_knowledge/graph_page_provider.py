@@ -48,7 +48,7 @@ class GraphPageProvider:
         asserted_valid_at = fact.valid_at
         if ids:
             rows = await self._rows(
-                "MATCH (o:MiroFishIngest) WHERE o.uuid IN $ids AND o.group_id = $group_id AND o.status = 'complete' RETURN o.uuid AS uuid, o.evidence_ids AS evidence_ids, o.asserted_valid_at AS asserted_valid_at",
+                "MATCH (o:MiroFishIngest) WHERE o.uuid IN $ids AND o.group_id = $group_id AND o.status = 'complete' RETURN o.uuid AS uuid, o.evidence_ids AS evidence_ids, properties(o)['asserted_valid_at'] AS asserted_valid_at",
                 ids=list(ids), group_id=scope.group_id,
             )
             completed_ids = {row["uuid"] for row in rows}

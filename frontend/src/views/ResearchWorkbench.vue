@@ -26,6 +26,9 @@ import { populationCopyFor } from '../i18n/populationWorkbench.js'
 import { nativeEnsembleCopyFor } from '../i18n/nativeEnsemble.js'
 import { controlledCopy } from '../i18n/controlledExperiments.js'
 import { uiLocale as locale } from '../i18n/index.js'
+import { createTransferChannel } from '../api/portableResearch.js'
+import { transferCopy } from '../i18n/portableResearch.js'
+const PortableResearch = defineAsyncComponent(() => import('../components/workbench/PortableResearch.vue'))
 const ControlledExperiments = defineAsyncComponent(() => import('../components/workbench/ControlledExperiments.vue'))
 const experimentsOpened = ref(false)
 const controlled = (payload, context, signal) => ensembleRequest(() => client.controlled(payload, context, signal))
@@ -47,6 +50,30 @@ const graphData = ref(null), result = ref(null), mode = ref('research'), query =
 const sections = ref([{ heading: '', query: '' }]), advanced = ref(false), topK = ref(10), validAt = ref(''), recordedBefore = ref('')
 const graphPage = ref(0), graphKind = ref('nodes'), twoHopReset = ref(0)
 const client = createWorkbenchClient()
+const transfer = createTransferChannel({ denied })
+const transferOpen = ref(false), transferToggle = ref(null), connectionForm = ref(null)
+const transferLabels = computed(() => transferCopy(locale.value))
+function closeTransfer() {
+  transferOpen.value = false
+  if (!connected.value) transfer.clear()
+  else transfer.cancel()
+  nextTick(() => transferToggle.value?.focus())
+}
+function toggleTransfer() {
+  if (transferOpen.value) return closeTransfer()
+  if (!connected.value) {
+    if (!connectionForm.value.reportValidity()) return
+    try {
+      transfer.bind({ origin: origin.value, graph: graph.value, token: token.value })
+      errorCode.value = ''
+    } catch {
+      errorCode.value = 'invalid_connection'
+      status.value = 'error'
+      return
+    } finally { token.value = ''; reveal.value = false }
+  }
+  transferOpen.value = true
+}
 import InvestigationPanel from '../components/workbench/InvestigationPanel.vue'
 
 async function investigate(payload) {
@@ -275,6 +302,29 @@ const preparationMethods = Object.freeze({
   plan: (payload, source) => operation(() => client.preparationPlan(payload, source), false, true),
   start: payload => operation(() => client.preparationStart(payload), false, true),
   status: payload => operation(() => client.preparationStatus(payload), false, true),
+  reopenRestored: async (locator, inspected, options) => {
+    const current = inspectedSource.value
+    if (!connected.value || !graphData.value) throw new WorkbenchError('disconnected')
+    if (busy.value) throw new WorkbenchError('busy')
+    if (!current?.source || !inspected || Object.keys(current.source).length !== Object.keys(inspected).length ||
+        !Object.keys(current.source).every(key => current.source[key] === inspected[key])) {
+      throw new WorkbenchError('invalid_request')
+    }
+    const { operation_id, plan_sha256, artifact_sha256, workbench_handoff: handoff } = locator
+    const { scope, provenance_sha256, source_revision, source_sha256 } = handoff
+    const identity = { schema_version: 1, operation_id, plan_sha256 }
+    const pins = { artifact_sha256, scope, provenance_sha256, source_revision, source_sha256 }
+    try {
+      return await client.preparationColdStatus(identity, pins, current, options)
+    } catch (error) {
+      if (['unauthorized', 'origin_denied'].includes(error?.code)) {
+        disconnect()
+        errorCode.value = error.code
+        status.value = 'denied'
+      }
+      throw error
+    }
+  },
   profiles: (payload, ready, options) => operation(() => client.preparationProfiles(payload, ready, options), false, true, '', false, true),
   configuration: (payload, ready, options) => operation(() => client.preparationConfiguration(payload, ready, options), false, true, '', false, true)
 })
@@ -326,7 +376,11 @@ const populationMethods = Object.freeze({
 let generation = 0
 const reviewReset = ref(0)
 const graphEntries = computed(() => graphData.value?.[graphKind.value] || [])
-function clearProtected() { reviewOpen.value = false; reviewTarget.value = null; clearRecovered(); activityChannel.clear(); actorSelection.value = null; actors.clear(); recentOpen.value = false; recent.clear(); spending.clear(); clearNativeViews(); sourceCatalog.value = null; sourceReset.value++; populationReset.value++; preparationReset.value++; nativeReset.value++; nativeReady.value = null; inspectedSource.value = null; graphData.value = null; result.value = null; graphPage.value = 0 }
+function clearProtected() {
+  transferOpen.value = false
+  transfer.clear()
+  reviewOpen.value = false; reviewTarget.value = null; clearRecovered(); activityChannel.clear(); actorSelection.value = null; actors.clear(); recentOpen.value = false; recent.clear(); spending.clear(); clearNativeViews(); sourceCatalog.value = null; sourceReset.value++; populationReset.value++; preparationReset.value++; nativeReset.value++; nativeReady.value = null; inspectedSource.value = null; graphData.value = null; result.value = null; graphPage.value = 0
+}
 function disconnect() { generation++; client.disconnect(); token.value = ''; reveal.value = false; connected.value = false; busy.value = false; clearProtected(); errorCode.value = ''; ingestionRequest.value = ''; status.value = 'disconnected' }
 function cancel() { generation++; twoHopReset.value++; reviewReset.value++; experimentCancel.value++; populationReset.value++; client.ensemble.cancel(); client.cancel(); busy.value = false; status.value = 'cancelled'; errorCode.value = ''; if (!connected.value) { client.disconnect(); token.value = ''; clearProtected() } }
 async function operation(action, connecting = false, source = false, ingestion = '', population = false, preserveProtected = false, graphRefresh = false) {
@@ -356,6 +410,7 @@ async function connect() {
   const epoch = generation + 1
   const data = await operation(() => client.connect(credentials), true)
   if (epoch === generation && connected.value && data) {
+    transfer.bind(credentials)
     recent.bind(credentials, data.graph_id)
     activityChannel.bind(credentials, data.graph_id)
     actors.bind(credentials, data.graph_id)
@@ -400,7 +455,7 @@ onBeforeUnmount(disconnect)
     <main id="research-main" tabindex="-1">
       <div class="intro"><p class="eyebrow">NEXAWEAVE RESEARCH LAB</p><h1>{{ copy.title }}</h1><p>{{ copy.intro }}</p></div>
       <section class="connection" aria-labelledby="connection-title"><h2 id="connection-title">{{ copy.connection }}</h2>
-        <form @submit.prevent="connect" class="connection-form">
+        <form v-show="connected || !transferOpen" ref="connectionForm" @submit.prevent="connect" class="connection-form">
           <label for="api-origin">{{ copy.origin }}<input id="api-origin" v-model="origin" :disabled="connected || busy" required spellcheck="false" autocomplete="off" aria-describedby="connection-help"></label>
           <label for="graph-id">{{ copy.graph }}<input id="graph-id" v-model="graph" :disabled="connected || busy" required maxlength="128" spellcheck="false" autocomplete="off"></label>
           <label for="bearer-token">{{ copy.token }}<input id="bearer-token" v-model="token" :type="reveal ? 'text' : 'password'" :disabled="connected || busy" required maxlength="505" autocomplete="current-password" spellcheck="false" aria-describedby="connection-help"></label>
@@ -409,6 +464,11 @@ onBeforeUnmount(disconnect)
         </form><p id="connection-help" class="help">{{ copy.privacy }}</p>
         <p class="status" role="status" aria-live="polite" aria-atomic="true">{{ copy.status[status] }}<span v-if="bannerError"> · {{ bannerError }}</span><span v-if="populationStatus"> · {{ populationStatus }}</span></p><button v-if="busy" type="button" @click="cancel">{{ copy.cancel }}</button>
       </section>
+      <div v-if="!connected" class="operations-entry">
+        <button ref="transferToggle" type="button" class="inspect-package" :disabled="busy" :aria-expanded="transferOpen"
+          aria-controls="portable-panel" @click="toggleTransfer">{{ transferOpen ? transferLabels.close : transferLabels.inspect }}</button>
+        <span v-if="!transferOpen" class="help">{{ transferLabels.entry }}</span>
+      </div>
       <AllowanceReview v-if="connected && graphData" header />
       <div v-if="connected && graphData" class="operations-entry" id="operations-entry">
         <button ref="recentToggle" class="recent-toggle" type="button" :aria-expanded="recentOpen" aria-controls="recent-panel"
@@ -417,11 +477,17 @@ onBeforeUnmount(disconnect)
           {{ recentOpen ? recentCopy.close : recentCopy.title }}
         </button>
         <span class="help">{{ recentCopy.intro }}</span>
+        <button ref="transferToggle" type="button" class="move-research" :aria-expanded="transferOpen"
+          aria-controls="portable-panel" @click="toggleTransfer">{{ transferOpen ? transferLabels.close : transferLabels.move }}</button>
         <button type="button" class="actor-recent" @click="actorSelection = { history: true }">{{ actorCopy.history }}</button>
         <div id="recent-panel">
           <RecentOperations v-if="recentOpen" :methods="recentMethods" :graph="graphData.graph_id"
             :locale="locale" :busy="busy" :context="graphData" :reset-version="sourceReset" @close="closeRecent" />
         </div>
+      </div>
+      <div id="portable-panel">
+        <PortableResearch v-if="transferOpen" :request="transfer.request" :graph="graph" :locale="locale"
+          :connected="connected" @close="closeTransfer" />
       </div>
       <section v-if="recovered && connected && recentOpen" class="connection">
         <h2>{{ activityCopy.recovered }}</h2>

@@ -5,7 +5,8 @@ import { reviewedOntologyRequest, validateReviewedOntologyResult, REVIEWED_ONTOL
 import { citedComparisonReportMedia, comparisonReportBytes, comparisonReportMedia, experimentSelection, validateComparisonReport,
   validateExperimentCatalog, validateExperimentComparison } from './experimentComparison.js'
 import { populationOptions, validatePopulationPreview, validatePopulationExport } from './populationWorkbench.js'
-import { preparationPayload, preparationSource, preparationSources, configurationPayload, validateConfigurationResult, validatePreparationResult, PREPARATION_CODES } from './simulationPreparation.js'
+import { preparationPayload, preparationSource, preparationSources, configurationPayload, validateConfigurationResult, validatePreparationResult,
+  restoredPreparationPins, validateRestoredPreparationResult, PREPARATION_CODES } from './simulationPreparation.js'
 import { preparedProfilePayload, validatePreparedProfiles } from './preparedProfiles.js'
 import { checkpointRoutes, checkpointRequest, validateCheckpointReply } from './checkpointHistory.js'
 import { completedCapture, validateCheckpointLaunchPlan, nativeForkPreviewPayload, nativeLaunchPayload, validateNativeForkPreviewResult, validateNativeLaunchResult, NATIVE_LAUNCH_CODES, NATIVE_ERROR_STATUS } from './nativeLaunch.js'
@@ -39,8 +40,10 @@ const obj = v => v !== null && typeof v === 'object' && !Array.isArray(v)
 function shape(v, fields) {
   if (!obj(v) || Object.keys(v).sort().join('|') !== fields.split(' ').sort().join('|')) fail()
 }
-export function uniqueJson(raw) {
+export function uniqueJson(raw, profile) {
   const parsed = JSON.parse(raw)
+  // Portable project data permits 64 nested levels plus response envelopes.
+  const depthLimit = profile === 'portable' ? 68 : 32
   // JSON.parse alone silently accepts duplicate keys. Track decoded object keys
   // after syntax parsing, including escaped spellings, with a finite depth.
   const stack = []
@@ -57,7 +60,7 @@ export function uniqueJson(raw) {
       }
     } else if (c === '{' || c === '[') {
       stack.push({ object: c === '{', key: c === '{', keys: new Set() })
-      if (stack.length > 32) fail()
+      if (stack.length > depthLimit) fail()
     } else if (c === '}' || c === ']') stack.pop()
     else if (c === ',' && stack.at(-1)?.object) stack.at(-1).key = true
   }
@@ -307,7 +310,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
   let connection = null, active = null, activeMethod = null, generation = 0, authenticated = false, ingestionScope = null, populationAdmission = null
   const preparationPlans = new Map(), preparationStarted = new Set()
   const nativePlans = new Map(), nativeStarted = new Set()
-  let forkPreview = null, monitor = null
+  let forkPreview = null, monitor = null, coldStatus = null
   const monitorStates = ['queued', 'starting', 'running']
   const observations = createNativeObservationsChannel({ fetchImpl, deadlineMs, connection: () => authenticated && connection ? { ...connection } : null, denied: () => disconnect() })
   const lab = createNativeObservationsChannel({ fetchImpl, deadlineMs, plans: nativePlans, connection: () => authenticated && connection ? { ...connection } : null, denied: () => disconnect() })
@@ -332,8 +335,11 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     if (active && activeMethod?.startsWith('nativeLaunch')) cancel()
     nativePlans.clear(); forkPreview = null
   }
-  function disconnect() { ensemble.disconnect(); reports.clear(); parentReads.clear(); followups.clear(); observations.clear(); lab.clear(); recoveredLab.clear(); cancel(); connection = null; authenticated = false; ingestionScope = null; populationAdmission = null; preparationPlans.clear(); preparationStarted.clear(); nativePlans.clear(); nativeStarted.clear(); forkPreview = null }
-  async function request(method, payload, ingestionContext, options = {}) {
+  function disconnect() {
+    coldStatus?.abort(); coldStatus = null
+    ensemble.disconnect(); reports.clear(); parentReads.clear(); followups.clear(); observations.clear(); lab.clear(); recoveredLab.clear(); cancel(); connection = null; authenticated = false; ingestionScope = null; populationAdmission = null; preparationPlans.clear(); preparationStarted.clear(); nativePlans.clear(); nativeStarted.clear(); forkPreview = null
+  }
+  async function request(method, payload, ingestionContext, options = {}, restored = false) {
     if (!connection || (method !== 'graph' && !authenticated)) fail('disconnected')
     const twoHop = method === 'twoHop'
     const population = method.startsWith('population')
@@ -343,7 +349,9 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     const preparationInspection = profiles || configuration
     // These source operations leave report and follow-up ownership alone.
     const background = options.monitor === true
-    if (background) {
+    if (restored) {
+      if (coldStatus && !coldStatus.signal.aborted) fail('busy')
+    } else if (background) {
       if (active || monitor) fail('busy')
     } else if (preparationInspection) cancelShared(true)
     else if (twoHop || ontology || ['sourceOriginalMetadata', 'sourceOriginalRead'].includes(method) ||
@@ -361,7 +369,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     const checkpointRoute = checkpointRoutes[method]
     const previewingFork = method === 'nativeLaunchForkPreview'
     const admittedFork = forkPreview
-    if (!background) forkPreview = null
+    if (!background && !restored) forkPreview = null
     let nativeRaw, nativeContext
     if (checkpointRoute) {
       nativeRaw = checkpointRequest(checkpointRoute, payload)
@@ -411,8 +419,13 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       payload = JSON.parse(preparationRaw)
       if (method === 'preparationPlan' && !preparationPlans.has(payload.operation_id) && preparationPlans.size >= 100) fail('busy')
       try {
-        preparationContext = method === 'preparationPlan' ? { source: payload.schema_version === 2 ? preparationSources(ingestionContext, payload) : preparationSource(ingestionContext), known: preparationPlans.get(payload.operation_id) } : { known: preparationPlans.get(payload.operation_id) }
-        if (method !== 'preparationPlan' && (!preparationContext.known || preparationContext.known.plan_sha256 !== payload.plan_sha256)) fail('invalid_request')
+        if (restored) {
+          const inspected = JSON.parse(JSON.stringify(ingestionContext.inspected))
+          preparationContext = { inspected, pins: restoredPreparationPins(ingestionContext.pins, inspected.source) }
+        } else {
+          preparationContext = method === 'preparationPlan' ? { source: payload.schema_version === 2 ? preparationSources(ingestionContext, payload) : preparationSource(ingestionContext), known: preparationPlans.get(payload.operation_id) } : { known: preparationPlans.get(payload.operation_id) }
+          if (method !== 'preparationPlan' && (!preparationContext.known || preparationContext.known.plan_sha256 !== payload.plan_sha256)) fail('invalid_request')
+        }
         if (preparationInspection) {
           const ready = preparationContext.known
           if (ready.state !== 'ready' || JSON.stringify(ready) !== JSON.stringify(ingestionContext) ||
@@ -424,7 +437,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
         if (method === 'preparationStart' && (!preparationContext.known.authorization.model_calls_enabled || !preparationContext.known.authorization.ceiling_microusd)) fail('model_calls_disabled')
       } catch (e) { if (e instanceof WorkbenchError) throw e; fail('invalid_request') }
     }
-    if (!background && !preparationInspection && (!population || method === 'populationPreview')) populationAdmission = null
+    if (!background && !preparationInspection && !restored && (!population || method === 'populationPreview')) populationAdmission = null
     let populationRequest
     if (population) {
       try { populationRequest = populationOptions(payload?.options, payload?.platform); payload = populationRequest }
@@ -464,7 +477,8 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     const sourceRequest = review ? JSON.parse(raw) : original ? (method === 'sourceRetainOriginal' ? JSON.parse(originalRaw) : originalRaw) : method === 'sourceGet' ? sourceReadRequest(payload) : method === 'sourceRetain' ? JSON.parse(raw) : undefined
     const requestedPath = twoHop ? JSON.parse(raw) : null
     const epoch = generation, current = connection, controller = new AbortController()
-    if (background) monitor = controller
+    if (restored) coldStatus = controller
+    else if (background) monitor = controller
     else { active = controller; activeMethod = method }
     let timedOut = false, reader, responseBody
     const timeout = controlled ? (['plan', 'report', 'read'].includes(payload.action) ? 120000 : 60000) : deadlineMs
@@ -472,10 +486,15 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     const callerAbort = () => controller.abort()
     if (options.signal?.aborted) callerAbort()
     else options.signal?.addEventListener('abort', callerAbort, { once: true })
-    const owned = () => { if (generation !== epoch || controller.signal.aborted) fail(timedOut ? 'deadline' : 'cancelled') }
+    const superseded = () => controller.signal.aborted || (restored ? current !== connection : generation !== epoch)
+    const owned = () => { if (superseded()) fail(timedOut ? 'deadline' : 'cancelled') }
     const guarded = guardWorkbenchPromise(controller, () => timedOut)
     try {
       const paths = { graph: 'data', research: 'research', dossier: 'dossier', twoHop: 'two-hop' }
+      if (restored) {
+        await guarded(validateSourceResult('sourceGet', preparationContext.inspected, preparationContext.pins))
+        owned()
+      }
       if (method === 'sourceRetain') { await guarded(verifySourceInput(sourceRequest)); owned() }
       if (review) {
         const { retry_page, review_sha256, ...upload } = sourceRequest
@@ -604,6 +623,9 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
         result = validatePreparedProfiles(value.data, current.graph, preparationContext.known, payload)
       } else if (configuration) {
         result = validateConfigurationResult(value.data, current.graph, preparationContext.known, payload)
+      } else if (restored) {
+        if (response.status !== 200) fail()
+        result = await guarded(validateRestoredPreparationResult(value.data, { graph: current.graph, payload, ...preparationContext }))
       } else if (preparation) {
         result = await guarded(validatePreparationResult(value.data, { graph: current.graph, payload, ...preparationContext, planning: method === 'preparationPlan' }))
       } else if (experiment) {
@@ -641,7 +663,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
         nativePlans.set(result.request.run_id, { plan: JSON.parse(JSON.stringify(result)), preparation: JSON.parse(JSON.stringify(nativeContext.preparation)) })
         if (result.state !== 'planned') nativeStarted.add(result.request.run_id)
       }
-      if (preparation && !preparationInspection) {
+      if (preparation && !preparationInspection && !restored) {
         preparationPlans.set(result.operation_id, JSON.parse(JSON.stringify(result)))
         if (result.state !== 'planned') preparationStarted.add(result.operation_id)
       }
@@ -649,7 +671,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       if (method === 'populationPreview') populationAdmission = { options: populationOptions(populationRequest), preview: JSON.parse(JSON.stringify(result)) }
       return result
     } catch (error) {
-      if (generation !== epoch || controller.signal.aborted) {
+      if (superseded()) {
         if (error instanceof WorkbenchError && ['unauthorized', 'origin_denied'].includes(error.code)) throw error
         fail(timedOut ? 'deadline' : 'cancelled')
       }
@@ -663,6 +685,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       else if (responseBody) { try { void responseBody.cancel().catch(() => {}) } catch { /* no raw errors */ } }
       if (active === controller) { active = null; activeMethod = null }
       if (monitor === controller) monitor = null
+      if (coldStatus === controller) coldStatus = null
     }
   }
   return {
@@ -702,6 +725,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     preparationPlan: (payload, source) => request('preparationPlan', payload, source),
     preparationStart: payload => request('preparationStart', payload),
     preparationStatus: payload => request('preparationStatus', payload),
+    preparationColdStatus: (payload, pins, inspected, { signal } = {}) => request('preparationStatus', payload, { pins, inspected }, { signal }, true),
     preparationProfiles: (payload, ready, options = {}) => request('preparationProfiles', payload, ready, options),
     preparationConfiguration: (payload, ready, options = {}) => request('preparationConfiguration', payload, ready, options),
     nativeLaunchForkPreview: payload => request('nativeLaunchForkPreview', payload),

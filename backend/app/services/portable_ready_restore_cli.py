@@ -49,6 +49,10 @@ def parse_request(raw):
         keys = {"operation", *_TARGET, *_LIMITS, *_PINS}
         if request["operation"] == "restore":
             keys.add("operation_id")
+            if "workbench_handoff" in request:
+                if request["workbench_handoff"] is not True:
+                    raise ValueError
+                keys.add("workbench_handoff")
         if set(request) != keys:
             raise ValueError
         principal_id(request["principal"])
@@ -167,7 +171,7 @@ def _local_store(settings):
     return connect
 
 
-def _restore(settings, identity, operation, inputs):
+def _restore(settings, identity, operation, inputs, *, workbench_handoff=False):
     from neo4j import GraphDatabase
 
     from .durable_preparation_host import DurablePreparationHost
@@ -191,8 +195,24 @@ def _restore(settings, identity, operation, inputs):
                               auth=(graph["KNOWLEDGE_NEO4J_USER"], graph["KNOWLEDGE_NEO4J_PASSWORD"]),
                               connection_timeout=3, connection_acquisition_timeout=3) as driver:
         row = restore_portable_ready(host, graph_driver=driver, operation_id=operation, **identity, **inputs)
-    return {"operation_id": str(row.operation_id), "plan_sha256": row.plan_sha256,
-            "artifact_sha256": row.receipt["artifact_sha256"]}
+    result = {"operation_id": str(row.operation_id), "plan_sha256": row.plan_sha256,
+              "artifact_sha256": row.receipt["artifact_sha256"]}
+    if workbench_handoff:
+        status = host.status({"schema_version": 1, "operation_id": result["operation_id"],
+                              "plan_sha256": result["plan_sha256"]})
+        origin = status.get("ready_origin")
+        if (status["state"] != "ready" or status["model_calls_started"] is not False
+                or status["authorization"]["model_calls_enabled"] is not False
+                or status["receipt"]["artifact_sha256"] != result["artifact_sha256"]
+                or origin is None or origin["kind"] != "portable_restore"):
+            raise BundleError("conflict")
+        source = status["source"]
+        result["workbench_handoff"] = {
+            "schema_version": 1, "scope": status["scope"],
+            "provenance_sha256": origin["provenance_sha256"],
+            "source_revision": source["source_revision"], "source_sha256": source["source_sha256"],
+        }
+    return result
 
 
 def _execute(request):
@@ -214,7 +234,8 @@ def _execute(request):
     _validate_inputs(request, scope, inputs, pins)
     if request["operation"] == "plan":
         return {"operation_id": str(operation)}
-    return _restore(settings, identity, operation, inputs)
+    return _restore(settings, identity, operation, inputs,
+                    workbench_handoff=request.get("workbench_handoff", False))
 
 
 def main(*, stdin=None, stdout=None):

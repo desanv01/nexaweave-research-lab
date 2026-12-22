@@ -95,6 +95,8 @@ def create_read_app(config_class, *, facade=None, evidence_facade=None, source_f
     app.config['MIROFISH_ALLOWED_ORIGINS'] = tuple(sorted(origins))
     settings = ReadHostSettings.from_config(config_class)
     if mode == "research_local":
+        from .transfer_api import register_transfer_routes
+        register_transfer_routes(app, settings)
         from .source_library_api import register_source_routes
         register_source_routes(app, settings, source_facade=source_facade)
         from .source_ingestion_api import register_ingestion_routes
