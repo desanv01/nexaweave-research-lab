@@ -1,5 +1,6 @@
 <script setup>
 import AllowanceReview from './AllowanceReview.js'
+import { uniqueJson } from '../../api/workbench.js'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { configurationIdentity, LIVE_EVENTS, liveBridgeDraft, MAX_SELECTED_PREPARATION_EVIDENCE, pairedCheckpointRound, preparationIdentity, preparationInteger, preparationOptions, preparationSource, redditCheckpointText, newPreparationId, validatePreparationResult } from '../../api/simulationPreparation.js'
 import { populationTypeLabels } from '../../api/populationWorkbench.js'
@@ -153,6 +154,91 @@ async function loadPassages(group) {
   }
 }
 const plan = ref(null), durable = ref(null), pending = ref(false), attempted = ref(false), error = ref(''), notice = ref(''), feedback = ref(null)
+const restoreInput = ref(null), restorePending = ref(false), restoreError = ref(''), restoredReceipt = ref(null)
+const restoreInputLimit = 2048
+const restoreSource = computed(() => {
+  const inspected = props.inspected?.source
+  if (!inspected || sourcePin(inspected) !== sourcePin(props.source)) return null
+  try { return preparationSource(inspected, true) } catch { return null }
+})
+let restoreOwner = null
+function clearRestore(clearInput = true) {
+  restoreOwner?.abort()
+  restoreOwner = null
+  restorePending.value = false
+  restoreError.value = ''
+  restoredReceipt.value = null
+  if (clearInput && restoreInput.value) restoreInput.value.value = ''
+}
+watch(restoreSource, () => clearRestore(), { flush: 'sync' })
+function limitRestorePaste(event) {
+  const field = event.currentTarget
+  const remaining = restoreInputLimit - field.value.length + (field.selectionEnd - field.selectionStart)
+  if ((event.clipboardData?.getData('text/plain').length ?? 0) <= remaining) return
+  event.preventDefault()
+  clearRestore()
+  restoreError.value = 'invalid'
+}
+function parseRestoreLocator(raw) {
+  if (!raw || raw.length > restoreInputLimit) return null
+  let value
+  try { value = uniqueJson(raw) } catch { return null }
+  const hasKeys = (object, keys) => object && typeof object === 'object' && !Array.isArray(object) &&
+    Object.keys(object).length === keys.length && keys.every(key => Object.hasOwn(object, key))
+  if (hasKeys(value, ['ok', 'result']) && value.ok === true) value = value.result
+  if (!hasKeys(value, ['operation_id', 'plan_sha256', 'artifact_sha256', 'workbench_handoff'])) return null
+  const { operation_id, plan_sha256, artifact_sha256, workbench_handoff } = value
+  const uuid = id => typeof id === 'string' && id.length === 36 &&
+    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)
+  const digest = pin => typeof pin === 'string' && pin.length === 64 && /^[0-9a-f]{64}$/.test(pin)
+  if (!uuid(operation_id) || !digest(plan_sha256) || !digest(artifact_sha256) ||
+      !hasKeys(workbench_handoff, ['schema_version', 'scope', 'provenance_sha256', 'source_revision', 'source_sha256'])) return null
+  const { schema_version, scope, provenance_sha256, source_revision, source_sha256 } = workbench_handoff
+  if (schema_version !== 1 || !digest(provenance_sha256) || !uuid(source_revision) || !digest(source_sha256) ||
+      !hasKeys(scope, ['schema_version', 'workspace_id', 'project_id', 'graph_id', 'run_id', 'branch_id', 'layer']) ||
+      scope.schema_version !== 1 || scope.layer !== 'source' || scope.run_id !== null || scope.branch_id !== null ||
+      ![scope.workspace_id, scope.project_id, scope.graph_id].every(uuid)) return null
+  return value
+}
+async function reopenRestored() {
+  const source = restoreSource.value
+  if (locked.value || restorePending.value || !source || !props.methods.reopenRestored) return
+  const locator = parseRestoreLocator(restoreInput.value?.value)
+  clearRestore()
+  if (!locator) {
+    restoreError.value = 'invalid'
+    restoreInput.value?.focus()
+    return
+  }
+  const handoff = locator.workbench_handoff
+  if (handoff.scope.project_id !== source.project_id || handoff.source_revision !== source.source_revision ||
+      handoff.source_sha256 !== source.text_sha256) {
+    restoreError.value = 'sourceMismatch'
+    return
+  }
+  const owner = new AbortController()
+  restoreOwner = owner
+  restorePending.value = true
+  try {
+    const result = await props.methods.reopenRestored(JSON.parse(JSON.stringify(locator)), { ...source }, { signal: owner.signal })
+    if (restoreOwner !== owner) return
+    if (result?.state !== 'ready' || result.ready_origin?.provenance_sha256 !== handoff.provenance_sha256 || result.display_graph_id !== props.displayGraphId ||
+        result.operation_id !== locator.operation_id || result.plan_sha256 !== locator.plan_sha256 ||
+        result.receipt?.artifact_sha256 !== locator.artifact_sha256 ||
+        !Object.keys(handoff.scope).every(key => result.scope?.[key] === handoff.scope[key]) ||
+        result.source?.source_revision !== source.source_revision || result.source.source_name !== source.source_name ||
+        result.source.source_sha256 !== source.text_sha256 || !Array.isArray(result.receipt.files)) {
+      restoreError.value = 'failed'
+      return
+    }
+    restoredReceipt.value = { operation: result.operation_id, source: source.source_name, revision: source.source_revision,
+      provenance: handoff.provenance_sha256, artifact: result.receipt.artifact_sha256, files: result.receipt.files.map(({ name, size }) => ({ name, size })) }
+  } catch {
+    if (restoreOwner === owner) restoreError.value = 'failed'
+  } finally {
+    if (restoreOwner === owner) { restorePending.value = false; restoreOwner = null }
+  }
+}
 const suggestion = ref('')
 const profileActor = ref(''), profileResult = ref(null), profileError = ref(''), profilePending = ref(false)
 const inspectionReady = computed(() => {
@@ -259,6 +345,7 @@ watch(labels, (current, previous) => {
   if (current.length !== previous.length || current.some((label, index) => label !== previous[index])) changed()
 }, { flush: 'pre' })
 function clear() {
+  clearRestore()
   clearProfile()
   clearConfiguration()
   lifetime++; reviewEpoch++; plan.value = null; durable.value = null; attempted.value = false; pending.value = false
@@ -782,9 +869,34 @@ async function inspectConfiguration(event) {
     </article>
     <p v-if="plan?.state === 'planned' && (!plan.authorization.model_calls_enabled || !plan.authorization.ceiling_microusd)" class="limitations">{{ copy.disabled }}</p>
     <div class="actions"><button v-if="plan?.state === 'planned'" class="primary start" type="button" :disabled="!canStart" @click="durableRequest(true)">{{ copy.start }}</button><button v-if="durable" class="refresh" type="button" :disabled="locked" @click="durableRequest(false)">{{ copy.refresh }}</button><button class="clear" type="button" @click="clear">{{ copy.reset }}</button></div>
+    <section v-if="methods.reopenRestored" class="restore-preparation" aria-labelledby="preparation-restore-title">
+      <h3 id="preparation-restore-title">{{ copy.restore.title }}</h3>
+      <form @submit.prevent="reopenRestored">
+        <label for="preparation-restore-output">{{ copy.restore.label }}</label>
+        <p id="preparation-restore-hint" class="limitations">{{ restoreSource ? copy.restore.hint : copy.restore.inspect }}</p>
+        <textarea id="preparation-restore-output" ref="restoreInput" rows="3" class="mono" :maxlength="restoreInputLimit"
+          :disabled="!connected || !restoreSource" autocomplete="off" spellcheck="false" autocapitalize="off"
+          :aria-invalid="restoreError === 'invalid' ? 'true' : undefined"
+          :aria-describedby="restoreError ? 'preparation-restore-hint preparation-restore-feedback' : 'preparation-restore-hint'"
+          @paste="limitRestorePaste" @input="clearRestore(false)"></textarea>
+        <p id="preparation-restore-feedback" class="feedback" role="status" aria-live="polite" aria-atomic="true"><span v-if="restoreError">{{ copy.restore[restoreError] }}</span><span v-else-if="restorePending">{{ copy.restore.pending }}</span><span v-else-if="restoredReceipt">{{ copy.restore.opened }}</span></p>
+        <div class="actions"><button type="submit" :disabled="locked || restorePending || !restoreSource">{{ copy.restore.title }}</button></div>
+      </form>
+      <div v-if="restoredReceipt" class="restored-receipt">
+        <dl>
+          <dt>{{ copy.source }}</dt><dd>{{ restoredReceipt.source }}<br><span class="mono">{{ restoredReceipt.revision }}</span></dd>
+          <dt>{{ copy.operation }}</dt><dd class="mono">{{ restoredReceipt.operation }}</dd>
+          <dt>{{ copy.artifact }}</dt><dd class="mono">{{ restoredReceipt.artifact }}</dd>
+          <dt>{{ copy.restore.provenance }}</dt><dd class="mono">{{ restoredReceipt.provenance }}</dd>
+        </dl>
+        <h4>{{ copy.files }}</h4>
+        <ul><li v-for="file in restoredReceipt.files" :key="file.name">{{ file.name }} · {{ file.size }} {{ copy.bytes }}</li></ul>
+      </div>
+    </section>
   </section>
 </template>
 <style scoped>
+.restore-preparation{border-top:1px solid var(--border,#b9c4d2);margin-top:20px;padding-top:8px}
 .preparation-passage-modes input{width:20px;min-height:20px}
 .preparation-passage-group{border-top:1px solid var(--border,#b9c4d2);padding-block:8px}
 .preparation-passage-group:focus-visible{outline:3px solid var(--primary,#174d96);outline-offset:3px}

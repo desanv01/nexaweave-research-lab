@@ -17,7 +17,7 @@ from nexaweave_execution.paired_checkpoint_options import PAIRED_CHECKPOINT_ROUN
 
 from .portable_ready_bundle import MAX_FILE_BYTES, _sha, _validate_receipt, _validate_sources
 from .portable_ready_material import (
-    MAX_MATERIAL_BYTES, _provider_labels, _validate_files, verify_ready_material,
+    MAX_MATERIAL_BYTES, _provider_labels, _validate_files, verify_ready_material, portable_execution_controls,
 )
 from .research_bundle import BundleError, _fields, _int, _timestamp, _uuid, canonical, decode
 from .research_import import MAX_PROVENANCE_BYTES, remap_id
@@ -246,6 +246,9 @@ def _project(raw, expected_sha256, target, provider, lineage):
     _validate_files({"project": scope, "preparation": preparation, "receipt": receipt}, blobs)
 
     controls = {key: preparation[key] for key in ("platforms", "seed", "max_rounds")}
+    policy = portable_execution_controls(config, platforms, len(config["agent_configs"]))
+    if policy is not None:
+        controls["execution_controls"] = policy
     for key in (*TRANSFER_FIELDS, PAIRED_CHECKPOINT_ROUND):
         if key in config:
             controls[key] = config[key]

@@ -143,6 +143,8 @@ def main(argv=None):
     migrate = commands.add_parser("migrate", help="install or verify the eight catalogs")
     migrate.add_argument("--controlled-experiments", action="store_true",
                          help="install controlled variants and the experiment history catalog")
+    migrate.add_argument("--research-transfer", action="store_true",
+                         help="install the project transfer journal and enable recovered history indexing")
     migrate.add_argument(_RECONSTRUCTION_FLAG, action="store_true",
                          help="explicitly install or verify restored READY reconstruction authority")
     bind = commands.add_parser("bind-source", help="bind an owned project's source-layer scope")
@@ -168,6 +170,8 @@ def main(argv=None):
                        and _RECONSTRUCTION_FLAG.startswith(token)]
         if args.controlled_experiments and "--controlled-experiments" not in arguments:
             parser.error("spell --controlled-experiments in full")
+        if args.research_transfer and "--research-transfer" not in arguments:
+            parser.error("spell --research-transfer in full")
         if abbreviated:
             parser.error("unrecognized arguments: " + " ".join(abbreviated))
     try:
@@ -175,6 +179,11 @@ def main(argv=None):
         if args.command == "migrate":
             extra = {"controlled_experiments": True} if args.controlled_experiments else {}
             receipt = _migrate(connect, restored_ready_reconstruction=args.restored_ready_reconstruction, **extra)
+            if args.research_transfer:
+                from nexaweave_storage.transfer_journal import migrate as transfer_migration
+                with connect() as conn:
+                    transfer_migration(conn)
+                receipt["catalogs"].append("mf_transfer")
         elif args.command == "bind-source":
             receipt = _bind_source(connect, args)
         elif args.command == "register-legacy-report":

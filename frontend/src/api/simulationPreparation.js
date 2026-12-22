@@ -324,9 +324,43 @@ function publicSource(v) {
   fields(v, 'source_revision source_name source_sha256')
   uuid(v.source_revision); nonblank(v.source_name, 256); hash(v.source_sha256)
 }
+function preparationScope(v) {
+  fields(v, 'schema_version workspace_id project_id graph_id run_id branch_id layer')
+  if (v.schema_version !== 1 || v.layer !== 'source' || v.run_id !== null || v.branch_id !== null) bad()
+  for (const k of ['workspace_id', 'project_id', 'graph_id']) uuid(v[k])
+}
+
+export function restoredPreparationPins(value, inspectedSource) {
+  try {
+    const pins = detach(value)
+    fields(pins, 'artifact_sha256 provenance_sha256 source_revision source_sha256 scope')
+    preparationScope(pins.scope)
+    hash(pins.artifact_sha256); hash(pins.provenance_sha256)
+    uuid(pins.source_revision); hash(pins.source_sha256)
+    const source = preparationSource(inspectedSource, true)
+    if (source.project_id !== pins.scope.project_id || source.source_revision !== pins.source_revision ||
+        source.text_sha256 !== pins.source_sha256) bad()
+    return pins
+  } catch { bad('invalid_request') }
+}
+
 const immutable = 'schema_version display_graph_id scope project_revision operation_id source options actors projection_sha256 plan_sha256 graph_snapshot_atomic simulation_executed'.split(' ')
 const fingerprintFields = 'schema_version display_graph_id scope project_revision operation_id source options actors projection_sha256'.split(' ')
-export async function validatePreparationResult(value, { graph, payload, source, known, planning = false } = {}) {
+export async function validatePreparationResult(value, context) {
+  return validatePreparationReply(value, context)
+}
+
+// Only the dedicated read-only Status path may admit this portable receipt.
+export async function validateRestoredPreparationResult(value, { graph, payload, pins, inspected }) {
+  try {
+    const expected = restoredPreparationPins(pins, inspected.source)
+    const sourceName = inspected.source.source_name
+    const evidenceIds = new Set(inspected.passages.map(passage => passage.evidence_id))
+    return await validatePreparationReply(value, { graph, payload }, { expected, sourceName, evidenceIds })
+  } catch { bad() }
+}
+
+async function validatePreparationReply(value, { graph, payload, source, known, planning = false } = {}, restored) {
   try {
     // Freeze caller-owned replies before the asynchronous native manifest digest.
     value = detach(value)
@@ -335,11 +369,9 @@ export async function validatePreparationResult(value, { graph, payload, source,
     if (source) source = planning && payload.schema_version === 2 ? preparationSources(source, payload) : detach(source)
     if (enc.encode(JSON.stringify(value)).length > 262144) bad()
     const multiple = value.schema_version === 2
-    fields(value, 'schema_version display_graph_id scope project_revision operation_id source options actors projection_sha256 plan_sha256 state progress error_code authorization receipt graph_snapshot_atomic model_calls_started simulation_executed' + (multiple ? ' sources' : ''))
+    fields(value, 'schema_version display_graph_id scope project_revision operation_id source options actors projection_sha256 plan_sha256 state progress error_code authorization receipt graph_snapshot_atomic model_calls_started simulation_executed' + (multiple ? ' sources' : '') + (restored ? ' ready_origin' : ''))
     if (typeof graph !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(graph) || value.display_graph_id !== graph || ![1, 2].includes(value.schema_version) || value.graph_snapshot_atomic !== false || value.simulation_executed !== false || typeof value.model_calls_started !== 'boolean') bad()
-    fields(value.scope, 'schema_version workspace_id project_id graph_id run_id branch_id layer')
-    if (value.scope.schema_version !== 1 || value.scope.layer !== 'source' || value.scope.run_id !== null || value.scope.branch_id !== null) bad()
-    for (const k of ['workspace_id', 'project_id', 'graph_id']) uuid(value.scope[k])
+    preparationScope(value.scope)
     int(value.project_revision, Number.MAX_SAFE_INTEGER, 1); uuid(value.operation_id)
     publicSource(value.source)
     if (multiple) {
@@ -347,11 +379,31 @@ export async function validatePreparationResult(value, { graph, payload, source,
       if (!equal(value.sources[0], value.source) || new Set(value.sources.map(s => s.source_revision)).size !== value.sources.length) bad()
     }
     preparationOptions(value.options, value.schema_version, value.sources?.map(item => item.source_revision))
+    if (restored) {
+      const { expected, sourceName, evidenceIds } = restored
+      fields(value.ready_origin, 'kind provenance_sha256')
+      if (!multiple || value.sources.length !== 1 || value.state !== 'ready' || value.ready_origin.kind !== 'portable_restore' ||
+          value.ready_origin.provenance_sha256 !== expected.provenance_sha256 ||
+          !equal(value.scope, expected.scope) || value.authorization?.model_calls_enabled !== false ||
+          value.authorization.ceiling_microusd !== null || value.receipt?.artifact_sha256 !== expected.artifact_sha256) bad()
+      const context = value.options.source_context
+      const bound = value.source
+      if (bound.source_revision !== expected.source_revision || bound.source_sha256 !== expected.source_sha256 ||
+          bound.source_name !== sourceName) bad()
+      if (context) {
+        const selected = context.sources.find(group => group.source_revision === expected.source_revision)
+        if (!selected || selected.evidence_ids.some(id => !evidenceIds.has(id))) bad()
+      }
+    }
     hash(value.projection_sha256); hash(value.plan_sha256)
+    const actorIds = new Set()
     list(value.actors, value.options.max_agents, (actor, index) => {
       fields(actor, 'source_entity_uuid name labels'); uuid(actor.source_entity_uuid); nonblank(actor.name, 1024)
       list(actor.labels, 50, label, 1)
-      if (new Set(actor.labels).size !== actor.labels.length || index && value.actors[index - 1].source_entity_uuid >= actor.source_entity_uuid || value.options.types?.length && !actor.labels.some(l => value.options.types.includes(l))) bad()
+      if (actorIds.has(actor.source_entity_uuid) || new Set(actor.labels).size !== actor.labels.length ||
+          !restored && index && value.actors[index - 1].source_entity_uuid >= actor.source_entity_uuid ||
+          value.options.types?.length && !actor.labels.some(l => value.options.types.includes(l))) bad()
+      actorIds.add(actor.source_entity_uuid)
     }, 1)
     if (value.options.dynamic_bridge) validateDynamicBridge(value.options, value.actors.length)
     if (value.options.execution_controls) validateExecutionControls(value.options.execution_controls, value.options.platforms, value.actors.length)
@@ -369,7 +421,7 @@ export async function validatePreparationResult(value, { graph, payload, source,
     const ceiling = value.authorization.ceiling_microusd
     if (typeof value.authorization.model_calls_enabled !== 'boolean' || ceiling !== null && (typeof ceiling !== 'string' || !/^[1-9][0-9]{0,18}$/.test(ceiling) || ceiling.length === 19 && ceiling > '9223372036854775807') || value.authorization.model_calls_enabled && ceiling === null) bad()
     if (value.state === 'ready') {
-      if (value.progress.completed !== 100 || !value.model_calls_started) bad()
+      if (value.progress.completed !== 100 || value.model_calls_started === !!restored) bad()
       fields(value.receipt, 'simulation_id artifact_sha256 files')
       if (value.receipt.simulation_id !== 'sim_' + value.operation_id.replaceAll('-', '')) bad()
       hash(value.receipt.artifact_sha256)
@@ -392,7 +444,7 @@ export async function validatePreparationResult(value, { graph, payload, source,
         preparationSource(source)
         if (value.scope.project_id !== source.project_id || value.source.source_revision !== source.source_revision || value.source.source_revision !== payload.source_revision || value.source.source_sha256 !== source.text_sha256 || value.source.source_name !== source.source_name) bad()
       }
-    } else if (!known || value.plan_sha256 !== payload.plan_sha256) bad()
+    } else if ((!restored && !known) || value.plan_sha256 !== payload.plan_sha256) bad()
     if (known && [...immutable, ...(multiple ? ['sources'] : [])].some(k => !equal(value[k], known[k]))) bad()
     if (known?.model_calls_started && !value.model_calls_started || known?.receipt && (value.state !== 'ready' || !equal(value.receipt, known.receipt))) bad()
     if (enc.encode(JSON.stringify(value)).length > 262144) bad()

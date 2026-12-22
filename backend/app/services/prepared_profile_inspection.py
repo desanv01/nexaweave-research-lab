@@ -235,7 +235,7 @@ class PreparationReadAuthority:
                     source_sha256=retained.text_sha256, byte_length=retained.byte_length,
                     codepoint_length=retained.codepoint_length, passages=passages)
 
-    def _owned_row(self, row, *, expected_revision=None, deadline=None, check=None):
+    def _owned_row(self, row, *, expected_revision=None, deadline=None, check=None, historical_receipt=False):
         """Reauthorize all frozen documents; status may use current project revision."""
         from nexaweave_execution.preparation_contracts import validate_preparation_sources
 
@@ -249,8 +249,14 @@ class PreparationReadAuthority:
             selection = public['options'].get('source_context')
             if selection is not None:
                 if (expected_revision is not None and expected_revision != row.project_revision
-                        or digest(row.frozen['graph']) != public['projection_sha256']
-                        or row.frozen['graph'] != _selected_graph(row.frozen['graph'], sources, check)):
+                        or digest(row.frozen['graph']) != public['projection_sha256']):
+                    raise PreparationError('conflict')
+                if historical_receipt and row.state == 'ready' and row.model_calls_started is False:
+                    # Restored receipts describe a historical projection. Reapplying the
+                    # current planning filter would change the archived graph. Only the
+                    # read-only receipt path can use its verified transfer provenance.
+                    self.store.restored_ready_origin(row, self.scope_dto)
+                elif row.frozen['graph'] != _selected_graph(row.frozen['graph'], sources, check):
                     raise PreparationError('conflict')
                 expected_revision = row.project_revision
 

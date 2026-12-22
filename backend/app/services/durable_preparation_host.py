@@ -484,7 +484,8 @@ class DurablePreparationHost(PreparationReadAuthority):
         from nexaweave_execution.budget import ReservationState
         payload = validate_payload('start', payload)
         row = self._row(payload)
-        scope, _, retained = self._owned_row(row, expected_revision=row.project_revision)
+        scope, _, retained = self._owned_row(row, expected_revision=row.project_revision,
+                                             historical_receipt=True)
         if retained.text_sha256 != row.frozen['public']['source']['source_sha256']:
             raise PreparationError('conflict')
         if row.state != 'planned':
@@ -574,7 +575,7 @@ class DurablePreparationHost(PreparationReadAuthority):
     def status(self, payload):
         payload = validate_payload('status', payload)
         row = self._row(payload)
-        _, project, _ = self._owned_row(row)
+        _, project, _ = self._owned_row(row, historical_receipt=True)
         lookup = getattr(self.scheduler, 'recover', None)
         if row.state in {'queued', 'preparing', 'uncertain'} and callable(lookup):
             row = self._recover_dispatch(row, payload, lookup)
@@ -587,7 +588,7 @@ class DurablePreparationHost(PreparationReadAuthority):
         result = self._dto(row, 'status', payload)
         if row.frozen['public']['schema_version'] == 2:
             revision = row.project_revision if 'ready_origin' in result else None
-            self._owned_row(row, expected_revision=revision)
+            self._owned_row(row, expected_revision=revision, historical_receipt=True)
         return result
 
     def seed_pair(self, payload):

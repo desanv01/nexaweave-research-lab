@@ -349,7 +349,7 @@ def _restored_candidate(plan, ready, transfer_sha256, projection, frozen):
                 or public['display_graph_id'] != target['display_graph_id']):
             raise ValueError
         controls = {key: options[key] for key in ('platforms', 'seed', 'max_rounds')}
-        for key in (*TRANSFER_FIELDS, PAIRED_CHECKPOINT_ROUND):
+        for key in (*TRANSFER_FIELDS, PAIRED_CHECKPOINT_ROUND, 'execution_controls'):
             if key in options:
                 controls[key] = options[key]
         if (canonical(provenance['native_controls']) != canonical(controls)
@@ -500,7 +500,7 @@ def _restored_origin(row, saved):
         } or type(target['revision']) is not int or datetime.fromisoformat(stamp).utcoffset() != timezone.utc.utcoffset(None):
             raise ValueError
         controls = {key: options[key] for key in ('platforms', 'seed', 'max_rounds')}
-        for key in (*TRANSFER_FIELDS, PAIRED_CHECKPOINT_ROUND):
+        for key in (*TRANSFER_FIELDS, PAIRED_CHECKPOINT_ROUND, 'execution_controls'):
             if key in options:
                 controls[key] = options[key]
         if canonical(projection['native_controls']) != canonical(controls):

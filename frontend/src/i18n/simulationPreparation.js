@@ -39,6 +39,15 @@ function liveCopy(labels) {
 }
 export const preparationCopy = {
   en: {
+    restore: {
+      title: 'Reopen restored preparation', label: 'Restore receipt',
+      hint: 'Paste the JSON from a successful restore with a Workbench handoff, or paste its result object.',
+      inspect: 'Inspect the restored PDF in the Source Library first.',
+      pending: 'Reading the restored receipt…', provenance: 'Restore provenance SHA-256', opened: 'Restored inputs are read-only. Launch is disabled.',
+      invalid: 'Use the restore output with a Workbench handoff. Request the handoff with workbench_handoff set to true.',
+      sourceMismatch: 'Inspect the PDF for this handoff in the Source Library, then paste the receipt again.',
+      failed: 'The receipt could not be verified. Check the inspected source and paste its restore output again.',
+    },
     pairedCheckpoint: {
       label: 'Latest round for paired capture', range: last => last === 1 ? '(round 1)' : `(rounds 1–${last})`,
       default: 'Use default (round 1 if eligible)',
@@ -145,6 +154,15 @@ export const preparationCopy = {
     errors: { invalid_request: 'Check the selected source and preparation options.', not_found: 'This owned operation or source was not found.', unauthorized: 'Authorization expired. Reconnect.', origin_denied: 'The protected connection was denied.', conflict: 'The plan or project revision changed, or Start was already attempted.', busy: 'The preparation service is busy.', tombstoned: 'This source binding is no longer available.', empty_selection: 'No eligible actors match these types.', result_too_large: 'The bounded preparation result is too large.', preparation_unavailable: 'Trusted preparation is unavailable on this host.', model_calls_disabled: 'Trusted model calls are disabled.', budget_denied: 'The shared spending cap denied the reservation.', preparation_failed: 'Preparation failed; no ready publication is authorized.', preparation_cancelled: 'Durable preparation was cancelled.', preparation_uncertain: 'The outcome is uncertain. Refresh; do not restart.', timeout: 'The request timed out. Refresh a started operation.', transport_failure: 'The reply was lost. Refresh a started operation.', invalid_reply: 'The reply did not match the complete preparation contract.', internal_error: 'The preparation service could not complete this request.' }
   },
   zh: {
+    restore: {
+      title: '重新打开已恢复的准备记录', label: '恢复回执',
+      hint: '粘贴恢复成功后包含工作台交接信息的 JSON，或其中的 result 对象。',
+      inspect: '请先在来源库查看已恢复的 PDF。',
+      pending: '正在读取恢复回执…', provenance: '恢复来源 SHA-256', opened: '已恢复的输入为只读，无法启动。',
+      invalid: '请使用包含工作台交接信息的恢复输出。将恢复请求中的 workbench_handoff 设为 true 即可获取。',
+      sourceMismatch: '请在来源库查看与此交接信息对应的 PDF，再次粘贴回执。',
+      failed: '无法验证回执。请核对已查看的来源，再次粘贴对应的恢复输出。',
+    },
     pairedCheckpoint: {
       label: '双平台最晚保存检查点的轮次', range: last => last === 1 ? '（第 1 轮）' : `（第 1 至 ${last} 轮）`,
       default: '使用默认值（符合条件时为第 1 轮）',
@@ -250,6 +268,15 @@ export const preparationCopy = {
     errors: { invalid_request: '请检查来源和准备选项。', not_found: '未找到属于此项目的操作或来源。', unauthorized: '授权已过期，请重新连接。', origin_denied: '受保护连接被拒绝。', conflict: '计划或项目版本已更改，或已尝试启动。', busy: '准备服务正忙。', tombstoned: '此来源绑定已不可用。', empty_selection: '没有符合所选类型的角色。', result_too_large: '准备结果超出限制。', preparation_unavailable: '此主机的可信准备服务不可用。', model_calls_disabled: '可信模型调用已禁用。', budget_denied: '共享支出上限拒绝了预留。', preparation_failed: '准备失败，没有已授权的就绪发布。', preparation_cancelled: '持久准备任务已取消。', preparation_uncertain: '结果不确定，请刷新，不要重新启动。', timeout: '请求超时，请刷新已启动操作。', transport_failure: '回复丢失，请刷新已启动操作。', invalid_reply: '回复不符合完整准备协议。', internal_error: '准备服务无法完成此请求。' }
   },
   ms: {
+    restore: {
+      title: 'Buka semula penyediaan yang dipulihkan', label: 'Resit pemulihan',
+      hint: 'Tampalkan JSON daripada pemulihan yang berjaya dengan serahan Workbench atau objek result di dalamnya.',
+      inspect: 'Periksa PDF yang dipulihkan dalam Pustaka Sumber dahulu.',
+      pending: 'Sedang membaca resit pemulihan…', provenance: 'Asal pemulihan SHA-256', opened: 'Input yang dipulihkan hanya boleh dibaca. Pelancaran dilumpuhkan.',
+      invalid: 'Gunakan output pemulihan yang mengandungi serahan Workbench. Tetapkan workbench_handoff kepada true dalam permintaan pemulihan.',
+      sourceMismatch: 'Periksa PDF untuk serahan ini dalam Pustaka Sumber, kemudian tampalkan semula resit.',
+      failed: 'Resit tidak dapat disahkan. Semak sumber yang diperiksa dan tampalkan semula output pemulihannya.',
+    },
     pairedCheckpoint: {
       label: 'Pusingan terakhir untuk menyimpan titik semak berpasangan', range: last => last === 1 ? '(pusingan 1)' : `(pusingan 1–${last})`,
       default: 'Gunakan nilai lalai (pusingan 1 jika layak)',

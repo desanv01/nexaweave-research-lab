@@ -21,7 +21,7 @@ RETURN e.uuid AS uuid, e.group_id AS episode_group, m.group_id AS marker_group,
        e.name AS name, e.source AS source_id, e.source_description AS content_sha256,
        CASE WHEN size(e.content) <= 32768 THEN e.content ELSE null END AS content,
        e.created_at AS created_at, e.valid_at AS valid_at,
-       m.asserted_valid_at AS asserted_valid_at, m.sha256 AS marker_sha256,
+       properties(m)['asserted_valid_at'] AS asserted_valid_at, m.sha256 AS marker_sha256,
        m.fingerprint AS fingerprint, m.status AS status, m.evidence_ids AS evidence_ids
 LIMIT $limit
 """

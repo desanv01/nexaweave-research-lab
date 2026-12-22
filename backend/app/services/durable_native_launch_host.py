@@ -181,10 +181,15 @@ class DurableNativeLaunchHost:
                 'factory_sha256':hashlib.sha256(raw).hexdigest()}
 
     def _preparation(self, descriptor):
-        from .preparation_client import validate_receipt
+        from .preparation_client import PreparationError, validate_receipt
         ref = {'schema_version':1,'operation_id':descriptor['operation_id'],'plan_sha256':descriptor['plan_sha256']}
         row = self.preparation._row(ref)
-        self.preparation._owned_row(row,expected_revision=row.project_revision)
+        try:
+            self.preparation._owned_row(row,expected_revision=row.project_revision)
+        except PreparationError as exc:
+            if exc.code != 'conflict':
+                raise
+            raise NativeLaunchError('conflict') from None
         if row.state != 'ready' or row.receipt is None:
             raise NativeLaunchError('conflict')
         validate_receipt(row.receipt,str(row.operation_id),row.frozen['public']['options']['platforms'])

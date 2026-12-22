@@ -136,12 +136,74 @@ def _state(value, identity, platforms):
     return count
 
 
+def portable_execution_controls(config, platforms, count):
+    """Invert feed_policy.freeze exactly. Imported controls never imply permission."""
+    import copy
+    if "execution_controls" not in config:
+        if "feed_policy_version" in config:
+            raise BundleError()
+        return None
+    value = copy.deepcopy(config["execution_controls"])
+    _fields(value, "schema_version recommendation_presets initial_follows agent_activity")
+    _int(value["schema_version"], 1, 1)
+    if PAIRED_CHECKPOINT_ROUND in config:
+        raise BundleError()
+    value["ranked"] = "feed_policy_version" in config
+    if value["ranked"]:
+        _int(config["feed_policy_version"], 1, 1)
+    presets = {"twitter": ("balanced_random", "following_only"),
+               "reddit": ("compact_popularity", "broad_popularity")}
+    for key in ("recommendation_presets", "initial_follows"):
+        if type(value[key]) is not dict or set(value[key]) - set(platforms):
+            raise BundleError()
+    for platform, name in value["recommendation_presets"].items():
+        if name not in presets[platform]:
+            raise BundleError()
+    for edges in value["initial_follows"].values():
+        seen = set()
+        if type(edges) is not list or len(edges) > 1000:
+            raise BundleError()
+        for edge in edges:
+            _fields(edge, "follower_agent_id followee_agent_id")
+            pair = (edge["follower_agent_id"], edge["followee_agent_id"])
+            for actor in pair:
+                _int(actor, 0, count-1)
+            if pair in seen or pair[0] == pair[1]:
+                raise BundleError()
+            seen.add(pair)
+    seen = set()
+    if type(value["agent_activity"]) is not list:
+        raise BundleError()
+    for item in value["agent_activity"]:
+        if type(item) is not dict or set(item) - {"agent_id","activity_probability","timezone_offset_minutes","active_hours"}:
+            raise BundleError()
+        _int(item["agent_id"], 0, count-1)
+        if item["agent_id"] in seen:
+            raise BundleError()
+        seen.add(item["agent_id"])
+        _int(item.get("timezone_offset_minutes", 0), -720, 840)
+        hours = item.get("active_hours", [])
+        if type(hours) is not list or len(set(hours)) != len(hours):
+            raise BundleError()
+        for hour in hours:
+            _int(hour, 0, 23)
+        if "activity_probability" in item:
+            p = item.pop("activity_probability")
+            _number(p, 0, 1)
+            percent = round(p * 100)
+            if percent / 100 != p:
+                raise BundleError()
+            item["probability_percent"] = percent
+    return value
+
+
 def _config(value, identity, platforms, count, max_rounds):
     fields = _CONFIG_FIELDS
-    for key in (*TRANSFER_FIELDS, PAIRED_CHECKPOINT_ROUND):
+    for key in (*TRANSFER_FIELDS, PAIRED_CHECKPOINT_ROUND, "execution_controls", "feed_policy_version"):
         if key in value:
             fields += " " + key
     _fields(value, fields)
+    portable_execution_controls(value, platforms, count)
     if any(value[key] != expected for key, expected in identity.items()):
         raise BundleError()
     _provider_labels(value)
