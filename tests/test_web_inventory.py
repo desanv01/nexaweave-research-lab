@@ -56,6 +56,7 @@ class WebInventoryTests(unittest.TestCase):
                 loc = "node_modules/" + path
                 manifest = {"name": package, "version": version, "license": "MIT", **deps}
                 files = {"package.json": json.dumps(manifest).encode(), "index.js": b"export default 1"}
+                files["LICENSE"] = b"fixture license"
                 archive = io.BytesIO()
                 with tarfile.open(fileobj=archive, mode="w:gz") as tar:
                     for filename, data in files.items():
@@ -184,6 +185,10 @@ class WebInventoryTests(unittest.TestCase):
             files[name] = {"kind": "asset", "inputs": [], "sha256": web.digest(raw), "size": len(raw)}
         files["icon.png"].update(kind="public", inputs=[source("public/icon.png")])
         files["index.html"]["inputs"] = [source("index.html")]
+        notice = b"=== a@1.0.0 / LICENSE ===\nfixture license\n\n"
+        write(dist / web.NOTICES, notice)
+        files[web.NOTICES] = dict(kind="asset", inputs=[source("node_modules/a/LICENSE")],
+                                  sha256=web.digest(notice), size=len(notice))
         module = source("node_modules/a/index.js")
         module["chunks"] = {"assets/main.js": 6}
         files["assets/main.js"].update(kind="chunk", modules=[module["source"]], entry=True,
@@ -193,6 +198,28 @@ class WebInventoryTests(unittest.TestCase):
                                                       "package.json", "package-lock.json")],
                         "modules": {module["source"]: module}})
         return dist
+
+    def test_generated_helpers_require_their_recorded_supplier(self):
+        for key, name in web.HELPERS.items():
+            path = "frontend/node_modules/" + name + "/package.json"
+            self.assertEqual(web.module_origin(key, {"source": path}), path)
+            with self.assertRaises(web.InventoryError):
+                web.module_origin(key, {"source": None})
+        with self.assertRaises(web.InventoryError):
+            web.module_origin("virtual:unknown", {"source": "frontend/node_modules/vite/package.json"})
+
+    def test_absent_or_rehashed_notice_is_rejected(self):
+        dist = self.create_ui()
+        proof = json.loads(self.proof.read_bytes())
+        item = proof["files"].pop(web.NOTICES)
+        (dist / web.NOTICES).unlink()
+        js(self.proof, proof)
+        self.refuses("missing_notices", "--provenance", self.proof)
+        raw = b"incomplete"
+        write(dist / web.NOTICES, raw)
+        proof["files"][web.NOTICES] = dict(item, size=len(raw), sha256=web.digest(raw))
+        js(self.proof, proof)
+        self.refuses("notice_difference", "--provenance", self.proof)
 
     def test_built_files_and_embedded_mapping(self):
         dist = self.create_ui()

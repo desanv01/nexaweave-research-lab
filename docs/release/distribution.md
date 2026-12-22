@@ -1,5 +1,28 @@
 # Windows x64 distribution review
 
+## Change notice and matching source
+
+On 23 December 2026 the NexaWeave project changed MiroFish distribution
+tooling, dependency selection, startup guidance and frontend packaging.
+Retain the inherited copyright notices, root LICENSE, THIRD_PARTY_NOTICES.md,
+docs/upstream patch register and frontend/dist/THIRD-PARTY-NOTICES.txt.
+The knowledge wheel is an integral project component under the project
+license. Never redistribute it apart from its notices and matching source.
+
+Supply the matching source ZIP alongside the application ZIP, at no extra
+charge, including all build and installation scripts. Read source_revision
+and source_sha256 from the application manifest. Verify the source ZIP
+against that digest and the separately trusted revision before use.
+The repository path for browsing the exact tree is
+`https://github.com/desanv01/nexaweave-research-lab/tree/<source_revision>`.
+Keep the offline source available even when repository access changes.
+For modified network deployments provide all users prominent access to the
+corresponding source. Review this before any deployment. Neither ZIP includes
+service images, an installed third-party Python environment or model assets.
+The local OASIS patch delays optional recommendation imports. Its source,
+original digest and transformation are in tools/apply_native_import_patch.py.
+Do not distribute a patched environment with this package.
+
 This procedure makes a candidate for review. A successful build, a valid SBOM
 and a clean CI run each establish different facts. None authorizes release.
 The source-based application needs two interpreters, existing services and

@@ -95,6 +95,8 @@ class PortableApplication(unittest.TestCase):
             "files": {
                 "icon.png": emit("icon.png", b"icon", "public", inputs=[origin("frontend/public/icon.png")]),
                 "index.html": emit("index.html", b"html", "asset", inputs=[origin("frontend/index.html")]),
+                "THIRD-PARTY-NOTICES.txt": emit("THIRD-PARTY-NOTICES.txt", b"notice", "asset",
+                                                inputs=[origin("LICENSE")]),
                 "assets/main.js": emit("assets/main.js", b"ui", "chunk", entry=True,
                                        modules=["frontend/src/main.js"], lazy=[], imports=[], css=[], assets=[]),
             },

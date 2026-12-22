@@ -31,7 +31,7 @@ SCRIPTS = (
     "run_twitter_simulation", "simulation_action_trace",
 )
 REQUIRED = (
-    "LICENSE", *src.RETAINED_NOTICE_PATHS, "docs/upstream/import-notes.md",
+    "LICENSE", *src.RETAINED_NOTICE_PATHS, "docs/upstream/import-notes.md", "docs/release/distribution.md",
     "docs/upstream/archive-manifest.json", "docs/upstream/patches.json",
     "backend/app/__init__.py", "backend/app/config.py", "backend/run.py",
     "backend/app/services/managed_research_startup.py", "backend/app/services/native_controls.py",
@@ -122,9 +122,11 @@ def frontend(files, reader, dist, proof):
         return path
 
     require({check_input(i) for i in receipt["inputs"]} == WEB_INPUTS, "ui_build_inputs")
-    for module in modules.values():
-        if module["source"] is not None:
-            check_input(module)
+    for key, module in modules.items():
+        web.module_origin(key, module)
+        check_input(module)
+    require(web.NOTICES in rows and rows[web.NOTICES]["kind"] == "asset"
+            and rows[web.NOTICES].get("inputs"), "missing_notices")
     require("frontend/src/main.js" in hashes, "ui_entry_missing")
     local(dist, directory=True)
     result = {}
@@ -133,7 +135,7 @@ def frontend(files, reader, dist, proof):
         if kind == "directory":
             continue
         native.safe_path(src.safe_name(path))
-        require(path in rows and (path in ("index.html", "icon.png") or
+        require(path in rows and (path in ("index.html", "icon.png", web.NOTICES) or
                 path.startswith("assets/") and path.endswith((
                     ".js", ".css", ".svg", ".png", ".jpg", ".webp", ".woff", ".woff2", ".ttf"
                 ))), "ui_file_set")

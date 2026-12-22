@@ -332,7 +332,8 @@ class Distribution:
         for item in web["inputs"]:
             check_input(item)
         for key, module in web["modules"].items():
-            ref = check_input(module) if module["source"] is not None else None
+            npm.module_origin(key, module)
+            ref = check_input(module)
             for chunk, length in module["chunks"].items():
                 require(files[chunk]["kind"] == "chunk" and key in files[chunk]["modules"]
                         and type(length) is int and length >= 0, "invalid_embedded_chunk")
@@ -472,6 +473,20 @@ def bind_runtime(index, payload, pin, proof, web, source_hash):
                               "hashes": hashes(value), "version": index.revision})
         index.record(ref, files if label.endswith(".zip") else {meta["wheel_path"]: wheel},
                      source=source_hash, supplier="NexaWeave")
+    index.links["runtime:application.zip"].update({"runtime:knowledge.whl", *index.groups["web"]})
+    index.links["runtime:knowledge.whl"].update(group + ":" + py.KNOWLEDGE for group in PY_LOCKS)
+    for ref in ("runtime:application.zip", "runtime:knowledge.whl",
+                *[group + ":" + py.KNOWLEDGE for group in PY_LOCKS]):
+        index.items[ref].setdefault("externalReferences", []).append({
+            "type": "source-distribution",
+            "url": "https://github.com/desanv01/nexaweave-research-lab/tree/" + index.revision,
+        })
+        evidence = index.rights[ref]
+        evidence["project_license_sha256"] = digest(index.source["LICENSE"])
+        evidence["matching_source_zip_sha256"] = source_hash
+        pin = next(p for p in index.items[ref]["properties"]
+                   if p["name"] == "nexaweave:rights_evidence_sha256")
+        pin["value"] = fingerprint(evidence)
 
 
 def build(args):

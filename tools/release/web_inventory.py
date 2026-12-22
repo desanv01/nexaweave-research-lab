@@ -432,6 +432,45 @@ def slash_relative(target_file, launcher):
     return os.path.relpath(target_file, start=os.path.dirname(launcher)).replace("\\", "/")
 
 
+NOTICES = "THIRD-PARTY-NOTICES.txt"
+HELPERS = {
+    "virtual:vite/modulepreload-polyfill.js": "vite",
+    "virtual:vite/preload-helper.js": "vite",
+    "virtual:plugin-vue%3Aexport-helper": "@vitejs/plugin-vue",
+}
+
+
+def module_origin(key, module):
+    name = module.get("source")
+    if key.startswith("virtual:"):
+        require(key in HELPERS and name == f"frontend/node_modules/{HELPERS[key]}/package.json",
+                "invalid_virtual_module")
+    else:
+        require(name and key.removeprefix("proxy:").partition("?")[0] == name, "invalid_module_id")
+    return name
+
+
+def verify_notices(reader, root, packages, embedded, files):
+    row = files.get(NOTICES)
+    require(row and row["kind"] == "asset", "missing_notices")
+    inputs, output = [], bytearray()
+    for ref in sorted(embedded):
+        loc = ref.removeprefix("frontend:")
+        folder = root / "frontend" / loc
+        manifest = parse(reader.read(folder / "package.json", MIB))
+        members = sorted(p for p in packages[loc] if (
+            "/" not in p and re.fullmatch(r"(?:licen[sc]e|notice|copying|copyright)(?:[._ -].*)?", p, re.I)
+            or p == "src/license_header" and manifest["name"] == "dompurify"))
+        require(members, "missing_package_notice")
+        for path in members:
+            inputs.append({"source": "frontend/" + loc + "/" + path, "sha256": packages[loc][path]})
+            content = reader.read(folder / path)
+            require(content.strip() and len(output) + len(content) <= MAX_FILE, "invalid_package_notice")
+            output.extend(f"=== {manifest['name']}@{manifest['version']} / {path} ===\n".encode())
+            output.extend(content + b"\n\n")
+    require(output and row["inputs"] == inputs and digest(output) == row["sha256"], "notice_difference")
+
+
 def web_inventory(reader, root, provenance, frontend):
     web = parse(reader.read(provenance, 32 * MIB))
     require(set(web) == {"schema", "node", "vite", "inputs", "files", "modules"} and web["schema"] == 1
@@ -504,14 +543,10 @@ def web_inventory(reader, root, provenance, frontend):
     for key, module in modules.items():
         require(module["chunks"], "unassigned_module")
         package = None
-        if module["source"] is None:
-            require(key.startswith("virtual:") and module["sha256"] is None, "invalid_virtual_module")
-            safe(key[8:].partition("?")[0])
-        else:
-            name = check_input(module)
-            require(key.removeprefix("proxy:").partition("?")[0] == name, "invalid_module_id")
-            if name.startswith("frontend/node_modules/"):
-                package = package_path(name.removeprefix("frontend/"))[0]
+        module_origin(key, module)
+        name = check_input(module)
+        if name.startswith("frontend/node_modules/"):
+            package = package_path(name.removeprefix("frontend/"))[0]
         if "?" in key:
             require(re.fullmatch("[0-9a-f]{64}", key.partition("?")[2]), "invalid_module_query")
         for chunk, length in module["chunks"].items():
@@ -519,6 +554,7 @@ def web_inventory(reader, root, provenance, frontend):
                     and type(length) is int and length >= 0, "invalid_module_chunk")
             if package and length:
                 embedded.setdefault("frontend:" + package, set()).add(chunk)
+    verify_notices(reader, root, frontend["packages"], embedded, files)
     web["embedded"] = {ref: sorted(names) for ref, names in embedded.items()}
     return web
 

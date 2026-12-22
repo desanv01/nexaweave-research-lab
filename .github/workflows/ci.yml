@@ -140,7 +140,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv export --locked --project backend --no-dev --no-emit-project --prune openai --prune zep-cloud --prune httpx --prune camel-oasis --prune camel-ai --prune pymupdf --prune charset-normalizer --prune chardet --prune pydantic --output-file "$RUNNER_TEMP/workbench-backend.txt" >/dev/null
+          uv export --locked --project backend --no-dev --no-emit-project --prune openai --prune zep-cloud --prune httpx --prune camel-oasis --prune camel-ai --prune mcp --prune pymupdf --prune charset-normalizer --prune chardet --prune pydantic --output-file "$RUNNER_TEMP/workbench-backend.txt" >/dev/null
           uv venv --python 3.12.13 "$RUNNER_TEMP/workbench-backend"
           uv pip install --require-hashes --python "$RUNNER_TEMP/workbench-backend/bin/python" -r "$RUNNER_TEMP/workbench-backend.txt"
           # Install pure shared execution contracts without pulling provider dependencies.
@@ -224,7 +224,7 @@ jobs:
         run: |
           set -euo pipefail
           authority="$RUNNER_TEMP/workbench-authority"
-          uv export --locked --project backend --no-dev --no-emit-project --extra native-store --prune openai --prune zep-cloud --prune httpx --prune camel-oasis --prune camel-ai --prune pymupdf --prune charset-normalizer --prune chardet --output-file "$RUNNER_TEMP/workbench-authority.txt" >/dev/null
+          uv export --locked --project backend --no-dev --no-emit-project --extra native-store --prune openai --prune zep-cloud --prune httpx --prune camel-oasis --prune camel-ai --prune mcp --prune pymupdf --prune charset-normalizer --prune chardet --output-file "$RUNNER_TEMP/workbench-authority.txt" >/dev/null
           uv venv --python 3.12.13 "$authority"
           uv pip install --require-hashes --python "$authority/bin/python" -r "$RUNNER_TEMP/workbench-authority.txt"
           wheels="$RUNNER_TEMP/workbench-authority-wheel"

@@ -38,7 +38,14 @@ function moduleIdentity(raw) {
     return { id: (raw.startsWith('\0') ? 'proxy:' : '') + info.source + suffix, ...info }
   }
   check(raw.startsWith('\0') && /^[a-z0-9_/:.~-]+$/i.test(filename))
-  return { id: 'virtual:' + clean(filename.replaceAll(':', '%3A')) + suffix, source: null, sha256: null }
+  const provider = new Map([
+    ['vite/modulepreload-polyfill.js', 'vite'],
+    ['vite/preload-helper.js', 'vite'],
+    ['plugin-vue:export-helper', '@vitejs/plugin-vue']
+  ]).get(filename)
+  check(provider && !suffix)
+  return { id: 'virtual:' + clean(filename.replaceAll(':', '%3A')),
+    ...source(path.join(frontend, 'node_modules', provider, 'package.json')) }
 }
 
 const [option, destination, ...extra] = process.argv.slice(2)
@@ -116,6 +123,32 @@ function copyPublic(directory, prefix = '') {
   }
 }
 copyPublic(path.join(frontend, 'public'))
+// Preserve exact notice bytes for every rendered package, including generated
+// helpers. The independent archive reader reconstructs and verifies this file.
+const packages = new Set()
+for (const { source: name, chunks } of Object.values(modules)) {
+  if (!name.startsWith('frontend/node_modules/') || !Object.values(chunks).some(n => n > 0)) continue
+  const offset = name.lastIndexOf('node_modules/') + 'node_modules/'.length
+  const tail = name.slice(offset)
+  packages.add(name.slice(0, offset) + tail.split('/').slice(0, tail.startsWith('@') ? 2 : 1).join('/'))
+}
+const parts = []
+const notices = []
+for (const loc of [...packages].sort()) {
+  const dir = path.join(root, loc)
+  const { name, version } = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'))
+  const members = fs.readdirSync(dir).filter(n => /^(?:licen[sc]e|notice|copying|copyright)(?:[._ -].*)?$/i.test(n))
+  if (name === 'dompurify') members.push('src/license_header')
+  check(members.length)
+  for (const entry of members.sort()) {
+    const file = path.join(dir, entry)
+    notices.push(source(file))
+    parts.push(Buffer.from('=== ' + name + '@' + version + ' / ' + entry + ' ===\n'),
+      fs.readFileSync(file), Buffer.from('\n\n'))
+  }
+}
+check(notices.length)
+emit('THIRD-PARTY-NOTICES.txt', Buffer.concat(parts), { kind: 'asset', inputs: notices })
 const inputs = ['vite.config.js', 'release-build.mjs', 'package.json', 'package-lock.json']
   .map(name => source(path.join(frontend, name)))
 const evidence = { schema: 1, node: process.versions.node, vite, inputs, files, modules }
