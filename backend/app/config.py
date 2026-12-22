@@ -23,6 +23,8 @@ class Config:
     SECRET_KEY = os.environ.get('SECRET_KEY', 'nexaweave-secret-key')
     DEBUG = os.environ.get('FLASK_DEBUG', 'False').lower() == 'true'
     SCANNED_PDF_OCR_ENABLED = os.environ.get('NEXAWEAVE_SCANNED_PDF_OCR_ENABLED') == '1'
+    NEXAWEAVE_QUALITY_FILE = os.environ.get('NEXAWEAVE_QUALITY_FILE')
+    NEXAWEAVE_QUALITY_SHA256 = os.environ.get('NEXAWEAVE_QUALITY_SHA256')
     # Explicit browser Origin policy. The factory reads the environment at
     # startup unless a subclass overrides this attribute.
     NEXAWEAVE_ALLOWED_ORIGINS = ('http://localhost:3000', 'http://127.0.0.1:3000')

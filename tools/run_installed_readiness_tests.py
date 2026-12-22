@@ -109,7 +109,7 @@ DRIVERS = {
         ("portable_ready_episode_read.py", 8298, "7c78166d5d335429fc005adc08e7b6cb418dc1d3deb367713f3622f1695d3a3c"),
         ("graph_page_provider.py", 3465, "7499b0e7bb3ea4b724ca53c5e0ceaf44c814b5fa588e15709eefba2580cb742d"),
         ("investigation_history.py", 17942, "6fac08ecf731b9ecbd6c0010fc09b1c26aef2580ee65051889f4db136a845d29"),
-        ("investigation_rank.py", 12678, "10812b071e237fec4ad4d8ea3f0350068dc140cff370835381a9bc19db17c064"),
+        ("investigation_rank.py", 13592, "5f3452ce71837659c20756f4c72e946946f52b343af3f91884a2e71373b1a2a0"),
         ("investigation_models.py", 3242, "56338cf47ddac2b0729f684b265c3553938c610324b2e97cc138e3e25701ed8c"),
         ("investigation_contract.py", 2738, "41a71e5cb3fdcb0ee16e53e690dc196936bc38e5e7fd11faeae8d72bf380cffb"),
         ("investigation.py", 16883, "511b63e21490ee3b9a4838453a346d786c456a5ca844f1d29d6b47d1c5507547"),
@@ -207,7 +207,8 @@ STARTUP = (
     ("backend/app/services/project_access.py", 5967, "7661da751962f905eb27426e85f595da2ab5e4f95804d5f241c45d6f740886ab"),
     ("backend/app/connected_report_api.py", 6017, "c0da1226c2452607805d9871569bea7ae591939239c3e4cfb6073913c1dda254"),
     ("backend/app/connected_followup_api.py", 5753, "30f4e1c8423b78b9de4107d843527926b3620fbeff2feee2682b191640e5f0f3"),
-    ("backend/app/knowledge_read_app.py", 19431, "3122580403dea06817f7558f0e2b997593e603d8000689e759a288834b043b0f"),
+    ("backend/app/services/quality_results.py", 8249, "9e8424d65c0ddf5d026973fa3b838f7c7063c00a7e84763fbfc191313f256ab8"),
+    ("backend/app/knowledge_read_app.py", 19526, "f7d0be0e7864e9c390d551caa367e2fd7f7b67bd558c8c8087b5cd0380e73270"),
     ("backend/app/api/graph.py", 46126, "20817a6d4c5feec2b7c4b8190bd17394d7ac89bdf1810100346982e8e5e33f9e"),
     ("backend/app/services/report_gateway.py", 10386, "3009157f6f513e90d7f6a34ac973268ec5fd4bf8221549feca2e67fb9ec24b32"),
     ("backend/app/services/research_transport.py", 8579, "04418ee2a9f7e5acd1a7938c0e266723e409023b20db6321ec3a26ffbd64052b"),
@@ -251,7 +252,7 @@ STARTUP = (
     ("backend/app/services/managed_recovery.py", 5122, "bf8873adb98e10d9665e5605c8f8149ae378077f844c4e6358b65d0b3d58f0dd"),
     ("backend/run.py", 2562, "07e6dd51ac86f117ab9f84e8468c1c7b2ac694ea1cd9041a405f829753f6833c"),
     ("backend/app/services/managed_research_startup.py", 35476, "9b09b9a994198584dfbcc71ba2622a5a07414aceb96ec2f1d796ffd6b4f135f1"),
-    ("backend/app/config.py", 4021, "af4cc31f93e9ba5a3c2a195d7e443d36df9fcb821228067260c8737420d723e6"),
+    ("backend/app/config.py", 4165, "3999d0579c5ca89796c42db5db6a3382bf46c7f540ba4c6df428c23038a28f72"),
     ("backend/app/services/knowledge_read_facade.py", 9471, "2b037627636226aae3b0ac52e58bc6d70d1bfa803fb1fcf393a7fa721d782cd4"),
 )
 PG_HOST, PG_PORT = "127.0.0.1", 15432

@@ -14,6 +14,28 @@ def passage(key, excerpt):
     return dict(evidence_id=key, excerpt=excerpt, source_revision="edition")
 
 
+@pytest.mark.parametrize("locator", ["page 7", "第7页", "halaman 7"])
+def test_page_hint_preserves_evidence_and_component_rankings(locator):
+    from nexaweave_knowledge.investigation_rank import _page_votes
+    assert not _page_votes("North " + locator, {"unrelated": dict(declared_page=7, excerpt="第一季度")})
+    rows = [dict(passage("old", "North quota"), declared_page=2),
+            dict(passage("cell", "North 21"), declared_page=7),
+            dict(passage("other", "South"), declared_page=7)]
+    def embed(texts):
+        return [[1, 0] if text != "North 21" else [0, 1] for text in texts]
+
+    question = f"North quota {locator}"
+    without = compare(question, [passage(r["evidence_id"], r["excerpt"]) for r in rows],
+                      [], limit=3, check=check, embed=embed)
+    actual = compare(question, rows, [], limit=3, check=check, embed=embed)
+    assert actual["hybrid"][0]["evidence_id"] == "cell"
+    for name in ("lexical", "embedding", "graph"):
+        assert actual[name] == without[name]
+    assert rows[1]["excerpt"] == "North 21"
+    assert all(hit["evidence_id"] != "cell" for hit in rank(
+        question, rows[::2], [], method="hybrid", limit=3, check=check, embed=embed))
+
+
 def edge(key, start, end, name, *ids):
     return dict(provider_id=key, source_node_id=start, target_node_id=end,
                 name=name, fact=f"{start} {name} {end}", evidence_ids=list(ids))

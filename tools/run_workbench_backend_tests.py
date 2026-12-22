@@ -12,7 +12,7 @@ TARGETS = ('test_knowledge_evidence_client.py', 'test_knowledge_evidence_app.py'
            'test_knowledge_reader.py', 'test_knowledge_read_app.py',
            'test_knowledge_population.py', 'test_knowledge_cold_start.py',
            'test_source_library_api.py', 'test_group10_research.py',
-           'test_project_access14.py')
+           'test_project_access14.py', 'test_quality_results.py')
 
 
 def child():
