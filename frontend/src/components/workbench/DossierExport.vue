@@ -2,11 +2,13 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { copyFor } from '../../i18n/workbench.js'
 import { prepareDossierExport } from '../../api/dossierExport.js'
+import { mayDeliver } from '../../api/access14.js'
 const props = defineProps({ result: Object, locale: { type: String, default: 'en' } })
 const copy = computed(() => copyFor(props.locale).exports)
 const feedback = ref('')
-let ownedUrl = null, cleanupTimer = null
+let ownedUrl = null, cleanupTimer = null, epoch = 0
 function cleanup() {
+  epoch++
   if (cleanupTimer !== null) { clearTimeout(cleanupTimer); cleanupTimer = null }
   if (ownedUrl !== null) {
     const url = ownedUrl; ownedUrl = null
@@ -15,12 +17,14 @@ function cleanup() {
 }
 watch(() => props.result, () => { cleanup(); feedback.value = '' }, { flush: 'sync' })
 onBeforeUnmount(cleanup)
-function download(format) {
+async function download(format) {
   cleanup(); feedback.value = ''
+  const life = epoch
   const prepared = prepareDossierExport(props.result, format)
   if (!prepared.ok) { feedback.value = prepared.code; return }
   let anchor = null
   try {
+    if (!await mayDeliver() || life !== epoch) return
     ownedUrl = URL.createObjectURL(new Blob([prepared.bytes], { type: prepared.mime }))
     anchor = document.createElement('a')
     anchor.href = ownedUrl; anchor.download = prepared.filename

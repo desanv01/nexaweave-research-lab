@@ -2,6 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { actorStates, audience, slotKey, validQuestions } from '../../api/actorInteractions.js'
 import { actorCopyFor } from '../../i18n/actorInteractions.js'
+import { draftLanguage, outputCopy, outputLanguages } from '../../i18n/outputLanguage.js'
+import { mayDeliver } from '../../api/access14.js'
 import AllowanceReview from './AllowanceReview.js'
 
 const props = defineProps({
@@ -9,6 +11,7 @@ const props = defineProps({
   selection: { type: Object, default: null },
 })
 const c = computed(() => actorCopyFor(props.locale))
+const output = computed(() => outputCopy(props.locale))
 const heading = ref(null), feedback = ref(null), review = ref(null), composer = ref(null)
 const busy = ref(false), error = ref(''), message = ref(''), pendingId = ref('')
 const page = shallowRef(null), roster = shallowRef(null), operation = shallowRef(null), result = shallowRef(null)
@@ -32,6 +35,7 @@ const money = n => Number.isSafeInteger(n) ? 'USD ' + (n / 1000000).toFixed(6) :
 const label = row => row.name + ' · ' + row.platform + ' #' + row.agent_id
 const limit = 10
 const reason = code => {
+  if (['unauthorized', 'origin_denied', 'source_denied', 'tombstoned', 'disconnected'].includes(code)) return 'denied'
   if (['invalid_reply', 'result_too_large', 'budget_denied', 'busy', 'model_calls_disabled'].includes(code)) return code
   if (['conflict', 'stale'].includes(code)) return 'conflict'
   if (['deadline', 'transport_failure', 'cancelled'].includes(code)) return 'lost'
@@ -56,7 +60,7 @@ function reset() {
   questions.value = ['']
   kind.value = 'interview'
   addressed.value = expired.value = false
-  language.value = props.locale
+  language.value = draftLanguage(props.locale)
 }
 onBeforeUnmount(invalidate)
 async function perform(action, input, accept, focus = null) {
@@ -68,11 +72,11 @@ async function perform(action, input, accept, focus = null) {
   try {
     const data = await props.channel.request(action, input)
     if (revision !== id) return
-    accept(data)
+    await accept(data)
   } catch (e) {
     if (revision !== id) return
     error.value = reason(e?.code)
-    if (['not_found', 'tombstoned', 'unauthorized', 'origin_denied', 'conflict'].includes(e?.code)) {
+    if (error.value === 'denied' || ['not_found', 'conflict'].includes(e?.code)) {
       reset()
       error.value = reason(e.code)
       return
@@ -132,7 +136,7 @@ function plan() {
     source, mode, context_sha256, operation_id, kind: kind.value, language: language.value,
     recipients: rows.value, questions: wording.value, predecessor_sha256: predecessor.value?.artifact_sha256 ?? null,
   }, data => {
-    if (data.model !== model || data.round !== round || data.ceiling_microusd !== cost.value || data.ceiling_microusd > remaining_microusd) {
+    if (data.language !== language.value || data.model !== model || data.round !== round || data.ceiling_microusd !== cost.value || data.ceiling_microusd > remaining_microusd) {
       error.value = 'conflict'
       return
     }
@@ -165,7 +169,10 @@ function read() {
   return perform('read', operation.value, data => { result.value = data }, review)
 }
 function download() {
-  return perform('download', operation.value, bytes => {
+  const current = operation.value
+  return perform('download', current, async bytes => {
+    const id = revision
+    if (!await mayDeliver() || id !== revision || current !== operation.value) return
     release?.()
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/json' }))
     const link = document.createElement('a')
@@ -241,8 +248,12 @@ function finish() {
             </label>
           </div>
           <label>{{ c.language }}
-            <select v-model="language" :disabled="!!predecessor"><option value="en">English</option><option value="zh">中文</option><option value="ms">Bahasa Melayu</option></select>
+            <select id="actor-language" v-model="language" :disabled="!!predecessor"
+              :aria-describedby="predecessor ? 'actor-language-inherited' : undefined">
+              <option v-for="(name, key) in outputLanguages" :key="key" :lang="key" :value="key">{{ name }}</option>
+            </select>
           </label>
+          <p v-if="predecessor" id="actor-language-inherited">{{ output.inherited }}</p>
         </fieldset>
         <fieldset v-if="!predecessor" :disabled="busy || !!pendingId">
           <legend>{{ c.participants }}</legend>
@@ -259,7 +270,7 @@ function finish() {
             </label>
           </div>
         </fieldset>
-        <p v-else>{{ c.previousAnswer }} · {{ predecessor.questions[0] }}<br>{{ predecessor.slots[0].answer }}</p>
+        <p v-else>{{ c.previousAnswer }} · {{ predecessor.questions[0] }}<br><span :lang="predecessor.language" dir="auto">{{ predecessor.slots[0].answer }}</span></p>
       </template>
       <p class="totals"><strong>{{ c.requested }} {{ rows.length }} · {{ c.unique }} {{ counts.unique }}</strong> · Twitter {{ counts.twitter }} · Reddit {{ counts.reddit }}</p>
       <p v-if="counts.unique < rows.length">{{ c.twin }}</p>
@@ -290,7 +301,7 @@ function finish() {
       </fieldset>
     </div>
     <article v-if="operation" ref="review" tabindex="-1">
-      <h3>{{ c[operation.kind] }} · {{ c[operation.state] }} · {{ operation.language }}</h3>
+      <h3>{{ c[operation.kind] }} · {{ c[operation.state] }} · {{ output[operation.language] }}</h3>
       <p role="status" aria-live="polite">
         {{ c.answered }} {{ operation.answered }}/{{ operation.requested }}
         <span v-if="active"> · {{ c.awaiting }} {{ operation.requested - operation.answered }}</span>

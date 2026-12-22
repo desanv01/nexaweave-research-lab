@@ -3,6 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { JSDOM } from 'jsdom'
+import { authorizedComponentImport } from './workbench-reader-fixture.mjs'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import { copyFor } from '../src/i18n/workbench.js'
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:5173/research' })
@@ -12,7 +13,7 @@ const file = new URL('../src/components/workbench/DossierExport.vue', import.met
 const { descriptor } = parse(readFileSync(file, 'utf8'), { filename: file.pathname })
 const compiled = compileScript(descriptor, { id: 'dossier-export', inlineTemplate: true, genDefaultAs: '__component' })
 let code = compiled.content.replace(/from (['"])vue\1/g, `from ${JSON.stringify(import.meta.resolve('vue'))}`)
-code = code.replace(/from (['"])(\.{1,2}\/[^'"]+)\1/g, (_match, _quote, relative) => `from ${JSON.stringify(new URL(relative, file).href)}`)
+code = code.replace(/from (['"])(\.{1,2}\/[^'"]+)\1/g, (_match, _quote, relative) => `from ${JSON.stringify(authorizedComponentImport(relative, file))}`)
 const component = (await import(`data:text/javascript;base64,${Buffer.from(`${code}\nexport default __component`).toString('base64')}`)).default
 const uuid = '11111111-1111-1111-1111-111111111111'
 function dossier(markdown = '\uFEFF# 中😀\r\n<script>alert(1)</script> &#60;img&#62; https://evil.test') {

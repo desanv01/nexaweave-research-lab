@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createHash, webcrypto } from 'node:crypto'
 import { JSDOM } from 'jsdom'
+import { authorizedComponentImport } from './workbench-reader-fixture.mjs'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import { copyFor } from '../src/i18n/workbench.js'
 
@@ -23,7 +24,7 @@ const { descriptor } = parse(readFileSync(file, 'utf8'), { filename: file.pathna
 const compiled = compileScript(descriptor, { id: path, inlineTemplate: true, genDefaultAs: '__component' })
 let code = compiled.content.replace(/from (['"])vue\1/g, `from ${JSON.stringify(import.meta.resolve('vue'))}`)
 code = code.replace(/from (['"])(\.{1,2}\/[^'"]+)\1/g,
-  (_match, _quote, relative) => `from ${JSON.stringify(new URL(relative, file).href)}`)
+  (_match, _quote, relative) => `from ${JSON.stringify(authorizedComponentImport(relative, file))}`)
 const Component = (await import(`data:text/javascript;base64,${Buffer.from(`${code}\nexport default __component`).toString('base64')}`)).default
 const revision = '11111111-1111-4111-8111-111111111111'
 const project = '22222222-2222-4222-8222-222222222222'

@@ -123,6 +123,8 @@ const followupRoute = method => `/api/connected-followup/${method}/${connection.
 const reportRoute = () => `/api/connected-report/status/${connection.display_graph_id}`
 const graphRoute = () => `/api/graph/data/${connection.display_graph_id}`
 const allowanceRoute = () => `/api/operations/${connection.display_graph_id}/allowance`
+const bindingRoute = '/api/projects/binding'
+let projectRevision
 const scope = () => page.locator('.connected-followup')
 const record = id => scope().locator(`.turn-record[data-turn-id="${id}"]`)
 function identity(payload, extra = '') {
@@ -188,7 +190,9 @@ function observe() {
     requestCount++; stageRequests++
     if (requestCount > 64 || stageRequests > 6) { fault = true; return }
     const url = new URL(request.url())
-    const allowed = request.method() === 'GET' && url.pathname === graphRoute()
+    const allowed = request.method() === 'GET' && (url.pathname === graphRoute() ||
+        (url.pathname === bindingRoute && request.postData() === null &&
+          request.headers()['authorization'] === `Bearer ${connection.bearer_token}`))
       || request.method() === 'POST' && (url.pathname === reportRoute()
         || (['followup-plan', 'followup-read'].includes(currentStage) && url.pathname === allowanceRoute())
         || ['plan', 'start', 'status', 'read', 'download', 'history'].some(method => url.pathname === followupRoute(method)))
@@ -232,7 +236,15 @@ async function exchange(route, method, action, cap, expectedRequest = null) {
     const request = response.request()
     check(request.url() === url && request.method() === method)
     check(request.headers()['authorization'] === `Bearer ${connection.bearer_token}`)
+    const revision = headers['x-project-revision']
+    digest(revision)
+    if (route === graphRoute()) projectRevision = revision
+    else {
+      check(revision === projectRevision)
+      if (route !== bindingRoute) check(request.headers()['x-project-revision'] === projectRevision)
+    }
     const raw = request.postData()
+    if (method === 'GET') check(raw === null)
     let sent = null
     if (raw !== null) { text(raw, WIRE); sent = JSON.parse(raw); check(plain(sent)) }
     if (expectedRequest) check(same(sent, expectedRequest))
@@ -367,7 +379,7 @@ async function turnCosts(id) {
   check(await displayed(costs.nth(1)) === 'Unknown' && await displayed(costs.nth(2)) === 'Unknown')
   const waiting = page.waitForEvent('download', { timeout: remaining() })
   waiting.catch(() => {})
-  await click(save)
+  await exchange(bindingRoute, 'GET', () => click(save), 2048)
   const receipt = await hashDownload(await bound(() => waiting), `cost-${id}.json`, id)
   return receipt.cost_sha256
 }
@@ -514,11 +526,12 @@ async function exportTurn(payload) {
   const anchor = row.locator('.followup-save')
   await enabled(anchor)
   check(await bound(() => anchor.getAttribute('download')) === name)
-  const href = await bound(() => anchor.getAttribute('href'))
-  check(typeof href === 'string' && href.startsWith('blob:' + FRONTEND + '/'))
+  check(await bound(() => anchor.getAttribute('href')) === '#')
   const waiting = page.waitForEvent('download', { timeout: remaining() })
   waiting.catch(() => {})
-  await click(anchor)
+  // One Save click must re-read the same child and check the live project.
+  await exchange(bindingRoute, 'GET', () =>
+    exchange(followupRoute('download'), 'POST', () => click(anchor), 4194304, payload), 2048)
   const proof = await hashDownload(await bound(() => waiting), name)
   return { turn_id: payload.turn_id, plan_sha256: payload.plan_sha256, kind: payload.kind, name, ...proof }
 }

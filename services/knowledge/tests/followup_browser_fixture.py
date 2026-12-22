@@ -319,6 +319,18 @@ class FollowupBrowserSession:
             if not request.path.startswith('/api/'):
                 return response
             try:
+                if request.path == '/api/projects/binding':
+                    # A focus change or a file-save recheck can occur between
+                    # stages. It may never trigger a new follow-up operation.
+                    require(not request.query_string and request.headers.getlist('Origin') == [ORIGIN])
+                    if request.method == 'OPTIONS':
+                        require(request.headers.get('Access-Control-Request-Method') == 'GET'
+                                and response.status_code == 204)
+                    else:
+                        require(request.method == 'GET' and response.status_code == 200)
+                        require(hmac.compare_digest(request.headers.get('Authorization', ''), 'Bearer ' + self.token))
+                        require(response.get_json()['data']['graph_id'] == self.prep.display_graph_id)
+                    return response
                 stage = g.followup_browser_stage
                 command = g.followup_browser_command
                 require(stage in STAGES and type(command) is dict)
@@ -332,7 +344,7 @@ class FollowupBrowserSession:
                     requested = request.headers.get('Access-Control-Request-Method')
                     require((requested, request.path) in allowed and response.status_code == 204)
                     names = request.headers.get('Access-Control-Request-Headers', '').split(',')
-                    require(all(name.strip().lower() in {'authorization', 'content-type'} for name in names))
+                    require(all(name.strip().lower() in {'authorization', 'content-type', 'x-project-revision'} for name in names))
                     raw = b''
                     body = data = None
                 else:
@@ -614,7 +626,11 @@ class FollowupBrowserSession:
     def _one(self, events, family, method):
         found = [event for event in events
                  if event['method'] == 'POST' and event['path'] == self._route(family, method)]
-        require(len(found) == 1, 'followup_browser_http_witness_missing')
+        if method == 'download':
+            require(len(found) == 2 and found[0]['request'] == found[1]['request']
+                    and found[0]['data'] == found[1]['data'], 'followup_browser_save_mismatch')
+        else:
+            require(len(found) == 1, 'followup_browser_http_witness_missing')
         return found[0]
 
     def _turn(self, data, value, *, read=False):

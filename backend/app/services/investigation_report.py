@@ -248,9 +248,24 @@ class _Discussion:
         self.checkpoint()
         _require(authorized_profile() == profile)
 
+        # A bearer and a matching model profile are insufficient once the
+        # operator revokes or replaces the project binding. Lock the grant
+        # only in local transactions, never across provider I/O.
+        from nexaweave_knowledge.bindings import ScopeBindingStore
+        bindings = ScopeBindingStore(self.connect)
+
+        def lock_grant(db):
+            grant = bindings.resolve_for_write(db, principal, self.settings.display_graph_id, scope)
+            _require(db.execute(
+                "SELECT 1 FROM mf_app.projects WHERE project_id=%s AND workspace_id=%s "
+                "AND principal=%s FOR SHARE",
+                (scope.project_id, scope.workspace_id, principal)).fetchone())
+            return grant
+
         # One commit admits the operation and its only possible dispatch. No
         # transaction or account lock spans network I/O. A crash leaves a fence.
         with self.connect() as db, db.transaction():
+            admitted = lock_grant(db)
             claimed = db.execute(
                 "INSERT INTO mf_app.investigation_turns(operation_id,investigation_id,principal,"
                 "display_graph_id,request_sha256) VALUES(%s,%s,%s,%s,%s) "
@@ -273,6 +288,8 @@ class _Discussion:
 
         ledger = SpendingLedger(self.connect)
         try:
+            self.checkpoint()
+            _require(bindings.resolve(principal, self.settings.display_graph_id) == admitted)
             _require(authorized_profile() == profile)
             response = transport._json(transport._send(transport.FLASH_URL, key, raw))
             _require(type(response.get("id")) is str and 0 < len(response["id"]) <= 512
@@ -287,6 +304,7 @@ class _Discussion:
                         cost=dict(held_microusd=ceiling, estimated_microusd=estimate))
             proof = _hash([fingerprint, turn])
             self.checkpoint()
+            _require(bindings.resolve(principal, self.settings.display_graph_id) == admitted)
         except BaseException:
             ledger.failure(auth)
             BudgetLedger(self.connect).mark_uncertain(*owner, "dispatch_uncertain")
@@ -296,6 +314,7 @@ class _Discussion:
         # Usage is only an estimate. Closing the drained sender retains the
         # uncertain ceiling. Publication and its receipts commit together.
         with self.connect() as db, db.transaction():
+            _require(lock_grant(db) == admitted)
             def publication():
                 return nullcontext(db)
 

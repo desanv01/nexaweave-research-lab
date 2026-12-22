@@ -1,6 +1,8 @@
 <script setup>
+import { mayDeliver } from '../../api/access14.js'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { documentCopy } from '../../i18n/documentEvidence.js'
+import { outputCopy } from '../../i18n/outputLanguage.js'
 import { originalExtension, originalRequest, prepareSource, sourceRevision, validateSourceResult, validateSourceOriginalResult } from '../../api/sourceLibrary.js'
 import { copyFor } from '../../i18n/workbench.js'
 import { sourceRevisionRecoveryCopyFor } from '../../i18n/sourceRevisionRecovery.js'
@@ -15,6 +17,7 @@ const inspector = ref(null), excerptPanel = ref(null), activePassage = ref(null)
 const recoveryRevision = ref(''), recoveryButton = ref(null)
 const docs = computed(() => documentCopy(props.locale))
 const ocrLanguage = ref('')
+const ocrNames = { eng: 'en', chi_sim: 'zh', msa: 'ms' }
 const review = ref(null)
 const hasConflict = computed(() => review.value?.pages.some(p =>
   ['duplicate_layer', 'conflicting_layer', 'unreadable', 'refused'].includes(p.kind)))
@@ -259,6 +262,7 @@ function originalRead() {
   return read(() => props.methods.originalRead({ source_revision: revision }, { signal }), async (data, current) => {
     await validateSourceOriginalResult('sourceOriginalRead', data, { source_revision: revision, project_id: expectedSource.project_id })
     if (!current() || signal.aborted || originalOperation?.controller !== controller || originalRevision.value.trim() !== revision) return
+    if (!await mayDeliver() || !current() || signal.aborted || originalOperation?.controller !== controller || originalRevision.value.trim() !== revision) return
     if (!originalInfo.value || originalInfo.value.source.source_revision !== revision
       || Object.keys(expectedSource).some(key => data.source[key] !== expectedSource[key] || originalInfo.value.source[key] !== expectedSource[key])
       || data.binary.media_type !== expectedBinary.media_type || data.binary.sha256 !== expectedBinary.sha256 || data.binary.byte_length !== expectedBinary.byte_length
@@ -346,13 +350,13 @@ async function closeInspection() { inspected.value = null; activePassage.value =
     <div v-if="prepared" class="prepared"><p v-if="prepared.payload.format === 'pdf'" class="notice">{{ copy.pdfPrepare }}</p><h3>{{ copy.prepared }}</h3><dl><dt>{{ copy.name }}</dt><dd>{{ prepared.payload.source_name }}</dd><template v-if="prepared.filename"><dt>{{ copy.filename }}</dt><dd>{{ prepared.filename }}</dd></template><dt>{{ copy.format }}</dt><dd>{{ prepared.payload.format }}</dd><dt>{{ copy.bytes }}</dt><dd>{{ prepared.inputBytes }}</dd><dt>{{ copy.codepoints }}</dt><dd>{{ prepared.codepoints ?? copy.unknownLayout }}</dd><dt>{{ copy.inputDigest }}</dt><dd class="mono">{{ prepared.payload.input_sha256 }}</dd><dt>{{ copy.revision }}</dt><dd class="mono">{{ prepared.payload.source_revision }}</dd></dl><button class="primary" type="button" :disabled="disabled || hasConflict" @click="retain">{{ copy.retain }}</button>
       <label v-if="prepared.payload.format === 'pdf'" for="source-language">{{ docs.language }}
         <select id="source-language" v-model="ocrLanguage" :disabled="disabled">
-          <option value="">{{ docs.automatic }}</option><option value="eng">English</option>
-          <option value="chi_sim">简体中文</option><option value="msa">Bahasa Melayu</option>
+          <option value="">{{ docs.automatic }}</option><option value="eng" lang="en">English</option>
+          <option value="chi_sim" lang="zh-Hans">简体中文</option><option value="msa" lang="ms">Bahasa Melayu</option>
         </select>
       </label>
       <button v-if="prepared.payload.format === 'pdf' && methods.review" type="button" :disabled="disabled" @click="inspectPages()">{{ docs.check }}</button>
-      <section v-if="review" class="analysis" aria-live="polite">
-        <h4>{{ docs.review }} · {{ review.page_count }}</h4>
+      <section v-if="review" class="analysis">
+        <h4><span role="status">{{ docs.review }} · {{ review.page_count }}</span></h4>
         <p v-if="hasConflict" role="alert">{{ docs.conflict }}</p>
         <details v-for="p in review.pages" :key="p.page">
           <summary>{{ copy.page }} {{ p.page }} · {{ p.kind === 'refused' ? docs.unsupportedPage : docs[p.kind] }}</summary>
@@ -367,7 +371,7 @@ async function closeInspection() { inspected.value = null; activePassage.value =
     <p v-if="attempt?.uncertain && attempt.original" role="status">{{ docs.unknown }} {{ attempt.source_revision }}</p>
     <details v-if="pageAnalysis?.page_analysis?.length || originalInfo?.blocks?.length" class="analysis">
       <summary>{{ docs.review }} · {{ originalInfo.source.source_name }} · {{ originalInfo.source.source_revision }}</summary>
-      <p v-if="pageAnalysis?.ocr_profile">{{ pageAnalysis.ocr_profile.language }} · {{ pageAnalysis.ocr_profile.engine }} · {{ pageAnalysis.ocr_profile.dpi }} DPI</p>
+      <p v-if="pageAnalysis?.ocr_profile">{{ outputCopy(locale)[ocrNames[pageAnalysis.ocr_profile.language]] ?? pageAnalysis.ocr_profile.language }} · {{ pageAnalysis.ocr_profile.engine }} · {{ pageAnalysis.ocr_profile.dpi }} DPI</p>
       <p v-if="pageAnalysis?.ocr_profile" class="help">{{ docs.verifyScan }}</p>
       <ol v-if="pageAnalysis?.page_analysis">
         <li v-for="page in pageAnalysis.page_analysis" :key="page.page">

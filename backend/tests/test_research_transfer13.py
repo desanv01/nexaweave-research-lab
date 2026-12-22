@@ -159,6 +159,9 @@ def test_wrong_anchor_bad_pins_and_forged_actions_never_dispatch(monkeypatch):
                  "resume/owned", "open/owned", "reexport/owned", "export/owned"):
         response = client.post(prefix + path, json={"operation_id": "foreign", "path": "/private"})
         assert response.status_code in (400, 404) and b"/private" not in response.data
+    for expected in (None, False, "x" * 64, "a" * 63, "0" * 65):
+        response = client.post(prefix + "export/owned", json={"revision": 1, "selection": None, "expected": expected})
+        assert response.status_code == 400
     for path in ("restore/owned", "restore/owned/wrong", "inspect/other"):
         response = client.post(prefix + path, data=b"zip", content_type="application/zip")
         assert response.status_code in (400, 404)

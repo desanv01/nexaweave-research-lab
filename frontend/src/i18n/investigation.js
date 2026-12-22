@@ -2,6 +2,7 @@
 const locales = ['en', 'zh', 'ms', 'es', 'fr', 'pt', 'ru', 'de']
 const messages = Object.fromEntries(locales.map(locale => [locale, {}]))
 const rows = `
+quoteLanguage|Answers quote the original passage in its own language. If there is no supporting passage, no answer is given.|回答直接引用原文，保留原文语言。没有支持性段落时不作答。|Jawapan memetik petikan asal dalam bahasa sumber. Tanpa petikan sokongan, tiada jawapan diberikan.|Las respuestas citan el pasaje en su idioma original. Sin un pasaje que las respalde, no se ofrece respuesta.|Les réponses citent le passage dans sa langue d’origine. Sans passage à l’appui, aucune réponse n’est fournie.|As respostas citam o trecho no idioma original. Sem trecho de apoio, não há resposta.|Ответ цитирует отрывок на языке оригинала. Без подтверждающего отрывка ответ не предоставляется.|Antworten zitieren die Passage in der Originalsprache. Ohne Beleg gibt es keine Antwort.
 title|Investigate changes|调查变化|Siasat perubahan|Investigar cambios|Étudier les changements|Investigar alterações|Исследовать изменения|Änderungen untersuchen
 anchor|Linked passage|关联段落|Petikan terpaut|Pasaje vinculado|Extrait lié|Trecho vinculado|Связанный отрывок|Verknüpfter Auszug
 current|Current result|当前结果|Hasil semasa|Resultado actual|Résultat actif|Resultado atual|Текущий результат|Aktuelles Ergebnis

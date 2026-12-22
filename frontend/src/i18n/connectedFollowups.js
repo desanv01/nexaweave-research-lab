@@ -20,4 +20,4 @@ connectedFollowupsCopy.en.proofNote = 'The current answer’s receipt and publis
 connectedFollowupsCopy.zh.proofNote = '当前回答的凭据及已发布历史头在已哈希的对话导出之外验证；先前问答的两项证明保留在导出内。'
 connectedFollowupsCopy.ms.proofNote = 'Resit dan kepala diterbitkan bagi jawapan semasa disahkan di luar eksport perbualan berhash; pasangan terdahulu membawa kedua-dua bukti di dalam eksport.'
 export const connectedFollowupsCopyFor = locale => connectedFollowupsCopy[locale] || connectedFollowupsCopy.en
-export const connectedFollowupsError = (copy, code) => copy.errors[code] || copy.errors.invalid_reply
+export const connectedFollowupsError = (copy, code) => Object.hasOwn(copy.errors, code) ? copy.errors[code] : copy.errors.invalid_reply

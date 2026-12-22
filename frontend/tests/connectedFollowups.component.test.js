@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createHash, webcrypto } from 'node:crypto'
 import { JSDOM } from 'jsdom'
+import { authorizedComponentImport, observeDownloads } from './workbench-reader-fixture.mjs'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import { connectedFollowupsCopyFor } from '../src/i18n/connectedFollowups.js'
 globalThis.crypto ||= webcrypto
@@ -14,7 +15,7 @@ const file = new URL('../src/components/workbench/ConnectedFollowup.vue', import
 const { descriptor } = parse(readFileSync(file, 'utf8'), { filename: file.pathname })
 const compiled = compileScript(descriptor, { id: 'connected-followup', inlineTemplate: true, genDefaultAs: '__component' })
 let source = compiled.content.replace(/from (['"])vue\1/g, `from ${JSON.stringify(import.meta.resolve('vue'))}`)
-source = source.replace(/from (['"])(\.{1,2}\/[^'"]+)\1/g, (_m, _q, relative) => `from ${JSON.stringify(new URL(relative, file).href)}`)
+source = source.replace(/from (['"])(\.{1,2}\/[^'"]+)\1/g, (_m, _q, relative) => `from ${JSON.stringify(authorizedComponentImport(relative, file))}`)
 const component = (await import(`data:text/javascript;base64,${Buffer.from(source + '\nexport default __component').toString('base64')}`)).default
 const uid = n => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`, hash = 'a'.repeat(64)
 const clone = v => JSON.parse(JSON.stringify(v))
@@ -57,18 +58,43 @@ test('manual older-turn recovery is selection-free and never exposes Start', asy
   const known = planned(), m = mount({ methods: { status: async () => known, clear: () => {} } })
   try { await recover(m, known); assert.equal(m.root.querySelector('.followup-start'), null); assert.ok(m.root.textContent.includes(known.history.head_sha256)); assert.ok(m.root.textContent.includes(connectedFollowupsCopyFor('en').recovered)); for (const locale of ['en', 'zh', 'ms']) { m.props.locale = locale; await nextTick(); assert.ok(m.root.textContent.includes(connectedFollowupsCopyFor(locale).title)) } } finally { m.cleanup() }
 })
-test('completed answer stays inert and owned Blob URL is revoked on clear and disconnect', async () => {
-  const known = complete(), created = [], revoked = [], oldCreate = URL.createObjectURL, oldRevoke = URL.revokeObjectURL
-  URL.createObjectURL = () => { const value = `blob:followup-${created.length}`; created.push(value); return value }; URL.revokeObjectURL = value => revoked.push(value)
+test('completed answer stays inert and only an explicit Save with a current child read delivers it', async () => {
+  const known = complete(), hooks = observeDownloads(), calls = []
+  let withdrawn = false
   const file = known.manifest.files[1], download = { schema_version: 1, turn_id: known.turn_id, plan_sha256: known.plan_sha256, receipt_sha256: known.receipt_sha256, artifact: { ...file, mime: 'text/markdown', content_base64: Buffer.from(answer).toString('base64') } }
-  const m = mount({ methods: { status: async () => known, read: async () => ({ schema_version: 1, turn: known, content: answer }), download: async () => download, clear: () => {} } })
+  const m = mount({ methods: { status: async () => known, read: async () => ({ schema_version: 1, turn: known, content: answer }),
+    download: async (payload, pinned) => {
+      calls.push(clone({ payload, pinned }))
+      if (withdrawn) throw { code: 'unauthorized' }
+      return download
+    }, clear: () => {} } })
+  async function prepare() {
+    m.root.querySelector('.followup-download').click(); await waitFor(() => m.root.querySelector('.followup-save'))
+    const save = m.root.querySelector('.followup-save')
+    assert.equal(save.download, 'answer.md'); assert.equal(save.getAttribute('href'), '#')
+    return save
+  }
   try {
     await recover(m, known); m.root.querySelector('.followup-read').click(); await waitFor(() => m.root.querySelector('.answer'))
     assert.equal(m.root.querySelector('.answer script,.answer img,.answer [onerror]'), null)
-    m.root.querySelector('.followup-download').click(); await waitFor(() => m.root.querySelector('.followup-save'))
-    m.root.querySelector('.followup-clear').click(); await nextTick(); assert.deepEqual(revoked, created); assert.equal(m.root.querySelector('.answer,.followup-save'), null)
-    await recover(m, known); m.root.querySelector('.followup-download').click(); await waitFor(() => m.root.querySelector('.followup-save')); m.props.connected = false; await nextTick(); assert.deepEqual(revoked, created)
-  } finally { m.cleanup(); URL.createObjectURL = oldCreate; URL.revokeObjectURL = oldRevoke }
+    const save = await prepare()
+    assert.equal(calls.length, 1); assert.equal(hooks.created.length, 0)
+    save.click(); await waitFor(() => hooks.revoked.length === 1)
+    assert.equal(calls.length, 2); assert.deepEqual(calls[1], calls[0])
+    assert.deepEqual(hooks.clicked, [{ name: 'answer.md', href: 'blob:owned-1' }])
+    assert.deepEqual(hooks.revoked, ['blob:owned-1']); assert.equal(await hooks.created[0].text(), answer)
+    m.root.querySelector('.followup-clear').click(); await nextTick()
+    assert.equal(m.root.querySelector('.answer,.followup-save'), null)
+    await recover(m, known); await prepare(); m.props.connected = false; await nextTick()
+    assert.equal(m.root.querySelector('.followup-save'), null)
+    m.props.connected = true; await nextTick(); await recover(m, known)
+    const stale = await prepare()
+    withdrawn = true; stale.click()
+    await waitFor(() => !m.root.querySelector('.followup-save'))
+    assert.equal(calls.length, 5); assert.deepEqual(calls[4], calls[3])
+    assert.equal(hooks.created.length, 1); assert.equal(hooks.clicked.length, 1)
+    assert.deepEqual(hooks.revoked, ['blob:owned-1'])
+  } finally { m.cleanup(); hooks.restore() }
 })
 test('late status reply after clear or unmount cannot restore protected state', async () => {
   for (const action of ['clear', 'unmount']) {

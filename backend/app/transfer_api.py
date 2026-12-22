@@ -45,7 +45,12 @@ def register_transfer_routes(app, settings):
                         result = ops.stage(raw,expected,after)
                     else:
                         body = _json_object(raw)
-                        require(action in _FIELDS and type(body) is dict and set(body) == _FIELDS[action])
+                        require(action in _FIELDS and type(body) is dict)
+                        if action == "export" and "expected" in body:
+                            require(set(body) == _FIELDS[action] | {"expected"})
+                            require(type(body["expected"]) is str and PIN.fullmatch(body["expected"]))
+                        else:
+                            require(set(body) == _FIELDS[action])
                         if action == "catalog":
                             result = ops.catalog()
                         elif action == "export":

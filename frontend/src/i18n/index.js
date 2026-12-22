@@ -9,9 +9,9 @@ const availableLocales = []
 
 for (const path in localeFiles) {
   const key = path.match(/\/([^/]+)\.json$/)[1]
-  if (languages[key]) {
+  if (Object.hasOwn(languages, key)) {
     messages[key] = localeFiles[path].default
-    availableLocales.push({ key, label: languages[key].label })
+    availableLocales.push({ key, label: key === 'zh' ? '简体中文' : languages[key].label })
   }
 }
 
@@ -26,8 +26,10 @@ export function createLocaleController({ catalog = messages, storage = () => glo
   const stop = watch(i18n.global.locale, key => {
     if (!supported(key)) { i18n.global.locale.value = fallback; return }
     try { storage()?.setItem('locale', key) } catch { /* Keep the in-memory selection. */ }
-    const root = document()?.documentElement
-    if (root) root.lang = key
+    const page = document()
+    if (page?.documentElement) page.documentElement.lang = key
+    const title = { en: 'Simulation and research', zh: '智能体模拟与研究', ms: 'Simulasi dan penyelidikan' }[key]
+    if (page && title && typeof page.title === 'string') page.title = 'NexaWeave — ' + title
   }, { immediate: true, flush: 'sync' })
   const locale = computed({ get: () => i18n.global.locale.value, set: setLocale })
   return { i18n, locale, setLocale, dispose: stop }

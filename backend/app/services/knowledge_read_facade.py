@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 from urllib.parse import urlsplit
 
 from .knowledge_reader import KnowledgeGraphReader, ReadLimits, _pairs, _scope
@@ -49,6 +50,7 @@ class ReadHostSettings:
     display_graph_id: str
     scope: dict
     child_environment: dict[str, str]
+    access_reader: Callable | None = None
 
     @classmethod
     def from_config(cls, config):
@@ -95,7 +97,8 @@ class ReadHostSettings:
                 raise ValueError
             if any(key in os.environ for key in ("PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE", "PGPASSFILE", "PGOPTIONS")):
                 raise ValueError
-            return cls(python, bootstrap, token, principal, display, scope, child)
+            from .project_access import live_access
+            return cls(python, bootstrap, token, principal, display, scope, child, live_access)
         except (KeyError, ValueError, TypeError, OSError, UnicodeError):
             raise ValueError("invalid knowledge read configuration") from None
 
@@ -138,6 +141,15 @@ class KnowledgeReadFacade:
     def has_parent_verification_session(self):
         verification_client = getattr(self, '_verification_client', None)
         return verification_client is not None and verification_client.get() is not None
+
+    @staticmethod
+    def delivery_session(reader, method):
+        """One bounded interpreter per delivery. Each lookup still reads the live stores."""
+        from contextlib import nullcontext
+        if (method in ('read', 'download', 'history') and type(reader) is KnowledgeReadFacade
+                and reader._client_factory is None and not reader.has_parent_verification_session()):
+            return reader.parent_verification_session()
+        return nullcontext()
 
     def _reader(self):
         client = self._verification_client.get() or (self._client_factory() if self._client_factory is not None else

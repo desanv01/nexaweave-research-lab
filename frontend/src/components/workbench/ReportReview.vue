@@ -1,4 +1,6 @@
 <script setup>
+import { draftLanguage, outputCopy, outputLanguages as languages } from '../../i18n/outputLanguage.js'
+import { mayDeliver } from '../../api/access14.js'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { reportReviewCopy } from '../../i18n/reportReview.js'
 
@@ -8,7 +10,15 @@ const props = defineProps({
 })
 const emit = defineEmits(['open-original'])
 const t = computed(() => reportReviewCopy(props.locale))
-const languages = { en: 'English', zh: '简体中文', ms: 'Bahasa Melayu' }
+const output = computed(() => outputCopy(props.locale))
+// Older records can lack a language field. Only attribute a language when
+// returned explicitly or known from the same verified operation and digest.
+const generated = new Map()
+function savedLanguage(data) {
+  if (Object.hasOwn(languages, data?.language)) return data.language
+  const saved = generated.get(data?.target?.operation_id)
+  return saved && saved.digest === data.digest ? saved.language : undefined
+}
 const choices = ['supported', 'contradicted', 'insufficient']
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i
 const asReview = operation_id => ({ kind: 'review', operation_id })
@@ -119,6 +129,7 @@ function closePrompt() {
 }
 function resetReader() {
   ++epoch
+  generated.clear()
   notice.value = record.value = selection.value = search.value = section.value = ''
   pending.value = starting.value = cancelling.value = false
   filter.value = 'all'
@@ -231,7 +242,7 @@ function compare(target) {
 function compose(kind) {
   closePrompt()
   mode.value = kind
-  language.value = Object.hasOwn(languages, props.locale) ? props.locale : 'en'
+  language.value = draftLanguage(props.locale)
   if (kind !== 'report') pins.value = [...(documentData.value.investigation_ids || [])]
   nextTick(() => prompt.value?.focus())
 }
@@ -267,7 +278,11 @@ function start() {
     starting.value = true
     try {
       const data = await props.review(snapshot({ ...payload, operation: 'start', plan_sha256: info.plan_sha256 }))
-      if (active() && planId === payload.operation_id) await display(checkRecord(data, asReview(planId)), true)
+      if (!active() || planId !== payload.operation_id) return
+      checkRecord(data, asReview(planId))
+      if (data.language != null && data.language !== payload.language) throw { code: 'invalid_reply' }
+      if (data.digest) generated.set(planId, { digest: data.digest, language: payload.language })
+      await display(data, true)
     } finally {
       if (active()) starting.value = cancelling.value = false
     }
@@ -347,6 +362,7 @@ function download(json, original = false) {
         data.history.map(h => h.receipt_sha256).join() !== documentData.value.history.map(h => h.receipt_sha256).join()) {
       throw { code: 'stale' }
     }
+    if (!await mayDeliver() || !active() || data.digest !== documentData.value?.digest) return
     // Indent every line in Markdown. Report and assessment text must stay inert.
     const literal = s => s.replace(/\r\n?/g, '\n').split('\n').map(line => '    ' + line).join('\n')
     const { markdown, ...metadata } = data
@@ -402,7 +418,7 @@ onBeforeUnmount(resetReader)
 </script>
 
 <template>
-  <section v-if="connected" class="report-review" :aria-label="t.title">
+  <section v-if="connected" class="report-review" :lang="locale" :aria-label="t.title">
     <header class="bar">
       <h2>{{ t.title }}</h2>
       <button id="review-load" type="button" :disabled="busy" @click="load">{{ t.loadSaved }}</button>
@@ -428,7 +444,8 @@ onBeforeUnmount(resetReader)
     <p id="review-status" ref="feedback" role="status" aria-live="polite" tabindex="-1">{{ notice ? t[notice] : pending ? t.loading : '' }}</p>
 
     <article v-if="documentData" id="review-document">
-      <h3 ref="heading" tabindex="-1">{{ documentData.title }}</h3>
+      <h3 ref="heading" tabindex="-1" :lang="savedLanguage(documentData)">{{ documentData.title }}</h3>
+      <p v-if="savedLanguage(documentData)">{{ t.language }} · {{ output[savedLanguage(documentData)] }}</p>
       <div class="bar">
         <strong v-if="documentData.target.kind === 'review'">{{ t.completed }}</strong>
         <span>{{ t.coverage }} · {{ claims.length }} {{ t.claims }} · {{ unreviewed }} {{ t.unreviewed }}</span>
@@ -464,14 +481,14 @@ onBeforeUnmount(resetReader)
           <button type="button" @click="comparison = null; heading.focus()">{{ t.close }}</button>
         </div>
         <div class="columns">
-          <article v-for="entry in versions" :key="entry.label" class="pane" tabindex="0">
+          <article v-for="entry in versions" :key="entry.data.digest" class="pane" tabindex="0">
             <strong>{{ entry.label }} · {{ entry.data.title }}</strong>
             <small>{{ entry.data.target.operation_id || entry.data.digest }}</small>
             <p>{{ entry.data.question }}</p>
             <strong>{{ entry.change }} · {{ entry.rows.length }}</strong>
             <blockquote v-for="item in entry.rows" :key="item.id">{{ item.text }}<small>{{ item.refs.join(' · ') }}</small></blockquote>
             <div v-for="(calc,i) in entry.data.calculations" :key="i">{{ calc.label }} · {{ calc.formula }} = {{ calc.result }}</div>
-            <details><summary>{{ t.fullText }}</summary><p class="literal">{{ entry.data.markdown }}</p></details>
+            <details><summary>{{ t.fullText }}</summary><p class="literal" :lang="savedLanguage(entry.data)" dir="auto">{{ entry.data.markdown }}</p></details>
             <details><summary>{{ t.evidence }}</summary>
               <blockquote v-for="ref in entry.data.evidence" :key="ref.id">{{ ref.id }} · {{ ref.label }}<br>{{ ref.text }}</blockquote>
             </details>
@@ -498,7 +515,7 @@ onBeforeUnmount(resetReader)
           <button v-for="{ item, index } in visible" :key="item.id" type="button" class="review-claim" :aria-pressed="selection === item.id"
             :disabled="busy" @click="select(item)">
             <small>#{{ index + 1 }} · {{ item.section }} · {{ caption(item.category) }}</small>
-            <span class="literal">{{ item.text }}</span>
+            <span class="literal" :lang="savedLanguage(documentData)" dir="auto">{{ item.text }}</span>
             <small>{{ t[rating(item)] }} · {{ t.references }} {{ item.refs.length }}</small>
           </button>
         </div>
@@ -507,7 +524,7 @@ onBeforeUnmount(resetReader)
             <h4 ref="detail" tabindex="-1">{{ t.claim }} #{{ claims.indexOf(claim) + 1 }} · {{ t[rating(claim)] }}</h4>
             <button type="button" :disabled="busy" @click="back">{{ t.back }}</button>
           </div>
-          <p class="literal">{{ claim.text }}</p>
+          <p class="literal" :lang="savedLanguage(documentData)" dir="auto">{{ claim.text }}</p>
           <small v-if="claim.start != null">{{ claim.start }}–{{ claim.end }} · {{ documentData.offset_unit }}</small>
           <div class="bar">
             <button v-if="passage.match" type="button" @click="jump">{{ t.showPassage }}</button>
@@ -581,7 +598,7 @@ onBeforeUnmount(resetReader)
 
       <details ref="fullText" :key="documentData.digest" @keydown.esc.stop.prevent="fullText.open = false; back()">
         <summary>{{ t.fullText }}</summary>
-        <p class="literal">{{ passage.before }}<mark v-if="passage.match" ref="anchor" tabindex="-1">{{ passage.match }}</mark>{{ passage.after }}</p>
+        <p class="literal" :lang="savedLanguage(documentData)" dir="auto">{{ passage.before }}<mark v-if="passage.match" ref="anchor" tabindex="-1">{{ passage.match }}</mark>{{ passage.after }}</p>
       </details>
       <details ref="allEvidence" @keydown.esc.stop.prevent="allEvidence.open = false; back()">
         <summary>{{ t.showEvidence }} · {{ documentData.evidence.length }}</summary>
@@ -660,8 +677,8 @@ onBeforeUnmount(resetReader)
           </label>
           <div class="bar records">
             <label>{{ t.language }}
-              <select id="review-language" v-model="language">
-                <option v-for="(label,key) in languages" :key="key" :value="key">{{ label }}</option>
+              <select id="review-language" v-model="language" aria-describedby="review-status">
+                <option v-for="(label,key) in languages" :key="key" :lang="key" :value="key">{{ label }}</option>
               </select>
             </label>
             <button id="review-plan" type="submit" :disabled="!canPlan || !!plan">{{ t.preview }}</button>
@@ -674,6 +691,7 @@ onBeforeUnmount(resetReader)
         <p class="literal">{{ plan.payload.question }}</p>
         <ul><li v-for="(line,i) in plan.info.coverage" :key="i">{{ line }}</li></ul>
         <dl>
+          <dt>{{ t.language }}</dt><dd>{{ output[plan.payload.language] }}</dd>
           <dt>{{ t.model }}</dt><dd>{{ plan.info.model }}</dd>
           <dt>{{ t.ceiling }}</dt><dd>{{ plan.info.ceiling_microusd }} μUSD</dd>
           <dt>{{ t.available }}</dt><dd>{{ plan.info.available_microusd }} μUSD</dd>

@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { exportCheckpointEvidence, phaseOf } from '../../api/checkpointEvidence.js'
 import { checkpointCopyFor } from '../../i18n/checkpointEvidence.js'
+import { mayDeliver } from '../../api/access14.js'
 
 const props = defineProps({
   report: { type: Object, required: true },
@@ -49,6 +50,7 @@ async function save() {
   try {
     const raw = await exportCheckpointEvidence(props.report)
     if (life !== epoch || blocked.value) return
+    if (!await mayDeliver() || life !== epoch || blocked.value || props.offline) return
     const url = URL.createObjectURL(new Blob([raw], { type: 'application/json' }))
     try {
       const link = document.createElement('a')

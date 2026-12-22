@@ -1,4 +1,6 @@
 <script setup>
+import { draftLanguage, outputCopy, outputLanguages } from '../../i18n/outputLanguage.js'
+import { mayDeliver, saveBytes } from '../../api/access14.js'
 import AllowanceReview from './AllowanceReview.js'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { reportSelection } from '../../api/connectedReports.js'
@@ -10,12 +12,13 @@ const props = defineProps({ reviewLabel: String, methods: { type: Object, requir
 const emit = defineEmits(['followup', 'review'])
 const copy = computed(() => connectedReportsCopyFor(props.locale))
 const followupCopy = computed(() => connectedFollowupsCopyFor(props.locale))
-const selected = ref(null), requirement = ref(''), outputLanguage = ref('en'), coverageMode = ref('complete'), declared = ref([])
+const selected = ref(null), requirement = ref(''), outputLanguage = ref(draftLanguage(props.locale)), coverageMode = ref('complete'), declared = ref([])
 const plan = ref(null), history = ref([]), pending = ref(false), error = ref(''), notice = ref(''), feedback = ref(null)
 const recoveryId = ref(''), recoveryHash = ref(''), content = ref(null), artifact = ref('report'), sectionIndex = ref('1'), download = ref(null)
 const attempted = new Set()
 const selectedExtras = ref([])
-let epoch = 0, selectionEpoch = 0, declaration = null, url = null
+let epoch = 0, selectionEpoch = 0, declaration = null
+const output = computed(() => outputCopy(props.locale))
 const clone = reportSnapshot
 const locked = computed(() => !props.connected || props.busy || pending.value)
 const anchor = computed(() => selected.value?.preparation.source || null)
@@ -32,13 +35,13 @@ const additionalSources = computed(() => {
 const records = computed(() => [plan.value && { value: plan.value, reviewed: true }, ...history.value.filter(v => v.report_id !== plan.value?.report_id).map(value => ({ value, reviewed: false }))].filter(Boolean))
 const canStart = v => !locked.value && v === plan.value && v.state === 'planned' && !attempted.has(v.report_id) && v.authorization.model_calls_enabled && v.authorization.budget_configured && !!v.ceiling_microusd
 const rendered = computed(() => content.value && content.value.content.length <= MAX_MARKDOWN_CHARS ? renderSafeMarkdown(content.value.content) : '')
-function discardArtifacts() { content.value = null; download.value = null; if (url) { URL.revokeObjectURL(url); url = null } }
-function invalidate() { epoch++; props.methods.clear?.(); pending.value = false; declaration = null; discardArtifacts() }
-function clear() { selectionEpoch++; invalidate(); selectedExtras.value = []; selected.value = null; plan.value = null; history.value = []; requirement.value = ''; recoveryId.value = ''; recoveryHash.value = ''; error.value = ''; notice.value = '' }
+function discardArtifacts(keepContent = false) { if (!keepContent) content.value = null; download.value = null }
+function invalidate(keepContent = false) { epoch++; props.methods.clear?.(); pending.value = false; declaration = null; discardArtifacts(keepContent) }
+function clear() { outputLanguage.value = draftLanguage(props.locale); selectionEpoch++; invalidate(); selectedExtras.value = []; selected.value = null; plan.value = null; history.value = []; requirement.value = ''; recoveryId.value = ''; recoveryHash.value = ''; error.value = ''; notice.value = '' }
 function retain(value) { const index = history.value.findIndex(v => v.report_id === value.report_id); if (index < 0) history.value.push(value); else history.value[index] = value }
 async function announce() { await nextTick(); feedback.value?.focus() }
-function changeOptions() {
-  invalidate()
+function changeOptions(keepContent = false) {
+  invalidate(keepContent)
   if (plan.value && attempted.has(plan.value.report_id)) retain(clone(plan.value))
   if (plan.value || history.value.length) notice.value = 'changed'
   plan.value = null; error.value = ''
@@ -54,12 +57,16 @@ async function select(value) {
   } catch (e) { if (life === selectionEpoch) { error.value = e?.code || 'invalid_reply'; await announce() } }
 }
 watch(() => props.selection, select, { deep: true, immediate: true, flush: 'sync' })
-watch([requirement, outputLanguage, coverageMode, declared, selectedExtras], changeOptions, { deep: true, flush: 'sync' })
+watch([requirement, coverageMode, declared, selectedExtras], () => changeOptions(), { deep: true, flush: 'sync' })
+watch(outputLanguage, () => changeOptions(true), { flush: 'sync' })
 watch(() => props.sourceCatalog, () => { if (!preparedSources.value) { selectedExtras.value = []; changeOptions() } }, { deep: true, flush: 'sync' })
 watch(() => props.connected, value => { if (!value) clear() }, { flush: 'sync' })
 watch(() => props.resetVersion, clear, { flush: 'sync' })
 watch(() => props.displayGraphId, clear, { flush: 'sync' })
-watch([artifact, sectionIndex], () => { download.value = null; if (url) { URL.revokeObjectURL(url); url = null } }, { flush: 'sync' })
+watch([artifact, sectionIndex], () => {
+  download.value = null
+  if (notice.value === 'downloadReady') notice.value = ''
+}, { flush: 'sync' })
 onBeforeUnmount(clear)
 function windowNumber(v) { if (typeof v !== 'string' || !/^(0|[1-9][0-9]*)$/.test(v)) throw { code: 'invalid_request' }; return Number(v) }
 async function review() {
@@ -96,7 +103,11 @@ async function review() {
 function handleError(e, life, method = '') {
   if (life !== epoch) return
   const code = e?.code || 'invalid_reply'
-  if (['unauthorized', 'origin_denied', 'disconnected', 'tombstoned'].includes(code)) { clear(); error.value = code; void announce(); return }
+  if (['unauthorized', 'origin_denied', 'disconnected', 'tombstoned', 'source_denied'].includes(code)) {
+    clear(); error.value = code === 'source_denied' ? 'unauthorized' : code
+    void announce()
+    return
+  }
   error.value = code
   if (['start', 'cancel'].includes(method) && e?.replyConfirmed !== true && e?.requestSent !== false) notice.value = 'lost'
 }
@@ -178,6 +189,11 @@ async function recover() {
   } catch (e) { handleError(e, life) }
   finally { if (life === epoch) { pending.value = false; await announce() } }
 }
+async function readArtifact({ payload, known, graph }) {
+  const reply = await props.methods.download(clone(payload), clone(known))
+  const value = await validateConnectedReportDownload(reply, { graph, payload, known })
+  return value.artifact
+}
 async function prepareDownload(target) {
   if (locked.value || target.state !== 'completed') return
   let payload
@@ -185,12 +201,13 @@ async function prepareDownload(target) {
   const life = epoch, known = clone(target)
   pending.value = true; error.value = ''; notice.value = ''; discardArtifacts()
   try {
-    const reply = await props.methods.download(clone(payload), clone(known))
-    const value = await validateConnectedReportDownload(reply, { graph: props.displayGraphId, payload, known })
-    if (life !== epoch) return
-    const bytes = Uint8Array.from(atob(value.artifact.content_base64), c => c.charCodeAt(0))
-    url = URL.createObjectURL(new Blob([bytes], { type: value.artifact.mime }))
-    download.value = { url, name: value.artifact.name, literal: value.artifact.mime === 'application/json' ? new TextDecoder('utf-8', { fatal: true }).decode(bytes) : null, report_id: known.report_id }
+    const request = { payload, known, graph: props.displayGraphId }
+    const file = await readArtifact(request)
+    if (life !== epoch || payload.kind !== artifact.value || (payload.kind === 'section' && String(payload.section_index) !== sectionIndex.value)) return
+    const literal = file.mime === 'application/json'
+      ? new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(file.content_base64), c => c.charCodeAt(0)))
+      : null
+    download.value = { request, name: file.name, mime: file.mime, sha256: file.sha256, literal, report_id: known.report_id }
     notice.value = 'downloadReady'
   } catch (e) { if (life === epoch) discardArtifacts(); handleError(e, life) }
   finally { if (life === epoch) { pending.value = false; await announce() } }
@@ -203,6 +220,27 @@ async function selectFollowup(target) {
     if (life === epoch && admitted.state === 'completed') emit('followup', clone(admitted))
   } catch (e) { handleError(e, life) }
 }
+async function savePrepared() {
+  const item = download.value, life = epoch
+  if (!item || locked.value) return
+  pending.value = true; error.value = ''; notice.value = ''
+  try {
+    // The project grant can still be valid after a child artifact is withdrawn.
+    const file = await readArtifact(item.request)
+    if (life !== epoch || item !== download.value || !props.connected || props.busy) return
+    if (file.sha256 !== item.sha256 || file.name !== item.name || file.mime !== item.mime) throw { code: 'invalid_reply' }
+    const bytes = Uint8Array.from(atob(file.content_base64), c => c.charCodeAt(0))
+    const allowed = await mayDeliver()
+    if (life !== epoch || item !== download.value || !props.connected || props.busy) return
+    if (!allowed) throw { code: 'unauthorized' }
+    saveBytes(bytes, file.mime, file.name)
+  } catch (e) {
+    if (life !== epoch || item !== download.value) return
+    discardArtifacts()
+    handleError(e, life)
+    if (life === epoch) void announce()
+  } finally { if (life === epoch) pending.value = false }
+}
 </script>
 <template>
   <section class="connected-reports" :lang="locale" aria-labelledby="connected-reports-title" :aria-busy="pending">
@@ -213,7 +251,7 @@ async function selectFollowup(target) {
       <fieldset v-else class="report-sources" aria-describedby="report-sources-help"><legend>{{ copy.additionalSources }}</legend><p id="report-sources-help" class="limitations">{{ copy.sourcesHint }}</p><p v-if="!additionalSources.length" class="limitations">{{ copy.noAdditionalSources }}</p><label v-for="source in additionalSources" :key="source.source_revision" class="check"><input v-model="selectedExtras" class="report-source-checkbox" type="checkbox" :value="source.source_revision" :disabled="selectedExtras.length >= 99 && !selectedExtras.includes(source.source_revision)"><span>{{ source.source_name }}<br><span class="mono">{{ source.source_revision }}</span></span></label></fieldset>
       <label for="report-requirement">{{ copy.requirement }}<textarea id="report-requirement" v-model="requirement" rows="3" required aria-describedby="report-context-help report-feedback"></textarea></label>
       <p v-if="selected?.activity" class="limitations" role="status">{{ copy.partialCoverage }} · {{ selected.activity.platform }} · #{{ selected.activity.seq }} · {{ selected.activity.event_id }}</p>
-      <div class="options"><label for="report-output-language">{{ copy.outputLanguage }}<select id="report-output-language" v-model="outputLanguage"><option value="en">English</option><option value="zh">中文</option><option value="ms">Bahasa Melayu</option></select></label><label v-if="!selected?.activity" for="report-coverage">{{ copy.coverageMode }}<select id="report-coverage" v-model="coverageMode"><option value="complete">{{ copy.complete }}</option><option value="selected">{{ copy.selected }}</option></select></label></div>
+      <div class="options"><label for="report-output-language">{{ copy.outputLanguage }}<select id="report-output-language" v-model="outputLanguage" aria-describedby="report-feedback"><option v-for="(name, key) in outputLanguages" :key="key" :lang="key" :value="key">{{ name }}</option></select></label><label v-if="!selected?.activity" for="report-coverage">{{ copy.coverageMode }}<select id="report-coverage" v-model="coverageMode"><option value="complete">{{ copy.complete }}</option><option value="selected">{{ copy.selected }}</option></select></label></div>
       <div v-if="!selected?.activity && coverageMode === 'selected'" class="windows"><div v-for="w in declared" :key="w.platform" class="window"><label class="check"><input v-model="w.enabled" type="checkbox">{{ w.platform }}</label><label :for="`report-offset-${w.platform}`">{{ copy.offset }}<input :id="`report-offset-${w.platform}`" v-model="w.offset" :disabled="!w.enabled" inputmode="numeric" autocomplete="off" spellcheck="false"></label><label :for="`report-count-${w.platform}`">{{ copy.count }}<input :id="`report-count-${w.platform}`" v-model="w.count" :disabled="!w.enabled" inputmode="numeric" autocomplete="off" spellcheck="false"></label></div><p>{{ copy.windowHint }}</p></div>
       <div class="actions"><button class="report-review primary" type="submit">{{ copy.review }}</button></div>
     </fieldset></form>
@@ -223,7 +261,7 @@ async function selectFollowup(target) {
     <article v-for="record in records" :key="record.value.report_id" class="report-record" :data-report-id="record.value.report_id">
       <h3>{{ copy.states[record.value.state] }}</h3>
       <template v-if="record.value.binding.source_set"><h4>{{ copy.sourceSet }}</h4><ol class="report-source-set"><li v-for="revision in record.value.binding.source_set.source_revisions" :key="revision" class="mono">{{ revision }}</li></ol></template>
-      <dl><dt>{{ copy.reportId }}</dt><dd class="mono">{{ record.value.report_id }}</dd><dt>{{ copy.planHash }}</dt><dd class="mono">{{ record.value.plan_sha256 }}</dd><dt>{{ copy.requirement }}</dt><dd>{{ record.value.options.requirement }}</dd><dt>{{ copy.outputLanguage }}</dt><dd>{{ copy.outputLanguages[record.value.options.output_language] }}</dd><dt>{{ copy.source }}</dt><dd>{{ record.value.binding.source.source_name }}<br><span class="mono">{{ record.value.binding.source.source_revision }}<br>{{ record.value.binding.source.source_sha256 }}</span></dd><dt>{{ copy.native }}</dt><dd class="mono">{{ record.value.binding.native.run_id }}</dd><dt>{{ copy.nativeHash }}</dt><dd class="mono">{{ record.value.binding.native.evidence_sha256 }}</dd><dt>{{ copy.contextHash }}</dt><dd class="mono">{{ record.value.context_sha256 }}</dd><dt>{{ copy.projectionHash }}</dt><dd class="mono">{{ record.value.source_projection_sha256 }}</dd><dt>{{ copy.model }}</dt><dd>{{ record.value.model_label }}</dd><dt>{{ copy.ceiling }}</dt><dd>{{ record.value.ceiling_microusd ?? copy.unknown }}</dd><dt>{{ copy.calls }}</dt><dd>{{ record.value.limits.max_calls }}</dd><dt>{{ copy.input }}</dt><dd>{{ record.value.limits.max_input_bytes }}</dd><dt>{{ copy.output }}</dt><dd>{{ record.value.limits.max_output_tokens }}</dd><dt>{{ copy.seconds }}</dt><dd>{{ record.value.limits.max_run_seconds }}</dd><dt>{{ copy.progress }}</dt><dd>{{ copy.stages[record.value.progress.stage] }} · {{ record.value.progress.percent }}% · {{ copy.sections }}: {{ record.value.progress.completed_sections }} / {{ record.value.progress.total_sections }}</dd></dl>
+      <dl><dt>{{ copy.reportId }}</dt><dd class="mono">{{ record.value.report_id }}</dd><dt>{{ copy.planHash }}</dt><dd class="mono">{{ record.value.plan_sha256 }}</dd><dt>{{ copy.requirement }}</dt><dd>{{ record.value.options.requirement }}</dd><dt>{{ copy.outputLanguage }}</dt><dd>{{ output[record.value.options.output_language] }}</dd><dt>{{ copy.source }}</dt><dd>{{ record.value.binding.source.source_name }}<br><span class="mono">{{ record.value.binding.source.source_revision }}<br>{{ record.value.binding.source.source_sha256 }}</span></dd><dt>{{ copy.native }}</dt><dd class="mono">{{ record.value.binding.native.run_id }}</dd><dt>{{ copy.nativeHash }}</dt><dd class="mono">{{ record.value.binding.native.evidence_sha256 }}</dd><dt>{{ copy.contextHash }}</dt><dd class="mono">{{ record.value.context_sha256 }}</dd><dt>{{ copy.projectionHash }}</dt><dd class="mono">{{ record.value.source_projection_sha256 }}</dd><dt>{{ copy.model }}</dt><dd>{{ record.value.model_label }}</dd><dt>{{ copy.ceiling }}</dt><dd>{{ record.value.ceiling_microusd ?? copy.unknown }}</dd><dt>{{ copy.calls }}</dt><dd>{{ record.value.limits.max_calls }}</dd><dt>{{ copy.input }}</dt><dd>{{ record.value.limits.max_input_bytes }}</dd><dt>{{ copy.output }}</dt><dd>{{ record.value.limits.max_output_tokens }}</dd><dt>{{ copy.seconds }}</dt><dd>{{ record.value.limits.max_run_seconds }}</dd><dt>{{ copy.progress }}</dt><dd>{{ copy.stages[record.value.progress.stage] }} · {{ record.value.progress.percent }}% · {{ copy.sections }}: {{ record.value.progress.completed_sections }} / {{ record.value.progress.total_sections }}</dd></dl>
       <h4>{{ copy.coverageMode }}</h4><p>{{ record.value.options.native_windows === null ? copy.fullCoverage : copy.partialCoverage }}</p><ul class="coverage"><li v-for="c in record.value.binding.coverage" :key="c.platform">{{ c.platform }} · {{ copy.records }}: {{ c.selected_records }} / {{ c.total_records }} · {{ c.complete ? copy.complete : copy.partialCoverage }}<span v-for="w in c.windows" :key="w.offset"> · {{ copy.windows }}: {{ w.offset }} + {{ w.count }}</span></li></ul>
       <details class="references"><summary>{{ copy.references }}</summary><h4>{{ copy.sourceReferences }}</h4><ul><li v-for="key in record.value.binding.reference_keys.filter(k => k.startsWith('source:'))" :key="key" class="mono">{{ key }}</li></ul><h4>{{ copy.nativeReferences }}</h4><ul><li v-for="key in record.value.binding.reference_keys.filter(k => k.startsWith('native:'))" :key="key" class="mono">{{ key }}</li></ul></details>
       <p v-if="record.value.error_code">{{ connectedReportsError(copy, record.value.error_code) }}</p><p v-if="record.value.cancel_requested">{{ copy.cancellation }}</p>
@@ -233,9 +271,9 @@ async function selectFollowup(target) {
       <AllowanceReview v-else :operation-id="record.value.report_id" />
       <p v-if="!record.value.authorization.model_calls_enabled || !record.value.authorization.budget_configured || !record.value.ceiling_microusd">{{ copy.disabled }}</p>
       <div class="actions"><button v-if="record.reviewed && record.value.state === 'planned'" class="report-start primary" type="button" :disabled="!canStart(record.value)" @click="request('start', record.value)">{{ copy.start }}</button><button class="report-refresh" type="button" :disabled="locked" @click="request('status', record.value)">{{ copy.refresh }}</button><button class="report-cancel" type="button" :disabled="locked || !!record.value.receipt || record.value.cancel_requested" @click="request('cancel', record.value)">{{ copy.cancel }}</button><button v-if="record.value.state === 'completed'" class="report-read" type="button" :disabled="locked" @click="request('read', record.value)">{{ copy.read }}</button><button v-if="record.value.state === 'completed'" class="report-followup" type="button" :disabled="locked" @click="selectFollowup(record.value)">{{ followupCopy.useForFollowup }}</button></div>
-      <div v-if="record.value.state === 'completed'" class="download-controls"><label :for="`report-artifact-${record.value.report_id}`">{{ copy.artifact }}<select :id="`report-artifact-${record.value.report_id}`" v-model="artifact" :disabled="locked"><option v-for="(label, kind) in copy.artifacts" :key="kind" :value="kind">{{ label }}</option></select></label><label v-if="artifact === 'section'" :for="`report-section-${record.value.report_id}`">{{ copy.section }}<select :id="`report-section-${record.value.report_id}`" v-model="sectionIndex" :disabled="locked"><option v-for="n in record.value.progress.total_sections" :key="n" :value="String(n)">{{ n }}</option></select></label><button class="report-download" type="button" :disabled="locked" @click="prepareDownload(record.value)">{{ copy.download }}</button><a v-if="download?.report_id === record.value.report_id" class="report-save" :href="download.url" :download="download.name">{{ copy.save }} · {{ download.name }}</a></div>
+      <div v-if="record.value.state === 'completed'" class="download-controls"><label :for="`report-artifact-${record.value.report_id}`">{{ copy.artifact }}<select :id="`report-artifact-${record.value.report_id}`" v-model="artifact" :disabled="locked"><option v-for="(label, kind) in copy.artifacts" :key="kind" :value="kind">{{ label }}</option></select></label><label v-if="artifact === 'section'" :for="`report-section-${record.value.report_id}`">{{ copy.section }}<select :id="`report-section-${record.value.report_id}`" v-model="sectionIndex" :disabled="locked"><option v-for="n in record.value.progress.total_sections" :key="n" :value="String(n)">{{ n }}</option></select></label><button class="report-download" type="button" :disabled="locked" @click="prepareDownload(record.value)">{{ copy.download }}</button><a v-if="download?.report_id === record.value.report_id" class="report-save" href="#" :download="download.name" :aria-disabled="locked" :tabindex="locked ? -1 : 0" @click.prevent="savePrepared">{{ copy.save }} · {{ download.name }}</a></div>
     </article>
-    <section v-if="content" class="narrative" aria-labelledby="report-narrative-title"><h3 id="report-narrative-title">{{ copy.narrative }}</h3><p class="mono">{{ content.report.report_id }}</p><button v-if="reviewLabel" type="button" @click="emit('review', { kind: 'report', report_id: content.report.report_id, plan_sha256: content.report.plan_sha256 })">{{ reviewLabel }}</button><p>{{ copy.interpretation }}</p><div v-if="rendered" class="markdown" v-html="rendered"></div><template v-else><p v-if="content.content.length > MAX_MARKDOWN_CHARS">{{ copy.largeContent }}</p><pre class="literal">{{ content.content }}</pre></template></section>
+    <section v-if="content" class="narrative" aria-labelledby="report-narrative-title"><h3 id="report-narrative-title">{{ copy.narrative }}</h3><p class="mono">{{ content.report.report_id }}</p><p>{{ copy.outputLanguage }} · {{ output[content.report.options.output_language] }}</p><button v-if="reviewLabel" type="button" @click="emit('review', { kind: 'report', report_id: content.report.report_id, plan_sha256: content.report.plan_sha256 })">{{ reviewLabel }}</button><p>{{ copy.interpretation }}</p><div v-if="rendered" class="markdown" :lang="content.report.options.output_language" dir="auto" v-html="rendered"></div><template v-else><p v-if="content.content.length > MAX_MARKDOWN_CHARS">{{ copy.largeContent }}</p><pre class="literal" :lang="content.report.options.output_language" dir="auto">{{ content.content }}</pre></template></section>
     <details v-if="download?.literal" class="literal-artifact"><summary>{{ copy.literal }} · {{ download.name }}</summary><pre class="literal">{{ download.literal }}</pre></details>
     <div class="actions"><button class="report-clear" type="button" @click="clear">{{ copy.clear }}</button></div>
   </section>

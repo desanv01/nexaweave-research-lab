@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { createWorkbenchClient } from '../../api/workbench.js'
+import { createAccessGuard } from '../../api/access14.js'
 import { allowsVisit, createRecentOperationsChannel, validOperationId } from '../../api/recentOperations.js'
 import { createRunActivityChannel } from '../../api/runActivity.js'
 import { activityCopyFor } from '../../i18n/runActivity.js'
@@ -15,12 +16,15 @@ const login = computed(() => copyFor(props.locale))
 const launchCopy = computed(() => nativeLaunchCopyFor(props.locale))
 const dialog = ref(null), selection = shallowRef(null), busy = ref(false), error = ref(false)
 const origin = ref('http://127.0.0.1:5001'), graph = ref(''), token = ref(''), runId = ref('')
-const client = createWorkbenchClient()
-const recent = createRecentOperationsChannel({ denied })
-const activity = createRunActivityChannel({ denied })
+const guard = createAccessGuard({ denied })
+const hidden = guard.hidden
+const client = createWorkbenchClient({ fetchImpl: guard.fetch })
+const recent = createRecentOperationsChannel({ denied, fetchImpl: guard.fetch })
+const activity = createRunActivityChannel({ denied, fetchImpl: guard.fetch })
 let epoch = 0
 function clear() {
   epoch++
+  guard.clear()
   client.disconnect()
   recent.clear()
   activity.clear()
@@ -44,6 +48,7 @@ async function open() {
     if (!validOperationId(operation_id)) return denied()
     const data = await client.connect(credentials)
     if (epoch !== current) return
+    guard.bind(credentials)
     recent.bind(credentials, data.graph_id)
     activity.bind(credentials, data.graph_id)
     const page = await recent.recent({ operation_id })
@@ -80,7 +85,8 @@ onBeforeUnmount(clear)
       <button type="submit" :disabled="busy">{{ busy ? copy.loading : copy.open }}</button>
     </form>
     <p v-if="error" role="alert">{{ copy.unavailable }}</p>
-    <RunActivity v-if="selection" :read="activity.page" :launch="selection" :locale="locale" @invalidated="denied" />
+    <p v-if="hidden" role="status">{{ copy.loading }}</p>
+    <RunActivity v-if="selection" v-show="!hidden" :read="activity.page" :launch="selection" :locale="locale" @invalidated="denied" />
   </dialog>
 </template>
 

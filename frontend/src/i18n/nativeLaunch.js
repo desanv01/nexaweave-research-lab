@@ -109,4 +109,7 @@ export const nativeLaunchCopy = {
   }
 }
 export const nativeLaunchCopyFor = locale => nativeLaunchCopy[locale] || nativeLaunchCopy.en
-export function nativeLaunchError(copy, code) { return copy.errors[({ deadline: 'timeout', cancelled: 'timeout', disconnected: 'unauthorized' })[code] || code] || copy.errors.internal_error }
+export function nativeLaunchError(copy, code) {
+  const normalized = ({ deadline: 'timeout', cancelled: 'timeout', disconnected: 'unauthorized', source_denied: 'unauthorized' })[code] || code
+  return Object.hasOwn(copy.errors, normalized) ? copy.errors[normalized] : copy.errors.internal_error
+}

@@ -5,6 +5,7 @@ import { citedComparisonAttachment, citedComparisonReportFilename, citedComparis
   validateExperimentCatalog, validateExperimentComparison } from '../../api/experimentComparison.js'
 import { copyFor } from '../../i18n/workbench.js'
 import { experimentPairwiseCopyFor } from '../../i18n/experimentPairwise.js'
+import { mayDeliver } from '../../api/access14.js'
 const props = defineProps({ methods: { type: Object, required: true }, connected: Boolean, busy: Boolean, resetVersion: Number, cancelVersion: Number, locale: { type: String, default: 'en' } })
 const copy = computed(() => copyFor(props.locale).experiments)
 const exportCopy = computed(() => copyFor(props.locale).exports)
@@ -81,7 +82,7 @@ onBeforeUnmount(clear)
 function errorKey(code) {
   if (['invalid_request', 'limit_exceeded'].includes(code)) return 'invalid'
   if (['invalid_reply', 'result_too_large'].includes(code)) return 'invalidReply'
-  if (['unauthorized', 'origin_denied'].includes(code)) return 'denied'
+  if (['unauthorized', 'origin_denied', 'source_denied', 'tombstoned'].includes(code)) return 'denied'
   if (code === 'cancelled') return 'cancelled'
   if (code === 'experiment_unavailable') return 'unavailableHost'
   return 'failed'
@@ -147,6 +148,7 @@ async function requestReport(kind) {
       return
     }
     const type = citedDownload ? citedComparisonReportMedia : comparisonReportMedia
+    if (!await mayDeliver() || !current()) return
     ownedUrl = URL.createObjectURL(new Blob([bytes], { type }))
     anchor = document.createElement('a')
     anchor.href = ownedUrl

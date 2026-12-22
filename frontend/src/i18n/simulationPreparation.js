@@ -384,8 +384,8 @@ export const preparationCopy = {
 }
 export const preparationCopyFor = locale => preparationCopy[locale] || preparationCopy.en
 export function preparationError(copy, code) {
-  const normalized = ({ deadline: 'timeout', cancelled: 'timeout', disconnected: 'unauthorized' })[code] || code
-  return copy.errors[normalized] || copy.errors.internal_error
+  const normalized = ({ deadline: 'timeout', cancelled: 'timeout', disconnected: 'unauthorized', source_denied: 'unauthorized' })[code] || code
+  return Object.hasOwn(copy.errors, normalized) ? copy.errors[normalized] : copy.errors.internal_error
 }
 
 const uncertainGoal = /[?？"'‘’“”「」『』`]|\b(?:no|not|never|cannot|without|except|avoid|exclude|skip|neither|nor|or|either|instead|rather|maybe|perhaps|if|whether|unless|tidak|jangan|tanpa|bukan|kecuali|elak(?:kan)?|atau|mungkin|jika)\b|[不別别無无]|禁止|避免|排除|或者|或是|是否/u

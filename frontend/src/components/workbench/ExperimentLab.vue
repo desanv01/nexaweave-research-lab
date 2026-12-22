@@ -5,6 +5,8 @@ import { alignOutcomes, comparisonJson, loadRecording, occurrence, verifyCompari
 import { nativeLaunchCopyFor } from '../../i18n/nativeLaunch.js'
 import { describeChange, labCopy } from '../../i18n/experimentLab.js'
 import { activityCopyFor } from '../../i18n/runActivity.js'
+import { draftLanguage, outputCopy, outputLanguages } from '../../i18n/outputLanguage.js'
+import { mayDeliver } from '../../api/access14.js'
 
 const props = defineProps({
   record: { type: Object, required: true }, control: Object, fork: Object, boundary: Object,
@@ -25,8 +27,10 @@ const actors = computed(() => ready.value.actors)
 const original = computed(() => ready.value.options.seed % actors.value.length)
 const saved = shallowRef(null), comparison = shallowRef(null), arms = shallowRef(null), aligned = shallowRef([])
 const journals = shallowRef({}), report = shallowRef(null), summary = shallowRef(null)
+const outputLanguage = ref(draftLanguage(props.locale))
+const output = computed(() => outputCopy(props.locale))
+const canFollow = computed(() => summary.value?.language === outputLanguage.value)
 function clearReport() { report.value = summary.value = null }
-watch(() => props.locale, clearReport, { flush: 'sync' })
 const cut = computed(() => props.boundary?.completed_round ?? saved.value?.cut)
 const canCompare = computed(() => [props.control, props.fork].every(child =>
   child?.value.state === 'completed' && child.value.receipt && !child.value.cancel_requested))
@@ -84,7 +88,7 @@ const ceiling = computed(() => {
   return new Intl.NumberFormat(props.locale, { style: 'currency', currency: 'USD', maximumFractionDigits: 6 }).format(Number(raw) / 1e6)
 })
 const describe = e => e ? [e.platform + ' #' + e.index, t.value.round + ' ' + (e.round ?? '—'),
-  t.value.actor + ' ' + (e.actor_id ?? '—'), e.kind].join(' · ') : t.value.unmatched
+  t.value.actor + ' ' + (e.actor_id ?? '—'), term(e.kind)].join(' · ') : t.value.unmatched
 function timestamp(event) {
   const utc = event?.record.recorded_at_utc
   if (typeof utc !== 'string' || !/(Z|[+-]\d\d:\d\d)$/.test(utc) || !Number.isFinite(Date.parse(utc))) return ''
@@ -152,7 +156,7 @@ function reset() {
 }
 function fail(e) {
   reset()
-  problem.value = ['unauthorized', 'origin_denied', 'not_found', 'disconnected', 'tombstoned'].includes(e?.code)
+  problem.value = ['unauthorized', 'origin_denied', 'source_denied', 'not_found', 'disconnected', 'tombstoned'].includes(e?.code)
     ? 'denied' : ['conflict', 'invalid_reply', 'evidence_invalid'].includes(e?.code) ? 'conflict'
       : e?.code === 'result_too_large' ? 'tooLarge' : 'error'
 }
@@ -206,27 +210,25 @@ function saveReceipt(value, format, name, hash) {
   try { link.click() } finally { setTimeout(() => URL.revokeObjectURL(link.href), 1000) }
 }
 async function getReport(question, format = '') {
-  if (!comparison.value || locked.value || !canCompare.value || question !== 'summary' && !summary.value) return
+  if (!comparison.value || locked.value || !canCompare.value) return
+  if (format ? report.value?.question !== question : question !== 'summary' && !canFollow.value) return
   const life = ++epoch
   const query = { control: nativeLaunchIdentity(props.control.value), fork: nativeLaunchIdentity(props.fork.value),
-    language: props.locale, digest: comparison.value.digest, question,
+    language: format ? report.value.language : outputLanguage.value, digest: comparison.value.digest, question,
     parent_revision: question === 'summary' ? null : summary.value.revision }
   pause()
   busy.value = true
   progress.value = problem.value = ''
-  if (!format) {
-    report.value = null
-    if (question === 'summary') summary.value = null
-  }
   try {
     const fresh = await props.methods.report(query)
-    if (life !== epoch || props.locale !== query.language) return
-    if (fresh.cut !== comparison.value.cut || ![saved.value, arms.value.control, arms.value.fork].every((source, i) =>
+    if (life !== epoch) return
+    if (fresh.language !== query.language || fresh.cut !== comparison.value.cut || ![saved.value, arms.value.control, arms.value.fork].every((source, i) =>
       source.launch_id === fresh.sources[i].run_id && source.revision === fresh.sources[i].recording_revision)) {
       return fail({ code: 'conflict' })
     }
     if (format) {
       if (fresh.revision !== report.value?.revision) return fail({ code: 'conflict' })
+      if (!await mayDeliver() || life !== epoch || fresh.revision !== report.value?.revision) return
       saveReceipt(fresh, format, 'experiment-report', fresh.revision)
     } else {
       if (question === 'summary') summary.value = fresh
@@ -267,6 +269,7 @@ async function read(compare = false, format = '') {
       const fresh = await props.methods.compare(pair)
       if (!active()) return
       if (!old || fresh.digest !== old) return fail({ code: 'conflict' })
+      if (!await mayDeliver() || !active() || old !== comparison.value?.digest) return
       saveReceipt(fresh, format, 'comparison', fresh.digest)
       return
     }
@@ -315,7 +318,7 @@ async function previewFork() {
 }
 </script>
 <template>
-  <section class="experiment-lab" :aria-label="t.title">
+  <section class="experiment-lab" :aria-label="t.title" :lang="locale">
     <header class="bar">
       <h3>{{ t.title }}</h3>
       <button type="button" @click="emit('close')">{{ t.close }}</button>
@@ -443,6 +446,7 @@ async function previewFork() {
       </div>
       <details v-if="rows.length">
         <summary>{{ t.table }} · {{ tableStart + 1 }}–{{ Math.min(tableStart + 8, rows.length) }} / {{ rows.length }}</summary>
+        <div class="table-scroll" tabindex="0" role="region" :aria-label="t.table">
         <table>
           <thead><tr><th scope="col">#</th><th v-for="arm in lanes" :key="arm" scope="col">{{ laneTitle(arm) }}</th></tr></thead>
           <tbody><tr v-for="(row, index) in rows.slice(tableStart, tableStart + 8)" :key="tableStart + index" :aria-current="tableStart + index === position">
@@ -451,12 +455,14 @@ async function previewFork() {
               <span v-else>{{ t.unmatched }}</span></td>
           </tr></tbody>
         </table>
+        </div>
         <div class="bar">
           <button type="button" :disabled="!tableStart" :aria-label="t.position + ' −8'" @click="seek(tableStart - 8)">−8</button>
           <button type="button" :disabled="tableStart + 8 >= rows.length" :aria-label="t.position + ' +8'" @click="seek(tableStart + 8)">+8</button>
         </div>
       </details>
       <template v-if="comparison">
+        <div class="table-scroll" tabindex="0" role="region" :aria-label="t.difference">
         <table class="metrics">
           <caption>{{ t.difference }}</caption>
           <thead><tr><th scope="col">{{ t.platform }}</th><th scope="col">{{ t.control }}</th><th scope="col">{{ t.fork }}</th><th scope="col">Δ</th></tr></thead>
@@ -465,6 +471,7 @@ async function previewFork() {
             <td>{{ m.control ?? t.unknown }}</td><td>{{ m.fork ?? t.unknown }}</td><td>{{ signed(m.delta) }}</td>
           </tr></tbody>
         </table>
+        </div>
         <p>{{ t.offline }}</p><code>SHA-256 · {{ comparison.digest }}</code>
         <div class="bar">
           <button type="button" :disabled="locked" @click="read(true, 'json')">{{ t.export }} JSON</button>
@@ -473,15 +480,22 @@ async function previewFork() {
         <section v-if="methods.report" class="lab-report">
           <h4>{{ t.summary }}</h4>
           <p>{{ t.reportsHint }}</p>
+          <label for="lab-output-language">{{ output.language }}
+            <select id="lab-output-language" v-model="outputLanguage" :disabled="locked"
+              :aria-describedby="summary && !canFollow ? 'lab-new-summary' : undefined">
+              <option v-for="(name, key) in outputLanguages" :key="key" :lang="key" :value="key">{{ name }}</option>
+            </select>
+          </label>
+          <p v-if="summary && !canFollow" id="lab-new-summary" role="status">{{ output.newSummary }}</p>
           <div class="bar">
             <button v-for="question of ['summary', 'challenge', 'followup']" :key="question" type="button"
-              :data-question="question" :disabled="locked || question !== 'summary' && !summary"
+              :data-question="question" :disabled="locked || question !== 'summary' && !canFollow"
               @click="getReport(question)">{{ t[question] }}</button>
           </div>
           <template v-if="report">
-            <strong role="status">{{ t[report.question] }} · {{ t.verified }}</strong>
+            <strong role="status">{{ t[report.question] }} · {{ t.verified }} · {{ output[report.language] }}</strong>
             <code>SHA-256 · {{ report.revision }}</code>
-            <pre tabindex="0">{{ report.markdown }}</pre>
+            <pre tabindex="0" :lang="report.language" dir="auto">{{ report.markdown }}</pre>
             <div v-if="report.evidence.length" class="bar">
               <strong>{{ t.citations }}</strong>
               <button v-for="item in report.evidence" :key="item.id" class="report-citation" type="button"
@@ -572,6 +586,9 @@ fieldset,.lanes>section { padding:.75rem; border:1px solid var(--border,#b9c4d2)
 .first-decision,.application-receipt,.lab-report { margin-block:1rem; padding-inline-start:.8rem; border-inline-start:3px solid var(--accent,#356b63) }
 .application-receipt { border-color:var(--primary,#174d96) }
 .lab-report pre { max-height:26rem; overflow:auto }
+.table-scroll { max-width:100%; overflow:auto }
+.table-scroll table { min-width:22rem }
+.lab-report select { box-sizing:border-box; width:fit-content }
 .lanes h4 { position:sticky; top:0; background:var(--surface,#fff); padding-block:.45rem; margin:0 }
 table { width:100%; border-collapse:collapse; margin-block:.75rem; font-size:.9rem }
 th,td { text-align:start; vertical-align:top; border-bottom:1px solid var(--border,#b9c4d2); padding:.4rem }

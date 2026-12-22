@@ -100,7 +100,7 @@ export async function runResearchBrowserRestart({
   }
 }
 
-export async function readOriginalPdf({ page, pdf, stage, setPhase, exchange, sourceRoute, enabled, hashDownload, requireTrue }) {
+export async function readOriginalPdf({ page, pdf, stage, setPhase, exchange, sourceRoute, enabled, hashDownload, requireTrue, checkedDelivery }) {
   setPhase('pdf-metadata')
   await page.locator('#source-original-revision').fill(pdf.source_revision)
   const panel = page.locator('.source-library .source-form').filter({ has: page.locator('#source-original-revision') })
@@ -114,7 +114,7 @@ export async function readOriginalPdf({ page, pdf, stage, setPhase, exchange, so
   const downloadButton = panel.locator('button').nth(1)
   await enabled(downloadButton)
   const pending = page.waitForEvent('download', { timeout: 15000 }).then(download => ({ download }), () => ({ failed: true }))
-  const content = await exchange(page, sourceRoute('original', pdf.source_revision), 'GET', () => downloadButton.click(), 4195328)
+  const content = await exchange(page, sourceRoute('original', pdf.source_revision), 'GET', () => checkedDelivery(() => downloadButton.click()), 4195328)
   requireTrue(content.value.source.source_revision === pdf.source_revision && content.value.binary.byte_length === pdf.size && content.value.binary.sha256 === pdf.sha256)
   const result = await pending; requireTrue(!result.failed)
   const proof = await hashDownload(result.download, stage === 'connect' ? 'original-before.pdf' : 'original-after.pdf', 2097152)

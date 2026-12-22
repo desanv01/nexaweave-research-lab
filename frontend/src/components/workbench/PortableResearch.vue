@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { transferCopy } from '../../i18n/portableResearch.js'
 import { archiveLimit } from '../../api/portableResearch.js'
 import RecoveredResearch from './RecoveredResearch.vue'
+import { mayDeliver } from '../../api/access14.js'
 
 const props = defineProps({ request: { type: Function, required: true }, graph: String, connected: Boolean, locale: String })
 defineEmits(['close'])
@@ -34,7 +35,9 @@ function choose(event) {
   error.value = file.value && (!file.value.size || file.value.size > archiveLimit) ? 'large' : ''
   notice.value = ''
 }
-function save(blob, name) {
+async function save(blob, name) {
+  const subject = download.value
+  if (!await mayDeliver() || !mounted || download.value !== subject) return
   const url = URL.createObjectURL(blob)
   try {
     const a = document.createElement('a')
@@ -43,6 +46,24 @@ function save(blob, name) {
     a.click()
     notice.value = 'done'
   } finally { setTimeout(() => URL.revokeObjectURL(url), 1000) }
+}
+async function saveArchive() {
+  const preview = download.value
+  if (!preview || pending.value) return
+  pending.value = preview.action
+  error.value = ''
+  try {
+    const checked = await props.request(preview.action, preview.input)
+    if (!mounted || preview !== download.value) return
+    if (checked.digest !== preview.digest || checked.blob.size !== preview.size) throw new Error()
+    await save(checked.blob, 'research-' + preview.digest + '.zip')
+  } catch {
+    if (!mounted || preview !== download.value) return
+    download.value = null
+    notice.value = ''
+    error.value = 'stale'
+    nextTick(() => title.value?.focus())
+  } finally { pending.value = '' }
 }
 function publish(row) {
   receipts.value = [row, ...receipts.value.filter(r => r.operation_id !== row.operation_id)]
@@ -73,7 +94,11 @@ async function perform(action, input = {}) {
     if (action === 'catalog') showCatalog(data)
     else if (action === 'inspect') { inspected.value = data; expected.value = '' }
     else if (action === 'export' || action === 'reexport') {
-      download.value = data
+      // Retain the preview identity only. Save obtains fresh authorized bytes.
+      const request = action === 'export'
+        ? { revision: input.revision, selection: input.selection?.slice() ?? null, expected: data.digest }
+        : { known: input.known }
+      download.value = { action, input: request, digest: data.digest, size: data.blob.size }
       notice.value = 'ready'
       nextTick(() => saveButton.value?.focus())
     } else if (action === 'open') {
@@ -192,9 +217,9 @@ async function perform(action, input = {}) {
     </div>
     <section v-if="download" class="review">
       <p>{{ c.private }}</p>
-      <p>{{ c.bytes }} {{ number(download.blob.size) }}</p>
+      <p>{{ c.bytes }} {{ number(download.size) }}</p>
       <code class="export-digest">{{ download.digest }}</code>
-      <button type="button" class="primary save-zip" ref="saveButton" @click="save(download.blob, 'research-' + download.digest + '.zip')">{{ c.save }}</button>
+      <button type="button" class="primary save-zip" ref="saveButton" :disabled="!!pending" @click="saveArchive">{{ c.save }}</button>
     </section>
     <section aria-labelledby="transfer-saved">
       <header>

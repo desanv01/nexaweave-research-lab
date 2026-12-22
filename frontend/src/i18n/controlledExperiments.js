@@ -79,6 +79,7 @@ const strings = {
   no_seed_target: ['No initial post to match', '无可匹配的初始帖子', 'Tiada hantaran awal untuk dipadankan'],
   different_clocks: ['Different simulation clocks', '模拟时钟不同', 'Jam simulasi berbeza'],
   inapplicable: ['Inapplicable', '不适用', 'Tidak berkenaan'],
+  delivery_unverified: ['Delivery unverified', '送达情况未经验证', 'Penghantaran belum disahkan'],
   no_eligible_exposures: ['No eligible exposures', '没有符合条件的曝光', 'Tiada pendedahan yang layak'],
   partial_platforms: ['Platform missing', '缺少平台', 'Platform tiada'],
   unmatched_seeds: ['Different seeds', '种子不同', 'Benih berbeza'],

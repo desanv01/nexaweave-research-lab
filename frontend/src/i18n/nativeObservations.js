@@ -202,4 +202,5 @@ export const nativeObservationsCopy = {
   }
 }
 export const nativeObservationsCopyFor = locale => Object.hasOwn(nativeObservationsCopy, locale) ? nativeObservationsCopy[locale] : nativeObservationsCopy.en
-export const nativeObservationsError = (copy, code) => copy.errors[code] || copy.errors.internal_error
+export const nativeObservationsError = (copy, code) => Object.hasOwn(copy.errors, code) ? copy.errors[code] :
+  code === 'source_denied' ? copy.errors.tombstoned : copy.errors.internal_error

@@ -8,8 +8,8 @@ const projectAllowance = Symbol('project allowance')
 
 // The channel has independent cancellation so inspecting a hold never interrupts recovery.
 // Keep a single authenticated snapshot. A focused lookup cannot fill a project-wide list.
-export function provideAllowance(locale, denied) {
-  const channel = createRecentOperationsChannel({ denied })
+export function provideAllowance(locale, denied, fetchImpl) {
+  const channel = createRecentOperationsChannel({ denied, fetchImpl })
   const snapshot = shallowRef(null), pending = shallowRef(null), failed = shallowRef(null)
   function clear() {
     channel.clear()
