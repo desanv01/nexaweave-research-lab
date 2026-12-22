@@ -187,7 +187,10 @@ class DurableNativeLaunchHost:
         try:
             self.preparation._owned_row(row,expected_revision=row.project_revision)
         except PreparationError as exc:
-            if exc.code != 'conflict':
+            # Only inert READY receipts use the launch refusal here. Ordinary
+            # stale preparations must preserve the preparation error contract.
+            if (exc.code != 'conflict' or row.state != 'ready'
+                    or row.model_calls_started is not False):
                 raise
             raise NativeLaunchError('conflict') from None
         if row.state != 'ready' or row.receipt is None:

@@ -210,7 +210,7 @@ STARTUP = (
     ("backend/app/services/native_metering.py", 16099, "9602fb97783b7d1349f7005e00d8e84ab4c506a89d805ac753d2d79b842c9396"),
     ("backend/app/services/durable_followup_host.py", 25655, "118af382206e9a52d956c060683afb5866a6795712dacfea2c30a8c4216fae3e"),
     ("backend/app/services/durable_report_host.py", 21548, "062b0e007c6d87dd7568460fa3b0e328c54561f116882d82af1cbf45d6423a1f"),
-    ("backend/app/services/durable_native_launch_host.py", 59521, "a455de1cb19bd893d3ff609576d9a62b9c972407406ac532c516270fae74316a"),
+    ("backend/app/services/durable_native_launch_host.py", 59764, "a5d5f7b670af66940c493fb514b883b1bb3373d3b32a65e3bbf8ec55d74c16fb"),
     ("backend/app/services/durable_preparation_host.py", 62918, "a580decf344bfc3c8d84532a129cc6aef78aa9ae219b14bb2e41843d8b58b53b"),
     ("backend/app/services/evidence_challenge.py", 14175, "459c853199979de2b95b14e1d4fc92f0d4066c5ddbcc42c715e6ce5c33eddbcf"),
     ("backend/app/native_launch_api.py", 8169, "2ea99e3b38bbecce135dc04daa9db968b158cd7a8f31ba4c6f146eddc1cd4336"),
