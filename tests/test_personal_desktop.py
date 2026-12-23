@@ -49,6 +49,15 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(request["fingerprint"], "ab" * 32 if action in {"restore", "verify"} else "")
                 self.assertEqual(bool(request["root"]), action != "verify")
 
+    def test_platforms_are_explicit_and_session_only(self):
+        for index, expected in enumerate(("twitter,reddit", "twitter", "reddit")):
+            self.values.update(platforms=index)
+            self.assertEqual(self.request("open")["platforms"], expected)
+            self.assertNotIn("platforms", self.request("backup"))
+        self.values.update(platforms=-1)
+        with self.assertRaises(ValueError):
+            self.request("open")
+
     def test_local_open_needs_no_key_or_explicit_tools(self):
         self.values.update(hosted=False, repair=False, flash_file="never forward this")
         request = self.request("open")

@@ -71,6 +71,7 @@ TEXT = {
     "build_info": ("Requires Node 24.14.1, npm 11, uv 0.11.25 and Python 3.11.15 + 3.12.13. Builds can download packages.",
                    "需使用 Node 24.14.1、npm 11、uv 0.11.25 及 Python 3.11.15 和 3.12.13。构建时可能下载软件包。",
                    "Memerlukan Node 24.14.1, npm 11, uv 0.11.25 dan Python 3.11.15 + 3.12.13. Binaan boleh memuat turun pakej."),
+    "platforms": ("Platforms for this session", "本次会话的平台", "Platform untuk sesi ini"),
     "hosted": ("Allow DeepSeek Flash for this session", "本次会话允许使用 DeepSeek Flash", "Benarkan DeepSeek Flash untuk sesi ini"),
     "privacy": ("Flash is optional. Local reading needs no key. Generation can send content to DeepSeek and incur charges.",
                 "Flash 为可选项。本地阅读无需密钥。生成内容时可能会向 DeepSeek 发送数据并产生费用。",
@@ -244,6 +245,11 @@ def _request(source, action, values):
     fields.update(source=str(source), hosted=action == "open" and values["hosted"],
                   offline=(action in BUILD or action == "check") and values["offline"],
                   restore_authorized=False)
+    if fields["hosted"]:
+        index = values.get("platforms", 0)
+        if type(index) is not int or not 0 <= index <= 2:
+            raise ValueError("platforms", "failed")
+        fields["platforms"] = ("twitter,reddit", "twitter", "reddit")[index]
     for key in _paths(action, values):
         path = values[key].strip()
         if (path or key != "flash_policy") and not _local(path):
@@ -318,6 +324,7 @@ class _Desktop:
         self.inputs = {k: tk.StringVar() for k in ("root", *TOOLS, *FLASH, "backup", "fingerprint")}
         for k in ("offline", "hosted", "repair", *CONSENT):
             self.inputs[k] = tk.BooleanVar()
+        self.inputs["platforms"] = tk.IntVar(value=0)
         self.inputs["root"].set(str(Path(os.environ.get("LOCALAPPDATA", "")) / "NexaWeaveResearch"))
         self.last_root = None
         self._prefill()
@@ -495,6 +502,8 @@ class _Desktop:
             self._label(self._t("privacy"))
             self._toggle("hosted", redraw=True)
             if self.inputs["hosted"].get():
+                self._choice("platforms", ("Twitter + Reddit", "Twitter", "Reddit"),
+                             self.inputs["platforms"].get(), self.inputs["platforms"].set)
                 for key in FLASH:
                     self._path(key)
         if action in {"backup", "upgrade"}:

@@ -71,7 +71,8 @@ def _open(manager, fields, notify, stop):
             path = clean(Path(fields["flash_policy"]))
             require(path.stat().st_size < 4096, "flash_policy")
             policy = json.loads(path.read_bytes())
-        assets.update(profile="hosted", flash_policy=policy, flash_file=fields["flash_file"])
+        assets.update(profile="hosted", platforms=fields.get("platforms", "twitter,reddit"),
+                      flash_policy=policy, flash_file=fields["flash_file"])
     notify("starting")
     with Browser() as server:
         assets["origin"] = server.origin

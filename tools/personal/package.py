@@ -252,6 +252,17 @@ def _environment_files(app, uv, env, label):
 
 
 def _inventory(app):
+    # Directory metadata can settle after a Windows process exits. Discard
+    # the entire unstable traversal, never relax the final two-pass equality.
+    for attempt in range(2):
+        try:
+            return _consistent_inventory(app)
+        except native.InventoryError as error:
+            if attempt or str(error) != "directory_changed":
+                raise
+
+
+def _consistent_inventory(app):
     # Enumerate independently. Manifest paths never determine what we open.
     root = native.boundary(app)
     dirs, entries = native.snapshot(app, lambda: None)

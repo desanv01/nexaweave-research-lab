@@ -107,7 +107,7 @@ DRIVERS = {
     "nexaweave_knowledge": (
         ("native_observation_event_bootstrap.py", 12582, "5baab4181297f4a841cb5fb4313812ffb910cc5122ad2bac52debf97663caa8e"),
         ("graph_channel.py", 6160, "32b9c708362126c5f8bc857c1bf9512d292ac8f81bda67ccdd15278ea392f339"),
-        ("graph_service.py", 5902, "a54c2b52c97961c18cb264c2b0f0e8948ba4f633063924b92a33eb79313c0fd9"),
+        ("graph_service.py", 7143, "188f2528cb7d22117d6757387facebe2914e685f37538388152658669f52b7ce"),
         ("read_runtime.py", 7776, "9e646a82aed3ef7103187f5f1776f2041daaa619e6c72cc8544610b784c02d32"),
         ("project_access.py", 4598, "4c2862f4ec52839505c59f41f7877300fa123626e3dac3093ad194b1bf5b8a99"),
         ("portable_ready_episode_read.py", 8298, "7c78166d5d335429fc005adc08e7b6cb418dc1d3deb367713f3622f1695d3a3c"),
@@ -135,7 +135,7 @@ DRIVERS = {
         ("bindings.py", 6586, "ec2a023aa08815eec80e23f756e5436d7fa16f5debc03e481f5644f3629c90f1"),
     ),
     "nexaweave_execution": (
-        ("operator_bootstrap.py", 9766, "96ec7c5de17e28daf97abc1f8d931ffdfcde8e8e927055f1c2dd027e29c33564"),
+        ("operator_bootstrap.py", 9789, "5a9976dee95c927d0be3773688fbc90b3b8e4b726307ab3b3125e78d0e894abc"),
         ("controlled_store.py", 5292, "3e4d5719bd147387f51771877ff868bfbdfe6ec91110676bb921d907be21a846"),
         ("native_run_contracts.py", 12889, "3b52751a93808826b16f1e9f42b5b3ff4177875bdd029a6e4db97baf5123f5d4"),
         ("native_reddit_checkpoint_binding.py", 6920, "51b30317e73897df4324efda97290795afbc8709f9addeb26d8f3e6b0fdefcf2"),
@@ -241,8 +241,8 @@ STARTUP = (
     ("backend/app/services/native_launch_client.py", 15651, "c26f689bec797c4242fa73d41fb51a7a095c8c83b55f3044843eff9b6b70c0fc"),
     ("backend/app/services/native_simulation.py", 52369, "88fa09292cf30a97b2e58af443faf88958e776fecd7f681526243732dd92a71a"),
     ("backend/app/services/activity_channel.py", 4394, "622b39e13326f763c0c86f1c91b145987fa498bede796ba28ddb1534bb822048"),
-    ("backend/app/services/activity_report.py", 5492, "f1b255a7d00861a6b28e7287048d558d039528b8ae0bee4d7bbcff4f52d52a3e"),
-    ("backend/app/services/run_activity.py", 9540, "152e21fc5f2fddd77ed473314caa303592baf5fe214fb6146dc554b86e5b7687"),
+    ("backend/app/services/activity_report.py", 5512, "85d2006210a129a9c5fe8e79b2033c2b4f0e1dc265655d06bbd3483f867d8ad9"),
+    ("backend/app/services/run_activity.py", 13411, "45ff140094451cd256a51edbf4face49c2222eeda8e04999b07b3b866815802b"),
     ("backend/app/services/feed_policy.py", 4380, "05e78b760f14fdb34ebb50cecff889b20c3408ed58c1da35d12d342924c41e9c"),
     ("backend/app/services/connected_report_context.py", 34413, "ac088e42099f5a993bcadba7b7973acb3961c979ee60911bf033202055a0a054"),
     ("backend/app/services/connected_report_tools.py", 9878, "d04c7c7a34e0cd9acb4a1c1cba4a90e2ebe66203a223cc14f7b0f5aebcd82399"),

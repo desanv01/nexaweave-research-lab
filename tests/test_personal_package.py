@@ -25,6 +25,17 @@ class PersonalPackageTests(unittest.TestCase):
         self.app = self.root / "app with spaces"
         self.app.mkdir()
 
+    def test_discard_one_unstable_inventory(self):
+        unstable = pkg.native.InventoryError("directory_changed")
+        with patch.object(pkg, "_consistent_inventory", side_effect=[unstable, "second"]) as read:
+            self.assertEqual(pkg._inventory(self.app), "second")
+            self.assertEqual(read.call_count, 2)
+        for problem, count in (("directory_changed", 2), ("unsafe_entry", 1)):
+            with patch.object(pkg, "_consistent_inventory", side_effect=pkg.native.InventoryError(problem)) as read:
+                with self.assertRaisesRegex(pkg.native.InventoryError, problem):
+                    pkg._inventory(self.app)
+                self.assertEqual(read.call_count, count)
+
     def test_exclusive_local_paths(self):
         pkg._write(self.app, "one/two", b"old")
         with self.assertRaises(FileExistsError):

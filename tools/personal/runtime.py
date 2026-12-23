@@ -96,6 +96,8 @@ def _hosted(assets):
             continue
         value = price.get(name, 0)
         require(type(value) is int and minimum <= value < 2**63, "flash_tariff")
+    platforms = assets.get("platforms", "twitter,reddit")
+    require(platforms in ("twitter", "reddit", "twitter,reddit"), "platforms")
     result = dict(NEXAWEAVE_HOSTED_ALLOWED="1", NEXAWEAVE_HOSTED_EXPIRES_UTC=str(expiry),
                   NEXAWEAVE_PRICE_GENERATION=json.dumps(price, sort_keys=True),
                   NEXAWEAVE_DEEPSEEK_KEY_FILE=str(path),
@@ -104,7 +106,7 @@ def _hosted(assets):
                   KNOWLEDGE_LLM_BASE_URL="https://api.deepseek.com", KNOWLEDGE_LLM_MODEL=_FLASH,
                   KNOWLEDGE_LOCAL_EMBEDDING="true", KNOWLEDGE_EMBEDDING_API_KEY="local",
                   KNOWLEDGE_LLM_API_KEY="graph-service-only",
-                  NEXAWEAVE_MANAGED_NATIVE_PLATFORMS="twitter,reddit",
+                  NEXAWEAVE_MANAGED_NATIVE_PLATFORMS=platforms,
                   NEXAWEAVE_MANAGED_NATIVE_MAX_CALLS="32", NEXAWEAVE_MANAGED_NATIVE_MAX_INPUT_BYTES="65536",
                   NEXAWEAVE_MANAGED_NATIVE_MAX_OUTPUT_TOKENS="1024",
                   NEXAWEAVE_MANAGED_NATIVE_MAX_RUN_SECONDS="600", NEXAWEAVE_MANAGED_NATIVE_TIMEOUT_SECONDS="15")
