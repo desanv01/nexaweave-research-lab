@@ -26,7 +26,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT))
 from tools.run_unit_tests import LoopbackOnlySockets, _unit_environment
 
-IMAGE = "neo4j:5.26.31-community@sha256:5eb12ad77fa46ab73e23df9ea1f43f5c0f2a79523435577648e046be042b9b93"
+IMAGE = "neo4j:5.26.35-community@sha256:1d8d184679210c332c1ce719bc6b4d17dbed03ee80c419d0c10296fe6ecf3fd5"
 NODE = "test_actual_community_offline_restore_preserves_graph_evidence_and_isolation"
 LABEL = "org.nexaweave.fixture.neo4j-recovery"
 ROLE = LABEL + ".role"

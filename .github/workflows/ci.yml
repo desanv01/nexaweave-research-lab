@@ -481,7 +481,7 @@ jobs:
             "$docker_cli" --config "$recovery_docker_config" --host "unix://$docker_socket")
           docker_daemon_id="$(timeout --kill-after=5s 15s "${docker_local[@]}" info --format '{{.ID}}')"
           [[ "$docker_daemon_id" =~ ^[A-Za-z0-9:_-]{8,128}$ ]]
-          image='neo4j:5.26.31-community@sha256:5eb12ad77fa46ab73e23df9ea1f43f5c0f2a79523435577648e046be042b9b93'
+          image='neo4j:5.26.35-community@sha256:1d8d184679210c332c1ce719bc6b4d17dbed03ee80c419d0c10296fe6ecf3fd5'
           timeout --kill-after=5s 150s "${docker_local[@]}" image pull --quiet --platform linux/amd64 "$image"
           image_id="$(timeout --kill-after=5s 15s "${docker_local[@]}" image inspect --format '{{.Id}}' "$image")"
           [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
