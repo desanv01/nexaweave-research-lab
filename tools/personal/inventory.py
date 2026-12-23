@@ -15,7 +15,7 @@ def digest(values):
 
 def pending_delivery(con):
     # A worker can time out just before its parent records a provider reply.
-    # Copy that late receipt only with a stopped report and its full hold.
+    # Copy that late receipt only with a stopped, unpublished report and its full hold.
     # Never release, reconcile or rewrite spending rows during a backup.
     return con.execute("""
         SELECT 1 FROM mf_spending.calls c
@@ -27,7 +27,8 @@ def pending_delivery(con):
             WHERE o.account_id=c.account_id AND o.operation_id=c.operation_id
               AND p.frozen->'configuration'->>'account_id'=o.account_id::text
               AND p.principal=a.principal AND r.fingerprint=o.fingerprint
-              AND p.state='failed' AND p.first_possible_request AND p.receipt IS NULL
+              AND (p.state='failed' OR (p.state='uncertain' AND p.error_code='report_uncertain'))
+              AND p.first_possible_request AND p.receipt IS NULL AND p.manifest IS NULL
               AND p.cleanup='{"known":true,"pending":false,"owner_thread_alive":false}'::jsonb
               AND r.state='uncertain' AND r.error_code='dispatch_uncertain'
               AND r.ceiling_microusd=o.ceiling AND r.ceiling_microusd>=c.maximum
