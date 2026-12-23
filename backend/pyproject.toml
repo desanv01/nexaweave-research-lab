@@ -58,3 +58,9 @@ dev = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
+
+[tool.uv]
+constraint-dependencies = [
+    "torch==2.13.0; sys_platform == 'win32'",
+    "torch==2.9.1; sys_platform != 'win32'",
+]

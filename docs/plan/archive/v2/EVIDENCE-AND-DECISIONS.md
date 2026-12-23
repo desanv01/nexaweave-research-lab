@@ -4,8 +4,8 @@ Prepared 26 September 2026. Scope: planning review, selected source verification
 
 ## Attachments read
 
-- `C:\Users\Dv\.codex\attachments\8e4293e0-827d-468b-95f5-3cee503aeb27\Pasted text.txt`: 275 lines, previous plan explanation.
-- `C:\Users\Dv\.codex\attachments\5eeb4005-f659-4ed2-b7d4-389164d2f7b3\Pasted text.txt`: 246 lines, detailed MiroFish/proposal comparison.
+- `%USERPROFILE%\.codex\attachments\8e4293e0-827d-468b-95f5-3cee503aeb27\Pasted text.txt`: 275 lines, previous plan explanation.
+- `%USERPROFILE%\.codex\attachments\5eeb4005-f659-4ed2-b7d4-389164d2f7b3\Pasted text.txt`: 246 lines, detailed MiroFish/proposal comparison.
 
 Both were read completely, including continuation ranges after initial output limits. They are distinct documents. The older `_rebuild_plan` and prior source reports were consulted as planning/source references; this task does not claim a second complete audit of every upstream file.
 
@@ -32,7 +32,7 @@ Both were read completely, including continuation ranges after initial output li
 
 ## Archive and source identity
 
-Archive: `C:\Users\Dv\Desktop\MiroFish\MiroFish-main.zip`.
+Archive: `%USERPROFILE%\Desktop\MiroFish\MiroFish-main.zip`.
 
 SHA-256: `D3BEF0AFEA92B99626526FFCCE0508414FEB3F9E88C3EDDA1F283CE5F447BF53`.
 

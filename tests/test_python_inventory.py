@@ -102,6 +102,44 @@ class PythonInventoryTests(unittest.TestCase):
         self.assertEqual(self.output.read_bytes(), other.read_bytes())
         self.assertNotIn(str(self.work).encode(), other.read_bytes())
 
+    def test_windows_setuptools_startup_is_exact(self):
+        raw = (inventory.SHIM + " \n").encode()
+        site = "Lib/site-packages"
+        claims = {site + "/_distutils_hack/__init__.py": "setuptools"}
+        self.assertEqual(inventory.digest(raw), inventory.WINDOWS_SETUPTOOLS_PTH)
+        validate = inventory.validate_pth
+        self.assertTrue(validate(raw, "setuptools", site, claims, set()))
+        self.assertFalse(validate(raw, "other", site, claims, set()))
+        self.assertFalse(validate(raw, "setuptools", site, {}, set()))
+        self.assertFalse(validate(raw + b"import other\n", "setuptools", site, claims, set()))
+        self.assertFalse(validate(raw, "setuptools", "lib/python3.11/site-packages",
+                                  {"lib/python3.11/site-packages/_distutils_hack/__init__.py": "setuptools"}, set()))
+
+        # A matching RECORD alone cannot authorize changed executable startup code.
+        hook = b"test hook"
+        self.lock.write_bytes(b'version = 1\n[[package]]\nname = "setuptools"\nversion = "84.2.1"\n')
+
+        def install(content=raw, extra=None):
+            self.install({"distutils-precedence.pth": content, "_distutils_hack/__init__.py": hook,
+                          **(extra or {})}, "setuptools", "84.2.1")
+
+        install()
+        self.assertIn("unsafe_startup", {i["code"] for i in self.check("blocked")["issues"]})
+        with patch.object(inventory, "WINDOWS_SETUPTOOLS_HOOK", inventory.digest(hook)):
+            self.check("complete", output=self.work / "valid.json")
+            install(content=raw.replace(b" \n", b"\n"))
+            self.check("blocked", output=self.work / "altered.json")
+            install(extra={"extra.pth": raw})
+            self.check("blocked", output=self.work / "duplicate.json")
+
+    def test_windows_setuptools_startup_rejects_other_version(self):
+        self.lock.write_bytes(b'version = 1\n[[package]]\nname = "setuptools"\nversion = "84.2.2"\n')
+        hook = b"test hook"
+        self.install({"distutils-precedence.pth": (inventory.SHIM + " \n").encode(),
+                      "_distutils_hack/__init__.py": hook}, "setuptools", "84.2.2")
+        with patch.object(inventory, "WINDOWS_SETUPTOOLS_HOOK", inventory.digest(hook)):
+            self.assertIn("unsafe_startup", {i["code"] for i in self.check("blocked")["issues"]})
+
     def test_posix_and_real_generated_pin(self):
         self.scripts.rename(self.root / "bin")
         self.site = self.root / "lib/python3.12/site-packages"

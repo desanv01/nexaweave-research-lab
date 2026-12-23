@@ -283,6 +283,10 @@ def wheel_files(raw, name, v):
     return files
 
 
+WINDOWS_SETUPTOOLS_PTH = "2638ce9e2500e572a5e0de7faed6661eb569d1b696fcba07b0dd223da5f5d224"
+WINDOWS_SETUPTOOLS_HOOK = "ced72e54431ecf2d8d7dbd8a1e27724f1b171af3ca1503c304bf11c59a7fe861"
+
+
 def validate_pth(data, owner, site, owners, dirs):
     # The locked Windows .pth registers win32/lib before loading the hook.
     # Pythonwin is spelled pythonwin in the archive. Match the exact file,
@@ -293,6 +297,10 @@ def validate_pth(data, owner, site, owners, dirs):
                 and site + "/pywin32_bootstrap.py" not in owners
                 and site + "/win32/pywin32_bootstrap.py" not in owners
                 and all(site + "/" + d in dirs for d in ("win32", "win32/lib", "pythonwin")))
+    # The Windows setuptools 84.2.1 wheel includes one trailing space.
+    # Recognize only those exact bytes. Other .pth content keeps its normal checks.
+    if owner == "setuptools" and site == "Lib/site-packages" and digest(data) == WINDOWS_SETUPTOOLS_PTH:
+        return owners.get(site + "/_distutils_hack/__init__.py") == owner
     hooks = {
         ("setuptools", SHIM): "_distutils_hack/__init__.py",
         ("pywin32", "import pywin32_bootstrap"): "pywin32_bootstrap.py",
@@ -534,6 +542,8 @@ class Inventory:
         self.files[path] = result
         if startup and not validate_pth(raw, owner, self.site, self.owners, self.dirs):
             self.issue("unsafe_startup", path)
+        if startup and sha == WINDOWS_SETUPTOOLS_PTH and path != "Lib/site-packages/distutils-precedence.pth":
+            self.issue("unsafe_startup", path)
         if origin:
             direct = unique_object(raw)
             if "dir_info" in direct or "vcs_info" in direct:
@@ -569,6 +579,14 @@ class Inventory:
             if (source.get("owner") != "numpy" or source.get("sha256") !=
                     "84bd030f2eed309fb923eeb70669169282cd5f67391a241d4218fe5cd1b74e6f"):
                 self.issue("bytecode_source_difference", "numpy")
+        if self.site == "Lib/site-packages" and "setuptools" in self.components:
+            pth = self.files.get(self.site + "/distutils-precedence.pth", {})
+            pinned = self.components["setuptools"].get("version") == "84.2.1"
+            if pinned or pth.get("sha256") == WINDOWS_SETUPTOOLS_PTH:
+                hook = self.files.get(self.site + "/_distutils_hack/__init__.py", {})
+                if (not pinned or pth.get("owner") != "setuptools" or hook.get("owner") != "setuptools"
+                        or pth.get("sha256") != WINDOWS_SETUPTOOLS_PTH or hook.get("sha256") != WINDOWS_SETUPTOOLS_HOOK):
+                    self.issue("unsafe_startup", "setuptools")
         if "pywin32" in self.components:
             hook = self.files.get(self.site + "/win32/lib/pywin32_bootstrap.py", {})
             if hook.get("sha256") != "fd31f27bc85a6b9c974670838b6eefafb32991be4a9f840f96a4f5524df3b3c3":

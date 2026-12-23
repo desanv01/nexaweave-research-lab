@@ -412,7 +412,7 @@ No global defaults changed. Historical pause note below is superseded.
 ## Historical pause — 2026-09-26
 
 All work paused until explicit resumption; heartbeat disabled. See reference
-`C:\Users\Dv\Desktop\MiroFish\_upgrade_plan\PAUSED.md`. Resume main GPT6 Astra high,
+`%USERPROFILE%\Desktop\MiroFish\_upgrade_plan\PAUSED.md`. Resume main GPT6 Astra high,
 workers GPT6 Sol medium, Fast OFF for all (overrides previous Fast preference).
 U03e PR31 CI completed successfully but not accepted/merged. U02h stays dirty:
 initial browser fixture passed, final fixture restart exit0/no listener unresolved.
@@ -438,7 +438,7 @@ Main owns checks and GitHub; fresh GPT-6 Sol/medium workers implement only.
 | U05–U14 | Planned | See approved master plan; no gate accepted |
 
 Repository: https://github.com/desanv01/mirofish-research-lab (private).
-Implementation root: `C:\Users\Dv\Desktop\MiroFishResearchLab`.
+Implementation root: `%USERPROFILE%\Desktop\MiroFishResearchLab`.
 Reference archive remains outside the repository, untouched.
 
 Workers are attached to the MiroFish project and use worktrees inside that

@@ -1,6 +1,6 @@
 # U06b connected source graph — stable UNVERIFIED handoff
 
-Worker assignment: exclusively `C:\Users\Dv\Desktop\MiroFish\_implementation_worktrees\u01`,
+Worker assignment: exclusively `%USERPROFILE%\Desktop\MiroFish\_implementation_worktrees\u01`,
 prepared by Main at accepted PR75 merge
 `b9c6496ca20058c2aedd95991b62f6865dd8859b`, branch
 `task/u06b-connected-source-graph`. The worker did not independently execute

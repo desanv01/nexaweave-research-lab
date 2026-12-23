@@ -1,6 +1,6 @@
 # U00 NexaWeave branding — stable UNVERIFIED handoff
 
-2026-10-05. Packet: `_upgrade_plan/resume-public-2026-10-05/BRANDING-PACKET.md` in the project root. Assigned checkout: `C:/Users/Dv/Desktop/MiroFish/_implementation_worktrees/u03`; assigned branch `task/u00-nexaweave-branding`; packet base `be004ce23bf5425ab28d9540428bea2759a6c4dc`. These are assigned provenance, not worker Git verification.
+2026-10-05. Packet: `_upgrade_plan/resume-public-2026-10-05/BRANDING-PACKET.md` in the project root. Assigned checkout: `%USERPROFILE%/Desktop/MiroFish/_implementation_worktrees/u03`; assigned branch `task/u00-nexaweave-branding`; packet base `be004ce23bf5425ab28d9540428bea2759a6c4dc`. These are assigned provenance, not worker Git verification.
 
 Status: source authoring complete, stable **UNVERIFIED**. No tests, builds, imports, runtime, installs, network, Git, browser or provider execution was performed. No other-chat messages or path expansion. Main owns review, source-manifest exceptions, all qualification, integration and hosted acceptance. Ownership retained until explicit Main release; tools off/stable idle after handoff. Later direct human pause controls immediately.
 

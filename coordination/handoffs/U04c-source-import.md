@@ -19,7 +19,7 @@ review/eleven hashes and accepted-base fast-forward preserved all eleven; worker
 does not independently verify that report. Candidate remains UNVERIFIED, stable
 and idle pending Main review/execution.
 
-Assigned checkout: `C:\Users\Dv\Desktop\MiroFish\_implementation_worktrees\u01`.
+Assigned checkout: `%USERPROFILE%\Desktop\MiroFish\_implementation_worktrees\u01`.
 Assigned branch: `task/u04c-owned-source-import`; dependency base supplied by Main:
 `d8647ad311936a53613da49b43e1305b56af8932`. Worker did not inspect Git state.
 Main subsequently reported PR73 accepted/merged as
