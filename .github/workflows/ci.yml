@@ -605,7 +605,8 @@ jobs:
       - name: Install fixed experiment child package and select explicit test runtimes
         shell: pwsh
         run: |
-          uv pip install --python backend/.venv/Scripts/python.exe --no-deps services/knowledge
+          # Compile once after the verified import patch, before spawning isolated workers.
+          uv pip install --python backend/.venv/Scripts/python.exe --compile-bytecode --no-deps services/knowledge
           if ($LASTEXITCODE -ne 0) { throw 'Installed experiment child package failed' }
           $experimentPython = (Resolve-Path backend/.venv/Scripts/python.exe).Path
           $experimentBootstrap = & $experimentPython -I -c "import importlib.util; print(importlib.util.find_spec('nexaweave_knowledge.read_bootstrap').origin)"
@@ -674,7 +675,8 @@ jobs:
       - name: Install fixed experiment child package and select explicit test runtimes
         shell: pwsh
         run: |
-          uv pip install --python backend/.venv/Scripts/python.exe --no-deps services/knowledge
+          # Compile once after the verified import patch, before spawning isolated workers.
+          uv pip install --python backend/.venv/Scripts/python.exe --compile-bytecode --no-deps services/knowledge
           if ($LASTEXITCODE -ne 0) { throw 'Installed experiment child package failed' }
           $experimentPython = (Resolve-Path backend/.venv/Scripts/python.exe).Path
           $experimentBootstrap = & $experimentPython -I -c "import importlib.util; print(importlib.util.find_spec('nexaweave_knowledge.read_bootstrap').origin)"

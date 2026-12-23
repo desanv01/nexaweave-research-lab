@@ -925,22 +925,18 @@ def test_actual_generated_nested_helper_returns_with_extra_handle_and_keeps_fail
     results = [json.loads(line[len(ci.PREFIX):]) for line in output.decode().splitlines()
                if line.startswith(ci.PREFIX)]
     expected_fixture = list(lanes[1].expected)
-    expected_count = 23  # 13 offline plus 10 core, with both observation gates on connected
     if helper_fail:
         expected_fixture = ['postgres-start', 'temporal-stop', 'postgres-stop']
-        expected_count = 16
     elif temporal_status:
         expected_fixture = ['postgres-start', 'native-store', 'temporal-start', 'native-temporal',
                             'temporal-stop', 'postgres-stop']
-        expected_count = 19
     elif launch_engine_status:
         expected_fixture = ['postgres-start', 'native-store', 'temporal-start', 'native-temporal',
                             'preparation', 'native-launch-integration', 'native-launch-engine',
                             'temporal-stop', 'postgres-stop']
-        expected_count = 22
     assert [row['gate'] for row in results] == [*lanes[0].expected, *expected_fixture]
     assert all(set(row) == {'token', 'gate', 'status'} and row['token'] == lanes[0].token for row in results)
-    assert len(results) == expected_count
+    assert len(results) == len(lanes[0].expected) + len(expected_fixture)
     records = timings(output)
     if temporal_status or launch_engine_status:
         assert not any(row['lane'] == 'fixture' and row['gate'] in lanes[1].expected

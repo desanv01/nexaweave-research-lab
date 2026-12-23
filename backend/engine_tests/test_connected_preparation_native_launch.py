@@ -102,8 +102,10 @@ def _checkpoint_http(monkeypatch, host, observations):
                     import traceback
                     cause = exc.__context__ or exc
                     frames = traceback.extract_tb(cause.__traceback__)[-8:]
+                    reason = next((tag for tag in ('restored owner refused', 'restored owner not ready')
+                                   if tag in getattr(exc, '__notes__', ())), 'unspecified')
                     print('actor_failure', method, type(cause).__name__, getattr(cause, 'winerror', None),
-                          [(Path(f.filename).name, f.name, f.lineno) for f in frames], flush=True)
+                          reason, [(Path(f.filename).name, f.name, f.lineno) for f in frames], flush=True)
                 raise
 
     client = create_app(
