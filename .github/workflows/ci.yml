@@ -316,8 +316,8 @@ jobs:
           "$NEXAWEAVE_RESEARCH_BROWSER_NODE" --version
           "$NEXAWEAVE_RESEARCH_BROWSER_CHROME" --version
           mkdir -p "$RUNNER_TEMP/nexaweave-group1-temporal"
-          curl --fail --location --retry 3 --max-time 120 --output "$RUNNER_TEMP/nexaweave-group1-temporal/temporal.tar.gz" https://github.com/temporalio/cli/releases/download/v1.9.1/temporal_cli_1.9.1_linux_amd64.tar.gz
-          printf '%s\n' "09a0326a51db84d02735e53542b9ebd8c4758daf47482a9ab0abce15844e60d5  $RUNNER_TEMP/nexaweave-group1-temporal/temporal.tar.gz" | sha256sum --check --strict
+          curl --fail --location --retry 3 --max-time 120 --output "$RUNNER_TEMP/nexaweave-group1-temporal/temporal.tar.gz" https://github.com/temporalio/cli/releases/download/v1.11.0/temporal_cli_1.11.0_linux_amd64.tar.gz
+          printf '%s\n' "aa4f18975ef08c367052549568e06f94038a6c3755c4581fa1556f5eb62fa24f  $RUNNER_TEMP/nexaweave-group1-temporal/temporal.tar.gz" | sha256sum --check --strict
           tar -xzf "$RUNNER_TEMP/nexaweave-group1-temporal/temporal.tar.gz" -C "$RUNNER_TEMP/nexaweave-group1-temporal" temporal
           temporal_bin="$RUNNER_TEMP/nexaweave-group1-temporal/temporal"
           "$temporal_bin" server start-dev --headless --ip 127.0.0.1 --port 17233 --http-port 17234 --metrics-port 17235 --db-filename "$RUNNER_TEMP/nexaweave-group1-temporal/test.db" > "$RUNNER_TEMP/nexaweave-group1-temporal/server.log" 2>&1 &
@@ -534,8 +534,8 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/nexaweave-temporal"
           cd "$RUNNER_TEMP/nexaweave-temporal"
-          curl --fail --location --retry 3 --max-time 120 --output temporal.tar.gz https://github.com/temporalio/cli/releases/download/v1.9.1/temporal_cli_1.9.1_linux_amd64.tar.gz
-          printf '%s\n' '09a0326a51db84d02735e53542b9ebd8c4758daf47482a9ab0abce15844e60d5  temporal.tar.gz' | sha256sum --check --strict
+          curl --fail --location --retry 3 --max-time 120 --output temporal.tar.gz https://github.com/temporalio/cli/releases/download/v1.11.0/temporal_cli_1.11.0_linux_amd64.tar.gz
+          printf '%s\n' 'aa4f18975ef08c367052549568e06f94038a6c3755c4581fa1556f5eb62fa24f  temporal.tar.gz' | sha256sum --check --strict
           tar -xzf temporal.tar.gz temporal
       - name: Start disposable PostgreSQL
         run: docker compose -f infra/compose.operations-test.yml up -d --wait --wait-timeout 120

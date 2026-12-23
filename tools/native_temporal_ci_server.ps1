@@ -38,9 +38,9 @@ if ($Action -eq 'stop') {
 if (Test-Path -LiteralPath $fixtureRoot) { throw 'Requires a fresh job-local directory' }
 New-Item -ItemType Directory -Path $fixtureRoot | Out-Null
 $archive = Join-Path $fixtureRoot 'temporal.zip'
-Invoke-WebRequest -Uri 'https://github.com/temporalio/cli/releases/download/v1.9.1/temporal_cli_1.9.1_windows_amd64.zip' -OutFile $archive -TimeoutSec 120
+Invoke-WebRequest -Uri 'https://github.com/temporalio/cli/releases/download/v1.11.0/temporal_cli_1.11.0_windows_amd64.zip' -OutFile $archive -TimeoutSec 120
 if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne
-    'babb65844835045c91fb98930fe10b81de28db80c8c609180473d2c0b18c7589') {
+    '73d53064380794bf3e411bc5e378be64988314114c0c09bcf4bdd637bf57e8cb') {
     throw 'Temporal fixture checksum mismatch'
 }
 Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $fixtureRoot 'bin')
