@@ -49,6 +49,22 @@ def _track_descendants(root_process, owned):
         return
 
 
+def _remaining_cleanup_targets(process, owned, *, job_closed):
+    """Use a completed Windows process handle instead of reopening its numeric PID.
+
+    Only the direct spawn has this handle. Keep every descendant and every
+    ambiguous root in the normal ownership and cleanup checks.
+    """
+    if job_closed and process.pid in owned and process.exitcode is not None:
+        from multiprocessing.connection import wait
+        try:
+            if process.sentinel in wait([process.sentinel], timeout=0):
+                return {pid: stamp for pid, stamp in owned.items() if pid != process.pid}
+        except (OSError, ValueError):
+            pass
+    return owned
+
+
 def _signal_owned_group(pid, created, sig):
     """Only after setsid verification. Never signal a reused group leader."""
     import psutil
@@ -457,6 +473,7 @@ class ReportProcess:
                         job.terminate_and_wait(cleanup_deadline)
                         job.close(); job_closed = True
                     except BaseException:
+                        job_closed = False
                         state, code = 'uncertain', 'report_uncertain'
                         try:
                             job.close()
@@ -470,16 +487,19 @@ class ReportProcess:
                     except OSError:
                         job_closed = False
                         state, code = 'uncertain', 'report_uncertain'
-                try:
-                    current = psutil.Process(process.pid)
-                    if owned.get(current.pid) == current.create_time():
-                        for descendant in current.children(recursive=True):
-                            owned.setdefault(descendant.pid, descendant.create_time())
-                except psutil.NoSuchProcess:
-                    pass
-                except psutil.Error:
-                    job_closed = False
-                    state, code = 'uncertain', 'report_uncertain'
+                if job is not None:
+                    owned = _remaining_cleanup_targets(process, owned, job_closed=job_closed)
+                if job is None or process.pid in owned:
+                    try:
+                        current = psutil.Process(process.pid)
+                        if owned.get(current.pid) == current.create_time():
+                            for descendant in current.children(recursive=True):
+                                owned.setdefault(descendant.pid, descendant.create_time())
+                    except psutil.NoSuchProcess:
+                        pass
+                    except psutil.Error:
+                        job_closed = False
+                        state, code = 'uncertain', 'report_uncertain'
                 for pid, created in reversed(list(owned.items())):
                     try:
                         target = psutil.Process(pid)

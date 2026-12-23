@@ -308,3 +308,26 @@ def test_context_reader_preserves_repeats_lexemes_crlf_and_rechecks_full_manifes
     with pytest.raises(NativeObservationsError):
         with reader.context(root, ('twitter', 'reddit'), None, digest(manifest)):
             (root / 'twitter_simulation.db').write_bytes(b'changed native')
+
+
+@pytest.mark.parametrize("closed,exitcode,signal,expected", [
+    (True, 0, True, {22}), (True, 1, True, {22}),
+    (False, 0, True, {11, 22}), (True, None, True, {11, 22}),
+    (True, 0, False, {11, 22}), (True, 0, None, {11, 22}),
+])
+def test_windows_cleanup_requires_both_job_and_root_handle(monkeypatch, closed, exitcode, signal, expected):
+    import multiprocessing.connection
+    from app.services.report_process import _remaining_cleanup_targets
+
+    root = SimpleNamespace(pid=11, sentinel=123, exitcode=exitcode)
+    def check(handles, timeout):
+        assert handles == [root.sentinel] and timeout == 0
+        if signal is None:
+            raise OSError
+        return handles if signal else []
+
+    monkeypatch.setattr(multiprocessing.connection, "wait", check)
+    owned = {11: 10, 22: 20}
+    targets = _remaining_cleanup_targets(root, owned, job_closed=closed)
+    assert set(targets) == expected and targets[22] == 20
+    assert owned == {11: 10, 22: 20}
