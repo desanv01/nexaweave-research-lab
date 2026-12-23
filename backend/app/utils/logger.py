@@ -38,8 +38,6 @@ def setup_logger(name: str = 'nexaweave', level: int = logging.DEBUG) -> logging
     Returns:
         配置好的日志器
     """
-    # 确保日志目录存在
-    os.makedirs(LOG_DIR, exist_ok=True)
     
     # 创建日志器
     logger = logging.getLogger(name)
@@ -63,17 +61,23 @@ def setup_logger(name: str = 'nexaweave', level: int = logging.DEBUG) -> logging
         datefmt='%H:%M:%S'
     )
     
-    # 1. 文件处理器 - 详细日志（按日期命名，带轮转）
-    log_filename = datetime.now().strftime('%Y-%m-%d') + '.log'
-    file_handler = RotatingFileHandler(
-        os.path.join(LOG_DIR, log_filename),
-        maxBytes=10 * 1024 * 1024,  # 10MB
-        backupCount=5,
-        encoding='utf-8'
-    )
-    file_handler.setLevel(logging.DEBUG)
-    file_handler.setFormatter(detailed_formatter)
-    
+    # The protected service must never create state inside the application tree.
+    # Keep the original rotating log for the legacy developer workflow.
+    if (os.environ.get('PYTHON_DOTENV_DISABLED') != '1'
+            and os.environ.get('NEXAWEAVE_APP_MODE', os.environ.get('MIROFISH_APP_MODE', 'legacy')) == 'legacy'):
+        os.makedirs(LOG_DIR, exist_ok=True)
+        # 1. 文件处理器 - 详细日志（按日期命名，带轮转）
+        log_filename = datetime.now().strftime('%Y-%m-%d') + '.log'
+        file_handler = RotatingFileHandler(
+            os.path.join(LOG_DIR, log_filename),
+            maxBytes=10 * 1024 * 1024,  # 10MB
+            backupCount=5,
+            encoding='utf-8'
+        )
+        file_handler.setLevel(logging.DEBUG)
+        file_handler.setFormatter(detailed_formatter)
+        logger.addHandler(file_handler)
+
     # 2. 控制台处理器 - 简洁日志（INFO及以上）
     # 确保 Windows 下使用 UTF-8 编码，避免中文乱码
     _ensure_utf8_stdout()
@@ -82,7 +86,6 @@ def setup_logger(name: str = 'nexaweave', level: int = logging.DEBUG) -> logging
     console_handler.setFormatter(simple_formatter)
     
     # 添加处理器
-    logger.addHandler(file_handler)
     logger.addHandler(console_handler)
     
     return logger

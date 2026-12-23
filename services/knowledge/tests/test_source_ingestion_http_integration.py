@@ -186,11 +186,11 @@ def host(directory, scope, display, account, model_port, *, enabled=True, ceilin
     if temporal_reads:
         assert Path(bootstrap).with_name('evidence_bootstrap.py').is_file()
         scripts += ('evidence_bootstrap.py',)
-    child = _HTTP_CHILD.replace("and Path(args[3]).name=='source_bootstrap.py'",
-        f"and Path(args[3]).name in {scripts!r}")
+    child = _HTTP_CHILD.replace("and Path(args[4]).name=='source_bootstrap.py'",
+        f"and Path(args[4]).name in {scripts!r}")
     if temporal_reads:
         child = child.replace("'ontology':ontology,'parser':parser})",
-            "'ontology':ontology,'parser':parser,'bootstrap':Path(args[3]).name})")
+            "'ontology':ontology,'parser':parser,'bootstrap':Path(args[4]).name})")
     child = child.replace('and not set(env)-allowed)',
                           'and not set(env)-(allowed|' + repr(extra) + '))')
     spec = importlib.util.spec_from_file_location('main_source_ingestion_owner',

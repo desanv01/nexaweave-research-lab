@@ -8,7 +8,12 @@ The original paths, sizes and hashes remain in the archive manifest. Its
 records both hashes for each of the 15 replacements. Older README snapshots
 remain historical text, including references to the original image paths.
 The original ZIP and Git history retain their identities. The Star History
-charts and their existing credits are independent of this change.
+renderer and both chart pairs now use the same project mark instead of the
+inherited inline JPEG. The two historical SVG references retain the original
+counts, styling and Star History attribution. Their avatar bytes have changed.
+The original hashes are recorded in the manifest and the ZIP and Git history
+retain the unmodified references. The watermark license remains in
+.github/star-history/THIRD_PARTY_NOTICES.md.
 
 The editable icon source is `docs/assets/nexaweave/mark.svg`. With the locked
 frontend development dependencies installed, run

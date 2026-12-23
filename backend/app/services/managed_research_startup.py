@@ -737,6 +737,9 @@ def run_managed(*, config_class, host, port):
     settings = ReadHostSettings.from_config(config_class)
     _verify_local_neo4j(settings)
     _verify_installed_overlay()
+    # Only import the execution profile after authenticating the installed overlay.
+    from nexaweave_execution.native_isolation import restrict_imports
+    restrict_imports(managed_host=True)
     _verify_knowledge_child(settings)
     temporal_config = _bounded_temporal_settings()
     runtime = _sha_setting("RUNTIME_SHA256")

@@ -22,11 +22,6 @@ class _ProfileProcessClient(KnowledgeProcessClient):
         super().__init__(python, str(Path(__file__).with_name('prepared_profile_inspection_child.py')),
                          timeout_seconds=25, child_environment=environment)
 
-    def _command(self):
-        command = super()._command()
-        command.insert(-1, "-B")
-        return command
-
     def _validate_request(self, raw):
         if not 0 < len(raw) <= REQUEST_BYTES:
             raise PreparationError('invalid_request')

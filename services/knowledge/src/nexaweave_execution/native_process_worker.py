@@ -64,7 +64,7 @@ def scrub_child_environment() -> None:
 
 
 def _deny_external_sockets() -> None:
-    """Test-only child guard; default runtime makes no socket policy claim."""
+    """Only loopback transport is needed. Hosted calls belong to the parent."""
     def local(address):
         if not isinstance(address, tuple) or not address:
             return True  # Unix/local socket addresses.
@@ -83,22 +83,22 @@ def _deny_external_sockets() -> None:
 
     def connect(sock, address):
         if not local(address):
-            raise OSError("external socket denied in native offline test")
+            raise OSError("external socket denied in native worker")
         return original_connect(sock, address)
 
     def connect_ex(sock, address):
         if not local(address):
-            raise OSError("external socket denied in native offline test")
+            raise OSError("external socket denied in native worker")
         return original_connect_ex(sock, address)
 
     def sendto(sock, data, *args):
         if args and not local(args[-1]):
-            raise OSError("external socket denied in native offline test")
+            raise OSError("external socket denied in native worker")
         return original_sendto(sock, data, *args)
 
     def getaddrinfo(host, *args, **kwargs):
         if host is not None and not local((host, 0)):
-            raise OSError("external DNS denied in native offline test")
+            raise OSError("external DNS denied in native worker")
         return original_getaddrinfo(host, *args, **kwargs)
 
     socket.socket.connect = connect
@@ -171,7 +171,11 @@ def child_main(connection, request_bytes: bytes, attempt_text: str,
                activity_pipe=None) -> None:
     """Validate, announce ready, await one go, then own session through close."""
     try:
+        from .native_isolation import restrict_engine
         scrub_child_environment()
+        restrict_engine()
+        if os.environ.get("NEXAWEAVE_NATIVE_TEST_OFFLINE") != "1":
+            _deny_external_sockets()
         request = NativeRunRequest.from_wire(decode_message(request_bytes))
         attempt = UUID(attempt_text)
         instance = UUID(instance_text)

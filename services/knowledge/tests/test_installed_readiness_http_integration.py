@@ -333,9 +333,9 @@ def witness_restart_transport(namespace):
 
     def observed_start(owner, popen, args, **kwargs):
         global restart_owner, restart_report
-        if (restart_owner is not None or popen is not subprocess.Popen or len(args) != 4
-                or Path(args[0]) != python or args[1:3] != ["-I", "-u"]
-                or Path(args[3]) != source_bootstrap):
+        if (restart_owner is not None or popen is not subprocess.Popen or len(args) != 5
+                or Path(args[0]) != python or args[1:4] != ["-I", "-u", "-B"]
+                or Path(args[4]) != source_bootstrap):
             return start(owner, popen, args, **kwargs)
         restart_owner = owner
         restart_report = {
@@ -566,8 +566,8 @@ def observe(frame, event, _result):
         if isinstance(child, subprocess.Popen):
             args, env = frame.f_locals.get("args", []), frame.f_locals.get("env") or {}
             safe = (
-                len(args) == 4 and Path(args[0]) == python and args[1:3] == ["-I", "-u"]
-                and Path(args[3]) == source_bootstrap and bool(env) and not set(env) - allowed
+                len(args) == 5 and Path(args[0]) == python and args[1:4] == ["-I", "-u", "-B"]
+                and Path(args[4]) == source_bootstrap and bool(env) and not set(env) - allowed
             )
             if observe_report:
                 kind = "other"
@@ -600,24 +600,24 @@ def observe(frame, event, _result):
                         direct_report_child, direct_report_owner = child, owner
                     emit({"event": "report_spawn", "safe": safe, "kind": "direct_report"})
                     return
-                if len(args) >= 4 and Path(args[3]) == event_bootstrap:
+                if len(args) >= 5 and Path(args[4]) == event_bootstrap:
                     kind = {(): "write", ("--read-completed",): "completed_read"}.get(
-                        tuple(args[4:]), "other")
-                elif len(args) == 4:
+                        tuple(args[5:]), "other")
+                elif len(args) == 5:
                     kind = {
                         read_bootstrap: "graph", source_bootstrap: "source", read_session_bootstrap: "graph_session",
-                    }.get(Path(args[3]), "other")
+                    }.get(Path(args[4]), "other")
                     if kind == "graph_session":
                         report_session_children.add(child)
                 safe = (
-                    kind != "other" and Path(args[0]) == python and args[1:3] == ["-I", "-u"]
+                    kind != "other" and Path(args[0]) == python and args[1:4] == ["-I", "-u", "-B"]
                     and bool(env) and not set(env) - allowed - {
                         "KNOWLEDGE_NEO4J_URI", "KNOWLEDGE_NEO4J_USER", "KNOWLEDGE_NEO4J_PASSWORD",
                     }
                 )
                 emit({"event": "report_spawn", "safe": safe, "kind": kind})
-            elif (observe_ocr and len(args) == 4 and Path(args[0]) == Path(sys.executable)
-                    and args[1:3] == ["-I", "-u"] and Path(args[3]) == parser_worker):
+            elif (observe_ocr and len(args) == 5 and Path(args[0]) == Path(sys.executable)
+                    and args[1:4] == ["-I", "-u", "-B"] and Path(args[4]) == parser_worker):
                 parser_children.add(child)
                 cwd = frame.f_locals.get("cwd")
                 safe = (bool(cwd) and bool(env) and not set(env) - parser_allowed

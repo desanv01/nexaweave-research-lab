@@ -144,7 +144,7 @@ class EventRuntime:
         owner.bind_private_directory(directory)
         threads = []
         try:
-            process = owner.start(subprocess.Popen, [self.python, '-I', '-u', self.script, *arguments],
+            process = owner.start(subprocess.Popen, [self.python, '-I', '-u', '-B', self.script, *arguments],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 shell=False, close_fds=True, cwd=directory.name,
                 env=_private_environment(directory.name, self.python, self.environment))

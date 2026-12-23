@@ -189,8 +189,8 @@
     {
       "imported_path": "backend/app/utils/logger.py",
       "original_sha256": "e05bb408d6400ffa744394bf87019cfb73f9fbca797479999a953bd9d0dc1794",
-      "current_sha256": "18e37110380b9d4ea5d8ebaa6898cd3895a342b8ea5246580b47f9069b6c089a",
-      "reason": "NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities.",
+      "current_sha256": "7f2b16a44f70bf2ae6533794ef2fa7889067659ee0d5658cb7b62e816dc191e1",
+      "reason": "NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. Use console logging in the protected host to avoid write access to installed code.",
       "phase": "NexaWeave canonical rebrand"
     },
     {
@@ -353,16 +353,16 @@
     {
       "imported_path": "frontend/package-lock.json",
       "original_sha256": "a4a188daf04a442b8e23c3291d9062b4e00faa5ff49503db759c85e67c4037be",
-      "current_sha256": "058ac8a3d1730aa4f1fd29e2fa25b31cd87b0b10761b517ea992831e154efc94",
-      "reason": "Main locks renderer/test dependency closure and updates PostCSS/nanoid within existing ranges to address current advisories; adds exact dependencyless playwright-core 1.64.1 for the real research browser journey. Uses the pinned official Chrome 156 stable runtime and supported Chrome channel for the matched browser check. Pins DOMPurify 3.4.17 for the reviewed sanitizer security update. Updates the remaining advisory-affected frontend dependencies and their required compiler dependencies while preserving the runtime and browser pins. W8.3 pins reviewed frontend and tooling updates and limits development exposure.",
+      "current_sha256": "c876dacece535cd1802cb158aa5cb1b2bff949a4d74575769523175fc5a4501b",
+      "reason": "Main locks renderer/test dependency closure and updates PostCSS/nanoid within existing ranges to address current advisories; adds exact dependencyless playwright-core 1.64.1 for the real research browser journey. Uses the pinned official Chrome 156 stable runtime and supported Chrome channel for the matched browser check. Pins DOMPurify 3.4.17 for the reviewed sanitizer security update. Updates the remaining advisory-affected frontend dependencies and their required compiler dependencies while preserving the runtime and browser pins. W8.3 pins reviewed frontend and tooling updates and limits development exposure. Bind the updated Axios archive and integrity.",
       "phase": "U07i / W8.3",
       "review_status": "Distribution candidate. Exact hosted checks pending."
     },
     {
       "imported_path": "frontend/package.json",
       "original_sha256": "f972113d3cca752acc44f7e63d97fec138b2a34388b173f85f847bf7108fe852",
-      "current_sha256": "d4f620720ea76a6f25057bed51a165dbd92cf88f4bd200ec06e0e99ceb77ad20",
-      "reason": "Main pins Markdown-it/DOMPurify runtime and jsdom test dependency; adds node:test script without changing frontend framework versions, plus exact playwright-core 1.64.1 and the real research browser driver command. Uses the pinned official Chrome 156 stable runtime and supported Chrome channel for the matched browser check. Pins DOMPurify 3.4.17 for the reviewed sanitizer security update. Updates the remaining advisory-affected frontend dependencies and their required compiler dependencies while preserving the runtime and browser pins. W8.3 pins reviewed frontend and tooling updates and limits development exposure.",
+      "current_sha256": "804b3f209dd164b47ff819934b94863cbe4f3fc7a34b9aef9690b29267c0ed02",
+      "reason": "Main pins Markdown-it/DOMPurify runtime and jsdom test dependency; adds node:test script without changing frontend framework versions, plus exact playwright-core 1.64.1 and the real research browser driver command. Uses the pinned official Chrome 156 stable runtime and supported Chrome channel for the matched browser check. Pins DOMPurify 3.4.17 for the reviewed sanitizer security update. Updates the remaining advisory-affected frontend dependencies and their required compiler dependencies while preserving the runtime and browser pins. W8.3 pins reviewed frontend and tooling updates and limits development exposure. Pin the reviewed Axios client.",
       "phase": "U07i / W8.3",
       "review_status": "Distribution candidate. Exact hosted checks pending."
     },
@@ -572,22 +572,22 @@
     {
       "imported_path": "scripts/star_history.py",
       "original_sha256": "ff1945890f0eada740539d1815887884601f5187a0363584ba925674814376b7",
-      "current_sha256": "77110131b0b99eb1e7dbb3cf409911346dcb54364e4476bf6710f98a098a5bcc",
-      "reason": "Use this repository identity and observed aggregate star count; preserve original upstream state/chart bytes under docs/upstream/star-history references; never relabel upstream counts as NexaWeave popularity.",
+      "current_sha256": "1ff85e5cfab15e863602073f25f67d7c54d60d3f90a74e86316e1f87b59cc2d6",
+      "reason": "Use this repository identity and observed aggregate star count; retain upstream history with a documented project mark substitution; never relabel upstream counts as NexaWeave popularity. Render the offline project mark in place of the inherited avatar.",
       "phase": "NexaWeave canonical rebrand"
     },
     {
       "imported_path": "static/image/star-history-dark.svg",
       "original_sha256": "cef547111a25c492d0f4bfde69b68a264d5447659bdbcc93d825cb27ac9d6465",
-      "current_sha256": "a0568d4bc230048a709b5612910591d191c4d35f6bd5c6e39b8bd63b2463a455",
-      "reason": "Use this repository identity and observed aggregate star count; preserve original upstream state/chart bytes under docs/upstream/star-history references; never relabel upstream counts as NexaWeave popularity.",
+      "current_sha256": "149b3bfa71870a4767fd9b37e9a1a6f70092d262f5473301b6d28c4575af991a",
+      "reason": "Use this repository identity and observed aggregate star count; retain upstream history with a documented project mark substitution; never relabel upstream counts as NexaWeave popularity. Replace the avatar with the project mark and retain the historical counts and licensed watermark.",
       "phase": "NexaWeave canonical rebrand"
     },
     {
       "imported_path": "static/image/star-history-light.svg",
       "original_sha256": "5f2c5f21c8d1bafe33e5bd09cbcfc79bf4a1c9b3f8168ca2894758c1535292f9",
-      "current_sha256": "0b1b4502ecf93b8e7ceadde708f410036a64b1137fe49b600f98fae3ab40204f",
-      "reason": "Use this repository identity and observed aggregate star count; preserve original upstream state/chart bytes under docs/upstream/star-history references; never relabel upstream counts as NexaWeave popularity.",
+      "current_sha256": "2ea4453106d8d618448336420d92fece30f5ffc2ad87398b5c0aa6d3a8ddd5bc",
+      "reason": "Use this repository identity and observed aggregate star count; retain upstream history with a documented project mark substitution; never relabel upstream counts as NexaWeave popularity. Replace the avatar with the project mark and retain the historical counts and licensed watermark.",
       "phase": "NexaWeave canonical rebrand"
     },
     {

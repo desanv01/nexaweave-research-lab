@@ -8,6 +8,9 @@ services:
       POSTGRES_PASSWORD: ${KNOWLEDGE_POSTGRES_TEST_PASSWORD:?Set a disposable test password}
     ports:
       - "127.0.0.1:15432:5432"
+    # Keep the Debian example key outside the test database namespace.
+    tmpfs:
+      - /etc/ssl/private:ro,noexec,nosuid,nodev,mode=000,size=1m
     volumes:
       - knowledge_u03_test_data:/var/lib/postgresql
     healthcheck:

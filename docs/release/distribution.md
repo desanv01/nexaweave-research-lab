@@ -2,6 +2,28 @@
 
 ## Change notice and matching source
 
+On 23 December 2026 NexaWeave retained OASIS 0.2.5 and CAMEL 0.2.78
+for existing checkpoints. The managed host verifies the installed overlay
+before activating its import restrictions. Run the managed backend with
+`-IB` from its dedicated environment. Start each native worker in a fresh
+process. Never add a second interpreter's packages to its search path.
+The worker strips inherited credentials and disables model downloads.
+Hosted requests remain under the parent's authorization and accounting.
+
+The import policy excludes unused language models, document parsers and
+Pillow image plugins from native decisions. The separately installed
+knowledge service retains its document and embedding capabilities. Keep
+the locked runtime intact, including the Torch and Pillow libraries used
+by upstream imports. Test the actual capture, continuation and fork paths.
+Do not count an import filter as OS isolation or clearance of an advisory.
+Verify service permissions, allowed connections and active modules separately.
+
+The distribution now uses the project mark in the star charts and pins
+Axios 1.21.0. The historical references preserve chart data and watermark
+credits. Retain the chart renderer, artwork sources and change register.
+The disposable PostgreSQL test mount hides the supplier's example key.
+It must never shadow operator credentials during an installation or upgrade.
+
 On 23 December 2026 NexaWeave replaced inherited raster artwork in both
 the application and source companion. See the artwork mapping and rendering
 instructions in `docs/upstream/import-notes.md`. Include the editable
