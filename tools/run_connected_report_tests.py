@@ -75,7 +75,10 @@ def _source_identity(info):
     if os.name == 'nt':
         # Windows path ctime is birthtime in CPython 3.12, while fstat uses ChangeTime.
         # Cross-bind birthtime; each API still checks its own full stamp for drift.
-        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_birthtime_ns)
+        # Python 3.11 has no birthtime field. Keep both full ctime checks
+        # independent on that runtime, too.
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+                getattr(info, 'st_birthtime_ns', None))
     return _source_stamp(info)
 
 

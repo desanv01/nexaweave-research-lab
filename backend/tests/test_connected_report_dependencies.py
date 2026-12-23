@@ -420,7 +420,8 @@ def test_child_freshness_refusal_precedes_pytest_import_and_restores_socket_guar
 
 @pytest.mark.parametrize('drift', [None, 'path', 'descriptor'],
                          ids=['stable-cross-api-ctime-difference', 'path-ctime-drift', 'descriptor-ctime-drift'])
-def test_windows_source_identity_preserves_independent_timestamp_stability(tmp_path, monkeypatch, drift):
+@pytest.mark.parametrize('birthtime', [False, True], ids=['windows311', 'windows312'])
+def test_windows_source_identity_preserves_independent_timestamp_stability(tmp_path, monkeypatch, drift, birthtime):
     import hashlib
     from tools import run_connected_report_tests as runner
     path = tmp_path / 'source.py'
@@ -433,9 +434,10 @@ def test_windows_source_identity_preserves_independent_timestamp_stability(tmp_p
         fields = {key: getattr(info, key) for key in
                   ('st_mode', 'st_dev', 'st_ino', 'st_size', 'st_mtime_ns')}
         fields.update(st_file_attributes=getattr(info, 'st_file_attributes', 0),
-                      st_birthtime_ns=123000000000, st_birthtime=123.0,
                       st_ctime_ns=(10 if api == 'path' else 20) +
                                   (1 if state['read'] and drift == api else 0))
+        if birthtime:
+            fields.update(st_birthtime_ns=123000000000, st_birthtime=123.0)
         return SimpleNamespace(**fields)
 
     def path_stat(value, *args, **kwargs):
