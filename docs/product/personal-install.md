@@ -78,7 +78,7 @@ The installation root contains `active.json`, tool settings and separate version
 
 ## Upgrade, interrupt or return
 
-Use **Upgrade** from the reviewed target checkout for a managed installation at [the supported #316 base](https://github.com/desanv01/nexaweave-research-lab/commit/f0d9abf0d49d6e9094a3e55bc02b58ccf70d049e), [the first personal preview](https://github.com/desanv01/nexaweave-research-lab/commit/02cc2388df70889726595a08fc339b522a3b4b26) or the exact target revision. A development tree, arbitrary database or legacy export is ineligible. Preserve older or unknown formats for separate inspection.
+Use **Upgrade** from the reviewed target checkout for a managed installation at [the supported #316 base](https://github.com/desanv01/nexaweave-research-lab/commit/f0d9abf0d49d6e9094a3e55bc02b58ccf70d049e), [the first personal preview](https://github.com/desanv01/nexaweave-research-lab/commit/02cc2388df70889726595a08fc339b522a3b4b26), [the report preview](https://github.com/desanv01/nexaweave-research-lab/commit/4b6d439ab905af40667de8545d8ff933b31c4e67) or the exact target revision. A development tree, arbitrary database or legacy export is ineligible. Preserve older or unknown formats for separate inspection.
 
 Close Workbench, select the current root, confirm tools and choose a fresh backup destination. Upgrade takes its own backup, builds and checks a separate copy, then switches the active version. Save the displayed fingerprint. Keep that backup at its original path and retain both versions.
 

@@ -91,6 +91,51 @@ def test_parser_accepts_xml_and_bare_research_calls_but_rejects_unlisted_bare_js
     assert agent._parse_tool_calls('<tool_call>{bad json}</tool_call>') == []
 
 
+def flash_request(name, parameters):
+    return (f'<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="{name}">\n'
+            f'<｜｜DSML｜｜ parameter name="parameters" string="false">{parameters}</｜｜DSML｜｜ parameter>\n'
+            '</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>')
+
+
+def test_connected_flash_observations_leave_room_for_cited_writing():
+    agent = agent_with_boundaries([
+        call("quick_search", query="first"),
+        "Checking history.\n" + flash_request("panorama_search", '{"query":"older","include_expired":true}'),
+        flash_request("recorded_native_events", '{"platform":"twitter","offset":0,"limit":1}'),
+        "Final Answer: checked",
+    ])
+    agent.neutral_mode = True
+    agent.connected_context = {"source_context": {}}
+    agent.VALID_TOOL_NAMES = {"quick_search", "panorama_search", "recorded_native_events"}
+    checked = []
+    agent.authorize_tool = lambda: checked.append(True)
+    observed = []
+    agent.recorded_native_events = lambda args: observed.append(args) or "NATIVE"
+    section = ReportSection("Evidence")
+    assert agent._generate_section_react(section, ReportOutline("Title", "Summary", [section]), []) == "checked"
+    assert len(checked) == 3
+    assert agent.zep_tools.calls[1][1]["include_expired"] is True
+    assert observed == [{"platform": "twitter", "offset": 0, "limit": 1}]
+    prompt = agent.llm.calls[-1]["messages"][-1]["content"]
+    assert "NATIVE" in prompt and "No more tools" in prompt
+
+
+def test_flash_envelope_must_be_single_allowed_complete_unambiguous_call():
+    from app.services.knowledge_report_tools import NeutralCapabilityError
+    agent = agent_with_boundaries()
+    valid = flash_request("quick_search", '{"query":"first"}')
+    assert agent._parse_tool_calls(valid) == []
+    agent.connected_context = {}
+    for value in [valid + valid, valid[:-1], "Final Answer: " + valid,
+                  valid + "<tool_result>invented</tool_result>",
+                  flash_request("unknown", '{}'), flash_request("quick_search", '[]'),
+                  flash_request("quick_search", '{"query":"a","query":"b"}'),
+                  flash_request("quick_search", '{"limit":NaN}'),
+                  flash_request("quick_search", json.dumps({"query": "x" * 8200}))]:
+        with pytest.raises(NeutralCapabilityError, match="invalid_request"):
+            agent._parse_tool_calls(value)
+
+
 def test_dispatch_forwards_context_selectors_limits_and_legacy_redirects():
     knowledge = RecordingKnowledge()
     agent = agent_with_boundaries(knowledge=knowledge)

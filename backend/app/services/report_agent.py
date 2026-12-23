@@ -1140,6 +1140,37 @@ class ReportAgent:
     # 合法的工具名称集合，用于裸 JSON 兜底解析时校验
     VALID_TOOL_NAMES = {"insight_forge", "panorama_search", "quick_search", "interview_agents"}
 
+    def _flash_call(self, response):
+        """Decode one complete Flash envelope without expanding the tool surface."""
+        marker = '｜｜DSML｜｜'
+        prefix, _, body = response.partition(f'<{marker} calls>')
+        # A plain preamble is allowed. Never interpret several calls, a result
+        # or a quoted example embedded in an answer as a fresh instruction.
+        match = re.fullmatch(
+            r'\s*<｜｜DSML｜｜ invoke name="([a-z_]+)">\s*'
+            r'<｜｜DSML｜｜ parameter name="parameters" string="false">\s*'
+            r'([^<>]+)</｜｜DSML｜｜ parameter>\s*'
+            r'</｜｜DSML｜｜ invoke>\s*</｜｜DSML｜｜ calls>\s*', body)
+        if (not match or match[1] not in self.VALID_TOOL_NAMES
+                or any(token in prefix for token in ('<', '>', marker, 'Final Answer:', '~~~', '```'))
+                or len(match[2].encode('utf-8')) > 8192):
+            raise NeutralCapabilityError('invalid_request')
+
+        def unique(pairs):
+            result = dict(pairs)
+            if len(result) != len(pairs):
+                raise ValueError
+            return result
+
+        try:
+            params = json.loads(match[2], object_pairs_hook=unique)
+            if type(params) is not dict:
+                raise ValueError
+            json.dumps(params, ensure_ascii=False, allow_nan=False).encode('utf-8')
+        except (ValueError, RecursionError):
+            raise NeutralCapabilityError('invalid_request') from None
+        return {'name': match[1], 'parameters': params}
+
     def _parse_tool_calls(self, response: str) -> List[Dict[str, Any]]:
         """
         从LLM响应中解析工具调用
@@ -1148,6 +1179,8 @@ class ReportAgent:
         1. <tool_call>{"name": "tool_name", "parameters": {...}}</tool_call>
         2. 裸 JSON（响应整体或单行就是一个工具调用 JSON）
         """
+        if self.connected_context is not None and '｜｜DSML｜｜' in response:
+            return [self._flash_call(response)]
         tool_calls = []
 
         # 格式1: XML风格（标准格式）
@@ -1399,6 +1432,14 @@ class ReportAgent:
                               "Use interview results only when the trusted interview tool succeeds. "
                               "End a researched section with an explicit Final Answer.")
 
+        if self.connected_context is not None:
+            system_prompt += (
+                "\nFor this section make three separate evidence requests, one per turn. "
+                "Include recorded_native_events within those three if records are selected. "
+                "Use the exact JSON <tool_call> syntax. Then write Final Answer: with the "
+                "exact admitted citation markers, without further calls."
+            )
+
         # 构建用户prompt - 每个已完成章节各传入最大4000字
         if previous_sections:
             previous_parts = []
@@ -1441,7 +1482,14 @@ class ReportAgent:
                     t('progress.deepSearchAndWrite', current=tool_calls_count, max=self.MAX_TOOL_CALLS_PER_SECTION)
                 )
             
-            # 调用LLM
+            # Preserve a writing turn within the existing budget. Only count
+            # real tool results and still require an explicit final answer.
+            writing = self.connected_context is not None and tool_calls_count >= min_tool_calls
+            if writing:
+                messages[-1]["content"] += (
+                    "\nResearch is complete. No more tools. Start with Final Answer: and write "
+                    "only this section. Cite precise admitted markers. State any missing evidence."
+                )
             response = self.llm.chat(
                 messages=messages,
                 temperature=0.5,
@@ -1554,7 +1602,7 @@ class ReportAgent:
             # ── 情况2：LLM 尝试调用工具 ──
             if has_tool_calls:
                 # 工具额度已耗尽 → 明确告知，要求输出 Final Answer
-                if tool_calls_count >= self.MAX_TOOL_CALLS_PER_SECTION:
+                if (writing and iteration == max_iterations - 1) or tool_calls_count >= self.MAX_TOOL_CALLS_PER_SECTION:
                     cleaned_response = ReportAgent._strip_fake_tool_results(response)
                     messages.append({"role": "assistant", "content": cleaned_response})
                     messages.append({
