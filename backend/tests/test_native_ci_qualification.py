@@ -643,6 +643,10 @@ def test_generated_plans_have_exact_stage_membership_and_command_parity(tmp_path
     assert not (connected_dir / 'offline.py').exists()
     connected_fixture = (connected_dir / 'fixture.ps1').read_text(encoding='utf-8')
     assert invoked_gates(connected_fixture) == list(connected[0].expected)
+    # Keep all 33 receipts across the two jobs, including both fixture lifecycles.
+    assert [len(lane.expected) for lane in (*core, *connected)] == [13, 10, 10]
+    assert set(core[1].expected) & set(connected[0].expected) == {
+        'postgres-start', 'temporal-start', 'temporal-stop', 'postgres-stop'}
     for gate, script, mode in ci.CONNECTED_FIXTURE_TESTS:
         expected = (f"  Invoke-Gate {ci._quote_ps(gate)} {{ & {ci._quote_ps(Path(sys.executable))} "
                     f"{ci._quote_ps(ci.ROOT / 'tools' / script)} {mode} }}")
@@ -919,7 +923,7 @@ def test_actual_generated_nested_helper_returns_with_extra_handle_and_keeps_fail
     results = [json.loads(line[len(ci.PREFIX):]) for line in output.decode().splitlines()
                if line.startswith(ci.PREFIX)]
     expected_fixture = list(lanes[1].expected)
-    expected_count = 25
+    expected_count = 23  # 13 offline plus 10 core, with both observation gates on connected
     if helper_fail:
         expected_fixture = ['postgres-start', 'temporal-stop', 'postgres-stop']
         expected_count = 16
