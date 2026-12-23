@@ -13,6 +13,8 @@ from .recovery import clean, exclusive, files, inventory, private, record, recov
 from .stores import Stores
 
 BASE = "f0d9abf0d49d6e9094a3e55bc02b58ccf70d049e"
+# First personal preview. Includes the same data schema and native overlay.
+PREVIEW = "02cc2388df70889726595a08fc339b522a3b4b26"
 
 
 def revision(source):
@@ -95,13 +97,13 @@ class Controller:
         if old:
             require(backup and not fingerprint, "upgrade_backup_required")
             origin = application(self.active())[1]
-            require(origin in (BASE, expected), "unsupported_upgrade")
+            require(origin in (BASE, PREVIEW, expected), "unsupported_upgrade")
             progress("backup")
             fingerprint = self.backup(backup)
         if backup:
             backup = self._outside(backup)
             body = verify(backup, fingerprint)
-            require(body["revision"] in (BASE, expected), "unsupported_upgrade")
+            require(body["revision"] in (BASE, PREVIEW, expected), "unsupported_upgrade")
             require(old or restore_authorized, "confirm_current_authority")
         key = secrets.token_hex(8)
         dest = generation(self.root, key)

@@ -78,7 +78,7 @@ The installation root contains `active.json`, tool settings and separate version
 
 ## Upgrade, interrupt or return
 
-Use **Upgrade** from the reviewed target checkout for a managed installation at [the supported #316 base](https://github.com/desanv01/nexaweave-research-lab/commit/f0d9abf0d49d6e9094a3e55bc02b58ccf70d049e) or the exact target revision. A development tree, arbitrary database or legacy export is ineligible. Preserve older or unknown formats for separate inspection.
+Use **Upgrade** from the reviewed target checkout for a managed installation at [the supported #316 base](https://github.com/desanv01/nexaweave-research-lab/commit/f0d9abf0d49d6e9094a3e55bc02b58ccf70d049e), [the first personal preview](https://github.com/desanv01/nexaweave-research-lab/commit/02cc2388df70889726595a08fc339b522a3b4b26) or the exact target revision. A development tree, arbitrary database or legacy export is ineligible. Preserve older or unknown formats for separate inspection.
 
 Close Workbench, select the current root, confirm tools and choose a fresh backup destination. Upgrade takes its own backup, builds and checks a separate copy, then switches the active version. Save the displayed fingerprint. Keep that backup at its original path and retain both versions.
 
@@ -93,7 +93,7 @@ Close Workbench, select the current root, confirm tools and choose a fresh backu
 
 Verify your trusted full backup first. Confirm the latest charges, holds and access rights independently. Keep the old installation offline permanently if switching. On the recovery computer prepare the same prerequisites and a compatible checkout. Choose **Restore**, enter a new private installation path, select the tools, backup and separately saved fingerprint, then confirm all three ownership and safety conditions. Stop if any condition is unknown.
 
-After completion open with Flash off. Compare the project, originals, exact citations, graph, operations, checkpoint, reports, downloads and balance against your records. Check that no job or charge repeated. Only after these agree, make a small permitted change, close and reopen to verify persistence. A backup recovers its saved point. Reconcile any later activity separately.
+After completion open with Flash off. Compare the project, originals, exact citations, graph, operations, checkpoint, reports, downloads and balance against your records. Check that no job or charge repeated. Only after these agree, make a small permitted change, close and reopen to verify persistence. If the report worker stopped before a metered reply arrived, the backup retains the failed report, usage and full unconfirmed hold together. Do not resubmit it to clear the hold. Incomplete delivery or missing cleanup evidence still blocks backup. A backup recovers its saved point. Reconcile any later activity separately.
 
 ## If a step fails
 

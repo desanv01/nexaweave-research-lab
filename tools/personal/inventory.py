@@ -13,6 +13,31 @@ def digest(values):
     return [count, result.hexdigest()]
 
 
+def pending_delivery(con):
+    # A worker can time out just before its parent records a provider reply.
+    # Copy that late receipt only with a stopped report and its full hold.
+    # Never release, reconcile or rewrite spending rows during a backup.
+    return con.execute("""
+        SELECT 1 FROM mf_spending.calls c
+        WHERE c.state='sent' AND NOT EXISTS (
+            SELECT 1 FROM mf_spending.operations o
+            JOIN mf_execution.reservations r USING (account_id,operation_id,attempt_id)
+            JOIN mf_execution.accounts a ON a.account_id=o.account_id
+            JOIN mf_report.plans p ON p.report_id=o.operation_id AND p.attempt_id=o.attempt_id
+            WHERE o.account_id=c.account_id AND o.operation_id=c.operation_id
+              AND p.frozen->'configuration'->>'account_id'=o.account_id::text
+              AND p.principal=a.principal AND r.fingerprint=o.fingerprint
+              AND p.state='failed' AND p.first_possible_request AND p.receipt IS NULL
+              AND p.cleanup='{"known":true,"pending":false,"owner_thread_alive":false}'::jsonb
+              AND r.state='uncertain' AND r.error_code='dispatch_uncertain'
+              AND r.ceiling_microusd=o.ceiling AND r.ceiling_microusd>=c.maximum
+              AND o.closed_at IS NULL AND c.response_at IS NOT NULL
+              AND c.provider_id_sha256 IS NOT NULL AND c.calculated IS NOT NULL
+              AND c.confirmed IS NULL
+        ) LIMIT 1
+    """).fetchone() is not None
+
+
 def tables(config):
     import psycopg
     from psycopg import sql
@@ -43,9 +68,11 @@ def tables(config):
                                (["queued", "pending", "running", "generating", "preparing",
                                  "starting", "staged", "graph"],)).fetchone():
                     raise ValueError("operations_pending")
+            if name == "mf_spending.calls" and pending_delivery(con):
+                raise ValueError("operations_pending")
             if name in {"mf_execution.reservations", "mf_spending.calls"}:
                 if con.execute(sql.SQL("SELECT 1 FROM {} WHERE state=ANY(%s) LIMIT 1").format(relation),
-                               (["reserved", "started", "possible", "sent"],)).fetchone():
+                               (["reserved", "started", "possible"],)).fetchone():
                     raise ValueError("operations_pending")
             with con.cursor(name="nw_read") as cursor:
                 cursor.execute(sql.SQL("""
