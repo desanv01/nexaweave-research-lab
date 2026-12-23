@@ -59,6 +59,39 @@ test('a late successful read cannot release a cached export after focus revalida
   assert.equal(await switched, false)
 })
 
+test('a scheduled renewal requires a fresh matching grant before delivery', async t => {
+  const dom = new JSDOM('', { pretendToBeVisual: true })
+  globalThis.window = dom.window
+  globalThis.document = window.document
+  const calls = [], denied = []
+  const realTimer = globalThis.setTimeout
+  let tick
+  t.mock.method(globalThis, 'setTimeout', (fn, delay, ...args) => {
+    if (delay === 60000) { tick = fn; return }
+    return realTimer(fn, delay, ...args)
+  })
+  t.mock.method(globalThis, 'fetch', () => new Promise(resolve => calls.push(resolve)))
+  const guard = createAccessGuard({ denied: code => denied.push(code) })
+  t.after(() => { guard.clear(); dom.window.close() })
+  for (const outcome of ['same', 'changed', 'switch', 'focus', 'revoked']) {
+    guard.bind({ ...connection, revision: grant.revision })
+    const pending = mayDeliver()
+    tick()
+    assert.equal(guard.hidden.value, true)
+    assert.equal(calls.length, 2)
+    calls.shift()(response())
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(guard.hidden.value, true)
+    if (outcome === 'switch') guard.clear()
+    if (outcome === 'focus') window.dispatchEvent(new window.Event('focus'))
+    calls.shift()(outcome === 'revoked' ? new Response(null, { status: 403 }) :
+      response(outcome === 'changed' ? { ...grant, revision: 'b'.repeat(64) } : grant))
+    if (outcome === 'focus') calls.shift()(response())
+    assert.equal(await pending, outcome === 'same')
+  }
+  assert.equal(denied.length, 2)
+})
+
 test('disconnected inspection remains inert and a disabled model does not destroy the recovery session', async t => {
   const dom = new JSDOM('', { pretendToBeVisual: true })
   globalThis.window = dom.window

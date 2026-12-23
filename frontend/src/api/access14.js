@@ -103,10 +103,18 @@ export function createAccessGuard({ denied }) {
   function schedule(owner) {
     clearTimeout(timer)
     if (document.hidden || current !== owner) return
-    timer = setTimeout(refresh, 60000)
+    timer = setTimeout(() => {
+      if (current !== owner) return
+      const prior = checking
+      refresh()
+      // Only a scheduled renewal may supersede a pending delivery check.
+      // Keep the workbench concealed until the fresh binding succeeds.
+      if (prior && checking) owner.renewal = { prior, next: checking, ticket: sequence }
+    }, 60000)
   }
   function conceal() {
     if (!current) return
+    current.renewal = null
     if (!hidden.value && document.activeElement && document.activeElement !== document.body) {
       const element = document.activeElement
       focus = { element, start: element.selectionStart, end: element.selectionEnd }
@@ -147,8 +155,15 @@ export function createAccessGuard({ denied }) {
       if (current !== owner || document.hidden) return Promise.resolve(false)
       if (checking) return checking
       const ticket = ++sequence
-      checking = discoverProject({ origin, token, signal: listeners.signal }).then(data => {
-        if (owner !== current || sequence !== ticket) return false
+      const request = discoverProject({ origin, token, signal: listeners.signal }).then(data => {
+        if (owner !== current || document.hidden) return false
+        if (sequence !== ticket) {
+          const renewal = owner.renewal
+          if (renewal?.prior !== request || renewal.ticket !== sequence ||
+              data.graph_id !== graph || data.can_initialize || data.revision !== owner.revision) return false
+          return renewal.next.then(ok => ok && owner === current && !document.hidden &&
+            renewal === owner.renewal && renewal.ticket === sequence)
+        }
         if (data.graph_id !== graph || data.can_initialize || (owner.revision && data.revision !== owner.revision)) {
           invalidate(owner, 'source_denied')
           return false
@@ -171,7 +186,8 @@ export function createAccessGuard({ denied }) {
         if (sequence === ticket) invalidate(owner, error.code || 'evidence_unavailable')
         return false
       }).finally(() => { if (owner === current && sequence === ticket) checking = null })
-      return checking
+      checking = request
+      return request
     }
   }
   async function guardedFetch(url, options) {
