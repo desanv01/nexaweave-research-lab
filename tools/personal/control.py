@@ -15,7 +15,8 @@ from .stores import Stores
 BASE = "f0d9abf0d49d6e9094a3e55bc02b58ccf70d049e"
 # First personal preview. Includes the same data schema and native overlay.
 PREVIEW = "02cc2388df70889726595a08fc339b522a3b4b26"
-REPORT_PREVIEW = "4b6d439ab905af40667de8545d8ff933b31c4e67"
+REPORT_PREVIEWS = ("4b6d439ab905af40667de8545d8ff933b31c4e67",
+                   "9b35fe9bdbfd3014ced6a37b3229f2f156d26d4c")
 
 
 def revision(source):
@@ -106,13 +107,13 @@ class Controller:
         if old:
             require(backup and not fingerprint, "upgrade_backup_required")
             origin = application(self.active())[1]
-            require(origin in (BASE, PREVIEW, REPORT_PREVIEW, expected), "unsupported_upgrade")
+            require(origin in (BASE, PREVIEW, *REPORT_PREVIEWS, expected), "unsupported_upgrade")
             progress("backup")
             fingerprint = self.backup(backup)
         if backup:
             backup = self._outside(backup)
             body = verify(backup, fingerprint)
-            require(body["revision"] in (BASE, PREVIEW, REPORT_PREVIEW, expected), "unsupported_upgrade")
+            require(body["revision"] in (BASE, PREVIEW, *REPORT_PREVIEWS, expected), "unsupported_upgrade")
             require(old or restore_authorized, "confirm_current_authority")
         key = secrets.token_hex(8)
         dest = generation(self.root, key)

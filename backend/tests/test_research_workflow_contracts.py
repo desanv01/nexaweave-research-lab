@@ -120,6 +120,39 @@ def test_connected_flash_observations_leave_room_for_cited_writing():
     assert "NATIVE" in prompt and "No more tools" in prompt
 
 
+@pytest.mark.parametrize("revoked", [False, True])
+def test_paired_flash_reads_cross_check_source_without_a_third_model_tool_request(revoked):
+    from app.services.knowledge_report_tools import NeutralCapabilityError
+    agent = agent_with_boundaries([
+        call("recorded_native_events", platform="reddit", offset=0, limit=13),
+        call("recorded_native_events", platform="twitter", offset=0, limit=13),
+        "Final Answer: a seed is not an action",
+    ])
+    agent.neutral_mode = True
+    agent.connected_context = {"source_context": {}}
+    access = []
+    def authorize():
+        access.append(True)
+        if revoked and len(access) == 3:
+            raise NeutralCapabilityError("binding_mismatch")
+    agent.authorize_tool = authorize
+    agent.recorded_native_events = lambda params: params["platform"] + " evidence"
+    section = ReportSection("Simulated seeds")
+    outline = ReportOutline("Paired activity", "Summary", [section])
+    if revoked:
+        with pytest.raises(NeutralCapabilityError, match="binding_mismatch"):
+            agent._generate_section_react(section, outline, [])
+        assert not agent.zep_tools.calls and len(agent.llm.calls) == 2
+        return
+    assert agent._generate_section_react(section, outline, []) == "a seed is not an action"
+    assert len(access) == len(agent.llm.calls) == 3
+    assert agent.zep_tools.calls == [
+        ("quick_search", dict(graph_id="graph-1", query="Simulated seeds", limit=5))
+    ]
+    prompt = agent.llm.calls[-1]["messages"][-1]["content"]
+    assert all(word in prompt for word in ("twitter evidence", "OBSERVATION", "No more tools"))
+
+
 def test_flash_envelope_must_be_single_allowed_complete_unambiguous_call():
     from app.services.knowledge_report_tools import NeutralCapabilityError
     agent = agent_with_boundaries()

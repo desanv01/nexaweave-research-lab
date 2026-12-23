@@ -1436,6 +1436,8 @@ class ReportAgent:
             system_prompt += (
                 "\nFor this section make three separate evidence requests, one per turn. "
                 "Include recorded_native_events within those three if records are selected. "
+                "If the first two observations cover both platforms, the system performs the "
+                "third lookup against the source graph for you. "
                 "Use the exact JSON <tool_call> syntax. Then write Final Answer: with the "
                 "exact admitted citation markers, without further calls."
             )
@@ -1463,6 +1465,7 @@ class ReportAgent:
         
         # ReACT循环
         tool_calls_count = 0
+        observed_platforms = set()
         max_iterations = 5  # 最大迭代轮数
         min_tool_calls = 3  # 最少工具调用次数
         conflict_retries = 0  # 工具调用与Final Answer同时出现的连续冲突次数
@@ -1645,6 +1648,25 @@ class ReportAgent:
 
                 tool_calls_count += 1
                 used_tools.add(call['name'])
+                if self.connected_context is not None and call['name'] == 'recorded_native_events':
+                    observed_platforms.add(call['parameters']['platform'])
+
+                # A paired read establishes simulation coverage, not source facts.
+                # Do the missing source lookup locally instead of asking the model
+                # to encode another tool choice. The normal permission check and
+                # search scope apply. A failed lookup cannot count as evidence.
+                if tool_calls_count == 2 and observed_platforms == {'twitter', 'reddit'}:
+                    lookup = {'query': section.title.strip()[:400], 'limit': 5}
+                    trace = dict(section_title=section.title, section_index=section_index,
+                                 tool_name='quick_search', iteration=iteration + 1)
+                    if self.report_logger:
+                        self.report_logger.log_tool_call(parameters=lookup, **trace)
+                    source = self._execute_tool('quick_search', lookup, report_context=report_context)
+                    if self.report_logger:
+                        self.report_logger.log_tool_result(result=source, **trace)
+                    tool_calls_count += 1
+                    used_tools.add('quick_search')
+                    result += "\nLocal quick_search for this section (source graph only):\n" + source
 
                 # 构建未使用工具提示
                 unused_tools = all_tools - used_tools
