@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" role="img" aria-labelledby="title desc">
+  <title id="title">NexaWeave guide · Separate evidence from simulation</title>
+  <desc id="desc">An open book contrasts a line from the library draft with an example simulated reply. One proposes Sunday opening and the other asks about staffing. Label simulated replies clearly and check each quotation against its source.</desc>
+  <rect width="960" height="540" rx="22" fill="#F7F3E9"/>
+  <g fill="#102A3B" font-family="Arial, sans-serif" stroke-linejoin="round" stroke-linecap="round">
+    <text x="52" y="52" font-size="16" font-weight="700" letter-spacing="2.5" fill="#116961">05  /  REPORT</text>
+    <path d="M753 45H903" stroke="#B5C5BC" stroke-width="2"/>
+    <circle cx="753" cy="45" r="4" fill="#F7F3E9" stroke="#819E95" stroke-width="2"/>
+    <circle cx="783" cy="45" r="4" fill="#F7F3E9" stroke="#819E95" stroke-width="2"/>
+    <circle cx="813" cy="45" r="4" fill="#F7F3E9" stroke="#819E95" stroke-width="2"/>
+    <circle cx="843" cy="45" r="4" fill="#F7F3E9" stroke="#819E95" stroke-width="2"/>
+    <circle cx="873" cy="45" r="8" fill="#E9C98B" stroke="#102A3B" stroke-width="2"/>
+    <circle cx="903" cy="45" r="4" fill="#F7F3E9" stroke="#819E95" stroke-width="2"/>
+    <text x="50" y="112" font-family="Georgia, serif" font-size="46">Separate evidence from simulation</text>
+    <path d="M72 180H888V419H536L514 429H446L424 419H72Z" fill="#102A3B"/>
+    <path d="M92 167Q303 141 480 177Q657 141 868 167V405Q659 377 480 413Q301 377 92 405Z" fill="#FFFEF9" stroke="#102A3B" stroke-width="2.5"/>
+    <path d="M480 178V411" stroke="#102A3B" stroke-width="2.5"/>
+    <path d="M465 184V399M495 184V399" stroke="#E5E9DC" stroke-width="8"/>
+    <path d="M131 161V241L154 224 177 241V157" fill="#ABDCD0" stroke="#102A3B" stroke-width="2"/>
+    <path d="M530 168V241L553 224 576 241V163" fill="#E9C98B" stroke="#102A3B" stroke-width="2"/>
+    <g font-size="16" font-weight="700" letter-spacing="2">
+      <text x="200" y="211" fill="#116961">SOURCE TEXT</text>
+      <text x="597" y="211" fill="#855516">SIMULATED REPLY</text>
+    </g>
+    <g font-size="29" font-family="Georgia, serif">
+      <text x="130" y="299">“Open on Sundays”</text>
+      <text x="529" y="299">“Who will staff the desk?”</text>
+    </g>
+    <path d="M131 319H406M530 319H824" stroke="#BCCBC3" stroke-width="1.5"/>
+    <g font-size="19">
+      <text x="131" y="355">Library draft, page 2</text>
+      <text x="530" y="355">Example Reddit thread</text>
+    </g>
+    <path d="M52 457H908" stroke="#B5C5BC" stroke-width="1.5"/>
+    <path d="M54 495H83M75 487L83 495 75 503" stroke="#116961" stroke-width="3" fill="none"/>
+    <text x="102" y="502" font-size="21">Label simulated replies clearly and check each quotation against its source.</text>
+  </g>
+</svg>

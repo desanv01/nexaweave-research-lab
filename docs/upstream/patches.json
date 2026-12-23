@@ -603,6 +603,126 @@
       "current_sha256": "7ee244e4673703961c40a6f02ab11e63dc13fc54437aee5cbb3d6cc5ca0412ba",
       "reason": "Use this repository identity and observed aggregate star count; preserve original upstream state/chart bytes under docs/upstream/star-history references; never relabel upstream counts as NexaWeave popularity.",
       "phase": "NexaWeave canonical rebrand"
+    },
+    {
+      "imported_path": "frontend/public/icon.png",
+      "original_sha256": "2b2c19d0400056000bb88636410c71c39ec3bc6b9cc871d6b022adf8cddb6e7a",
+      "current_sha256": "3a5add5cd41285fd0ca5858fbc9f72da07d5ce52921de3da092b62acba2bffb6",
+      "reason": "Replace inherited artwork with a project-authored asset. The archive manifest preserves the original path and digest.",
+      "phase": "W8.3",
+      "review_status": "Owner directed original artwork replacement on 2026-12-23."
+    },
+    {
+      "imported_path": "frontend/src/assets/logo/nexaweave-light.svg",
+      "original_sha256": "cd3b5a96932368265e66e456de0bb68fc56cdca605bfa148c10e913af33fea6b",
+      "current_sha256": "fb94d502e708b3ed8acf5689046ba34da75265bc15f08186bc2cf83a43b855d3",
+      "reason": "Replace inherited artwork with a project-authored asset. The archive manifest preserves the original path and digest.",
+      "phase": "W8.3",
+      "review_status": "Owner directed original artwork replacement on 2026-12-23."
+    },
+    {
+      "imported_path": "frontend/src/assets/logo/nexaweave-dark.svg",
+      "original_sha256": "f2289e76f26f6258e93d08ba10d1cb3ce72dd8663edc7e0efbe0a29ae2128333",
+      "current_sha256": "ddfc7fcb3291a79fb65d83d83ab828b540496cfd22e41edee6fd914cbe025b69",
+      "reason": "Replace inherited artwork with a project-authored asset. The archive manifest preserves the original path and digest.",
+      "phase": "W8.3",
+      "review_status": "Owner directed original artwork replacement on 2026-12-23."
+    },
+    {
+      "imported_path": "docs/assets/nexaweave/mark.svg",
+      "original_sha256": "313e54aa32e51064b08110aba4ef17f681cc99f88dd79b6224c4ad57b240637a",
+      "current_sha256": "5110a76251103eb115303fdb347369de7dd9ba64fd4645897cbf70570f78d647",
+      "reason": "Replace inherited artwork with a project-authored asset. The archive manifest preserves the original path and digest.",
+      "phase": "W8.3",
+      "review_status": "Owner directed original artwork replacement on 2026-12-23."
+    },
+    {
+      "imported_path": "docs/assets/nexaweave/guide/mark-light.svg",
+      "original_sha256": "f2289e76f26f6258e93d08ba10d1cb3ce72dd8663edc7e0efbe0a29ae2128333",
+      "current_sha256": "9f9ee741d927c72197fa6a5dbf4b0e4820805c8a4f4814a69caf069a7611667c",
+      "reason": "Replace inherited artwork with a project-authored asset. The archive manifest preserves the original path and digest.",
+      "phase": "W8.3",
+      "review_status": "Owner directed original artwork replacement on 2026-12-23."
+    },
+    {
+      "imported_path": "docs/assets/nexaweave/guide/local.svg",
+      "original_sha256": "a430f39eb021b80c39de6a86bae9faef702caaea89b254f67791926e18caf31e",
+      "current_sha256": "28271b0a149329df0d35ae1b4044a93f28d5b33bdbd7bb03fde2fb1c33c216c5",
+      "reason": "Replace inherited artwork with a project-authored asset. The archive manifest preserves the original path and digest.",
+      "phase": "W8.3",
+      "review_status": "Owner directed original artwork replacement on 2026-12-23."
+    },
+    {
+      "imported_path": "docs/assets/nexaweave/guide/origins.svg",
+      "original_sha256": "ee5b395deb5f3347f3e35a1fd5caf1b136ccaaa75edb12fb0142795f15c5d9b0",
+      "current_sha256": "4edb6461de0375dadf8ed7a0ee5ac7000310f397ddf355aaafe3e582119bf5a1",
+      "reason": "Replace inherited artwork with a project-authored asset. The archive manifest preserves the original path and digest.",
+      "phase": "W8.3",
+      "review_status": "Owner directed original artwork replacement on 2026-12-23."
+    },
+    {
+      "imported_path": "docs/assets/nexaweave/guide/library.svg",
+      "original_sha256": "3e78079d0fa45cfb380acc7fc03ab2b72f290f589ffac5f1f82c45b4118ae0aa",
+      "current_sha256": "071e2e89e058c9347a0a3f536f65069c266ed235d02b8cecd5f3d0cbaf9cd681",
+      "reason": "Replace inherited artwork with a project-authored asset. The archive manifest preserves the original path and digest.",
+      "phase": "W8.3",
+      "review_status": "Owner directed original artwork replacement on 2026-12-23."
+    },
+    {
+      "imported_path": "docs/assets/nexaweave/guide/scenario.svg",
+      "original_sha256": "e4c605ee39b66471fff1f65a007ab96f184249f4cfdf3e4033fb22a9b34cd0d8",
+      "current_sha256": "914dd77e569dfc9cc0bf2105f261c4872dabeea6ccfaabdcbc9ef29a72920b8c",
+      "reason": "Replace inherited artwork with a project-authored asset. The archive manifest preserves the original path and digest.",
+      "phase": "W8.3",
+      "review_status": "Owner directed original artwork replacement on 2026-12-23."
+    },
+    {
+      "imported_path": "docs/assets/nexaweave/guide/01-intake.svg",
+      "original_sha256": "d5613d300fc4e8e8c5ed98c376586fa49228dd3ff9cc642bef1a89f0e41d8979",
+      "current_sha256": "4cda4b15290820b16591b7bb568cf25f7473ac2d16d1cdfd96c4034c227b3760",
+      "reason": "Replace inherited artwork with a project-authored asset. The archive manifest preserves the original path and digest.",
+      "phase": "W8.3",
+      "review_status": "Owner directed original artwork replacement on 2026-12-23."
+    },
+    {
+      "imported_path": "docs/assets/nexaweave/guide/02-graph.svg",
+      "original_sha256": "fd2e8f3dfa4b3f687fc0bfbe92ef18bc2c925309fad98f988da72a70e7c8ded2",
+      "current_sha256": "7bddce5bf4bff034e081644b1edbf26ec3c107f2d9b798601d5c4b652089e5be",
+      "reason": "Replace inherited artwork with a project-authored asset. The archive manifest preserves the original path and digest.",
+      "phase": "W8.3",
+      "review_status": "Owner directed original artwork replacement on 2026-12-23."
+    },
+    {
+      "imported_path": "docs/assets/nexaweave/guide/03-prepare.svg",
+      "original_sha256": "e4ff1efdc898cbdb1dfb2b00d014c355d3a9333e790b5344e7079d0951d8dcc3",
+      "current_sha256": "9d6a488b5c27f50fa0cac0a54feb6cb68695d64412efcd972856a0015e65077b",
+      "reason": "Replace inherited artwork with a project-authored asset. The archive manifest preserves the original path and digest.",
+      "phase": "W8.3",
+      "review_status": "Owner directed original artwork replacement on 2026-12-23."
+    },
+    {
+      "imported_path": "docs/assets/nexaweave/guide/04-run.svg",
+      "original_sha256": "b4a1c225ef5e0b40e6a9fa26db469ffe4caa2cf5ed7903a4312787ac65b256bd",
+      "current_sha256": "6b66bba64e1e60445f261ccde1a671400693800806e0578d3ddeb82b9d58eac6",
+      "reason": "Replace inherited artwork with a project-authored asset. The archive manifest preserves the original path and digest.",
+      "phase": "W8.3",
+      "review_status": "Owner directed original artwork replacement on 2026-12-23."
+    },
+    {
+      "imported_path": "docs/assets/nexaweave/guide/05-report.svg",
+      "original_sha256": "f77c0af4e6ad1cc97e419477bf85c5bd9b1cdd800df64a7c513783229e8f4f19",
+      "current_sha256": "61e472ee737ab691ad99bc8f616eb67094484674a6c4886462e682916a22b520",
+      "reason": "Replace inherited artwork with a project-authored asset. The archive manifest preserves the original path and digest.",
+      "phase": "W8.3",
+      "review_status": "Owner directed original artwork replacement on 2026-12-23."
+    },
+    {
+      "imported_path": "docs/assets/nexaweave/guide/06-recovery.svg",
+      "original_sha256": "3501831a354044daee314a50b7fff789951ecce0ede5f04a5dc0e122ac99dda5",
+      "current_sha256": "724372449f292cb6a5c1c67d46f3b0d1c36b6236270155643b04629edc209673",
+      "reason": "Replace inherited artwork with a project-authored asset. The archive manifest preserves the original path and digest.",
+      "phase": "W8.3",
+      "review_status": "Owner directed original artwork replacement on 2026-12-23."
     }
   ]
 }

@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" role="img" aria-labelledby="title desc">
+  <title id="title">NexaWeave guide · Follow both conversations</title>
+  <desc id="desc">In this illustrative run, two timelines branch from a single start. Circles mark simulated Twitter posts and diamonds mark simulated Reddit activity. Both timelines end at the same planned limit. Check each platform separately. A quiet interval can be part of the simulation.</desc>
+  <rect width="960" height="540" rx="22" fill="#F7F3E9"/>
+  <g fill="#102A3B" font-family="Arial, sans-serif" stroke-linejoin="round" stroke-linecap="round">
+    <text x="52" y="52" font-size="16" font-weight="700" letter-spacing="2.5" fill="#116961">04  /  SIMULATION</text>
+    <path d="M753 45H903" stroke="#B5C5BC" stroke-width="2"/>
+    <circle cx="753" cy="45" r="4" fill="#F7F3E9" stroke="#819E95" stroke-width="2"/>
+    <circle cx="783" cy="45" r="4" fill="#F7F3E9" stroke="#819E95" stroke-width="2"/>
+    <circle cx="813" cy="45" r="4" fill="#F7F3E9" stroke="#819E95" stroke-width="2"/>
+    <circle cx="843" cy="45" r="8" fill="#E9C98B" stroke="#102A3B" stroke-width="2"/>
+    <circle cx="873" cy="45" r="4" fill="#F7F3E9" stroke="#819E95" stroke-width="2"/>
+    <circle cx="903" cy="45" r="4" fill="#F7F3E9" stroke="#819E95" stroke-width="2"/>
+    <text x="50" y="112" font-family="Georgia, serif" font-size="46">Follow both conversations</text>
+    <path d="M111 284H186C239 284 229 212 290 212H857M186 284C239 284 229 356 290 356H857" fill="none" stroke="#102A3B" stroke-width="3"/>
+    <path d="M290 212H852" stroke="#116961" stroke-width="5"/>
+    <path d="M290 356H852" stroke="#AC7220" stroke-width="5"/>
+    <path d="M857 156V399" stroke="#102A3B" stroke-dasharray="5 7" stroke-width="2.5"/>
+    <path d="M848 189H866V235H848ZM848 333H866V379H848Z"/>
+    <circle cx="111" cy="284" r="42" fill="#102A3B"/>
+    <path d="M101 266L130 284 101 302Z" fill="#F7F3E9"/>
+    <text x="111" y="362" font-size="21" text-anchor="middle">Start</text>
+    <text x="857" y="429" font-size="20" text-anchor="middle">Run limit</text>
+    <g font-size="22" font-weight="700">
+      <text x="289" y="177">Twitter</text>
+      <text x="289" y="321">Reddit</text>
+    </g>
+    <g fill="#ABDCD0" stroke="#102A3B" stroke-width="2.5">
+      <circle cx="342" cy="212" r="13"/>
+      <circle cx="456" cy="212" r="13"/>
+      <circle cx="513" cy="212" r="13"/>
+      <circle cx="701" cy="212" r="13"/>
+      <circle cx="772" cy="212" r="13"/>
+      <path d="M390 339L407 356 390 373 373 356ZM592 339L609 356 592 373 575 356ZM694 339L711 356 694 373 677 356Z" fill="#E9C98B"/>
+    </g>
+    <path d="M456 232V253H513V232M592 332V297H694V332" fill="none" stroke="#79988E" stroke-width="2"/>
+    <g font-size="19" text-anchor="middle" font-family="Georgia, serif" font-style="italic">
+      <text x="484" y="281">Post and reply</text>
+      <text x="643" y="280">Thread</text>
+    </g>
+    <path d="M290 415H743M732 405L743 415 732 425" fill="none" stroke="#79988E" stroke-width="2"/>
+    <text x="290" y="403" font-size="15" letter-spacing="2" font-weight="700" fill="#116961">SIMULATED TIME</text>
+    <path d="M52 457H908" stroke="#B5C5BC" stroke-width="1.5"/>
+    <path d="M54 495H83M75 487L83 495 75 503" stroke="#116961" stroke-width="3" fill="none"/>
+    <text x="102" y="502" font-size="21">Check each platform separately. A quiet interval can be part of the simulation.</text>
+  </g>
+</svg>

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 556 152" role="img" aria-labelledby="title desc">
+<title id="title">NexaWeave</title>
+<desc id="desc">Project wordmark with interwoven paths.</desc>
+<rect x="0" y="0" width="556" height="152" rx="24" fill="#102A3B"/>
+<g transform="translate(26 28)"><rect width="96" height="96" rx="24" fill="#102A3B"/>
+<path d="M20 67C33 67 33 29 48 29S63 67 76 67" fill="none" stroke="#6FD4C6" stroke-width="8" stroke-linecap="round"/>
+<path d="M20 29C33 29 33 67 48 67S63 29 76 29" fill="none" stroke="#E9C98B" stroke-width="8" stroke-linecap="round"/>
+<circle cx="20" cy="29" r="6" fill="#F7F3E9"/><circle cx="76" cy="67" r="6" fill="#F7F3E9"/>
+<circle cx="48" cy="48" r="5" fill="#F7F3E9"/>
+</g>
+<text x="144" y="97" fill="#F7F3E9" font-family="system-ui, sans-serif" font-weight="680" font-size="62" letter-spacing="-2">NexaWeave</text>
+</svg>

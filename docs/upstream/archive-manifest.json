@@ -508,13 +508,13 @@
     },
     {
       "path": "frontend/src/assets/logo/MiroFish_logo_compressed.jpeg",
-      "imported_path": "frontend/src/assets/logo/MiroFish_logo_compressed.jpeg",
+      "imported_path": "frontend/src/assets/logo/nexaweave-dark.svg",
       "size": 180620,
       "sha256": "f2289e76f26f6258e93d08ba10d1cb3ce72dd8663edc7e0efbe0a29ae2128333"
     },
     {
       "path": "frontend/src/assets/logo/MiroFish_logo_left.jpeg",
-      "imported_path": "frontend/src/assets/logo/MiroFish_logo_left.jpeg",
+      "imported_path": "frontend/src/assets/logo/nexaweave-light.svg",
       "size": 600901,
       "sha256": "cd3b5a96932368265e66e456de0bb68fc56cdca605bfa148c10e913af33fea6b"
     },
@@ -682,61 +682,61 @@
     },
     {
       "path": "static/image/MiroFish_logo.jpeg",
-      "imported_path": "static/image/MiroFish_logo.jpeg",
+      "imported_path": "docs/assets/nexaweave/mark.svg",
       "size": 3695828,
       "sha256": "313e54aa32e51064b08110aba4ef17f681cc99f88dd79b6224c4ad57b240637a"
     },
     {
       "path": "static/image/MiroFish_logo_compressed.jpeg",
-      "imported_path": "static/image/MiroFish_logo_compressed.jpeg",
+      "imported_path": "docs/assets/nexaweave/guide/mark-light.svg",
       "size": 180620,
       "sha256": "f2289e76f26f6258e93d08ba10d1cb3ce72dd8663edc7e0efbe0a29ae2128333"
     },
     {
       "path": "static/image/QQ群.png",
-      "imported_path": "static/image/QQ群.png",
+      "imported_path": "docs/assets/nexaweave/guide/local.svg",
       "size": 120848,
       "sha256": "a430f39eb021b80c39de6a86bae9faef702caaea89b254f67791926e18caf31e"
     },
     {
       "path": "static/image/Screenshot/运行截图1.png",
-      "imported_path": "static/image/Screenshot/运行截图1.png",
+      "imported_path": "docs/assets/nexaweave/guide/01-intake.svg",
       "size": 68746,
       "sha256": "d5613d300fc4e8e8c5ed98c376586fa49228dd3ff9cc642bef1a89f0e41d8979"
     },
     {
       "path": "static/image/Screenshot/运行截图2.png",
-      "imported_path": "static/image/Screenshot/运行截图2.png",
+      "imported_path": "docs/assets/nexaweave/guide/02-graph.svg",
       "size": 251662,
       "sha256": "fd2e8f3dfa4b3f687fc0bfbe92ef18bc2c925309fad98f988da72a70e7c8ded2"
     },
     {
       "path": "static/image/Screenshot/运行截图3.png",
-      "imported_path": "static/image/Screenshot/运行截图3.png",
+      "imported_path": "docs/assets/nexaweave/guide/03-prepare.svg",
       "size": 261109,
       "sha256": "e4ff1efdc898cbdb1dfb2b00d014c355d3a9333e790b5344e7079d0951d8dcc3"
     },
     {
       "path": "static/image/Screenshot/运行截图4.png",
-      "imported_path": "static/image/Screenshot/运行截图4.png",
+      "imported_path": "docs/assets/nexaweave/guide/04-run.svg",
       "size": 79115,
       "sha256": "b4a1c225ef5e0b40e6a9fa26db469ffe4caa2cf5ed7903a4312787ac65b256bd"
     },
     {
       "path": "static/image/Screenshot/运行截图5.png",
-      "imported_path": "static/image/Screenshot/运行截图5.png",
+      "imported_path": "docs/assets/nexaweave/guide/05-report.svg",
       "size": 123071,
       "sha256": "f77c0af4e6ad1cc97e419477bf85c5bd9b1cdd800df64a7c513783229e8f4f19"
     },
     {
       "path": "static/image/Screenshot/运行截图6.png",
-      "imported_path": "static/image/Screenshot/运行截图6.png",
+      "imported_path": "docs/assets/nexaweave/guide/06-recovery.svg",
       "size": 460712,
       "sha256": "3501831a354044daee314a50b7fff789951ecce0ede5f04a5dc0e122ac99dda5"
     },
     {
       "path": "static/image/shanda_logo.png",
-      "imported_path": "static/image/shanda_logo.png",
+      "imported_path": "docs/assets/nexaweave/guide/origins.svg",
       "size": 29599,
       "sha256": "ee5b395deb5f3347f3e35a1fd5caf1b136ccaaa75edb12fb0142795f15c5d9b0"
     },
@@ -754,13 +754,13 @@
     },
     {
       "path": "static/image/武大模拟演示封面.png",
-      "imported_path": "static/image/武大模拟演示封面.png",
+      "imported_path": "docs/assets/nexaweave/guide/library.svg",
       "size": 203822,
       "sha256": "3e78079d0fa45cfb380acc7fc03ab2b72f290f589ffac5f1f82c45b4118ae0aa"
     },
     {
       "path": "static/image/红楼梦模拟推演封面.jpg",
-      "imported_path": "static/image/红楼梦模拟推演封面.jpg",
+      "imported_path": "docs/assets/nexaweave/guide/scenario.svg",
       "size": 464493,
       "sha256": "e4c605ee39b66471fff1f65a007ab96f184249f4cfdf3e4033fb22a9b34cd0d8"
     },

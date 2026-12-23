@@ -2,6 +2,12 @@
 
 ## Change notice and matching source
 
+On 23 December 2026 NexaWeave replaced inherited raster artwork in both
+the application and source companion. See the artwork mapping and rendering
+instructions in `docs/upstream/import-notes.md`. Include the editable
+graphics and the renderer in the source companion. Preserve the original
+attribution. Never distribute past snapshots as if they were this reviewed build.
+
 On 23 December 2026 the NexaWeave project changed MiroFish distribution
 tooling, dependency selection, startup guidance and frontend packaging.
 Retain the inherited copyright notices, root LICENSE, THIRD_PARTY_NOTICES.md,
