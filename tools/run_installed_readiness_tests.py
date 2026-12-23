@@ -148,7 +148,7 @@ DRIVERS = {
         ("actor_contracts.py", 6617, "5c9999fcf46f9bc2e2f6413020603101e6079fe74743bcc8f93f5acdfdd0f234"),
         ("native_launch_contracts.py", 13455, "b4dc319209c2ce7a7324dbcdb4f2114b9f8b2648880217f963cf43eaa795cbd5"),
         ("native_process_driver.py", 23157, "07310c17d6ffba38ccd9c36028ebfa88c1f7292d30bf322b75176ce08ddaaa70"),
-        ("native_process_worker.py", 11058, "319736534d4fa2997892fd6e91ed6faa5b97c3f79e0f62018a8c990c24b483d7"),
+        ("native_process_worker.py", 11167, "1ad5ef814b12a39d601e7f02759b28513e878b08787ed58f8bd1ef72fd28894f"),
         ("native_isolation.py", 2211, "d2704cfe73978bd040aaf1858aac31028e39cd18c494ca0e55a5d8a4b96ae91a"),
         ("activity_journal.py", 54182, "d7f2bf7341af0b34a8223e039d0201079b932281a27379023320f7643d9f583b"),
         ("report_contracts.py", 29629, "26bde469446b503b5dca5888dff5e309d86d00dbab15cd03f5b59915df5510c3"),

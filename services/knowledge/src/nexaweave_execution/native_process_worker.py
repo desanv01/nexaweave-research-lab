@@ -65,6 +65,9 @@ def scrub_child_environment() -> None:
 
 def _deny_external_sockets() -> None:
     """Only loopback transport is needed. Hosted calls belong to the parent."""
+    scope = ("native offline test" if os.environ.get("NEXAWEAVE_NATIVE_TEST_OFFLINE") == "1"
+             else "native worker")
+
     def local(address):
         if not isinstance(address, tuple) or not address:
             return True  # Unix/local socket addresses.
@@ -83,22 +86,22 @@ def _deny_external_sockets() -> None:
 
     def connect(sock, address):
         if not local(address):
-            raise OSError("external socket denied in native worker")
+            raise OSError(f"external socket denied in {scope}")
         return original_connect(sock, address)
 
     def connect_ex(sock, address):
         if not local(address):
-            raise OSError("external socket denied in native worker")
+            raise OSError(f"external socket denied in {scope}")
         return original_connect_ex(sock, address)
 
     def sendto(sock, data, *args):
         if args and not local(args[-1]):
-            raise OSError("external socket denied in native worker")
+            raise OSError(f"external socket denied in {scope}")
         return original_sendto(sock, data, *args)
 
     def getaddrinfo(host, *args, **kwargs):
         if host is not None and not local((host, 0)):
-            raise OSError("external DNS denied in native worker")
+            raise OSError(f"external DNS denied in {scope}")
         return original_getaddrinfo(host, *args, **kwargs)
 
     socket.socket.connect = connect
