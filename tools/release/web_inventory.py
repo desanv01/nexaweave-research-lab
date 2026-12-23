@@ -493,7 +493,8 @@ def web_inventory(reader, root, provenance, frontend):
     def check_input(item):
         name = safe(item["source"])
         require(name.startswith(("frontend/src/", "frontend/public/", "frontend/node_modules/", "locales/"))
-                or name in {"frontend/index.html", "frontend/vite.config.js", "frontend/release-build.mjs",
+            or name in {"LICENSE", "THIRD_PARTY_NOTICES.md",
+                        "frontend/index.html", "frontend/vite.config.js", "frontend/release-build.mjs",
                             "frontend/package.json", "frontend/package-lock.json"}, "unexpected_input")
         if name not in sources:
             if name.startswith("frontend/node_modules/"):

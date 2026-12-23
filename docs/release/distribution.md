@@ -24,6 +24,43 @@ credits. Retain the chart renderer, artwork sources and change register.
 The disposable PostgreSQL test mount hides the supplier's example key.
 It must never shadow operator credentials during an installation or upgrade.
 
+## Separate reader for recovered research
+
+The optional HTTP transfer reader uses a dedicated PostgreSQL login. Set
+`NEXAWEAVE_RECOVERY_READER_OWNER` in that reader process to the expected
+database owner, separately from the reader's `KNOWLEDGE_PG_USER`. The owner
+must be a disabled migration login with no elevated role attributes. Use
+an isolated recovery database. Never change roles in a populated installation
+without a backup and separate recovery authority. Leave the option unset
+for bootstrap, interactive write operations and the owner-only restore CLI.
+
+After recovery, remove the migration password, disable its login and revoke
+public create and temporary privileges. Give the separate NOINHERIT reader
+no role memberships or ownership, only CONNECT, schema USAGE and table SELECT.
+For row locks grant UPDATE on exactly the columns in `_LOCK_COLUMNS` in
+`backend/app/services/portable_ready_restore_cli.py`. Enable row security
+on each of these tables with SELECT access and an UPDATE policy permitting
+row locks with `USING (true) WITH CHECK (false)`. Grant no other write
+permissions. Check these settings on a fresh connection before each read.
+Keep the graph read-only and isolate its administrator separately.
+
+The reader can inspect, list, open, replay, search and download recovered
+material subject to the usual project checks. It refuses new exports,
+restores, cancellation and resume. Missing or changed authority fails
+closed. To return to the previous installation, stop the reader, revoke
+its login and restore the verified prior database and configuration.
+Do not give a reader ownership to make a failing check pass.
+
+## Fixed document fixture
+
+The Elmbridge library layout PDF in `services/knowledge/tests/fixtures/c40-browser-layout`
+is a fictional ReportLab document. The project maintains the original 3,663
+bytes as the test input, alongside an independent cell and reading-order key.
+Its SHA-256 is `0f3b63b7326f8b759215a624bbbd45ed59517c41bc8dd554ab7a000e4dcca9c2`.
+The file references Helvetica and Helvetica-Bold without embedding font programs.
+Keep the original and its key together. A regenerated PDF is a separate fixture
+and must receive its own identity and independent key.
+
 On 23 December 2026 NexaWeave replaced inherited raster artwork in both
 the application and source companion. See the artwork mapping and rendering
 instructions in `docs/upstream/import-notes.md`. Include the editable

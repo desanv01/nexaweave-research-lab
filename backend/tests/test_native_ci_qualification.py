@@ -613,7 +613,7 @@ def test_generated_plans_have_exact_stage_membership_and_command_parity(tmp_path
     assert core[1].expected == (
         'postgres-start', 'native-store', 'temporal-start', 'native-temporal',
         'preparation', 'native-launch-integration', 'native-launch-engine',
-        'observations-integration', 'observations-engine', 'seed-integration',
+        'seed-integration',
         'temporal-stop', 'postgres-stop')
     core_offline = (core_dir / 'offline.py').read_text(encoding='utf-8')
     commands = [(gate, str(ci.ROOT / 'tools' / script), mode)
@@ -636,7 +636,8 @@ def test_generated_plans_have_exact_stage_membership_and_command_parity(tmp_path
                                   plan='connected')
     assert len(connected) == 1 and connected[0].name == 'fixture'
     assert connected[0].expected == (
-        'postgres-start', 'temporal-start', 'report-integration',
+        'postgres-start', 'temporal-start', 'observations-integration',
+        'observations-engine', 'report-integration',
         'followup-integration', 'native-launch-controls', 'native-launch-restored',
         'temporal-stop', 'postgres-stop')
     assert not (connected_dir / 'offline.py').exists()

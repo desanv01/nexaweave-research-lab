@@ -291,12 +291,12 @@ class Transfer:
 
 
 @contextmanager
-def service(settings):
+def service(settings, *, recovery_read=False):
     from neo4j import GraphDatabase
     from .portable_ready_restore_cli import _local_store
     from .managed_research_startup import _verify_local_neo4j
     _verify_local_neo4j(settings)
-    connect = _local_store(settings)
+    connect = _local_store(settings, recovery_read=recovery_read)
     pg = settings.child_environment
     with GraphDatabase.driver(pg["KNOWLEDGE_NEO4J_URI"],
                               auth=(pg["KNOWLEDGE_NEO4J_USER"],pg["KNOWLEDGE_NEO4J_PASSWORD"]),

@@ -367,6 +367,14 @@
       "review_status": "Distribution candidate. Exact hosted checks pending."
     },
     {
+      "imported_path": "frontend/src/App.vue",
+      "original_sha256": "f183bcfb3900c3624490cacda0959b9f1106c7df00f4f51039177f1253766fc1",
+      "current_sha256": "e418156d2ce494ca5dfe15692c25fad93062c6ba5fe371ffe7ef537dda2695c4",
+      "reason": "W8.3 Add offline legal and third-party notices to the shared application shell on 23 December 2026.",
+      "phase": "W8.3",
+      "review_status": "Distribution candidate pending verification."
+    },
+    {
       "imported_path": "frontend/src/api/graph.js",
       "original_sha256": "9bf050fc4a9db7865b1877264d58ecd1803009fff5ce2540fdba3e36698c5423",
       "current_sha256": "42d6717cca85476924a0c06ad6e7834a17243b91aa0a0876a543041fe354605a",

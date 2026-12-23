@@ -6,6 +6,10 @@
   <p><a href="README.md">English</a> · <a href="docs/product/overview.md">产品概览</a> · <a href="docs/product/development.md">源码开发</a> · <a href="docs/product/status.md">项目状态</a></p>
 </div>
 
+NexaWeave 基于 MiroFish 修改，按照 [GNU AGPL 第 3 版](LICENSE) 发布。2026 年 12 月 23 日记录的改动
+包括研究工作台、运行环境隔离与恢复数据的只读访问。详见[发行说明](docs/release/distribution.md)
+和[文件改动记录](docs/upstream/patches.json)。
+
 <img src="docs/assets/nexaweave/research-flow.svg" alt="NexaWeave 来源、证据图谱、模拟及报告架构示意；此图不是产品截图" width="100%">
 
 <p align="center"><em>架构示意图 · 完整连通流程仍在验证。</em></p>

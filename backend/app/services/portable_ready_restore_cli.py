@@ -146,7 +146,65 @@ def _verify_installed_reader(settings):
             raise BundleError("authority_unavailable")
 
 
-def _local_store(settings):
+_LOCK_COLUMNS = {
+    ("mf_knowledge", "scopes", "group_id"),
+    ("mf_knowledge", "scope_bindings", "group_id"),
+    ("mf_app", "projects", "project_id"),
+    ("mf_app", "project_revisions", "project_id"),
+    ("mf_transfer", "imports", "operation_id"),
+}
+
+
+def _verify_recovery_reader(conn, database, reader, owner):
+    """Verify the opt-in transfer reader on each connection, before any project read."""
+    identity = conn.execute("""
+        SELECT current_database(), session_user, current_user, m.rolname
+        FROM pg_catalog.pg_database d
+        JOIN pg_catalog.pg_roles m ON m.oid = d.datdba
+        JOIN pg_catalog.pg_roles r ON r.rolname = current_user
+        WHERE d.datname = current_database() AND m.oid <> r.oid
+          AND NOT (m.rolcanlogin OR m.rolsuper OR m.rolcreatedb OR m.rolcreaterole
+                   OR m.rolreplication OR m.rolbypassrls)
+          AND r.rolcanlogin AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole
+                   OR r.rolreplication OR r.rolbypassrls OR r.rolinherit)
+          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member = r.oid)
+          AND NOT pg_catalog.has_database_privilege(d.oid, 'CREATE,TEMPORARY,CONNECT WITH GRANT OPTION')
+          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n
+                          WHERE n.nspowner = r.oid OR pg_catalog.has_schema_privilege(n.oid, 'CREATE'))
+          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.relowner = r.oid)
+    """).fetchone()
+    if identity != (database, reader, reader, owner):
+        raise BundleError("authority_unavailable")
+
+    # PostgreSQL requires UPDATE privilege on a column for FOR SHARE / FOR UPDATE.
+    # Admit only the five row locks, with no policy permitting new row versions.
+    rows = conn.execute("""
+        SELECT n.nspname, c.relname, c.relowner = d.datdba,
+               pg_catalog.has_table_privilege(c.oid,
+                   'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,SELECT WITH GRANT OPTION')
+               OR pg_catalog.has_any_column_privilege(c.oid,
+                   'INSERT,REFERENCES,UPDATE WITH GRANT OPTION,SELECT WITH GRANT OPTION'),
+               ARRAY(SELECT a.attname FROM pg_catalog.pg_attribute a
+                     WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+                       AND pg_catalog.has_column_privilege(c.oid, a.attnum, 'UPDATE')),
+               c.relrowsecurity AND pg_catalog.row_security_active(c.oid)
+               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = c.oid
+                         AND p.polcmd IN ('*', 'w') AND p.polpermissive
+                         AND pg_catalog.pg_get_expr(p.polwithcheck, c.oid) IS DISTINCT FROM 'false')
+        FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        JOIN pg_catalog.pg_database d ON d.datname = current_database()
+        WHERE left(n.nspname, 3) = 'mf_' AND c.relkind IN ('r','p','v','f')
+    """).fetchall()
+    locks = set()
+    for schema, table, owned, writable, columns, protected in rows:
+        if not owned or writable or (columns and not protected):
+            raise BundleError("authority_unavailable")
+        locks.update((schema, table, column) for column in columns)
+    if locks != _LOCK_COLUMNS:
+        raise BundleError("authority_unavailable")
+
+
+def _local_store(settings, *, recovery_read=False):
     import psycopg
 
     pg = settings.child_environment
@@ -154,12 +212,28 @@ def _local_store(settings):
     if host not in {"127.0.0.1", "::1"} or any(key.upper().startswith("PG") for key in os.environ):
         raise BundleError("authority_unavailable")
 
+    expected = os.environ.get("NEXAWEAVE_RECOVERY_READER_OWNER")
+    if recovery_read != (expected is not None) or (recovery_read and (
+            not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", expected) or expected == owner)):
+        raise BundleError("authority_unavailable")
+
     def connect():
-        return psycopg.connect(
+        conn = psycopg.connect(
             host=host, port=int(pg["KNOWLEDGE_PG_PORT"]), dbname=database, user=owner,
             password=pg["KNOWLEDGE_PG_PASSWORD"], passfile=os.devnull, connect_timeout=3,
-            options="-c statement_timeout=5000 -c lock_timeout=2000 -c idle_in_transaction_session_timeout=10000",
+            options="-c statement_timeout=5000 -c lock_timeout=2000 -c idle_in_transaction_session_timeout=10000"
+                    + (" -c search_path=pg_catalog" if recovery_read else ""),
         )
+        if recovery_read:
+            try:
+                _verify_recovery_reader(conn, database, owner, expected)
+            except BaseException:
+                conn.close()
+                raise
+        return conn
+
+    if recovery_read:
+        return connect
 
     with connect() as conn:
         authority = conn.execute(
