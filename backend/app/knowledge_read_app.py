@@ -94,6 +94,16 @@ def create_read_app(config_class, *, facade=None, evidence_facade=None, source_f
     app.config['NEXAWEAVE_ALLOWED_ORIGINS'] = tuple(sorted(origins))
     app.config['MIROFISH_ALLOWED_ORIGINS'] = tuple(sorted(origins))
     settings = ReadHostSettings.from_config(config_class)
+    # A composed managed host pins its checked connection factory at startup.
+    # Do not expose it through Flask configuration or child environments.
+    composed = getattr(facade, "_settings", None)
+    if isinstance(composed, ReadHostSettings) and composed.managed_connect is not None:
+        from dataclasses import replace
+        if mode != "research_local" or replace(composed, managed_connect=None) != settings:
+            raise ValueError("managed read configuration mismatch")
+        settings = composed
+    elif "NEXAWEAVE_MANAGED_PG_OWNER" in os.environ:
+        raise ValueError("managed PostgreSQL runtime required")
     if mode == "research_local":
         from .transfer_api import register_transfer_routes
         register_transfer_routes(app, settings)

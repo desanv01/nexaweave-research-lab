@@ -148,6 +148,16 @@ def _apply(frame, *, verify_uncertain=False, read_completed=False):
 
     scope = KnowledgeScope.model_validate_json(json.dumps(expected))
     projection = event_projection(frame)
+    if settings.neo4j_user.startswith("nw_"):
+        from nexaweave_knowledge.graph_channel import call
+        if settings.neo4j_user != "nw_observe" or (verify_uncertain and read_completed):
+            raise ValueError
+        op = "verify_observation" if verify_uncertain else "read_observation" if read_completed else "observe"
+        observed = _object(call(settings.neo4j_uri, "observe", settings.neo4j_password, op,
+                                json.dumps(frame, separators=(",", ":"), ensure_ascii=False).encode()))
+        if observed != projection:
+            raise ValueError
+        return observed
     operation = _uuid(frame['operation_id'])
     attempt = _uuid(frame['attempt_id'])
     read_only = verify_uncertain or read_completed

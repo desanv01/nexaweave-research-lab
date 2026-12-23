@@ -595,7 +595,7 @@ jobs:
         with:
           version: '0.11.25'
       - name: Install inherited locked backend runtime
-        run: uv sync --project backend --locked --extra dev --extra native-store --extra native-temporal --python 3.12.13
+        run: uv sync --project backend --locked --extra dev --extra native-store --extra native-temporal --python 3.11.15
       - name: Apply fingerprint-checked native optional import correction
         run: |
           backend/.venv/Scripts/python.exe tools/apply_native_import_patch.py --apply
@@ -608,6 +608,8 @@ jobs:
           # Compile once after the verified import patch, before spawning isolated workers.
           uv pip install --python backend/.venv/Scripts/python.exe --compile-bytecode --no-deps services/knowledge
           if ($LASTEXITCODE -ne 0) { throw 'Installed experiment child package failed' }
+          uv pip check --offline --python backend/.venv/Scripts/python.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Managed backend dependency compatibility failed' }
           $experimentPython = (Resolve-Path backend/.venv/Scripts/python.exe).Path
           $experimentBootstrap = & $experimentPython -I -c "import importlib.util; print(importlib.util.find_spec('nexaweave_knowledge.read_bootstrap').origin)"
           if ($LASTEXITCODE -ne 0) { throw 'Installed bootstrap selection failed' }
@@ -665,7 +667,7 @@ jobs:
         with:
           version: '0.11.25'
       - name: Install inherited locked backend runtime
-        run: uv sync --project backend --locked --extra dev --extra native-store --extra native-temporal --python 3.12.13
+        run: uv sync --project backend --locked --extra dev --extra native-store --extra native-temporal --python 3.11.15
       - name: Apply fingerprint-checked native optional import correction
         run: |
           backend/.venv/Scripts/python.exe tools/apply_native_import_patch.py --apply
@@ -678,6 +680,8 @@ jobs:
           # Compile once after the verified import patch, before spawning isolated workers.
           uv pip install --python backend/.venv/Scripts/python.exe --compile-bytecode --no-deps services/knowledge
           if ($LASTEXITCODE -ne 0) { throw 'Installed experiment child package failed' }
+          uv pip check --offline --python backend/.venv/Scripts/python.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Managed backend dependency compatibility failed' }
           $experimentPython = (Resolve-Path backend/.venv/Scripts/python.exe).Path
           $experimentBootstrap = & $experimentPython -I -c "import importlib.util; print(importlib.util.find_spec('nexaweave_knowledge.read_bootstrap').origin)"
           if ($LASTEXITCODE -ne 0) { throw 'Installed bootstrap selection failed' }

@@ -46,9 +46,18 @@ def restrict_imports(*, managed_host: bool) -> None:
         sys.meta_path.insert(0, boundary)
 
 
+def restrict_worker() -> None:
+    """Recheck spawned children before work, including alternate host launchers.
+
+    Spawn restores the parent's argv. A standalone test harness may have
+    imported its own tooling before the worker target runs.
+    """
+    restrict_imports(managed_host=sys.argv[1:] == ["--managed-research-local"])
+
+
 def restrict_engine() -> None:
     """Apply the worker policy before validation or any engine imports."""
-    restrict_imports(managed_host=sys.argv[1:] == ["--managed-research-local"])
+    restrict_worker()
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
                       HF_DATASETS_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1",
                       DO_NOT_TRACK="1", PYTHON_DOTENV_DISABLED="1")

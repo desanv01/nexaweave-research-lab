@@ -112,6 +112,8 @@ class ReadSettings:
                                user=self.pg_user, password=self.pg_password, connect_timeout=3)
 
     def driver(self):
+        if self.neo4j_user.startswith("nw_"):
+            raise ValueError("service credentials cannot be used for Bolt")
         from neo4j import AsyncGraphDatabase
         return AsyncGraphDatabase.driver(self.neo4j_uri, auth=(self.neo4j_user, self.neo4j_password),
                                          connection_timeout=3, connection_acquisition_timeout=3)
@@ -169,7 +171,21 @@ class ReadRuntimeProvider:
         return await asyncio.to_thread(work)
 
 
+class RemotePage:
+    def __init__(self, settings):
+        self.settings = settings
+
+    async def dispatch(self, raw, *, principal):
+        from .graph_channel import call
+        if principal != self.settings.principal:
+            raise ValueError("unauthorized principal")
+        return await asyncio.to_thread(call, self.settings.neo4j_uri, "read",
+                                       self.settings.neo4j_password, "page", raw)
+
+
 def dispatcher(settings: ReadSettings, *, connection_factory=None, driver_factory=None):
+    if getattr(settings, "neo4j_user", None) == "nw_read":
+        return RemotePage(settings)
     provider = ReadRuntimeProvider(settings, connection_factory=connection_factory,
                                    driver_factory=driver_factory)
     return KnowledgeCommandDispatcher(provider, object(), provider.authorize,

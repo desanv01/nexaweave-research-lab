@@ -467,6 +467,19 @@ class SourceIngestionHost:
             request_id = str(uuid_value(value["request_id"]))
             if scope_value(value["scope"]) != self.settings.source.scope:
                 raise SourceError("source_denied")
+            env = self.settings.provider_environment or {}
+            user = env.get("KNOWLEDGE_NEO4J_USER", "")
+            method = value["method"]
+            if user.startswith("nw_") and method in ("execute", "verify_graph"):
+                from .graph_channel import call
+                role = "ingest" if method == "execute" else "verify"
+                if user != "nw_" + role:
+                    raise SourceError("source_denied")
+                if role == "ingest":
+                    self.settings.authorize_execution()
+                    raw = encoded({"request": value, "account": str(self.settings.account_id),
+                                   "ceiling": self.settings.ceiling_microusd})
+                return call(env["KNOWLEDGE_NEO4J_URI"], role, env["KNOWLEDGE_NEO4J_PASSWORD"], method, raw)
             result = self.execute(value["method"], value["payload"])
             if len(encoded(result)) > MAX_BYTES:
                 raise SourceError("result_too_large")

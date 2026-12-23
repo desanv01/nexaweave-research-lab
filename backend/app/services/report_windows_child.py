@@ -18,6 +18,8 @@ if __name__ == '__main__':
     msvcrt.setmode(protocol, os.O_BINARY)
     # Isolate native and Python stdout before any application import.
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno(), inheritable=False)
+    from runpy import run_path
+    run_path(str(Path(__file__).with_name('managed_imports.py')))['install']()
     sys.path.insert(0, str(Path(__file__).resolve(strict=True).parents[2]))
     __package__ = 'app.services'
 

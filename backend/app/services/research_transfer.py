@@ -292,11 +292,21 @@ class Transfer:
 
 @contextmanager
 def service(settings, *, recovery_read=False):
+    if settings.child_environment["KNOWLEDGE_NEO4J_USER"] == "nw_read":
+        # The graph read capability is never used to open a transfer session.
+        # Missing or invalid transfer authority must not fall back to Bolt.
+        from .transfer_service import TransferProxy
+        yield TransferProxy(settings, recovery_read=recovery_read)
+        return
     from neo4j import GraphDatabase
     from .portable_ready_restore_cli import _local_store
     from .managed_research_startup import _verify_local_neo4j
     _verify_local_neo4j(settings)
-    connect = _local_store(settings, recovery_read=recovery_read)
+    connect = getattr(settings, "managed_connect", None)
+    if connect is None:
+        connect = _local_store(settings, recovery_read=recovery_read)
+    elif recovery_read:
+        raise TransferError("unavailable")
     pg = settings.child_environment
     with GraphDatabase.driver(pg["KNOWLEDGE_NEO4J_URI"],
                               auth=(pg["KNOWLEDGE_NEO4J_USER"],pg["KNOWLEDGE_NEO4J_PASSWORD"]),

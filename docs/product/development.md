@@ -105,13 +105,14 @@ research journey have separate prerequisites and acceptance checks.
 ### Managed startup on Windows
 
 Use this launch mode to start the protected source application and its two
-owned Temporal workers. Run PowerShell 7 from the repository root with Windows CPython
-3.12.13 and uv 0.11.25. Use a reviewed noneditable
+owned Temporal workers. Run PowerShell 7 from the repository root with uv 0.11.25, Windows CPython
+3.11.15 for the OASIS backend and 3.12.13 for the separate knowledge process.
+OASIS 0.2.5 and Unstructured 0.13.7 both require Python below 3.12. Use a reviewed noneditable
 `nexaweave-knowledge` wheel built from the same source revision for both
 installs. Set `$KnowledgeWheel` to the absolute path of that wheel.
 
 ```powershell
-uv sync --locked --project backend --python 3.12.13 --extra dev --extra native-store --extra native-temporal
+uv sync --locked --project backend --python 3.11.15 --extra dev --extra native-store --extra native-temporal
 uv sync --locked --project services/knowledge --python 3.12.13 --extra test
 $backendVenv = (Resolve-Path backend/.venv).Path
 $knowledgeVenv = (Resolve-Path services/knowledge/.venv).Path
@@ -120,6 +121,7 @@ $env:KNOWLEDGE_PYTHON = Join-Path $knowledgeVenv 'Scripts/python.exe'
 & $backendPython tools/apply_native_import_patch.py --apply
 & $backendPython tools/apply_native_import_patch.py --check
 uv pip install --python $backendPython --no-deps $KnowledgeWheel
+uv pip check --offline --python $backendPython
 uv pip install --python $env:KNOWLEDGE_PYTHON --no-deps --reinstall $KnowledgeWheel
 ```
 

@@ -90,6 +90,8 @@ def options(settings, body, *, cleanup=False):
 
 def _connect(settings):
     # Import lazily. The read-only application must not acquire a write host.
+    if getattr(settings, "managed_connect", None) is not None:
+        return settings.managed_connect()
     import psycopg
 
     pg = settings.child_environment

@@ -182,6 +182,8 @@ def _await_control(connection,cancelled,action,deadline,request_number=None):
 def _child(connection,cancelled,frozen,factory,operation,parent_bundle,prior,deadline):
     model=None
     try:
+        from nexaweave_execution.native_isolation import restrict_worker
+        restrict_worker()
         if os.name!='nt':
             os.setsid()
         identity=validate_identity(frozen['identity'])

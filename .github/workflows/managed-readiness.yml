@@ -47,7 +47,7 @@ jobs:
         with:
           version: '0.11.25'
       - name: Install inherited locked backend runtime
-        run: uv sync --project backend --locked --extra dev --extra native-store --extra native-temporal --python 3.12.13
+        run: uv sync --project backend --locked --extra dev --extra native-store --extra native-temporal --python 3.11.15
       - name: Apply and verify the native optional import correction
         run: |
           backend/.venv/Scripts/python.exe tools/apply_native_import_patch.py --apply
@@ -61,6 +61,8 @@ jobs:
         run: |
           uv pip install --python backend/.venv/Scripts/python.exe --no-deps services/knowledge
           if ($LASTEXITCODE -ne 0) { throw 'Backend execution overlay installation failed' }
+          uv pip check --offline --python backend/.venv/Scripts/python.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Managed backend dependency compatibility failed' }
           uv pip install --python services/knowledge/.venv/Scripts/python.exe --no-deps --reinstall services/knowledge
           if ($LASTEXITCODE -ne 0) { throw 'Non-editable knowledge installation failed' }
       - name: Start a fresh disposable PostgreSQL fixture

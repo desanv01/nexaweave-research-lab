@@ -41,6 +41,13 @@ class EvidenceCommandDispatcher:
             settings.driver, trusted_scope=settings.scope)
 
     async def dispatch(self, raw, *, principal):
+        if getattr(self.settings, "neo4j_user", None) == "nw_read":
+            import asyncio as aio
+            from .graph_channel import call
+            if principal != self.settings.principal:
+                raise ValueError("unauthorized principal")
+            return await aio.to_thread(call, self.settings.neo4j_uri, "read",
+                                       self.settings.neo4j_password, "evidence", raw)
         request_id = None
         method = None
         try:

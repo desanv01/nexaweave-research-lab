@@ -3,3 +3,9 @@
 services/knowledge/src/nexaweave_execution/report_contracts.py text eol=lf
 services/knowledge/src/nexaweave_knowledge/source_library.py text eol=lf
 services/knowledge/src/nexaweave_knowledge/source_validation.py text eol=lf
+backend/app/services/graph_authority.py text eol=lf
+backend/app/services/managed_imports.py text eol=lf
+backend/app/services/managed_postgres.py text eol=lf
+backend/app/services/transfer_service.py text eol=lf
+services/knowledge/src/nexaweave_knowledge/graph_channel.py text eol=lf
+services/knowledge/src/nexaweave_knowledge/graph_service.py text eol=lf

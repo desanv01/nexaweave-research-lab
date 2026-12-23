@@ -54,6 +54,15 @@ def _reject_constant(_value):
 
 
 def _load_file_parser():
+    # The parent deliberately supplies no application environment or sys.path.
+    # Use only the fixed backend policy, even without an installed overlay.
+    from runpy import run_path
+    policy = Path(__file__).resolve(strict=True).parents[1] / "services/managed_imports.py"
+    try:
+        run_path(str(policy))["install"]()
+    except OSError as error:
+        # A missing installation component is not a missing user document.
+        raise ImportError("parser policy unavailable") from error
     source = Path(__file__).with_name("file_parser.py")
     spec = importlib.util.spec_from_file_location("_nexaweave_file_parser", source)
     if spec is None or spec.loader is None:

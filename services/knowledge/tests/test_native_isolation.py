@@ -11,7 +11,7 @@ def _isolated(body):
     script = (
         "import sys, os, types, socket, importlib\n"
         "sys.path.insert(0, sys.argv[1])\n"
-        "from nexaweave_execution.native_isolation import restrict_engine, restrict_imports\n"
+        "from nexaweave_execution.native_isolation import restrict_engine, restrict_imports, restrict_worker\n"
         + body
     )
     subprocess.run([sys.executable, "-IB", "-c", script, str(src)],
@@ -36,6 +36,35 @@ for name in ('pytest', '_pytest', 'pytest_asyncio', 'sentence_transformers',
         assert error.name == name
     else:
         raise AssertionError(name)
+""")
+
+
+@pytest.mark.parametrize("target", ["restrict_worker", "restrict_engine"])
+def test_spawned_managed_target_rechecks_tooling_before_work(target):
+    _isolated(f"""
+sys.argv = ['run.py', '--managed-research-local']
+sys.modules['_pytest.config'] = types.ModuleType('_pytest.config')
+try:
+    {target}()
+except RuntimeError:
+    pass
+else:
+    raise AssertionError('spawn target admitted preloaded tooling')
+""")
+
+
+def test_standalone_spawn_accepts_its_harness_but_excludes_optional_models():
+    _isolated("""
+sys.argv = ['standalone_test.py']
+sys.modules['pytest'] = types.ModuleType('pytest')
+restrict_worker()
+assert sys.meta_path[0].find_spec('pytest') is None
+try:
+    importlib.import_module('transformers')
+except ModuleNotFoundError as error:
+    assert error.name == 'transformers' and 'Outside native execution profile' in str(error)
+else:
+    raise AssertionError('optional model imported')
 """)
 
 

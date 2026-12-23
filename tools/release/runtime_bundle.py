@@ -34,6 +34,8 @@ REQUIRED = (
     "LICENSE", *src.RETAINED_NOTICE_PATHS, "docs/upstream/import-notes.md", "docs/release/distribution.md",
     "docs/upstream/archive-manifest.json", "docs/upstream/patches.json",
     "backend/app/__init__.py", "backend/app/config.py", "backend/run.py",
+    "backend/app/services/managed_imports.py", "backend/app/services/managed_postgres.py",
+    "backend/app/services/graph_authority.py", "backend/app/services/transfer_service.py",
     "backend/app/services/managed_research_startup.py", "backend/app/services/native_controls.py",
     *("backend/scripts/" + name + ".py" for name in SCRIPTS),
     "services/knowledge/pyproject.toml", "backend/pyproject.toml", *src.LOCKS,
@@ -47,7 +49,7 @@ WEB_INPUTS = {"frontend/" + name for name in (
 )}
 KNOWLEDGE = "services/knowledge/src/"
 CHILDREN = {"nexaweave_knowledge/" + name + ".py" for name in (
-    "read_bootstrap", "read_runtime", "stdio", "source_bootstrap",
+    "read_bootstrap", "read_runtime", "stdio", "source_bootstrap", "graph_channel", "graph_service",
 )}
 
 

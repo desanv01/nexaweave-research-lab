@@ -13,6 +13,7 @@ import time
 from .knowledge_transport import (_json_object, _private_environment, _read_response,
                                   _stop_owned, _trusted_environment, _trusted_file, _write_request)
 from .native_observations_client import NativeObservationsError, encoded, sha
+from .graph_authority import restricted_graph, same_graph_authority
 
 _WIRE_BYTES = 32768
 _CHILD = 'native_observation_event_bootstrap.py'
@@ -52,6 +53,9 @@ class EventRuntime:
                     raise ValueError
                 extra['KNOWLEDGE_NEO4J_' + field] = value
             environment = _trusted_environment(extra)
+            if (restricted_graph(settings.child_environment)
+                    and not same_graph_authority(settings.child_environment, environment)):
+                raise ValueError
             ReadSettings.from_mapping(environment)
             return cls(root, sha(os.environ['NEXAWEAVE_OBSERVATION_RUNTIME_SHA256']),
                        _trusted_file(settings.python, script=False),
@@ -78,6 +82,8 @@ class EventRuntime:
             self.environment['KNOWLEDGE_PG_' + field] for field in _PG_FIELDS)
 
         def connect():
+            if getattr(settings, 'managed_connect', None) is not None:
+                return settings.managed_connect()
             return psycopg.connect(host=host, port=int(port), dbname=database, user=user,
                                    password=password, connect_timeout=3)
 
@@ -115,7 +121,9 @@ class EventRuntime:
             if (launch.preparation.root != self.root or launch.runtime_sha256 != self.runtime_sha256
                     or not _safe_ancestors(self.root) or self.root.resolve(strict=True) != self.root
                     or not self.root.is_dir() or any(key.upper().startswith('PG') for key in os.environ)
-                    or any(self.environment[key] != settings.child_environment[key] for key in authority_keys)):
+                    or any(self.environment[key] != settings.child_environment[key] for key in authority_keys)
+                    or (restricted_graph(settings.child_environment)
+                        and not same_graph_authority(settings.child_environment, self.environment))):
                 raise ValueError
         except (KeyError, OSError, ValueError):
             raise NativeObservationsError('observations_unavailable') from None

@@ -1,5 +1,82 @@
 # Windows x64 distribution review
 
+## Isolated managed research candidate
+
+This is a qualification configuration for a single project. It requires
+a separate Windows service identity and protected credential storage.
+A working loopback test under one desktop account is insufficient for release.
+
+1. Stage the locked Windows CPython 3.11.15 backend and CPython 3.12.13
+   knowledge environment separately. Verify wheel files, installed RECORD,
+   entry points and the pinned startup modules before provision. Keep the
+   native import restrictions and the matching knowledge release together.
+2. Quiesce a dedicated migrated PostgreSQL database. Review the fixed
+   example names and grants in `tools/release/runtime-grants.sql` in the
+   matching source. Apply only to the matching isolated fixture. Retire
+   the migration login and supply a new SCRAM secret privately for the
+   ordinary login. The application uses that login and sets
+   `NEXAWEAVE_MANAGED_PG_OWNER` to the non-login owner name. Preserve the
+   existing project revision, runtime and budget pins. Use a different
+   read-only login and service for recovery inspection.
+3. Provision the graph service under a dedicated account. Deny the application,
+   workers and other users access to its credentials, process, writable files,
+   real Bolt port and Docker administration. Keep the database local. Grant
+   each service only the required artifact directory. Permit no outbound
+   service traffic in the confined profile. Test identity separation both
+   before launch and after restart. The loopback protocol authenticates its
+   frames. It does not encrypt local traffic or enforce operating system ACLs.
+4. Start the installed knowledge interpreter with
+   `-IB -m nexaweave_knowledge.graph_service research_local PORT`.
+   Configure its existing principal, graph, exact scope and PostgreSQL
+   settings independently. Use the real loopback Bolt URI with an explicit
+   port and database credentials only inside the trusted services. Pin
+   `NEXAWEAVE_GRAPH_REVISION` to the current project access revision from
+   the provisioned binding. Revoke and replace all grants when that binding
+   changes. For page and evidence reads alone select `graphiti_readonly`
+   and its own mode-specific revision.
+5. Generate independent random 32-byte keys encoded as lowercase hex.
+   Set `NEXAWEAVE_GRAPH_READ_KEY` on the service. The application uses
+   `KNOWLEDGE_NEO4J_URI=bolt://127.0.0.1:PORT` pointing to the service,
+   `KNOWLEDGE_NEO4J_USER=nw_read` and the read key in
+   `KNOWLEDGE_NEO4J_PASSWORD`. This URI identifies the private channel.
+   Never point an ordinary Neo4j client at that endpoint.
+6. Enable only the necessary operation grants. Pair the service's
+   `NEXAWEAVE_GRAPH_OBSERVE_KEY` with the application's
+   `NEXAWEAVE_OBSERVATION_NEO4J_PASSWORD`, the same service endpoint and
+   user `nw_observe`. Pin the observation runtime SHA and owned artifact root
+   on both sides. Verification and ingestion use separate shared
+   `NEXAWEAVE_GRAPH_VERIFY_KEY` and `NEXAWEAVE_GRAPH_INGEST_KEY` values.
+   The latter also requires the existing explicit execution approvals,
+   same account, ceiling, provider restrictions and metering in the trusted
+   service. Leave it absent for offline checks. Never forward the database
+   password or other role keys to a child.
+7. Launch each transfer service separately with the installed backend
+   `-m app.services.transfer_service`, debug disabled,
+   `NEXAWEAVE_APP_MODE=research_local`, `PYTHON_DOTENV_DISABLED=1` and
+   `FLASK_SKIP_DOTENV=1`. Use a dedicated `NEXAWEAVE_TRANSFER_ENDPOINT`
+   in the same loopback URI format and independent `NEXAWEAVE_TRANSFER_KEY`
+   for each application and service pair. The writer requires the managed
+   owner setting. The recovery reader requires `NEXAWEAVE_RECOVERY_READER_OWNER`
+   instead. Keep source and destination grants separate. Account for full
+   archive buffers when sizing the service.
+8. Refuse fallback to direct credentials on a denied operation. Reconcile
+   pending writes, transfers, observations and allowance holds by their
+   existing IDs before retrying a lost response. Stop intake, drain work,
+   revoke service keys and stop owned processes before rollback. Restore
+   the prior verified application and matching data copy together. Preserve
+   unsettled results and keep the previous installation isolated.
+
+For disposable tests use the matching source's `tools/release/service_profile.py`.
+Use a new project per profile and the launcher's documented two-file private
+directory. Run `up`, `verify`, then the foreground `relay`. Wait for readiness.
+The two internal bridges reserve 10.252.249.0/28 and 10.252.249.16/28.
+Stop if these conflict with local routing. Docker publishes no database ports.
+Only the trusted test operator runs the relay. It opens temporary loopback
+listeners at 25432 and 27687 and permits fixed database targets only.
+Close stdin, verify release, then run `down` and remove the two owned
+secrets. Preserve any failed receipts. This fixture uses volatile data.
+Never use it to host retained research.
+
 ## Change notice and matching source
 
 On 23 December 2026 NexaWeave retained OASIS 0.2.5 and CAMEL 0.2.78

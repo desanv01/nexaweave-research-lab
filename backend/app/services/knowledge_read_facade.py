@@ -51,6 +51,7 @@ class ReadHostSettings:
     scope: dict
     child_environment: dict[str, str]
     access_reader: Callable | None = None
+    managed_connect: Callable | None = None
 
     @classmethod
     def from_config(cls, config):
