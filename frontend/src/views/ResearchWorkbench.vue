@@ -41,6 +41,12 @@ const entry = computed(() => {
   return ['open', 'new', 'inspect'].includes(intent) ? intent : ''
 })
 const journey = computed(() => !!entry.value)
+const personal = !!document.querySelector('meta[name="nexaweave-personal"][content="1"]')
+const pairLabel = computed(() => ({
+  en: '8-digit code from the NexaWeave launcher',
+  zh: 'NexaWeave 启动器中的 8 位配对码',
+  ms: 'Kod 8 digit daripada pelancar NexaWeave'
+})[locale.value] || 'NexaWeave PIN')
 const labels = computed(() => journeyCopy[locale.value])
 const project = ref(null), manualSettings = ref(false), accessMessage = ref('')
 const readOnly = computed(() => (project.value?.mode || guard.mode.value) === 'graphiti_readonly')
@@ -586,6 +592,19 @@ async function checkAccess(confirmation = false) {
   discovery = controller
   const options = { ...credentials, signal: controller.signal }
   try {
+    if (personal && !confirmation) {
+      if (!/^[0-9]{8}$/.test(credentials.token)) throw { code: 'unauthorized' }
+      const pairing = await fetch('/_local/pair', {
+        method: 'POST', headers: { 'X-NexaWeave-Pair': '1' }, body: credentials.token,
+        redirect: 'error', cache: 'no-store', credentials: 'omit', signal: controller.signal
+      })
+      if (!pairing.ok) throw { code: 'unauthorized' }
+      const session = await pairing.json()
+      if (discovery !== controller) return
+      credentials.token = options.token = session.token
+      credentials.origin = options.origin = session.origin
+      origin.value = session.origin
+    }
     const binding = creating
       ? await initializeProject({ ...options, revision: pending.revision })
       : await discoverProject(options)
@@ -728,7 +747,7 @@ onBeforeUnmount(disconnect)
           </div>
           <form v-else v-show="connected || !transferOpen" ref="connectionForm" @submit.prevent="connect" class="connection-form">
             <p v-if="journey">{{ labels.prompt }}</p>
-            <button v-if="journey" type="button" class="settings-toggle" :disabled="busy" :aria-expanded="manualSettings"
+            <button v-if="journey && !personal" type="button" class="settings-toggle" :disabled="busy" :aria-expanded="manualSettings"
               aria-controls="service-origin" @click="manualSettings = !manualSettings">{{ labels.manual }}</button>
             <label id="service-origin" v-show="!journey || manualSettings" for="api-origin">{{ copy.origin }}
               <input id="api-origin" v-model="origin" :disabled="connected || busy" required spellcheck="false"
@@ -736,7 +755,7 @@ onBeforeUnmount(disconnect)
             </label>
             <RouterLink v-if="journey && manualSettings" to="/research">{{ copy.connection }} · {{ copy.graph }}</RouterLink>
             <label v-if="!journey" for="graph-id">{{ copy.graph }}<input id="graph-id" v-model="graph" :disabled="connected || busy" required maxlength="128" spellcheck="false" autocomplete="off"></label>
-            <label for="bearer-token">{{ journey ? labels.token : copy.token }}
+            <label for="bearer-token">{{ personal && journey ? pairLabel : journey ? labels.token : copy.token }}
               <input id="bearer-token" v-model="token" :type="reveal ? 'text' : 'password'" :disabled="connected || busy"
                 required maxlength="505" :autocomplete="journey ? 'off' : 'current-password'" spellcheck="false"
                 :aria-invalid="errorCode === 'unauthorized' || undefined" aria-describedby="connection-help connection-status">

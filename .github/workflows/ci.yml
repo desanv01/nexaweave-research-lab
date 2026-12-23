@@ -65,6 +65,8 @@ jobs:
         run: >-
           python -B -m unittest tests.test_python_inventory tests.test_web_inventory
           tests.test_distribution_bom tests.test_runtime_bundle tests.test_disposition
+      - name: Verify personal installation and recovery contracts offline
+        run: python -B -m unittest discover -s tests -p "test_personal*.py"
       - name: Qualify exact committed source artifact without publishing
         run: python tools/run_source_release_artifact.py
 
