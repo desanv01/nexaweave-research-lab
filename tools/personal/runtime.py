@@ -356,7 +356,11 @@ class Runtime:
     def _settings(self, identity, state, *, backend, graph, transfer, address, embedding):
         bootstrap = self.knowledge.parent.parent / "Lib/site-packages/nexaweave_knowledge/read_bootstrap.py"
         overlay = self.backend.parent.parent / "Lib/site-packages/nexaweave_knowledge-0.1.0.dist-info/RECORD"
-        runtime_sha = sha(overlay)
+        overlay_sha = runtime_sha = sha(overlay)
+        if clean(self.generation / "launch-record.json").exists():
+            import hashlib
+            from .recovery import runtime_record
+            runtime_sha = hashlib.sha256(runtime_record(self.generation, self.app).encode()).hexdigest()
         preparation, reports, turns = (clean(self.data / name) for name in ("preparation", "reports", "followups"))
         for path in (preparation, reports, turns):
             path.mkdir(exist_ok=True)
@@ -407,7 +411,7 @@ class Runtime:
             NEXAWEAVE_MANAGED_REPORT_ARTIFACT_ROOT=str(reports),
             NEXAWEAVE_MANAGED_FOLLOWUP_ARTIFACT_ROOT=str(turns),
             NEXAWEAVE_MANAGED_RUNTIME_SHA256=runtime_sha,
-            NEXAWEAVE_MANAGED_OVERLAY_RECORD_SHA256=runtime_sha,
+            NEXAWEAVE_MANAGED_OVERLAY_RECORD_SHA256=overlay_sha,
             NEXAWEAVE_MANAGED_KNOWLEDGE_PYTHON_SHA256=sha(self.knowledge),
             NEXAWEAVE_MANAGED_KNOWLEDGE_PYVENV_SHA256=sha(self.knowledge.parent.parent / "pyvenv.cfg"),
             NEXAWEAVE_MANAGED_KNOWLEDGE_BOOTSTRAP_SHA256=sha(bootstrap),

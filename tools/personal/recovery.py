@@ -139,6 +139,44 @@ def verify(folder, fingerprint):
     return body
 
 
+_DIST = "nexaweave_knowledge-0.1.0.dist-info"
+_RECORD = Path("env/backend/Lib/site-packages") / _DIST / "RECORD"
+_LOCATION = re.compile(re.escape(_DIST) + r"/(direct_url|uv_cache)\.json,sha256=[A-Za-z0-9_-]{43},[0-9]+")
+
+
+def _portable_rows(text):
+    require(type(text) is str and 0 < len(text) <= 4 << 20, "runtime_record")
+    rows = []
+    locations = set()
+    for line in text.splitlines(keepends=True):
+        match = _LOCATION.fullmatch(line.rstrip("\r\n"))
+        if match:
+            require(match[1] not in locations, "runtime_record")
+            locations.add(match[1])
+        else:
+            rows.append(line)
+    require(locations == {"direct_url", "uv_cache"} and rows, "runtime_record")
+    return rows
+
+
+def runtime_record(generation, app, *, restored=None):
+    """Keep a launch identity across a relocation of the same verified overlay.
+
+    Verify the current installation separately, including its new RECORD.
+    Only uv's location and cache metadata can differ from the sealed original.
+    """
+    current = clean(app / _RECORD).read_bytes().decode("utf-8")
+    path = clean(generation / "launch-record.json")
+    original = restored
+    if original is None:
+        if not path.exists():
+            return current
+        require(path.stat().st_size <= 8 << 20, "runtime_record")
+        original = json.loads(path.read_bytes())
+    require(_portable_rows(current) == _portable_rows(original), "runtime_changed")
+    return original
+
+
 def snapshot(generation, app, revision, stores, folder):
     """Caller holds the installation lock. No workers or running application may exist."""
     private(folder)
@@ -159,6 +197,7 @@ def snapshot(generation, app, revision, stores, folder):
         require(before == after and files(source) == catalog, "source_changed")
         document = dict(format=1, sealed=True, revision=revision, id=secrets.token_hex(16),
                         created=datetime.now(timezone.utc).isoformat(), data=catalog,
+                        launch_record=runtime_record(generation, app),
                         stores=files(folder / "stores"), inventory=before)
     finally:
         stores.down()
@@ -173,6 +212,10 @@ def recover(generation, app, stores, folder, fingerprint):
     body = verify(folder, fingerprint)
     target = generation / "data"
     require(not target.exists(), "occupied_target")
+    if "launch_record" in body:
+        require(type(body["launch_record"]) is str, "runtime_record")
+        original = runtime_record(generation, app, restored=body["launch_record"])
+        record(generation / "launch-record.json", original)
     require(shutil.disk_usage(generation).free > sum(v[0] for v in body["data"].values())
             + sum(v[0] for v in body["stores"].values()) + 128 * 1024**2, "restore_space")
     shutil.copytree(folder / "data", target, symlinks=True)

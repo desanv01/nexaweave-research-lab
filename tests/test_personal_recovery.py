@@ -43,6 +43,27 @@ class PersonalRecovery(unittest.TestCase):
             with authority.writer(self.root, self.folder):
                 self.fail()
 
+    def test_relocation_preserves_launch_record_only_for_matching_code(self):
+        app = self.folder / "app"
+        path = app / recovery._RECORD
+        path.parent.mkdir(parents=True)
+        def manifest(char):
+            return "module.py,sha256=original,10\n" + "".join(
+                f"{recovery._DIST}/{name}.json,sha256={char * 43},100\n"
+                for name in ("direct_url", "uv_cache"))
+        path.write_bytes(manifest("a").encode())
+        old = recovery.runtime_record(self.folder, app)
+        path.write_bytes(manifest("b").encode())
+        self.assertEqual(recovery.runtime_record(self.folder, app, restored=old), old)
+        recovery.record(self.folder / "launch-record.json", old)
+        self.assertEqual(recovery.runtime_record(self.folder, app), old)
+        for invalid in (manifest("b").replace("original", "other"),
+                        manifest("b").replace("uv_cache", "direct_url"),
+                        manifest("b") + "new.py,sha256=extra,1\n"):
+            path.write_bytes(invalid.encode())
+            with self.assertRaisesRegex(ValueError, "runtime_"):
+                recovery.runtime_record(self.folder, app)
+
     def test_backup_corruption_and_independent_fingerprint(self):
         stores = self.folder / "stores"
         stores.mkdir()

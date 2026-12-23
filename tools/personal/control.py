@@ -29,10 +29,18 @@ def generation(root, key):
     return clean(root / key)
 
 
+def _launch_pin(folder):
+    from .recovery import sha
+    path = clean(folder / "launch-record.json")
+    return sha(path) if path.exists() else None
+
+
 def application(folder):
     path = folder / "app"
     pin = json.loads(clean(folder / "installed.json").read_bytes())
     require(package.verify(path) == pin, "damaged_installation")
+    evidence = json.loads(clean(folder / "evidence.json").read_bytes())
+    require(evidence.get("launch_pin") == _launch_pin(folder), "runtime_changed")
     return path, pin["revision"]
 
 
@@ -149,7 +157,9 @@ class Controller:
                 for table, receipt in body["inventory"]["tables"].items():
                     require(receipt == actual["tables"].get(table), "migration_changed_history")
                 require(body["inventory"]["graph"] == actual["graph"], "migration_changed_graph")
-            record(dest / 'evidence.json', {'inventory': actual, 'data': files(dest / 'data', sqlite=True)})
+            record(dest / 'evidence.json', {
+                'inventory': actual, 'data': files(dest / 'data', sqlite=True), 'launch_pin': _launch_pin(dest),
+            })
         finally:
             stores.down()
         # The active pointer is untouched until the complete installed copy passes.
@@ -171,12 +181,13 @@ class Controller:
                 "not_verified")
         from .recovery import sha
         require(sha(folder / "evidence.json") == pending["evidence"], "stage_modified")
+        evidence = json.loads((folder / "evidence.json").read_bytes())
+        require(evidence.get("launch_pin") == _launch_pin(folder), "runtime_changed")
         saved = json.loads(clean(folder / "settings.json").read_bytes())
         if not verified:
             app, rev = application(folder)
             require(rev == pending["revision"] and sha(app / package.MANIFEST) == pending["manifest"],
                     "stage_modified")
-            evidence = json.loads((folder / "evidence.json").read_bytes())
             self._compare(folder, app, evidence)
             if pending["backup"]:
                 source = verify(Path(pending["backup"]), pending["fingerprint"])
