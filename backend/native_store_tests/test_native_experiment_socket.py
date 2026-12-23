@@ -41,8 +41,11 @@ def server(settings, manifest, raw, tmp_path, *, bound=True):
     source = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
         and any(isinstance(t, ast.Name) and t.id == '_HTTP_CHILD' for t in n.targets))
     source = source.replace("blocked=('nexaweave_knowledge'", "blocked=('nexaweave_execution','nexaweave_storage','nexaweave_knowledge'")
-    source = source.replace("Path(arguments[3]).name in {'read_bootstrap.py','evidence_bootstrap.py'}\n                  and 'site-packages' in Path(arguments[3]).parts",
-        "Path(arguments[3]).resolve()==(Path(os.environ['WORKBENCH_TEST_ROOT'])/'backend/app/services/native_experiment_http_child.py').resolve()")
+    bootstrap_check = ("Path(arguments[4]).name in {'read_bootstrap.py','evidence_bootstrap.py'}\n"
+                       "                  and 'site-packages' in Path(arguments[4]).parts")
+    assert source.count(bootstrap_check) == 1, "Workbench child command changed"
+    source = source.replace(bootstrap_check,
+        "Path(arguments[4]).resolve()==(Path(os.environ['WORKBENCH_TEST_ROOT'])/'backend/app/services/native_experiment_http_child.py').resolve()")
     start = source.index('and all(k in allowed or k in {')
     end = source.index(' for k in env))', start)
     source = source[:start] + 'and all(k in allowed or k in '+repr(set(CHILD_KEYS))+source[end:]
