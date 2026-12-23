@@ -104,10 +104,10 @@
     {
       "imported_path": "backend/app/services/report_agent.py",
       "original_sha256": "b1211efa900e2fe73875b6acbf690550ee21a40b76c5170eee4e6ec404a4be47",
-      "current_sha256": "791f11b945f4c9162b966b05a2d09f5e8edf0aad44d17b453c6b2155b92f4fbf",
-      "reason": "U02a safe paths and U01c forced-final sanitization retained. U03l adds trusted neutral report/chat mode, strict failures, bounded evidence sidecar and scope-bound pinned follow-up context while preserving legacy behavior. U07g explicit connected inherited report operation/native evidence and protected app integration; legacy defaults/loops/notices retained. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. Connected report follow-up preserves original evidence and adds isolated one-shot shared-budget history; owned PDF retains original bytes with protected revision-bound reads. W5.4/W5.5 Reopen the matching report or conversation and preserve the saved result across missing replies and competing requests. W7.2/W2.2 Preserve document evidence and prevent omitted PDF pages or out-of-scope citations.",
-      "phase": "W7.2/W2.2",
-      "review_status": "Group 08 document evidence review."
+      "current_sha256": "c812976aa2578dc9df2004f7eb986d28f52e3d5ff7b2472686be6b86537b5ab8",
+      "reason": "U02a safe paths and U01c forced-final sanitization retained. U03l adds trusted neutral report/chat mode, strict failures, bounded evidence sidecar and scope-bound pinned follow-up context while preserving legacy behavior. U07g explicit connected inherited report operation/native evidence and protected app integration; legacy defaults/loops/notices retained. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. Connected report follow-up preserves original evidence and adds isolated one-shot shared-budget history; owned PDF retains original bytes with protected revision-bound reads. W5.4/W5.5 Reopen the matching report or conversation and preserve the saved result across missing replies and competing requests. W7.2/W2.2 Preserve document evidence and prevent omitted PDF pages or out-of-scope citations. W8.1/W8.2 Recognize individual Flash tool requests in installed connected reports and reserve time for cited writing.",
+      "phase": "W8.1/W8.2",
+      "review_status": "Group 17 installed report compatibility review."
     },
     {
       "imported_path": "backend/app/services/simulation_config_generator.py",
