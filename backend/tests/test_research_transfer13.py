@@ -138,6 +138,20 @@ def test_secret_refusal_has_no_input_echo(value):
         package.safe(value)
 
 
+def test_recovery_reader_rejects_writes_before_service_dispatch(monkeypatch):
+    app = Flask(__name__)
+    transfer_api.register_transfer_routes(app, SimpleNamespace(display_graph_id="owned"))
+    monkeypatch.setenv("NEXAWEAVE_RECOVERY_READER_OWNER", "migration")
+    monkeypatch.setattr(transfer_api, "service", lambda *a, **k: pytest.fail("unexpected dispatch"))
+    client = app.test_client()
+    for action in ("resume", "cancel", "export", "unknown"):
+        res = client.post("/api/transfer/" + action + "/owned", json={"operation_id": "owned"})
+        assert res.status_code == 403 and res.json["error"]["code"] == "forbidden"
+    res = client.post("/api/transfer/restore/owned/" + "f"*64, data=b"bytes", content_type="application/zip")
+    assert res.status_code == 403
+    assert client.post("/api/transfer/open/other", json={}).status_code == 404
+
+
 def test_wrong_anchor_bad_pins_and_forged_actions_never_dispatch(monkeypatch):
     app = Flask(__name__)
     transfer_api.register_transfer_routes(app, SimpleNamespace(display_graph_id="owned"))

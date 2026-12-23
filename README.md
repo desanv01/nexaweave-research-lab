@@ -6,6 +6,10 @@
   <p><a href="README-ZH.md">简体中文</a> · <a href="docs/product/overview.md">Explore the workbench</a> · <a href="docs/product/development.md">Develop from source</a> · <a href="docs/product/status.md">Project status</a></p>
 </div>
 
+NexaWeave modifies MiroFish under the [GNU AGPL v3](LICENSE). Changes dated 23 December 2026
+include the Workbench, runtime isolation and recovery reader. See the
+[distribution notes](docs/release/distribution.md) and [file history](docs/upstream/patches.json).
+
 <img src="docs/assets/nexaweave/research-flow.svg" alt="Illustration of NexaWeave's source, evidence graph, simulation and report architecture; this is an architecture illustration, not a product screenshot" width="100%">
 
 <p align="center"><em>Architecture illustration · the full connected workflow is still being qualified.</em></p>

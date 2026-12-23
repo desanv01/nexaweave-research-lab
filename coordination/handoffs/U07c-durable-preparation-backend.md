@@ -1,7 +1,7 @@
 # U07c backend — stable UNVERIFIED handoff
 
 Source-only worker handoff, 2026-10-05. Exclusive authoring root:
-`C:/Users/Dv/Desktop/MiroFish/_implementation_worktrees/u02`.
+`%USERPROFILE%/Desktop/MiroFish/_implementation_worktrees/u02`.
 Main supplied branch `task/u07c-durable-preparation` and accepted base
 `be004ce23bf5425ab28d9540428bea2759a6c4dc`; the worker did not execute Git or
 independently verify those revisions. Main owns review, runtime, qualification,

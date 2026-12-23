@@ -64,7 +64,8 @@ whole ZIP SHA-256 is the verification trust anchor.
 
 The fixed original archive SHA plus 128-entry manifest and patch comparisons
 match Main's baseline semantics. Manifest/patch author authenticity and review
-status are not certified, and the original archive commit remains unknown. Tests
+status are not certified. The [separate archive comparison](../upstream/import-notes.md)
+identifies the original commit independently of the ZIP builder. Tests
 use synthetic manifests bearing that hardcoded identity solely to exercise the
 comparison rules. Only Main's separate actual repository/archive evidence can
 qualify preservation of the reviewed real baseline.

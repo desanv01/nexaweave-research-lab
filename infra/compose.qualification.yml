@@ -1,0 +1,60 @@
+{
+  "services": {
+    "postgres": {
+      "image": "postgres:18.7-bookworm@sha256:6cac465fdb2d06f43c6ea5460c735aeab0040349dde4999a13b5f50ac48cf774",
+      "platform": "linux/amd64",
+      "pull_policy": "never",
+      "restart": "no",
+      "security_opt": ["no-new-privileges:true"],
+      "networks": ["operations"],
+      "secrets": ["postgres_password"],
+      "environment": {
+        "POSTGRES_USER": "qualification_bootstrap",
+        "POSTGRES_DB": "qualification",
+        "POSTGRES_PASSWORD_FILE": "/run/secrets/postgres_password",
+        "POSTGRES_INITDB_ARGS": "--auth-local=scram-sha-256 --auth-host=scram-sha-256",
+        "POSTGRES_HOST_AUTH_METHOD": "scram-sha-256"
+      },
+      "tmpfs": [
+        "/etc/ssl/private:ro,noexec,nosuid,nodev,mode=000,size=1m",
+        "/var/lib/postgresql:noexec,nosuid,nodev,uid=999,gid=999,mode=0700,size=1g"
+      ],
+      "healthcheck": {
+        "test": ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "qualification_bootstrap", "-d", "qualification"],
+        "interval": "5s", "timeout": "4s", "retries": 30
+      }
+    },
+    "neo4j": {
+      "image": "neo4j:5.26.35-community@sha256:1d8d184679210c332c1ce719bc6b4d17dbed03ee80c419d0c10296fe6ecf3fd5",
+      "platform": "linux/amd64",
+      "pull_policy": "never",
+      "restart": "no",
+      "security_opt": ["no-new-privileges:true"],
+      "networks": ["graph"],
+      "secrets": ["neo4j_auth"],
+      "environment": {
+        "NEO4J_AUTH_FILE": "/run/secrets/neo4j_auth",
+        "NEO4J_PLUGINS": "[]",
+        "NEO4J_dbms_usage__report_enabled": "false",
+        "NEO4J_server_http_enabled": "false",
+        "NEO4J_server_https_enabled": "false"
+      },
+      "tmpfs": [
+        "/data:noexec,nosuid,nodev,uid=7474,gid=7474,mode=0700,size=1g",
+        "/logs:noexec,nosuid,nodev,uid=7474,gid=7474,mode=0700,size=128m"
+      ],
+      "healthcheck": {
+        "test": ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/7687"],
+        "interval": "5s", "timeout": "4s", "retries": 30
+      }
+    }
+  },
+  "networks": {
+    "operations": {"driver": "bridge", "internal": true, "ipam": {"config": [{"subnet": "10.252.249.0/28"}]}},
+    "graph": {"driver": "bridge", "internal": true, "ipam": {"config": [{"subnet": "10.252.249.16/28"}]}}
+  },
+  "secrets": {
+    "postgres_password": {"file": "${NWQ_SECRET_DIR:?Use service_profile.py}/postgres_password"},
+    "neo4j_auth": {"file": "${NWQ_SECRET_DIR:?Use service_profile.py}/neo4j_auth"}
+  }
+}

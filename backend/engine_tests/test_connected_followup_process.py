@@ -64,10 +64,14 @@ def child_fixture(tmp_path,*,mode='ok'):
     from app.services.connected_followup_client import DEFAULT_LIMITS,digest,empty_head
     report_frozen,report_factory=frozen_report()
     report_root=tmp_path/'parent'; report_root.mkdir()
+    started=time.monotonic()
     report_outcome=ReportProcess(frozen=report_frozen,model_factory=report_factory,
         operation_root=report_root).run(checkpoint=lambda:None,first_call=lambda:None,
         progress=lambda _:None,cancelled=lambda:False)
-    assert report_outcome.state=='completed'
+    assert report_outcome.state=='completed', (
+        report_outcome.error_code, round(time.monotonic()-started, 3),
+        {k: v for k, v in report_outcome.cleanup.items() if type(v) is bool},
+    )
     report_id=report_frozen['identity']['report_id']
     with report_files(report_root/'output'/report_id,report_outcome.manifest) as files:
         parent_bundle={name:bytes(raw) for name,raw in files.items()}

@@ -1,4 +1,7 @@
 """Guarded camel-oasis 0.2.5 optional recommender import correction."""
+# Excerpts from oasis/social_platform/recsys.py, Copyright 2023 CAMEL-AI.org.
+# Apache-2.0, see docs/licenses/camel-oasis-0.2.5-LICENSE.txt.
+# NexaWeave changes the optional recommender imports to load on demand.
 from __future__ import annotations
 
 import argparse

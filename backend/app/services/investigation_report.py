@@ -58,6 +58,8 @@ def _hash(value):
 
 
 def _connect(settings):
+    if getattr(settings, "managed_connect", None) is not None:
+        return settings.managed_connect()
     import psycopg
     pg = settings.child_environment
     return psycopg.connect(

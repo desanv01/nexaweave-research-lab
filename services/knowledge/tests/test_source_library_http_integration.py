@@ -59,13 +59,13 @@ def observe(frame,event,arg):
                 'PATH','LANG','SystemRoot','WINDIR','USERPROFILE','KNOWLEDGE_PRINCIPAL',
                 'KNOWLEDGE_DISPLAY_GRAPH_ID','KNOWLEDGE_BOUND_SCOPE_JSON','KNOWLEDGE_PG_HOST',
                 'KNOWLEDGE_PG_PORT','KNOWLEDGE_PG_DATABASE','KNOWLEDGE_PG_USER','KNOWLEDGE_PG_PASSWORD'}
-            ontology=len(args)==5 and args[4]=='--ontology'
-            safe=((len(args)==4 or ontology) and args[1:3]==['-I','-u']
-                and Path(args[3]).name=='source_bootstrap.py' and 'site-packages' in Path(args[3]).parts
+            ontology=len(args)==6 and args[5]=='--ontology'
+            safe=((len(args)==5 or ontology) and args[1:4]==['-I','-u','-B']
+                and Path(args[4]).name=='source_bootstrap.py' and 'site-packages' in Path(args[4]).parts
                 and not set(env)-allowed)
-            parser=len(args)==4 and Path(args[3]).name=='parser_worker.py'
+            parser=len(args)==5 and Path(args[4]).name=='parser_worker.py'
             if parser:
-                safe=(args[1:3]==['-I','-u'] and Path(args[3]).resolve()==
+                safe=(args[1:4]==['-I','-u','-B'] and Path(args[4]).resolve()==
                       Path(root)/'backend/app/utils/parser_worker.py'
                       and not set(env)-{'HOME','TMPDIR','TMP','TEMP','PATH','LANG','SystemRoot','WINDIR','USERPROFILE'})
             emit({'event':'spawn','pid':child.pid,'safe':safe,'ontology':ontology,'parser':parser})

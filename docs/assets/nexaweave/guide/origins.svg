@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" role="img" aria-labelledby="title desc">
+<title id="title">Research lineage</title>
+<desc id="desc">The archive, local edits and distributed files keep separate identities.</desc>
+<rect x="0" y="0" width="960" height="540" rx="26" fill="#102A3B"/>
+<text x="54" y="68" fill="#6FD4C6" font-family="system-ui, sans-serif" font-weight="640" font-size="18" letter-spacing="2">NEXAWEAVE     /     FIELD NOTES</text>
+<text x="52" y="149" fill="#F7F3E9" font-family="system-ui, sans-serif" font-weight="650" font-size="54" letter-spacing="-1">Research lineage</text>
+<text x="54" y="194" fill="#F7F3E9" font-family="system-ui, sans-serif" font-weight="400" font-size="20" letter-spacing="0">The archive, local edits and distributed files keep separate identities.</text>
+<path d="M175 320 H785" stroke="#6FD4C6" stroke-width="7" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<circle cx="175" cy="320" r="37" fill="#6FD4C6"/>
+<text x="159" y="328" fill="#102A3B" font-family="system-ui, sans-serif" font-weight="670" font-size="24" letter-spacing="0">01</text>
+<text x="54" y="432" fill="#F7F3E9" font-family="system-ui, sans-serif" font-weight="650" font-size="23" letter-spacing="0">Source archive</text>
+<text x="54" y="468" fill="#6FD4C6" font-family="system-ui, sans-serif" font-weight="400" font-size="19" letter-spacing="0">128 original files</text>
+<circle cx="480" cy="320" r="37" fill="#E9C98B"/>
+<text x="464" y="328" fill="#102A3B" font-family="system-ui, sans-serif" font-weight="670" font-size="24" letter-spacing="0">02</text>
+<text x="359" y="432" fill="#F7F3E9" font-family="system-ui, sans-serif" font-weight="650" font-size="23" letter-spacing="0">Change register</text>
+<text x="359" y="468" fill="#6FD4C6" font-family="system-ui, sans-serif" font-weight="400" font-size="19" letter-spacing="0">Record each edit</text>
+<circle cx="785" cy="320" r="37" fill="#F7F3E9"/>
+<text x="769" y="328" fill="#102A3B" font-family="system-ui, sans-serif" font-weight="670" font-size="24" letter-spacing="0">03</text>
+<text x="664" y="432" fill="#F7F3E9" font-family="system-ui, sans-serif" font-weight="650" font-size="23" letter-spacing="0">Candidate</text>
+<text x="664" y="468" fill="#6FD4C6" font-family="system-ui, sans-serif" font-weight="400" font-size="19" letter-spacing="0">Verify the contents</text>
+</svg>

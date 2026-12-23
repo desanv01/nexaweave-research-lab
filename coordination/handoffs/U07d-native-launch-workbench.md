@@ -1,6 +1,6 @@
 # U07d native launch UI — correction1 stable UNVERIFIED handoff
 
-Accepted base: PR88 `0e8676117c63c6ff9d2146055c4832aa3fb439a8`. Checkout `C:/Users/Dv/Desktop/MiroFish/_implementation_worktrees/u01`, Main-assigned branch `task/u07d-native-launch-workbench`. Worker01a10bbd-23f7-7072-84ea-f34ee47f9bb3, GPT6.1Sol/medium; Fast requested-unverified. Main retains all execution/Git/review/acceptance ownership.
+Accepted base: PR88 `0e8676117c63c6ff9d2146055c4832aa3fb439a8`. Checkout `%USERPROFILE%/Desktop/MiroFish/_implementation_worktrees/u01`, Main-assigned branch `task/u07d-native-launch-workbench`. Worker01a10bbd-23f7-7072-84ea-f34ee47f9bb3, GPT6.1Sol/medium; Fast requested-unverified. Main retains all execution/Git/review/acceptance ownership.
 
 Implemented source-only within the exact11 assigned paths:
 

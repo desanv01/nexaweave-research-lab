@@ -32,7 +32,7 @@ C09/C18/C24/C25/C27/C38 contributions, with EN/ZH/MS controls and complete negat
 
 ## Workspace and write ownership
 
-Checkout: C:/Users/Dv/Desktop/MiroFish/_implementation_worktrees/u02.
+Checkout: %USERPROFILE%/Desktop/MiroFish/_implementation_worktrees/u02.
 Branch: task/u07b-graph-population-workbench.
 Base:6521b38afcada360de244ce27a5284d604c9a31c.
 Old U09b/U10c/U10b and all older writers ALLreleased/reference-only. Worker may WRITE ONLY these nine paths relative to assigned checkout:
@@ -53,7 +53,7 @@ Main owns Root resume/packet/registry records, coordination/tasks/U07b-graph-pop
 
 Read current Root AGENTS and this packet; assigned checkout AGENTS/docs/plan/MASTER-PLAN/docs/plan/CAPABILITY-REGISTER as needed, treating latest Root human/model/resume precedence as controlling. Source reads: frontend/src/api/workbench.js, sourceLibrary.js, sourceIngestion.js, experimentComparison.js, dossierExport.js; ResearchWorkbench, existing workbench components; route-only i18n and existing client/jsdom tests for compile/mount hooks; backend/app/knowledge_read_app.py population routes; services/knowledge_population.py; services/oasis_profile_generator.py OasisAgentProfile.to_dict/to_reddit_format/twitter_loader_row; docs/architecture/research-workbench.md and provider-neutral-preparation.md. Do not copy legacy Axios/localStorage/interceptor patterns into private client.
 
-Use installed local C:/Users/Dv/.codex/skills/ui-ux-pro-max/SKILL.md static guidance. Human explicitly chose local UI/UX Pro Max over hosted12ui; no paid/hosted design. Worker may read static local guidance; no skill scripts/checks/execution. Existing institutional blue/slate/amber tokens, system fonts, scoped Vue styling. No new page redesign or remote assets.
+Use installed local %USERPROFILE%/.codex/skills/ui-ux-pro-max/SKILL.md static guidance. Human explicitly chose local UI/UX Pro Max over hosted12ui; no paid/hosted design. Worker may read static local guidance; no skill scripts/checks/execution. Existing institutional blue/slate/amber tokens, system fonts, scoped Vue styling. No new page redesign or remote assets.
 
 ## Behavior contract
 

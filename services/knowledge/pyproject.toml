@@ -5,13 +5,22 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "nexaweave-knowledge"
 version = "0.1.0"
-requires-python = ">=3.12,<3.13"
-dependencies = ["graphiti-core==0.30.2", "pydantic>=2.10,<3", "openai>=1.99,<3", "psycopg[binary]==3.3.6"]
+requires-python = ">=3.11,<3.13"
+dependencies = ["pydantic>=2.10,<3", "openai>=1.99,<3", "psycopg[binary]==3.3.6"]
 
 [project.optional-dependencies]
+# The native overlay runs under OASIS's incompatible neo4j==5.23.0.
+# The isolated knowledge process owns the Graphiti driver.
+graph = ["graphiti-core==0.30.2"]
 test = ["pytest>=8,<10", "pytest-asyncio>=0.25,<2"]
 execution = ["temporalio==1.33.0"]
 source-pdf = ["PyMuPDF==1.26.7"]
+
+[dependency-groups]
+knowledge-runtime = ["graphiti-core==0.30.2"]
+
+[tool.uv]
+default-groups = ["knowledge-runtime"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

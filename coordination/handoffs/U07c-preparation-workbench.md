@@ -8,7 +8,7 @@ Exact producer bounds now enforced: nonblank actor name <=1024 codepoints, nonbl
 
 Correction reads: Main's updated common contract and the three assigned validator/client/render source files. Writes used apply_patch only, within the assigned nine-path set. No execution/check/test/build/import/install/network/Git/browser/provider/skill scripts. Main must run meaningful new fixtures and combined producer/browser qualification; original evidence is not reused as corrected-source acceptance.
 
-Exclusive checkout: `C:/Users/Dv/Desktop/MiroFish/_implementation_worktrees/u01`, assigned branch `task/u07c-preparation-workbench`, accepted base `be004ce23bf5425ab28d9540428bea2759a6c4dc` as verified by Main before dispatch. Worker did not run Git or independently verify checkout state. Issue87 tracks combined backend/UI delivery. Future direct human pause controls.
+Exclusive checkout: `%USERPROFILE%/Desktop/MiroFish/_implementation_worktrees/u01`, assigned branch `task/u07c-preparation-workbench`, accepted base `be004ce23bf5425ab28d9540428bea2759a6c4dc` as verified by Main before dispatch. Worker did not run Git or independently verify checkout state. Issue87 tracks combined backend/UI delivery. Future direct human pause controls.
 
 Authored only the nine assigned paths:
 

@@ -66,8 +66,8 @@ Carry forward the working defaults:
 - **Working name:** MiroFish Research Lab.
 - **Proposed repository:** `desanv01/mirofish-research-lab`.
 - **Initial visibility:** private.
-- **Proposed implementation folder:** `C:\Users\Dv\Desktop\MiroFishResearchLab`.
-- **Existing reference folder:** `C:\Users\Dv\Desktop\MiroFish`.
+- **Proposed implementation folder:** `%USERPROFILE%\Desktop\MiroFishResearchLab`.
+- **Existing reference folder:** `%USERPROFILE%\Desktop\MiroFish`.
 
 “Separate project” means a separate implementation folder and Git repository. It does **not** mean discarding MiroFish or starting a different product. It keeps the reference archive and research material separate from the code being upgraded.
 

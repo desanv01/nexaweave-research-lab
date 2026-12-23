@@ -290,7 +290,7 @@ class KnowledgeProcessClient:
         return _RESPONSE_MAX
 
     def _command(self):
-        return [self._python, "-I", "-u", self._script]
+        return [self._python, "-I", "-u", "-B", self._script]
 
     def __init__(self, python_executable, bootstrap_script, *, timeout_seconds=120,
                  child_environment=None, cooperative_tick=None):

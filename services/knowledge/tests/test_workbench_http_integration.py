@@ -58,16 +58,16 @@ def observe(frame,event,arg):
             env=frame.f_locals.get('env',{})
             allowed={'HOME','TMPDIR','TMP','TEMP','GRAPHITI_TELEMETRY_ENABLED','PYTHONNOUSERSITE',
                      'PATH','LANG','SystemRoot','WINDIR','USERPROFILE'}
-            safe=(len(arguments)==4 and arguments[1:3]==['-I','-u']
-                  and Path(arguments[3]).name in {'read_bootstrap.py','evidence_bootstrap.py'}
-                  and 'site-packages' in Path(arguments[3]).parts
+            safe=(len(arguments)==5 and arguments[1:4]==['-I','-u','-B']
+                  and Path(arguments[4]).name in {'read_bootstrap.py','evidence_bootstrap.py'}
+                  and 'site-packages' in Path(arguments[4]).parts
                   and all(k in allowed or k in {
                       'KNOWLEDGE_PRINCIPAL','KNOWLEDGE_DISPLAY_GRAPH_ID','KNOWLEDGE_BOUND_SCOPE_JSON',
                       'KNOWLEDGE_PG_HOST','KNOWLEDGE_PG_PORT','KNOWLEDGE_PG_DATABASE','KNOWLEDGE_PG_USER',
                       'KNOWLEDGE_PG_PASSWORD','KNOWLEDGE_NEO4J_URI','KNOWLEDGE_NEO4J_USER',
                       'KNOWLEDGE_NEO4J_PASSWORD'} for k in env))
             emit({'event':'spawn','safe':safe,'pid':child.pid,
-                  'bootstrap':Path(arguments[3]).name if len(arguments)==4 else None})
+                  'bootstrap':Path(arguments[4]).name if len(arguments)==5 else None})
     if event=='return' and module=='app.services.knowledge_transport' and name=='_stop_owned':
         owner=frame.f_locals.get('owner');child=getattr(owner,'process',None)
         threads=frame.f_locals.get('threads',[])
@@ -318,11 +318,11 @@ async def test_actual_http_installed_pipe_retained_evidence_history_and_denial(r
 _EVENT_HTTP_CHILD = (_HTTP_CHILD
     .replace("blocked=('nexaweave_knowledge','graphiti_core'", "blocked=('neo4j','graphiti_core'")
     .replace("'read_bootstrap.py','evidence_bootstrap.py'}", "'native_observation_event_bootstrap.py'}")
-    .replace("len(arguments)==4 and arguments[1:3]",
-             "len(arguments)>=4 and arguments[4:] in ([],['--verify-uncertain'],['--read-completed']) and arguments[1:3]")
-    .replace("'bootstrap':Path(arguments[3]).name if len(arguments)==4 else None",
-             "'bootstrap':Path(arguments[3]).name if len(arguments)>=4 else None,"
-             "'verify':arguments[4:]==['--verify-uncertain'],'completed_read':arguments[4:]==['--read-completed']")
+    .replace("len(arguments)==5 and arguments[1:4]",
+             "len(arguments)>=5 and arguments[5:] in ([],['--verify-uncertain'],['--read-completed']) and arguments[1:4]")
+    .replace("'bootstrap':Path(arguments[4]).name if len(arguments)==5 else None",
+             "'bootstrap':Path(arguments[4]).name if len(arguments)>=5 else None,"
+             "'verify':arguments[5:]==['--verify-uncertain'],'completed_read':arguments[5:]==['--read-completed']")
     .replace("server=make_server", """
 from app.services.native_observations_event_runtime import EventRuntime
 from app.services.native_observations_host import NativeObservationsHost

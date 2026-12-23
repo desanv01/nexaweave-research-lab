@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" role="img" aria-labelledby="title desc">
+  <title id="title">NexaWeave guide · Trace a relationship</title>
+  <desc id="desc">A central proposal node connects a library to Sunday opening hours. A dotted line leads back to the wording on page two of the draft. Check the wording before treating a proposal as an established fact.</desc>
+  <rect width="960" height="540" rx="22" fill="#F7F3E9"/>
+  <g fill="#102A3B" font-family="Arial, sans-serif" stroke-linejoin="round" stroke-linecap="round">
+    <text x="52" y="52" font-size="16" font-weight="700" letter-spacing="2.5" fill="#116961">02  /  EVIDENCE GRAPH</text>
+    <path d="M753 45H903" stroke="#B5C5BC" stroke-width="2"/>
+    <circle cx="753" cy="45" r="4" fill="#F7F3E9" stroke="#819E95" stroke-width="2"/>
+    <circle cx="783" cy="45" r="8" fill="#E9C98B" stroke="#102A3B" stroke-width="2"/>
+    <circle cx="813" cy="45" r="4" fill="#F7F3E9" stroke="#819E95" stroke-width="2"/>
+    <circle cx="843" cy="45" r="4" fill="#F7F3E9" stroke="#819E95" stroke-width="2"/>
+    <circle cx="873" cy="45" r="4" fill="#F7F3E9" stroke="#819E95" stroke-width="2"/>
+    <circle cx="903" cy="45" r="4" fill="#F7F3E9" stroke="#819E95" stroke-width="2"/>
+    <text x="50" y="112" font-family="Georgia, serif" font-size="46">Trace a relationship</text>
+    <path d="M170 290Q328 276 480 218T790 290" fill="none" stroke="#102A3B" stroke-width="3"/>
+    <path d="M316 259L332 264 320 275M638 202L650 211 634 217" fill="none" stroke="#102A3B" stroke-width="3"/>
+    <path d="M480 319V338" stroke="#116961" stroke-width="3" stroke-dasharray="3 6"/>
+    <g stroke="#102A3B" stroke-width="3">
+      <circle cx="170" cy="290" r="60" fill="#ABDCD0"/>
+      <circle cx="790" cy="290" r="60" fill="#E9C98B"/>
+      <path d="M480 154L544 218 480 282 416 218Z" fill="#102A3B"/>
+      <path d="M133 278L170 257 207 278ZM143 287V310M161 287V310M179 287V310M197 287V310M134 319H206" fill="none"/>
+      <circle cx="790" cy="290" r="31" fill="#FFFEF9"/>
+      <path d="M790 270V290L806 299" fill="none"/>
+    </g>
+    <path d="M461 189H490L500 199V246H461ZM489 190V201H499M470 211H490M470 221H490M470 231H483" fill="none" stroke="#F7F3E9" stroke-width="2.5"/>
+    <g text-anchor="middle" font-size="22" font-weight="700">
+      <text x="170" y="391">Library</text>
+      <text x="790" y="391">Sunday hours</text>
+      <text x="480" y="308">Proposal</text>
+    </g>
+    <g text-anchor="middle" font-size="20" fill="#116961">
+      <text x="305" y="225">issues</text>
+      <text x="652" y="184">suggests</text>
+    </g>
+    <path d="M310 342H650V420H310Z" fill="#FFFEF9" stroke="#A7BEB5" stroke-width="2"/>
+    <path d="M310 342V420" stroke="#C68E37" stroke-width="6"/>
+    <text x="480" y="369" text-anchor="middle" font-size="16" font-weight="700" fill="#116961" letter-spacing="2">DRAFT  /  PAGE 2</text>
+    <text x="480" y="402" text-anchor="middle" font-family="Georgia, serif" font-size="24">“Open on Sundays”</text>
+    <path d="M52 457H908" stroke="#B5C5BC" stroke-width="1.5"/>
+    <path d="M54 495H83M75 487L83 495 75 503" stroke="#116961" stroke-width="3" fill="none"/>
+    <text x="102" y="502" font-size="21">Check the wording before treating a proposal as an established fact.</text>
+  </g>
+</svg>

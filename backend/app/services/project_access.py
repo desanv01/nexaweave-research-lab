@@ -32,7 +32,12 @@ def live_access(settings, mode, initialize=None, *, in_process=False):
     # HTTP host must never try to import it, even as a capability probe.
     if in_process:
         from nexaweave_knowledge.project_access import ReadSettings, resolve
-        value = resolve(ReadSettings.from_mapping(env), mode, initialize)
+        source = ReadSettings.from_mapping(env)
+        if getattr(settings, "managed_connect", None) is not None:
+            from types import SimpleNamespace
+            source = SimpleNamespace(principal=source.principal, display_graph_id=source.display_graph_id,
+                                     scope=source.scope, connection=settings.managed_connect)
+        value = resolve(source, mode, initialize)
     else:
         script = Path(settings.bootstrap).with_name("project_access.py")
         child = {k: v for k, v in env.items() if not k.startswith("KNOWLEDGE_NEO4J_")}

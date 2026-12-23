@@ -23,6 +23,8 @@ dependencies = [
     # OASIS 社交媒体模拟
     "camel-oasis==0.2.5",
     "camel-ai==0.2.78",
+    # CAMEL 0.2.78 imports FastMCP from the MCP 1.x server API.
+    "mcp<2",
     
     # 文件处理
     "PyMuPDF>=1.24.0",
@@ -56,3 +58,9 @@ dev = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
+
+[tool.uv]
+constraint-dependencies = [
+    "torch==2.13.0; sys_platform == 'win32'",
+    "torch==2.9.1; sys_platform != 'win32'",
+]

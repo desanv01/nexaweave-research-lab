@@ -36,7 +36,7 @@ It contains 128 file entries. Six inspected implementation/manifests in the extr
 
 Current upstream is a second reference. In U00, resolve and record an exact upstream commit, compare it to the archive, and select fixes through reviewed PRs. Do not substitute moving `main` for the audited archive or infer that upstream's current README proves every feature works.
 
-Recommended project: `MiroFish Research Lab`, repository `desanv01/mirofish-research-lab`, local sibling `C:\Users\Dv\Desktop\MiroFishResearchLab`. All are proposed, not created. A new workspace may be needed for that sibling path. This research directory and its archive remain available for baseline comparison.
+Recommended project: `MiroFish Research Lab`, repository `desanv01/mirofish-research-lab`, local sibling `%USERPROFILE%\Desktop\MiroFishResearchLab`. All are proposed, not created. A new workspace may be needed for that sibling path. This research directory and its archive remain available for baseline comparison.
 
 Prefer preserving verified upstream history when the archive can be mapped to it. If no exact mapping is established, import the archive honestly as a snapshot with its hash and attribution; do not invent an upstream commit. A separate derived repository, rather than a native public GitHub fork, permits the proposed private development visibility.
 

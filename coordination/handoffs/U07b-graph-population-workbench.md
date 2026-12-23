@@ -87,7 +87,7 @@ UNVERIFIED; the worker returns idle and retains exclusive checkout ownership
 until Main explicitly releases/transfers it.
 
 Stable authored candidate in exclusive checkout
-`C:/Users/Dv/Desktop/MiroFish/_implementation_worktrees/u02`, assigned branch
+`%USERPROFILE%/Desktop/MiroFish/_implementation_worktrees/u02`, assigned branch
 `task/u07b-graph-population-workbench`, accepted transfer base
 `6521b38afcada360de244ce27a5284d604c9a31c`. These identifiers come from Main's
 packet; this worker did not run Git to reverify them. Main remains sole

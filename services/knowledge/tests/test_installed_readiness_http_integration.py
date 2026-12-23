@@ -333,9 +333,9 @@ def witness_restart_transport(namespace):
 
     def observed_start(owner, popen, args, **kwargs):
         global restart_owner, restart_report
-        if (restart_owner is not None or popen is not subprocess.Popen or len(args) != 4
-                or Path(args[0]) != python or args[1:3] != ["-I", "-u"]
-                or Path(args[3]) != source_bootstrap):
+        if (restart_owner is not None or popen is not subprocess.Popen or len(args) != 5
+                or Path(args[0]) != python or args[1:4] != ["-I", "-u", "-B"]
+                or Path(args[4]) != source_bootstrap):
             return start(owner, popen, args, **kwargs)
         restart_owner = owner
         restart_report = {
@@ -566,8 +566,8 @@ def observe(frame, event, _result):
         if isinstance(child, subprocess.Popen):
             args, env = frame.f_locals.get("args", []), frame.f_locals.get("env") or {}
             safe = (
-                len(args) == 4 and Path(args[0]) == python and args[1:3] == ["-I", "-u"]
-                and Path(args[3]) == source_bootstrap and bool(env) and not set(env) - allowed
+                len(args) == 5 and Path(args[0]) == python and args[1:4] == ["-I", "-u", "-B"]
+                and Path(args[4]) == source_bootstrap and bool(env) and not set(env) - allowed
             )
             if observe_report:
                 kind = "other"
@@ -600,24 +600,24 @@ def observe(frame, event, _result):
                         direct_report_child, direct_report_owner = child, owner
                     emit({"event": "report_spawn", "safe": safe, "kind": "direct_report"})
                     return
-                if len(args) >= 4 and Path(args[3]) == event_bootstrap:
+                if len(args) >= 5 and Path(args[4]) == event_bootstrap:
                     kind = {(): "write", ("--read-completed",): "completed_read"}.get(
-                        tuple(args[4:]), "other")
-                elif len(args) == 4:
+                        tuple(args[5:]), "other")
+                elif len(args) == 5:
                     kind = {
                         read_bootstrap: "graph", source_bootstrap: "source", read_session_bootstrap: "graph_session",
-                    }.get(Path(args[3]), "other")
+                    }.get(Path(args[4]), "other")
                     if kind == "graph_session":
                         report_session_children.add(child)
                 safe = (
-                    kind != "other" and Path(args[0]) == python and args[1:3] == ["-I", "-u"]
+                    kind != "other" and Path(args[0]) == python and args[1:4] == ["-I", "-u", "-B"]
                     and bool(env) and not set(env) - allowed - {
                         "KNOWLEDGE_NEO4J_URI", "KNOWLEDGE_NEO4J_USER", "KNOWLEDGE_NEO4J_PASSWORD",
                     }
                 )
                 emit({"event": "report_spawn", "safe": safe, "kind": kind})
-            elif (observe_ocr and len(args) == 4 and Path(args[0]) == Path(sys.executable)
-                    and args[1:3] == ["-I", "-u"] and Path(args[3]) == parser_worker):
+            elif (observe_ocr and len(args) == 5 and Path(args[0]) == Path(sys.executable)
+                    and args[1:4] == ["-I", "-u", "-B"] and Path(args[4]) == parser_worker):
                 parser_children.add(child)
                 cwd = frame.f_locals.get("cwd")
                 safe = (bool(cwd) and bool(env) and not set(env) - parser_allowed
@@ -795,33 +795,46 @@ def mark_managed_failure(error):
         RuntimeError: "runtime",
     }
     trace = error.__traceback__
-    # The source identities and line ranges are pinned for this installed case.
-    # Record only a fixed site and category, leaving the original exit intact.
+    # Match an owned function and its exact refusal. Preserve bounded numeric
+    # diagnostics for unfamiliar paths without exposing exception text.
     for _ in range(40):
         if trace is None:
             break
         frame = trace.tb_frame
         file = Path(frame.f_code.co_filename)
         line = trace.tb_lineno
-        if file == launcher and 1 <= line <= 88:
+        if file == launcher and 1 <= line <= 999:
             stage = f"launcher:{line}"
-            if (line == 62 and frame.f_code.co_name == "main" and type(error) is SystemExit
+            if (frame.f_code.co_name == "main" and type(error) is SystemExit
+                    and error.code == "Managed research startup refused"
                     and error.__context__ is not None):
                 error = error.__context__
                 trace = error.__traceback__
                 continue
-        elif file == startup and 1 <= line <= 660:
+        elif file == startup and 1 <= line <= 999:
             stage = f"startup:{line}"
-            if line == 111 and frame.f_code.co_name == "_verify_knowledge_child":
+            function = frame.f_code.co_name
+            if (function == "_verify_installed_overlay" and type(error) is ValueError
+                    and error.args == ("managed overlay identity mismatch",)):
+                stage = "overlay_record"
+            elif (function == "_verify_local_neo4j" and type(error) is ValueError
+                    and error.args == ("managed graph reads require a direct loopback Bolt target",)):
+                stage = "direct_bolt"
+            elif (function == "_verify_knowledge_child" and type(error) is ValueError
+                    and error.args == ("knowledge interpreter identity mismatch",)):
                 setting = frame.f_locals.get("setting")
                 if setting == "KNOWLEDGE_PYTHON_SHA256":
                     stage = "child_executable"
                 elif setting == "KNOWLEDGE_PYVENV_SHA256":
                     stage = "child_pyvenv"
+            elif function == "_run_workers":
+                import linecache
+                if linecache.getline(str(file), line).strip().startswith("client = await Client.connect("):
+                    stage = "temporal_connect"
         elif frame.f_code is imports.__code__ and type(error) is AssertionError:
             stage = "blocked_import"
         trace = trace.tb_next
-    category = temporal_connect_category(error) if stage == "startup:413" else kinds.get(type(error), "other")
+    category = temporal_connect_category(error) if stage == "temporal_connect" else kinds.get(type(error), "other")
     try:
         with open("source-http-managed-failure.stage", "xb") as stream:
             stream.write(f"{stage}/{category}\n".encode("ascii"))
@@ -958,14 +971,11 @@ def _managed_failure_site(directory):
     except OSError:
         return "no_site"
     match = re.fullmatch(
-        rb"(?:(launcher|startup):([1-9][0-9]{0,2})|(?:child_executable|child_pyvenv|blocked_import|unclassified))"
+        rb"(?:(launcher|startup):([1-9][0-9]{0,2})|(?:child_executable|child_pyvenv|overlay_record|direct_bolt|temporal_connect|blocked_import|unclassified))"
         rb"/(?:exit|value|key|os|import|attribute|type|assertion|timeout|runtime|other|"
         rb"temporal_runtime|temporal_channel|temporal_get_system_info|temporal_unknown)\n", data,
     )
     if match is None:
-        return "invalid_site"
-    boundary, line = match.groups()
-    if boundary is not None and int(line) > (88 if boundary == b"launcher" else 474):
         return "invalid_site"
     return data[:-1].decode("ascii")
 
@@ -1267,10 +1277,10 @@ def _qualify_managed_startup(directory, connect, pg, scope, display, expected):
     settings = _managed_settings(artifact, account.account_id, "a" * 64)
     refusal_sites = {}
     for name, expected_site, overrides in (
-        ("overlay", "startup:75/value", {"NEXAWEAVE_MANAGED_OVERLAY_RECORD_SHA256": "0" * 64}),
+        ("overlay", "overlay_record/value", {"NEXAWEAVE_MANAGED_OVERLAY_RECORD_SHA256": "0" * 64}),
         ("interpreter", "child_executable/value", {"NEXAWEAVE_MANAGED_KNOWLEDGE_PYTHON_SHA256": "0" * 64}),
-        ("routed-bolt", "startup:128/value", {"KNOWLEDGE_NEO4J_URI": "neo4j://127.0.0.1:17687"}),
-        ("nonloopback-bolt", "startup:128/value", {"KNOWLEDGE_NEO4J_URI": "bolt://192.0.2.1:17687"}),
+        ("routed-bolt", "direct_bolt/value", {"KNOWLEDGE_NEO4J_URI": "neo4j://127.0.0.1:17687"}),
+        ("nonloopback-bolt", "direct_bolt/value", {"KNOWLEDGE_NEO4J_URI": "bolt://192.0.2.1:17687"}),
     ):
         invalid = dict(settings, **overrides)
         with _host(directory / ("managed-refused-" + name), scope, display, pg,

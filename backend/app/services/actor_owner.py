@@ -65,9 +65,11 @@ def serve_live(pipe, control, session, owner):
 
 
 def _restore(pipe, factory, request, owner):
+    from nexaweave_execution.native_isolation import restrict_engine
     from nexaweave_execution.native_process_worker import scrub_child_environment
     try:
         scrub_child_environment()
+        restrict_engine()
         from .native_actor_boundary import restored_boundary
         _serve(pipe, restored_boundary(factory, request, owner=owner), owner, lambda: False)
     except Exception as error:

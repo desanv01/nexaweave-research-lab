@@ -8,6 +8,7 @@ from .knowledge_transport import (KnowledgeProcessClient, KnowledgeInvalidReques
     KnowledgeTransportFailure, _json_object, _uuid, _ROOT_FIELDS)
 from .knowledge_reader import _scope
 from .knowledge_source_client import encoded, CHILD_KEYS
+from .graph_authority import ingestion_grant, restricted_graph
 
 MAX_BYTES = 256 * 1024
 ENVELOPE_OVERHEAD = 1024
@@ -300,6 +301,10 @@ class KnowledgeIngestionProcessClient(KnowledgeProcessClient):
                                      "KNOWLEDGE_OPERATING_PROFILE"}})
         elif method == "status" and execution_environment and "KNOWLEDGE_INGESTION_ACCOUNT_ID" in execution_environment:
             child["KNOWLEDGE_INGESTION_ACCOUNT_ID"] = execution_environment["KNOWLEDGE_INGESTION_ACCOUNT_ID"]
+        if method in {"execute", "verify_graph"} and restricted_graph(settings.child_environment):
+            # Apply the role after filtering execution options so no supplied
+            # environment can substitute a different endpoint or credential.
+            child.update(ingestion_grant(settings.child_environment, method))
         super().__init__(settings.python, str(script), timeout_seconds=120, child_environment=child)
 
     def _validate_request(self, raw):

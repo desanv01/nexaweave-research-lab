@@ -343,7 +343,7 @@ def _extract_isolated(file_path, limits, timeout_seconds, *, version, ocr_langua
         try:
             creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
             process = owner.start(subprocess.Popen,
-                [sys.executable, "-I", "-u", str(_WORKER_SCRIPT)],
+                [sys.executable, "-I", "-u", "-B", str(_WORKER_SCRIPT)],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,

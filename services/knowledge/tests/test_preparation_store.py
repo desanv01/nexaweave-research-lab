@@ -358,8 +358,8 @@ def _verify_access_checks(checks, reader_python):
     from pathlib import Path
     import os
     for owner, child, argv, cwd, keys in checks:
-        assert Path(argv[0]) == reader_python and argv[1:3] == ('-I', '-u')
-        assert len(argv) == 4 and Path(argv[3]).name == 'project_access.py'
+        assert Path(argv[0]) == reader_python and argv[1:4] == ('-I', '-u', '-B')
+        assert len(argv) == 5 and Path(argv[4]).name == 'project_access.py'
         assert owner.closed and child.poll() == 0 and not cwd.exists()
         assert os.name != 'nt' or owner.tree_empty
         assert not {'KNOWLEDGE_READ_TOKEN', 'KNOWLEDGE_NEO4J_PASSWORD', 'PYTHONPATH'} & keys

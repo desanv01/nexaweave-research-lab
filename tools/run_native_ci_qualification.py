@@ -1,7 +1,7 @@
 """Hosted Windows CI overlap; no product imports or qualification relaxation.
 
 The fixed hosted job id selects exactly one of two plans: the two-lane core
-plan (offline plus core native fixture) or the one-lane connected plan (report,
+plan (offline plus core native fixture) or the one-lane connected plan (observation engine, report,
 follow-up, launch controls and single-platform restores). The CLI accepts no arguments. _run_lanes is a
 trusted local-test seam, not a command-line command/endpoint override. YAML
 retains always-stop fallbacks.
@@ -49,11 +49,13 @@ FIXTURE_TESTS = (
     ('preparation', 'run_preparation_tests.py', '--hosted-integration'),
     ('native-launch-integration', 'run_native_launch_tests.py', '--integration'),
     ('native-launch-engine', 'run_native_launch_tests.py', '--engine-core'),
-    ('observations-integration', 'run_native_observations_tests.py', '--integration'),
-    ('observations-engine', 'run_native_observations_tests.py', '--engine'),
     ('seed-integration', 'run_native_seed_tests.py', '--integration'),
+    # Keep the database-only observation check on the shorter core fixture.
+    # The observation engine and both single-platform restores keep their own job.
+    ('observations-integration', 'run_native_observations_tests.py', '--integration'),
 )
 CONNECTED_FIXTURE_TESTS = (
+    ('observations-engine', 'run_native_observations_tests.py', '--engine'),
     ('report-integration', 'run_connected_report_tests.py', '--integration --journey'),
     ('followup-integration', 'run_connected_followup_tests.py', '--integration --journey'),
     # Keep the two single-platform restores separate from shorter cases.

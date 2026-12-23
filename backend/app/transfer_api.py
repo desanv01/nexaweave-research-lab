@@ -1,4 +1,6 @@
 """Private transfer endpoints. Registered only under the local research bearer boundary."""
+import os
+
 from flask import Response, request
 from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
 
@@ -11,7 +13,7 @@ _FIELDS = {"catalog": set(), "export": {"revision", "selection"},
            "search": {"operation_id","text"}, "original":{"operation_id","source_revision"},
            "archive":{"operation_id","sha256"},
            **{key:{"operation_id"} for key in ("status","cancel","resume","open","reexport")}}
-_STATUS = {"unauthorized":401, "not_found":404, "conflict":409, "invalid_request":400,
+_STATUS = {"unauthorized":401, "forbidden":403, "not_found":404, "conflict":409, "invalid_request":400,
            "invalid_bundle":400, "result_too_large":413, "unavailable":503}
 
 
@@ -25,6 +27,10 @@ def register_transfer_routes(app, settings):
         try:
             if graph != settings.display_graph_id:
                 return _failure("not_found")
+            reader = "NEXAWEAVE_RECOVERY_READER_OWNER" in os.environ
+            if reader and action not in {"inspect", "catalog", "status", "open", "original",
+                                         "archive", "search", "replay", "reexport"}:
+                return _failure("forbidden")
             archive = action in ("inspect","restore")
             require((action == "restore") == (expected is not None))
             if expected is not None:
@@ -40,7 +46,7 @@ def register_transfer_routes(app, settings):
             if action == "inspect":
                 result = unpack(raw)[2]
             else:
-                with service(settings) as ops:
+                with (service(settings, recovery_read=True) if reader else service(settings)) as ops:
                     if action == "restore":
                         result = ops.stage(raw,expected,after)
                     else:
@@ -73,7 +79,9 @@ def register_transfer_routes(app, settings):
             return _failure(exc.code)
         except RequestEntityTooLarge:
             return _failure("result_too_large")
-        except (ValueError,TypeError,KeyError,AttributeError,RecursionError,BadRequest):
+        except (ValueError,TypeError,KeyError,AttributeError,RecursionError,BadRequest) as exc:
+            if getattr(exc, "code", None) == "authority_unavailable":
+                return _failure("unavailable")
             return _failure("invalid_bundle" if action in ("inspect","restore") else "invalid_request")
         except Exception:
             return _failure("unavailable")

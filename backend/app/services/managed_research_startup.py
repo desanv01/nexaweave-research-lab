@@ -15,10 +15,11 @@ import socket
 import sys
 from threading import Lock
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from uuid import UUID
 
 from .knowledge_read_facade import KnowledgeReadFacade, ReadHostSettings
+from .graph_authority import restricted_graph, same_graph_authority
 
 
 _PREFIX = "NEXAWEAVE_MANAGED_"
@@ -26,7 +27,7 @@ _PACKAGE_NAMES = frozenset({"nexaweave_execution", "nexaweave_knowledge", "nexaw
 _MAX_PINNED_BYTES = 16 * 1024 * 1024
 _CHILD_FILES = (
     ("read_bootstrap.py", 762, "c9813d78cffa1452f296fa8e9a9d999ed62f26a64e5348321bbd4c96ca1cf73d"),
-    ("read_runtime.py", 7118, "cd7651176e2be705400022029349d70b73893a9dc489908985b124c92b991fb4"),
+    ("read_runtime.py", 7776, "9e646a82aed3ef7103187f5f1776f2041daaa619e6c72cc8544610b784c02d32"),
     ("stdio.py", 3372, "070de56d1bb0630c31ad306fd06081167ecd5db97e6503e3ffed12476bcc6993"),
     ("source_bootstrap.py", 2801, "852b7de8d1bb7def8183d8fc8ac87e852f98738ab62278f75a507502690274f9"),
 )
@@ -51,7 +52,7 @@ def _bounded_file(path, available):
 
 def _verify_installed_overlay():
     if (sys.platform != "win32" or sys.implementation.name != "cpython"
-            or sys.version_info[:3] != (3, 12, 13) or sys.prefix == sys.base_prefix):
+            or sys.version_info[:3] != (3, 11, 15) or sys.prefix == sys.base_prefix):
         raise ValueError("unqualified managed interpreter")
     versions = {
         "camel-oasis": "0.2.5", "camel-ai": "0.2.78", "neo4j": "5.23.0",
@@ -233,9 +234,7 @@ def _managed_report_settings(settings, preparation_root, runtime):
         raise ValueError("invalid managed report model")
     events = EventRuntime.capture(settings)
     if (events is None or events.root != preparation_root or events.runtime_sha256 != runtime
-            or any(events.environment[key] != settings.child_environment[key] for key in (
-                "KNOWLEDGE_NEO4J_URI", "KNOWLEDGE_NEO4J_USER", "KNOWLEDGE_NEO4J_PASSWORD",
-            ))):
+            or not same_graph_authority(settings.child_environment, events.environment)):
         raise ValueError("matching managed report event authority required")
     events._check_script()
     return artifact_root, int(ceiling_raw), model, events
@@ -426,6 +425,7 @@ def _operator_store(settings):
     from nexaweave_execution.budget import BudgetLedger
     from nexaweave_knowledge.bindings import ScopeBindingStore
     from nexaweave_storage import ProjectStore
+    from .managed_postgres import OWNER_KEY, runtime_factory
 
     if any(key.upper().startswith("PG") for key in os.environ):
         raise ValueError("managed store requires explicit connection settings")
@@ -448,16 +448,19 @@ def _operator_store(settings):
             options="-c statement_timeout=5000 -c lock_timeout=2000 -c idle_in_transaction_session_timeout=10000",
         )
 
-    with connect() as conn:
-        authority = conn.execute(
-            "SELECT current_database(), session_user, current_user, pg_get_userbyid(datdba) "
-            "FROM pg_catalog.pg_database WHERE datname = current_database()"
-        ).fetchone()
-        if authority != (database, owner, owner, owner):
-            raise ValueError("managed database ownership mismatch")
     revision = os.environ[_PREFIX + "PROJECT_REVISION"]
     if re.fullmatch(r"[1-9][0-9]{0,18}", revision) is None or int(revision) > 2**63 - 1:
         raise ValueError("invalid managed project revision")
+    if OWNER_KEY in os.environ:
+        connect = runtime_factory(settings, os.environ[OWNER_KEY], account, int(revision))
+    else:
+        with connect() as conn:
+            authority = conn.execute(
+                "SELECT current_database(), session_user, current_user, pg_get_userbyid(datdba) "
+                "FROM pg_catalog.pg_database WHERE datname = current_database()"
+            ).fetchone()
+            if authority != (database, owner, owner, owner):
+                raise ValueError("managed database ownership mismatch")
     binding = ScopeBindingStore(connect).resolve(settings.principal, settings.display_graph_id)
     project = ProjectStore(connect).get(settings.principal, UUID(scope["project_id"]))
     if (binding.scope.model_dump(mode="json") != scope
@@ -736,7 +739,13 @@ def run_managed(*, config_class, host, port):
         raise ValueError("invalid managed listener settings")
     settings = ReadHostSettings.from_config(config_class)
     _verify_local_neo4j(settings)
+    # Only the application host requires the read grant. The separately
+    # installed transfer service also uses the loopback URI validator.
+    restricted_graph(settings.child_environment)
     _verify_installed_overlay()
+    # Only import the execution profile after authenticating the installed overlay.
+    from nexaweave_execution.native_isolation import restrict_imports
+    restrict_imports(managed_host=True)
     _verify_knowledge_child(settings)
     temporal_config = _bounded_temporal_settings()
     runtime = _sha_setting("RUNTIME_SHA256")
@@ -744,6 +753,8 @@ def run_managed(*, config_class, host, port):
     if not root.is_absolute() or root.resolve(strict=True) != root or not root.is_dir() or root.parent == root:
         raise ValueError("owned preparation artifact root required")
     connect, account = _operator_store(settings)
+    if _PREFIX + "PG_OWNER" in os.environ:
+        settings = replace(settings, managed_connect=connect)
     report_settings = _managed_report_settings(settings, root, runtime)
     native_settings = _managed_native_settings(account, runtime)
     try:

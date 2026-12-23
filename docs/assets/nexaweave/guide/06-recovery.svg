@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" role="img" aria-labelledby="title desc">
+  <title id="title">NexaWeave guide · Check the original operation</title>
+  <desc id="desc">After an interrupted reply, a magnifying glass identifies the saved operation. Four branches show the records to check independently for work, delivery, charges and cleanup. Check status before resubmitting. Keep uncertain charges on hold.</desc>
+  <rect width="960" height="540" rx="22" fill="#F7F3E9"/>
+  <g fill="#102A3B" font-family="Arial, sans-serif" stroke-linejoin="round" stroke-linecap="round">
+    <text x="52" y="52" font-size="16" font-weight="700" letter-spacing="2.5" fill="#116961">06  /  RECOVERY</text>
+    <path d="M753 45H903" stroke="#B5C5BC" stroke-width="2"/>
+    <circle cx="753" cy="45" r="4" fill="#F7F3E9" stroke="#819E95" stroke-width="2"/>
+    <circle cx="783" cy="45" r="4" fill="#F7F3E9" stroke="#819E95" stroke-width="2"/>
+    <circle cx="813" cy="45" r="4" fill="#F7F3E9" stroke="#819E95" stroke-width="2"/>
+    <circle cx="843" cy="45" r="4" fill="#F7F3E9" stroke="#819E95" stroke-width="2"/>
+    <circle cx="873" cy="45" r="4" fill="#F7F3E9" stroke="#819E95" stroke-width="2"/>
+    <circle cx="903" cy="45" r="8" fill="#E9C98B" stroke="#102A3B" stroke-width="2"/>
+    <text x="50" y="112" font-family="Georgia, serif" font-size="46">Check the original operation</text>
+    <path d="M198 271H229L239 255 250 287 261 271H293" fill="none" stroke="#A56D1C" stroke-width="3"/>
+    <path d="M283 261L293 271 283 281" fill="none" stroke="#A56D1C" stroke-width="3"/>
+    <path d="M468 271H552Q590 271 590 229V213Q590 180 624 180H666M552 271Q590 271 590 313V329Q590 362 624 362H666M590 229Q590 241 624 241H666M590 313Q590 301 624 301H666" fill="none" stroke="#116961" stroke-width="3"/>
+    <path d="M66 230H121M150 230H180V306H139L107 330V306H66ZM139 209L119 265H146L124 319" fill="none" stroke="#102A3B" stroke-width="3"/>
+    <circle cx="392" cy="271" r="81" fill="#ABDCD0" stroke="#102A3B" stroke-width="3"/>
+    <g stroke="#102A3B" stroke-width="2.5">
+      <path d="M354 223H422V317H354Z" fill="#FFFEF9"/>
+      <path d="M367 239H409M367 252H392M367 265H400M367 278H382M367 291H382" fill="none"/>
+      <path d="M432 301L457 326" stroke-width="10"/>
+      <circle cx="414" cy="283" r="28" fill="#E9C98B"/>
+      <path d="M402 277H426M402 288H419" fill="none"/>
+    </g>
+    <g font-size="21" text-anchor="middle" font-weight="700">
+      <text x="125" y="387">Lost reply</text>
+      <text x="392" y="387">Saved operation</text>
+    </g>
+    <text x="392" y="416" font-size="18" text-anchor="middle" fill="#116961">Check the same ID</text>
+    <g fill="#F7F3E9" stroke="#102A3B" stroke-width="3">
+      <circle cx="666" cy="180" r="9"/>
+      <circle cx="666" cy="241" r="9"/>
+      <circle cx="666" cy="301" r="9" fill="#E9C98B"/>
+      <circle cx="666" cy="362" r="9"/>
+    </g>
+    <g font-size="23" font-weight="700">
+      <text x="696" y="188">Work</text>
+      <text x="696" y="249">Delivery</text>
+      <text x="696" y="309">Charge</text>
+      <text x="696" y="370">Cleanup</text>
+    </g>
+    <path d="M52 457H908" stroke="#B5C5BC" stroke-width="1.5"/>
+    <path d="M54 495H83M75 487L83 495 75 503" stroke="#116961" stroke-width="3" fill="none"/>
+    <text x="102" y="502" font-size="21">Check status before resubmitting. Keep uncertain charges on hold.</text>
+  </g>
+</svg>

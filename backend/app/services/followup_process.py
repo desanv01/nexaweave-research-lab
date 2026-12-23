@@ -19,7 +19,7 @@ from nexaweave_execution.report_contracts import validate_manifest as validate_p
 from .connected_report_context import validate_context, validate_references
 from .evidence_challenge import PREFIX, run_challenge, verify_challenge
 from .report_models import BoundedReportModelFactory
-from .report_process import _pin_terminal, _terminal_manifest, _track_descendants, _signal_owned_group
+from .report_process import _pin_terminal, _terminal_manifest, _track_descendants, _signal_owned_group, _remaining_cleanup_targets
 
 
 @contextmanager
@@ -182,6 +182,8 @@ def _await_control(connection,cancelled,action,deadline,request_number=None):
 def _child(connection,cancelled,frozen,factory,operation,parent_bundle,prior,deadline):
     model=None
     try:
+        from nexaweave_execution.native_isolation import restrict_worker
+        restrict_worker()
         if os.name!='nt':
             os.setsid()
         identity=validate_identity(frozen['identity'])
@@ -469,6 +471,7 @@ class FollowupProcess:
                         job.terminate_and_wait(cleanup_deadline)
                         job.close(); job_closed=True
                     except BaseException:
+                        job_closed = False
                         state,code='uncertain','followup_uncertain'
                         try: job.close()
                         except BaseException: pass
@@ -478,15 +481,18 @@ class FollowupProcess:
                     except OSError:
                         job_closed = False
                         state,code='uncertain','followup_uncertain'
-                try:
-                    current=psutil.Process(process.pid)
-                    if owned.get(current.pid)==current.create_time():
-                        for descendant in current.children(recursive=True):
-                            owned.setdefault(descendant.pid,descendant.create_time())
-                except psutil.NoSuchProcess: pass
-                except psutil.Error:
-                    job_closed = False
-                    state,code = 'uncertain','followup_uncertain'
+                if job is not None:
+                    owned = _remaining_cleanup_targets(process, owned, job_closed=job_closed)
+                if job is None or process.pid in owned:
+                    try:
+                        current=psutil.Process(process.pid)
+                        if owned.get(current.pid)==current.create_time():
+                            for descendant in current.children(recursive=True):
+                                owned.setdefault(descendant.pid,descendant.create_time())
+                    except psutil.NoSuchProcess: pass
+                    except psutil.Error:
+                        job_closed = False
+                        state,code = 'uncertain','followup_uncertain'
                 for pid,created in reversed(list(owned.items())):
                     try:
                         target=psutil.Process(pid)

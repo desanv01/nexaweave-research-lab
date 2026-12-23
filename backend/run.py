@@ -19,11 +19,17 @@ if sys.platform == 'win32':
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 _MANAGED_FLAG = '--managed-research-local'
-if __name__ == '__main__' and _MANAGED_FLAG in sys.argv[1:]:
+if __name__ in ('__main__', '__mp_main__') and _MANAGED_FLAG in sys.argv[1:]:
     if (sys.argv[1:] != [_MANAGED_FLAG] or os.environ.get('PYTHON_DOTENV_DISABLED') != '1'
             or os.environ.get('FLASK_SKIP_DOTENV') != '1'):
         print('Managed research startup refused', file=sys.stderr)
         sys.exit(1)
+    # Spawn replays this file as __mp_main__ before unpickling the target.
+    # Avoid importing app or the unverified overlay to install the first guard.
+    from pathlib import Path
+    from runpy import run_path
+    policy = Path(__file__).resolve(strict=True).parent / 'app/services/managed_imports.py'
+    run_path(str(policy))['install']()
 
 
 from app import create_app

@@ -613,7 +613,7 @@ def test_generated_plans_have_exact_stage_membership_and_command_parity(tmp_path
     assert core[1].expected == (
         'postgres-start', 'native-store', 'temporal-start', 'native-temporal',
         'preparation', 'native-launch-integration', 'native-launch-engine',
-        'observations-integration', 'observations-engine', 'seed-integration',
+        'seed-integration', 'observations-integration',
         'temporal-stop', 'postgres-stop')
     core_offline = (core_dir / 'offline.py').read_text(encoding='utf-8')
     commands = [(gate, str(ci.ROOT / 'tools' / script), mode)
@@ -636,12 +636,19 @@ def test_generated_plans_have_exact_stage_membership_and_command_parity(tmp_path
                                   plan='connected')
     assert len(connected) == 1 and connected[0].name == 'fixture'
     assert connected[0].expected == (
-        'postgres-start', 'temporal-start', 'report-integration',
+        'postgres-start', 'temporal-start',
+        'observations-engine', 'report-integration',
         'followup-integration', 'native-launch-controls', 'native-launch-restored',
         'temporal-stop', 'postgres-stop')
     assert not (connected_dir / 'offline.py').exists()
     connected_fixture = (connected_dir / 'fixture.ps1').read_text(encoding='utf-8')
     assert invoked_gates(connected_fixture) == list(connected[0].expected)
+    # Keep all 33 receipts across the two jobs, including both fixture lifecycles.
+    assert [len(lane.expected) for lane in (*core, *connected)] == [13, 11, 9]
+    assert core_fixture.count('run_native_observations_tests.py') == 1
+    assert connected_fixture.count('run_native_observations_tests.py') == 1
+    assert set(core[1].expected) & set(connected[0].expected) == {
+        'postgres-start', 'temporal-start', 'temporal-stop', 'postgres-stop'}
     for gate, script, mode in ci.CONNECTED_FIXTURE_TESTS:
         expected = (f"  Invoke-Gate {ci._quote_ps(gate)} {{ & {ci._quote_ps(Path(sys.executable))} "
                     f"{ci._quote_ps(ci.ROOT / 'tools' / script)} {mode} }}")
@@ -918,22 +925,18 @@ def test_actual_generated_nested_helper_returns_with_extra_handle_and_keeps_fail
     results = [json.loads(line[len(ci.PREFIX):]) for line in output.decode().splitlines()
                if line.startswith(ci.PREFIX)]
     expected_fixture = list(lanes[1].expected)
-    expected_count = 25
     if helper_fail:
         expected_fixture = ['postgres-start', 'temporal-stop', 'postgres-stop']
-        expected_count = 16
     elif temporal_status:
         expected_fixture = ['postgres-start', 'native-store', 'temporal-start', 'native-temporal',
                             'temporal-stop', 'postgres-stop']
-        expected_count = 19
     elif launch_engine_status:
         expected_fixture = ['postgres-start', 'native-store', 'temporal-start', 'native-temporal',
                             'preparation', 'native-launch-integration', 'native-launch-engine',
                             'temporal-stop', 'postgres-stop']
-        expected_count = 22
     assert [row['gate'] for row in results] == [*lanes[0].expected, *expected_fixture]
     assert all(set(row) == {'token', 'gate', 'status'} and row['token'] == lanes[0].token for row in results)
-    assert len(results) == expected_count
+    assert len(results) == len(lanes[0].expected) + len(expected_fixture)
     records = timings(output)
     if temporal_status or launch_engine_status:
         assert not any(row['lane'] == 'fixture' and row['gate'] in lanes[1].expected

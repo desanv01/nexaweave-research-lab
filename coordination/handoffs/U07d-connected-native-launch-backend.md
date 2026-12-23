@@ -2,7 +2,7 @@
 
 Base supplied by Main: accepted PR88
 `0e8676117c63c6ff9d2146055c4832aa3fb439a8`.
-Checkout: `C:/Users/Dv/Desktop/MiroFish/_implementation_worktrees/u02`.
+Checkout: `%USERPROFILE%/Desktop/MiroFish/_implementation_worktrees/u02`.
 This is source/fixture authoring only, not an execution or acceptance receipt.
 
 Correction3 authoring baseline supplied by Main: committed

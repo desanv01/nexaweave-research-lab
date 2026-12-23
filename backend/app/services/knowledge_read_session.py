@@ -147,7 +147,7 @@ class KnowledgeReadSession(KnowledgeProcessClient):
         self._directory = tempfile.TemporaryDirectory(prefix=prefix)
         self._owner.bind_private_directory(self._directory)
         self._process = self._owner.start(subprocess.Popen,
-            [self._python, '-I', '-u', self._script], stdin=subprocess.PIPE,
+            [self._python, '-I', '-u', '-B', self._script], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, shell=False,
             close_fds=True, cwd=self._directory.name,
             env=_private_environment(self._directory.name, self._python, self._extra_environment),

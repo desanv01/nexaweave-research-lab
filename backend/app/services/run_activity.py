@@ -8,6 +8,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from threading import Event, Thread
 
+from .graph_authority import PASSWORD, URI, restricted_graph, same_graph_authority
 from .native_observations_client import (
     NativeObservationsError, RESULT_BYTES, encoded, integer, sha, uuid_string,
 )
@@ -79,12 +80,26 @@ def snapshot(host, payload):
     return result
 
 
+def _project_activity(observe, row):
+    from nexaweave_knowledge.graph_channel import call
+    from .preparation_client import canonical
+    endpoint, token = observe
+    raw = canonical(dict(run_id=uuid_string(str(row.run_id)), launch_sha256=sha(row.launch_sha256),
+                         runtime_sha256=sha(row.request.runtime_sha256)))
+    # Keep the transport deadline inside the drain thread's shutdown budget.
+    result = call(endpoint, 'observe', token, 'activity', raw, timeout=15)
+    if type(result) is not bytes or result not in {str(n).encode('ascii') for n in range(17)}:
+        raise NativeObservationsError('invalid_reply')
+    return int(result)
+
+
 class ActivityService:
-    def __init__(self, launch, driver):
+    def __init__(self, launch, driver, *, observe=None):
         from nexaweave_execution.activity_journal import ActivityJournal
         self.launch = launch
         self.journal = ActivityJournal(launch.connect, root=launch.preparation.root)
         self.driver = driver
+        self.observe = observe
         self.stopping = Event()
 
     def authorize(self, row):
@@ -113,9 +128,13 @@ class ActivityService:
                             # revision in its transaction. Do not re-enter its row locks.
                             if self.stopping.is_set() or row.request.runtime_sha256 != self.launch.runtime_sha256:
                                 raise NativeObservationsError('busy')
-                        worked += self.journal.project(
-                            row.request, self.launch.scope_dto, self.driver, limit=16,
-                            authorize=active)
+                        if self.observe is not None:
+                            active()
+                            worked += _project_activity(self.observe, row)
+                        else:
+                            worked += self.journal.project(
+                                row.request, self.launch.scope_dto, self.driver, limit=16,
+                                authorize=active)
                     except Exception as exc:
                         # A foreign or revoked item cannot grant access to another run.
                         if not failures:
@@ -147,22 +166,25 @@ def managed_activity(launch, settings, events):
         return
     events = events or EventRuntime.capture(settings)
     driver = None
+    observe = None
     if events is not None:
         if (events.root != launch.preparation.root or events.runtime_sha256 != launch.runtime_sha256
-                or any(events.environment[k] != settings.child_environment[k] for k in
-                       ('KNOWLEDGE_NEO4J_URI', 'KNOWLEDGE_NEO4J_USER', 'KNOWLEDGE_NEO4J_PASSWORD'))):
+                or not same_graph_authority(settings.child_environment, events.environment)):
             raise ValueError('activity graph authority mismatch')
         events._check_script()
-        from neo4j import GraphDatabase
         env = events.environment
-        driver = GraphDatabase.driver(env['KNOWLEDGE_NEO4J_URI'],
-            auth=(env['KNOWLEDGE_NEO4J_USER'], env['KNOWLEDGE_NEO4J_PASSWORD']),
-            connection_timeout=3, connection_acquisition_timeout=5, max_transaction_retry_time=0)
+        if restricted_graph(settings.child_environment):
+            observe = (env[URI], env[PASSWORD])
+        else:
+            from neo4j import GraphDatabase
+            driver = GraphDatabase.driver(env['KNOWLEDGE_NEO4J_URI'],
+                auth=(env['KNOWLEDGE_NEO4J_USER'], env['KNOWLEDGE_NEO4J_PASSWORD']),
+                connection_timeout=3, connection_acquisition_timeout=5, max_transaction_retry_time=0)
     thread = None
     try:
-        service = ActivityService(launch, driver)
+        service = ActivityService(launch, driver, observe=observe)
         launch.activity = service
-        if driver is not None:
+        if driver is not None or observe is not None:
             thread = Thread(target=service.drain, name='activity-graph', daemon=True)
             thread.start()
         host = NativeObservationsHost(launch_host=launch,

@@ -23,7 +23,7 @@ class GrantProcesses:
             child = local.get("self")
             args = local.get("args")
             if (not isinstance(child, subprocess.Popen) or not isinstance(args, list)
-                    or len(args) != 4 or Path(args[3]) != self.script):
+                    or len(args) != 5 or Path(args[4]) != self.script):
                 return False
             env = local.get("env") or {}
             required = {"KNOWLEDGE_PRINCIPAL", "KNOWLEDGE_DISPLAY_GRAPH_ID", "KNOWLEDGE_BOUND_SCOPE_JSON",
@@ -31,7 +31,7 @@ class GrantProcesses:
                         "KNOWLEDGE_PG_USER", "KNOWLEDGE_PG_PASSWORD"}
             allowed = required | {"HOME", "TMPDIR", "TMP", "TEMP", "GRAPHITI_TELEMETRY_ENABLED",
                                   "PYTHONNOUSERSITE", "PATH", "LANG", "SystemRoot", "WINDIR", "USERPROFILE"}
-            if not (Path(args[0]) == self.python and args[1:3] == ["-I", "-u"]
+            if not (Path(args[0]) == self.python and args[1:4] == ["-I", "-u", "-B"]
                     and "site-packages" in self.script.parts and required <= env.keys() <= allowed
                     and local["stdin"] == local["stdout"] == subprocess.PIPE
                     and local["stderr"] == subprocess.DEVNULL and not local["shell"]):

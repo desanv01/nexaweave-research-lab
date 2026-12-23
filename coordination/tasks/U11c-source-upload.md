@@ -2,7 +2,7 @@
 
 Main assigns a separate MiroFish project worker to released existingu00 at accepted528a1681247e3a72c2cdbf67efbd1dfadfeedfa9. U11b expressly relinquished ALLu00 writes/reference-only on2026-10-02. Preserve accepted branchb154011. Backend dependency U04d/u02 is a stable implementation candidate under Main correction/qualification, NOT accepted; frontend can author against its fixed routes/DTO but acceptance requires reviewed/accepted backend plus actual Main browser/API/store journey. No dependency acceptance inferred. Main owns all review/execution/checks/runtime/CI/Git/acceptance. Worker reads/writes assigned source/tests ONLY, no execution/import/tests/lint/build/status/hash/Git/network/DB/browser/audit/delegation/messages/automation.
 
-Use human-selected INSTALLED LOCAL UI/UX Pro Max guidance (C:/Users/Dv/.codex/skills/ui-ux-pro-max/SKILL.md). Human explicitly overrides12ui hosted design for this path: no12ui call/account/cap requirement/design charges. Taste excludes dashboards; do not apply it to this workbench. Read current root/local rules and packet. GPT6.1Sol/medium; FastON requested but setter/verifier unavailable, no applied claim/global defaults. No paid/public calls.
+Use human-selected INSTALLED LOCAL UI/UX Pro Max guidance (%USERPROFILE%/.codex/skills/ui-ux-pro-max/SKILL.md). Human explicitly overrides12ui hosted design for this path: no12ui call/account/cap requirement/design charges. Taste excludes dashboards; do not apply it to this workbench. Read current root/local rules and packet. GPT6.1Sol/medium; FastON requested but setter/verifier unavailable, no applied claim/global defaults. No paid/public calls.
 
 ## Connected surface
 

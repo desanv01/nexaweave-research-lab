@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" role="img" aria-labelledby="title desc">
+<title id="title">Riverside Library</title>
+<desc id="desc">An illustrative comparison of the two branches in a fictional library.</desc>
+<rect x="0" y="0" width="960" height="540" rx="26" fill="#102A3B"/>
+<text x="54" y="68" fill="#6FD4C6" font-family="system-ui, sans-serif" font-weight="640" font-size="18" letter-spacing="2">NEXAWEAVE     /     SYNTHETIC CASE</text>
+<text x="52" y="149" fill="#F7F3E9" font-family="system-ui, sans-serif" font-weight="650" font-size="54" letter-spacing="-1">Riverside Library</text>
+<text x="54" y="194" fill="#F7F3E9" font-family="system-ui, sans-serif" font-weight="400" font-size="20" letter-spacing="0">An illustrative comparison of the two branches in a fictional library.</text>
+<text x="54" y="285" fill="#F7F3E9" font-family="system-ui, sans-serif" font-weight="540" font-size="23" letter-spacing="0">East branch</text>
+<rect x="268" y="264" width="480" height="28" rx="8" fill="#24485B"/>
+<rect x="268" y="264" width="480" height="28" rx="8" fill="#6FD4C6"/>
+<text x="792" y="286" fill="#F7F3E9" font-family="system-ui, sans-serif" font-weight="650" font-size="24" letter-spacing="0">32 seats</text>
+<text x="54" y="368" fill="#F7F3E9" font-family="system-ui, sans-serif" font-weight="540" font-size="23" letter-spacing="0">West branch</text>
+<rect x="268" y="347" width="480" height="28" rx="8" fill="#24485B"/>
+<rect x="268" y="347" width="375" height="28" rx="8" fill="#E9C98B"/>
+<text x="792" y="369" fill="#F7F3E9" font-family="system-ui, sans-serif" font-weight="650" font-size="24" letter-spacing="0">25 seats</text>
+<text x="54" y="451" fill="#F7F3E9" font-family="system-ui, sans-serif" font-weight="540" font-size="23" letter-spacing="0">Difference</text>
+<rect x="268" y="430" width="480" height="28" rx="8" fill="#24485B"/>
+<rect x="268" y="430" width="105" height="28" rx="8" fill="#F7F3E9"/>
+<text x="792" y="452" fill="#F7F3E9" font-family="system-ui, sans-serif" font-weight="650" font-size="24" letter-spacing="0">7 seats</text>
+</svg>
