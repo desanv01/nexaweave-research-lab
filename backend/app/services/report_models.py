@@ -37,8 +37,15 @@ class BoundedReportModelFactory:
                     or not callable(getattr(getattr(getattr(transport, 'chat', None), 'completions', None), 'create', None))
                     or not callable(getattr(transport, 'close', None))):
                 raise ReportError('report_unavailable')
-            return ReportModel(transport, self.model_name, self.limits, deadline, checkpoint, first_call,
-                               request_admission=request_admission)
+            from .report_gateway import GatewayTransportFactory
+            model = ReportModel(transport, self.model_name, self.limits, deadline, checkpoint, first_call,
+                                request_admission=request_admission)
+            # Only the authenticated loopback relay waits for the parent to
+            # verify evidence, meter the call and then contact the provider.
+            # The parent's external HTTP timeout and retry policy are separate.
+            if type(self.transport_factory) is GatewayTransportFactory:
+                model.client.request_timeout = 60
+            return model
         except BaseException:
             if callable(getattr(transport, 'close', None)):
                 transport.close()
@@ -52,6 +59,7 @@ class RequestBoundary:
         self.transport, self.limits, self.deadline = transport, dict(validate_limits(limits)), deadline
         self.checkpoint, self.first_call = checkpoint, first_call
         self.request_admission = request_admission
+        self.request_timeout = 15
         self.calls, self.failed = 0, False
         self.lock = threading.Lock()
         self.chat = SimpleNamespace(completions=self)
@@ -66,7 +74,7 @@ class RequestBoundary:
                 if kwargs.get('stream') not in (None, False):
                     raise ValueError
                 kwargs['stream'] = False
-                kwargs['timeout'] = min(15, remaining)
+                kwargs['timeout'] = min(self.request_timeout, remaining)
                 for key in ('max_tokens', 'max_completion_tokens'):
                     if key in kwargs:
                         if type(kwargs[key]) is not int or not 1 <= kwargs[key] <= 4096:
@@ -86,7 +94,6 @@ class RequestBoundary:
                     remaining = self.deadline - time.monotonic()
                     if remaining <= 0:
                         raise ReportError('timeout')
-                    kwargs['timeout'] = min(15, remaining)
                 except BaseException:
                     self.failed = True
                     raise ReportError('report_uncertain') from None
@@ -96,6 +103,10 @@ class RequestBoundary:
             self.calls += 1
             try:
                 self.checkpoint()
+                remaining = self.deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ReportError('timeout')
+                kwargs['timeout'] = min(self.request_timeout, remaining)
                 response = self.transport.chat.completions.create(**kwargs)
                 self.checkpoint()
                 if time.monotonic() >= self.deadline:

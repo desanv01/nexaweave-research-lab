@@ -140,7 +140,7 @@ def _export_legacy_report(connect, args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    migrate = commands.add_parser("migrate", help="install or verify the eight catalogs")
+    migrate = commands.add_parser("migrate", help="install or verify core catalogs and the selected extensions")
     migrate.add_argument("--controlled-experiments", action="store_true",
                          help="install controlled variants and the experiment history catalog")
     migrate.add_argument("--research-transfer", action="store_true",

@@ -3,6 +3,7 @@ import hashlib
 import json
 
 from .connected_report_client import ReportError, digest, exact
+from .run_activity import activity_proof, verify_complete
 
 
 def full_barrier(launch, row):
@@ -17,8 +18,7 @@ def full_barrier(launch, row):
                 or any(c['uncertain'] for c in progress['counts'].values())):
             raise ValueError
         if progress['latest']:
-            if service.driver is None or service.journal.verify_complete(
-                    row.request, launch.scope_dto, service.driver) != coverage['eligible']:
+            if verify_complete(service, row, launch.scope_dto) != coverage['eligible']:
                 raise ValueError
             service.authorize(row)
     except Exception:
@@ -38,7 +38,7 @@ def _matches(selection, event):
 def selected_record(observations, reference, row, selection):
     """Verify native custody and graph identity independently at every freeze."""
     service = getattr(observations.launch, 'activity', None)
-    if service is None or service.driver is None:
+    if service is None or (service.driver is None and getattr(service, 'observe', None) is None):
         raise ReportError('report_unavailable')
     try:
         service.authorize(row)
@@ -47,7 +47,7 @@ def selected_record(observations, reference, row, selection):
         if row != observed_row:
             raise ValueError
         j = service.journal
-        proof = j.proof(row.request, observations.scope_dto, service.driver, selection['seq'])
+        proof = activity_proof(service, row, observations.scope_dto, selection['seq'])
         event = proof['event']
         index, counts = j.position(row.request, selection['seq'])
         if index != selection['platform_index'] or not _matches(selection, event):

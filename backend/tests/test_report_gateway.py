@@ -185,6 +185,32 @@ def test_windows_private_frame_roundtrip_and_exact_shape(tmp_path, parent):
         assert _bootstrap(frame)[1] == host.model_factory
 
 
+@pytest.mark.parametrize('budget, expected', [(120, 60), (32, 21)])
+def test_loopback_wait_includes_parent_checks_but_respects_remaining_time(monkeypatch, budget, expected):
+    from app.services import report_models
+    clock = [0]
+    seen = []
+    def create(**kwargs):
+        seen.append(kwargs['timeout'])
+        return SimpleNamespace(choices=[SimpleNamespace(
+            message=SimpleNamespace(content='ok'), finish_reason='stop')])
+    def make(self, *, max_retries, timeout):
+        assert max_retries == 0 and timeout == 15
+        return SimpleNamespace(max_retries=0, close=lambda: None,
+                               chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setattr(GatewayTransportFactory, '__call__', make)
+    monkeypatch.setattr(report_models, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    host, _ = operation(GatewayTransportFactory(12345, 'a' * 64))
+    def first():
+        clock[0] += 11
+    model = host.model_factory.create(deadline=budget, checkpoint=lambda: None, first_call=first)
+    try:
+        model.client.create(**CHAT)
+        assert seen == [expected]
+    finally:
+        model.close()
+
+
 def test_real_sdk_serialization_against_offline_relay(parent):
     pytest.importorskip('openai')
     host, row = operation(HostedReportTransportFactory('d' * 64))

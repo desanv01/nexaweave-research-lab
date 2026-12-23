@@ -6,6 +6,7 @@ the durable outbox, including work left by a prior process.
 from __future__ import annotations
 
 from contextlib import contextmanager
+import json
 from threading import Event, Thread
 
 from .graph_authority import PASSWORD, URI, restricted_graph, same_graph_authority
@@ -80,17 +81,104 @@ def snapshot(host, payload):
     return result
 
 
+def _activity_identity(row):
+    return dict(run_id=uuid_string(str(row.run_id)), launch_sha256=sha(row.launch_sha256),
+                runtime_sha256=sha(row.request.runtime_sha256))
+
+
 def _project_activity(observe, row):
     from nexaweave_knowledge.graph_channel import call
     from .preparation_client import canonical
     endpoint, token = observe
-    raw = canonical(dict(run_id=uuid_string(str(row.run_id)), launch_sha256=sha(row.launch_sha256),
-                         runtime_sha256=sha(row.request.runtime_sha256)))
+    raw = canonical(_activity_identity(row))
     # Keep the transport deadline inside the drain thread's shutdown budget.
     result = call(endpoint, 'observe', token, 'activity', raw, timeout=15)
     if type(result) is not bytes or result not in {str(n).encode('ascii') for n in range(17)}:
         raise NativeObservationsError('invalid_reply')
     return int(result)
+
+
+def _verified_event(request, event, *, parent=False):
+    from datetime import datetime
+    from nexaweave_execution.activity_journal import _FIELDS, _iso, _validate
+    from nexaweave_knowledge.activity_graph import digest
+    keys = _FIELDS | {'event_id', 'seq', 'platform_index', 'recorded_at', 'graph_state', 'sha256'}
+    if parent and 'origin_run_id' in event:
+        keys.add('origin_run_id')
+        if uuid_string(event['origin_run_id']) != str(request.source_run_id):
+            raise ValueError
+    if type(event) is not dict or set(event) != keys or event['graph_state'] != 'verified':
+        raise ValueError
+    uuid_string(event['event_id'])
+    seq = integer(event['seq'], 1, 2**31-1)
+    integer(event['platform_index'], 0, seq - 1)
+    payload = {k: event[k] for k in _FIELDS}
+    _validate(request, payload)
+    if (digest(payload) != event['sha256']
+            or _iso(datetime.fromisoformat(event['recorded_at'])) != event['recorded_at']):
+        raise ValueError
+
+
+def _report_read(service, row, scope, *, seq=None):
+    from nexaweave_execution.activity_journal import ActivityError
+    from nexaweave_knowledge.graph_channel import call
+    from .preparation_client import canonical
+    if canonical(scope) != canonical(row.frozen['identity']['scope']):
+        raise NativeObservationsError('conflict')
+    endpoint, token = service.observe
+    command = _activity_identity(row)
+    operation = 'activity_verify_complete'
+    if seq is not None:
+        command['seq'] = seq
+        operation = 'activity_proof'
+    raw = call(endpoint, 'observe', token, operation, canonical(command),
+               limit=RESULT_BYTES, timeout=15 if seq is not None else 110)
+    try:
+        if type(raw) is not bytes or not 0 < len(raw) <= RESULT_BYTES:
+            raise ValueError
+        reply = json.loads(raw)
+        # Exact re-encoding rejects duplicate keys and non-finite numbers.
+        if type(reply) is not dict or encoded(reply) != raw:
+            raise ValueError
+        result = reply.pop('result')
+        if canonical(reply) != canonical(command):
+            raise ValueError
+        if operation == 'activity_verify_complete':
+            return integer(result, 1, 20000)
+        if type(result) is not dict or set(result) != {
+                'event', 'dependencies', 'episode_id', 'fingerprint', 'graph_sha256'}:
+            raise ValueError
+        uuid_string(result['episode_id'])
+        sha(result['fingerprint'])
+        sha(result['graph_sha256'])
+        _verified_event(row.request, result['event'])
+        dependencies = result['dependencies']
+        if (result['event']['seq'] != seq or type(dependencies) is not list
+                or len(dependencies) > 2):
+            raise ValueError
+        for parent in dependencies:
+            _verified_event(row.request, parent, parent=True)
+            if 'origin_run_id' not in parent and parent['seq'] >= seq:
+                raise ValueError
+        return result
+    except (ActivityError, TypeError, ValueError, KeyError, RecursionError, OverflowError):
+        raise NativeObservationsError('invalid_reply') from None
+
+
+def verify_complete(service, row, scope):
+    if getattr(service, 'observe', None) is not None:
+        return _report_read(service, row, scope)
+    if service.driver is None:
+        raise NativeObservationsError('observations_unavailable')
+    return service.journal.verify_complete(row.request, scope, service.driver)
+
+
+def activity_proof(service, row, scope, seq):
+    if getattr(service, 'observe', None) is not None:
+        return _report_read(service, row, scope, seq=integer(seq, 1, 2**31-1))
+    if service.driver is None:
+        raise NativeObservationsError('observations_unavailable')
+    return service.journal.proof(row.request, scope, service.driver, seq)
 
 
 class ActivityService:

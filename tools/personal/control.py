@@ -1,0 +1,292 @@
+"""Single-writer personal installation state. All commands run inside one exclusive lease."""
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import time
+
+from . import package, authority
+from .recovery import clean, exclusive, files, inventory, private, record, recover, require, snapshot, verify
+from .stores import Stores
+
+BASE = "f0d9abf0d49d6e9094a3e55bc02b58ccf70d049e"
+# First personal preview. Includes the same data schema and native overlay.
+PREVIEW = "02cc2388df70889726595a08fc339b522a3b4b26"
+REPORT_PREVIEWS = ("4b6d439ab905af40667de8545d8ff933b31c4e67",
+                   "9b35fe9bdbfd3014ced6a37b3229f2f156d26d4c")
+
+
+def revision(source):
+    value = subprocess.check_output(["git", "-C", source, "rev-parse", "--verify", "HEAD"],
+                                    timeout=20, stderr=subprocess.DEVNULL).decode().strip()
+    require(re.fullmatch("[0-9a-f]{40}", value), "revision")
+    return value
+
+
+def generation(root, key):
+    require(isinstance(key, str) and re.fullmatch("[0-9a-f]{16}", key), "generation")
+    return clean(root / key)
+
+
+def _launch_pin(folder):
+    from .recovery import sha
+    path = clean(folder / "launch-record.json")
+    return sha(path) if path.exists() else None
+
+
+def application(folder):
+    path = folder / "app"
+    pin = json.loads(clean(folder / "installed.json").read_bytes())
+    require(package.verify(path) == pin, "damaged_installation")
+    evidence = json.loads(clean(folder / "evidence.json").read_bytes())
+    require(evidence.get("launch_pin") == _launch_pin(folder), "runtime_changed")
+    return path, pin["revision"]
+
+
+@contextmanager
+def installation(folder, create=False):
+    root = clean(folder)
+    if create and not root.exists():
+        private(root)
+    require(root.is_dir(), "installation_missing")
+    with exclusive(root):
+        pointer = clean(root / "active.json")
+        if not pointer.exists():
+            require(create and {f.name for f in root.iterdir()} == {".maintenance"}, "unknown_installation")
+            record(pointer, {"format": 1, "active": None, "previous": None, "pending": None, "live": False})
+        state = json.loads(pointer.read_bytes())
+        require(state["format"] == 1, "installation_version")
+        yield Controller(root, state)
+
+
+class Controller:
+    def __init__(self, root, state):
+        self.root, self.state = root, state
+
+    def _save(self, **changes):
+        updated = {**self.state, **changes}
+        record(self.root / "active.json", updated)
+        self.state = updated
+
+    def active(self):
+        require(self.state["active"], "installation_missing")
+        return generation(self.root, self.state["active"])
+
+    def _idle(self):
+        require(not self.state["live"], "shutdown_unconfirmed")
+
+    def _outside(self, folder):
+        folder = clean(folder)
+        require(not (folder.is_relative_to(self.root) or self.root.is_relative_to(folder)), "backup_location")
+        return folder
+
+    def backup(self, folder):
+        self._idle()
+        require(not self.state["pending"], "unfinished_stage")
+        folder = self._outside(folder)
+        current = self.active()
+        app, rev = application(current)
+        with authority.writer(self.root, current) as permit:
+            pin = snapshot(current, app, rev, Stores(current), folder)
+            permit["latest"] = pin
+        self._save(last_backup={"pin": pin, "path": str(folder)})
+        return pin
+
+    def stage(self, source, expected, assets, *, offline=False, backup=None, fingerprint=None,
+              restore_authorized=False, progress=lambda phase: None):
+        from .runtime import Runtime
+        self._idle()
+        require(not self.state["pending"], "unfinished_stage")
+        source = clean(source)
+        require(revision(source) == expected, "revision_changed")
+        require(not self.root.is_relative_to(source) and not source.is_relative_to(self.root), "install_location")
+        old = self.state["active"]
+        if old:
+            require(backup and not fingerprint, "upgrade_backup_required")
+            origin = application(self.active())[1]
+            require(origin in (BASE, PREVIEW, *REPORT_PREVIEWS, expected), "unsupported_upgrade")
+            progress("backup")
+            fingerprint = self.backup(backup)
+        if backup:
+            backup = self._outside(backup)
+            body = verify(backup, fingerprint)
+            require(body["revision"] in (BASE, PREVIEW, *REPORT_PREVIEWS, expected), "unsupported_upgrade")
+            require(old or restore_authorized, "confirm_current_authority")
+        key = secrets.token_hex(8)
+        dest = generation(self.root, key)
+        private(dest)
+        task = dict(key=key, phase="install", revision=expected, fingerprint=fingerprint,
+                    backup=str(backup) if backup else None)
+        self._save(pending=task)
+
+        def step(phase):
+            task["phase"] = phase
+            self._save(pending=task.copy())
+            progress(phase)
+
+        progress("install")
+        record(dest / 'settings.json', {k: assets[k] for k in ('temporal', 'embedding', 'weights', 'tessdata')})
+        app = dest / "app"
+        info = package.install(source, app, expected, offline=offline)
+        record(dest / "installed.json", info)
+        stores = Stores(dest)
+        if backup:
+            step("restore")
+            recover(dest, app, stores, backup, fingerprint)
+        step("provision")
+        try:
+            credentials = stores.up()
+            runtime = Runtime(dest, app, {**assets, "profile": "confined"}, credentials)
+            runtime.provision()
+            step("verify")
+            if not backup:
+                # The empty project has no effects to replay. Prove a full
+                # confined boot and orderly drain before publishing the slot.
+                from .browser import Browser
+                with Browser() as site:
+                    runtime.assets["origin"] = site.origin
+                    try:
+                        runtime.start()
+                        runtime.check()
+                    finally:
+                        runtime.stop()
+            actual = inventory(app, credentials)
+            if backup:
+                # A no-schema-change transition must preserve all business records.
+                for table, receipt in body["inventory"]["tables"].items():
+                    require(receipt == actual["tables"].get(table), "migration_changed_history")
+                require(body["inventory"]["graph"] == actual["graph"], "migration_changed_graph")
+            record(dest / 'evidence.json', {
+                'inventory': actual, 'data': files(dest / 'data', sqlite=True), 'launch_pin': _launch_pin(dest),
+            })
+        finally:
+            stores.down()
+        # The active pointer is untouched until the complete installed copy passes.
+        task["manifest"] = info["manifest_sha256"]
+        from .recovery import sha
+        task["evidence"] = sha(dest / "evidence.json")
+        step("ready")
+        self.activate(verified=True)
+        return info
+
+    def activate(self, *, verified=False):
+        if self.state["live"]:
+            return self.reconcile_shutdown()
+        self._idle()
+        pending = self.state["pending"]
+        require(pending and pending["phase"] == "ready", "not_verified")
+        folder = generation(self.root, pending["key"])
+        require((folder / "evidence.json").is_file() and (folder / "data/binding.json").is_file(),
+                "not_verified")
+        from .recovery import sha
+        require(sha(folder / "evidence.json") == pending["evidence"], "stage_modified")
+        evidence = json.loads((folder / "evidence.json").read_bytes())
+        require(evidence.get("launch_pin") == _launch_pin(folder), "runtime_changed")
+        saved = json.loads(clean(folder / "settings.json").read_bytes())
+        if not verified:
+            app, rev = application(folder)
+            require(rev == pending["revision"] and sha(app / package.MANIFEST) == pending["manifest"],
+                    "stage_modified")
+            self._compare(folder, app, evidence)
+            if pending["backup"]:
+                source = verify(Path(pending["backup"]), pending["fingerprint"])
+                if self.state["active"]:
+                    previous = self.active()
+                    self._compare(previous, application(previous)[0], source)
+        with authority.writer(self.root, folder, activate=True, recovery_pin=pending["fingerprint"]):
+            self._save(active=pending["key"], previous=self.state["active"], pending=None,
+                       exposed=False, latest_transition=pending)
+        record(self.root / "settings.json", saved)
+
+    @staticmethod
+    def _compare(folder, app, evidence):
+        stores = Stores(folder)
+        try:
+            require(inventory(app, stores.up()) == evidence["inventory"], "newer_research")
+            require(files(folder / "data", sqlite=True) == evidence["data"], "newer_research")
+        finally:
+            stores.down()
+
+    def reconcile_shutdown(self):
+        # Only accessible under the exclusive installation and project leases.
+        # Windows job objects kill children when their owning launcher dies.
+        from .runtime import _checkpoint
+        current = self.active()
+        with authority.writer(self.root, current):
+            app, _ = application(current)
+            services = Stores(current)
+            services.down()
+            scheduler = current / "data/temporal.db"
+            if scheduler.exists():
+                _checkpoint(scheduler)
+            files(current / "data", sqlite=True)
+            try:
+                inventory(app, services.up())
+            finally:
+                services.down()
+            self._save(live=False)
+
+    def abandon_stage(self):
+        """Keep failed files isolated for diagnosis, never erase a user's destination."""
+        self._idle()
+        pending = self.state["pending"]
+        require(pending is not None, "no_stage")
+        folder = generation(self.root, pending["key"])
+        if (folder / "private/stores/state.json").exists():
+            Stores(folder).down()
+        self._save(pending=None, interrupted=pending)
+
+    def rollback(self):
+        self._idle()
+        require(not self.state["pending"] and self.state["previous"], "no_previous_version")
+        previous = generation(self.root, self.state["previous"])
+        oldapp, _ = application(previous)
+        entry = self.state["latest_transition"]
+        baseline = verify(self._outside(Path(entry["backup"])), entry["fingerprint"])
+        # Never restore obsolete grants or accounting after a new write.
+        for folder, app in ((self.active(), application(self.active())[0]), (previous, oldapp)):
+            stores = Stores(folder)
+            try:
+                require(inventory(app, stores.up()) == baseline["inventory"], "newer_research")
+                require(files(folder / "data", sqlite=True) == baseline["data"], "newer_research")
+            finally:
+                stores.down()
+        with authority.writer(self.root, self.active()) as lease:
+            lease["latest"] = None
+            self._save(active=previous.name, previous=None, exposed=False, rolled_back=entry)
+        record(self.root / "settings.json", json.loads((previous / "settings.json").read_bytes()))
+
+    @contextmanager
+    def running(self, assets):
+        with authority.writer(self.root, self.active()) as lease:
+            authority.invalidate(self.active())
+            lease["latest"] = None
+            with self._running(assets) as result:
+                yield result
+
+    @contextmanager
+    def _running(self, assets):
+        from .runtime import Runtime
+        self._idle()
+        require(not self.state["pending"], "unfinished_stage")
+        target = self.active()
+        app, unused = application(target)
+        stores = Stores(target)
+        self._save(live=True, exposed=True)
+        runtime = None
+        try:
+            config = stores.up()
+            runtime = Runtime(target, app, assets, config)
+            self.runtime = runtime
+            connection = runtime.start()
+            yield app, connection
+        finally:
+            try:
+                if runtime:
+                    runtime.stop()
+            finally:
+                stores.down()
+            self._save(live=False)
