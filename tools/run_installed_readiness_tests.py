@@ -201,7 +201,7 @@ STARTUP = (
     ("backend/app/utils/ocr_contract.py", 6569, "8c4997a04666e082dd87075d83951ff0083f48c4b09cf028411cf8775b80ca8a"),
     ("backend/app/utils/parser_worker.py", 6690, "9bef3ea94b625331739ce86f58af0ae7820a0b18e5c8d0a5be01740209c6c5ea"),
     ("backend/app/utils/parser_process.py", 16096, "2da0c235fd2c1f4d437a0509d9a05ee223206d8a4464616ae1bb3e2374254872"),
-    ("backend/app/utils/file_parser.py", 39303, "53b968c535f1390ff87c1f2108612972d86adbc996ea2e89ac2bc3e88a3eea9f"),
+    ("backend/app/utils/file_parser.py", 41416, "68c4aef43bfc808d5e0d045931827771fa6bfc20833aa767c98b1ef0e79fadb4"),
     ("backend/app/source_library_api.py", 7737, "e5e78009a6a4cef7a2d3998f56db24cc479a99398744210d67319616e61e0cfc"),
     ("backend/app/source_ingestion_api.py", 6394, "bdc220217ad0c76b2f640392d2dfd7c7019538bd045b60aace8134a088c6063c"),
     ("backend/app/services/report_windows_child.py", 6359, "2a8bd6d2668f49ac3a188286d19cadcd88c40434c40733410e22b3fe8d562095"),

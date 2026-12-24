@@ -173,10 +173,10 @@
     {
       "imported_path": "backend/app/utils/file_parser.py",
       "original_sha256": "f1adfdda1a6674ad7af76dc95a9b76f388470098e4cf514be908440c4167c398",
-      "current_sha256": "53b968c535f1390ff87c1f2108612972d86adbc996ea2e89ac2bc3e88a3eea9f",
-      "reason": "Bound source bytes/PDF pages/extracted text/multifile results; safe classified errors, BOM decoding and progress-guaranteed bounded chunking. Native parser isolation remains separate. U13a adds bounded DOCX extraction through a fixed standard-library sibling while retaining the five-field saved parser contract and existing formats. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W7.2 enables one optional owned Windows OCR recovery for eligible scanned PDF uploads with bounded recognition and verified original bytes. W7.2/W2.2 Preserve document evidence and prevent omitted PDF pages or out-of-scope citations.",
-      "phase": "W7.2/W2.2",
-      "review_status": "Group 08 document evidence review."
+      "current_sha256": "68c4aef43bfc808d5e0d045931827771fa6bfc20833aa767c98b1ef0e79fadb4",
+      "reason": "Bound source bytes/PDF pages/extracted text/multifile results; safe classified errors, BOM decoding and progress-guaranteed bounded chunking. Native parser isolation remains separate. U13a adds bounded DOCX extraction through a fixed standard-library sibling while retaining the five-field saved parser contract and existing formats. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W7.2 enables one optional owned Windows OCR recovery for eligible scanned PDF uploads with bounded recognition and verified original bytes. W7.2/W2.2 Preserve document evidence and prevent omitted PDF pages or out-of-scope citations. W8.5 preserves Latin spacing and recovers a single omitted line in clean mixed scans.",
+      "phase": "W8.5",
+      "review_status": "Group 18 mixed-language scan review."
     },
     {
       "imported_path": "backend/app/utils/llm_client.py",
