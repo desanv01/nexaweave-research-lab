@@ -946,7 +946,7 @@ class ReportAgent:
         if self.connected_context is not None:
             self.tools.pop('interview_agents', None)
             self.tools['recorded_native_events'] = dict(name='recorded_native_events',
-                description='Read exact admitted native events, preserving their original raw JSON and references.',
+                description='Read admitted simulation events with origin, exact raw JSON and references.',
                 parameters=dict(platform='twitter or reddit', offset='Exact zero-based admitted record index', limit='Integer 1–20 within admitted selection'))
         
         # 日志记录器（在 generate_report 中初始化）
@@ -1358,6 +1358,10 @@ class ReportAgent:
                 summary=response.get("summary", ""),
                 sections=sections
             )
+            if self.connected_context is not None:
+                from .connected_report_tools import validate_native_attribution
+                for text in (outline.title, outline.summary, *(section.title for section in sections)):
+                    validate_native_attribution(text, self.connected_context)
             
             if progress_callback:
                 progress_callback("planning", 100, t('progress.outlinePlanComplete'))
@@ -1897,6 +1901,9 @@ class ReportAgent:
                     section_index=section_num
                 )
                 
+                if self.connected_context is not None:
+                    from .connected_report_tools import validate_native_attribution
+                    validate_native_attribution(section_content, self.connected_context)
                 section.content = section_content
                 generated_sections.append(f"## {section.title}\n\n{section_content}")
 
@@ -2037,8 +2044,12 @@ class ReportAgent:
                                or len(item["content"]) > 4000 for item in chat_history)))):
                 raise NeutralCapabilityError("invalid_request")
         try:
-            return (self._chat_neutral(message, chat_history) if self.neutral_mode else
-                    self._chat_impl(message, chat_history))
+            result = (self._chat_neutral(message, chat_history) if self.neutral_mode else
+                      self._chat_impl(message, chat_history))
+            if self.connected_context is not None:
+                from .connected_report_tools import validate_native_attribution
+                validate_native_attribution(result['response'], self.connected_context)
+            return result
         except NeutralCapabilityError as error:
             if self.neutral_mode:
                 raise NeutralCapabilityError(error.code) from None

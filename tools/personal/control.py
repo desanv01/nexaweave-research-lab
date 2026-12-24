@@ -17,6 +17,12 @@ BASE = "f0d9abf0d49d6e9094a3e55bc02b58ccf70d049e"
 PREVIEW = "02cc2388df70889726595a08fc339b522a3b4b26"
 REPORT_PREVIEWS = ("4b6d439ab905af40667de8545d8ff933b31c4e67",
                    "9b35fe9bdbfd3014ced6a37b3229f2f156d26d4c")
+# The tested #317 head and its merge share one tree. Format 1 backups
+# identify their origin by commit alone, so list both revisions explicitly.
+PR317 = ("e48b01081e125cc699428391cf622fb0511727a8",
+         "99914a8ef1057bb578155a8d03870a69b3b2f973")
+PR317_TREE = "24cdaa50853c6e87d3a98486729b323f7390d334"
+COMPATIBLE_ORIGINS = (BASE, PREVIEW, *REPORT_PREVIEWS, *PR317)
 
 
 def revision(source):
@@ -41,6 +47,8 @@ def application(folder):
     path = folder / "app"
     pin = json.loads(clean(folder / "installed.json").read_bytes())
     require(package.verify(path) == pin, "damaged_installation")
+    if pin["revision"] in PR317:
+        require(pin.get("tree") == PR317_TREE, "damaged_installation")
     evidence = json.loads(clean(folder / "evidence.json").read_bytes())
     require(evidence.get("launch_pin") == _launch_pin(folder), "runtime_changed")
     return path, pin["revision"]
@@ -103,17 +111,18 @@ class Controller:
         source = clean(source)
         require(revision(source) == expected, "revision_changed")
         require(not self.root.is_relative_to(source) and not source.is_relative_to(self.root), "install_location")
+        origins = (*COMPATIBLE_ORIGINS, expected)
         old = self.state["active"]
         if old:
             require(backup and not fingerprint, "upgrade_backup_required")
             origin = application(self.active())[1]
-            require(origin in (BASE, PREVIEW, *REPORT_PREVIEWS, expected), "unsupported_upgrade")
+            require(origin in origins, "unsupported_upgrade")
             progress("backup")
             fingerprint = self.backup(backup)
         if backup:
             backup = self._outside(backup)
             body = verify(backup, fingerprint)
-            require(body["revision"] in (BASE, PREVIEW, *REPORT_PREVIEWS, expected), "unsupported_upgrade")
+            require(body["revision"] in origins, "unsupported_upgrade")
             require(old or restore_authorized, "confirm_current_authority")
         key = secrets.token_hex(8)
         dest = generation(self.root, key)

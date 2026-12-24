@@ -3,6 +3,8 @@ import { draftLanguage, outputCopy, outputLanguages as languages } from '../../i
 import { mayDeliver } from '../../api/access14.js'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { reportReviewCopy } from '../../i18n/reportReview.js'
+import { reviewOrigin } from '../../utils/nativeOrigin.js'
+import { nativeOriginCopy } from '../../i18n/nativeOrigin.js'
 
 const props = defineProps({
   review: { type: Function, required: true }, target: Object, graphId: String,
@@ -42,6 +44,10 @@ const claims = computed(() => documentData.value?.claims ?? [])
 const claim = computed(() => claims.value.find(item => item.id === selection.value))
 const sections = computed(() => [...new Set(claims.value.map(item => item.section))])
 const evidence = computed(() => new Map(documentData.value?.evidence.map(item => [item.id, item])))
+const origins = computed(() => {
+  const copy = nativeOriginCopy(props.locale)
+  return new Map((documentData.value?.evidence ?? []).map(item => [item.id, copy[reviewOrigin(item)]]))
+})
 const extraRefs = ref([])
 const otherRefs = computed(() => documentData.value?.evidence.filter(item => !claim.value?.refs.includes(item.id)) ?? [])
 const fixedScope = computed(() => mode.value === 'challenge' && !!documentData.value?.investigation_ids.length)
@@ -559,6 +565,7 @@ onBeforeUnmount(resetReader)
           <p v-if="!references.length">{{ t.noRefs }}</p>
           <article v-for="ref in references" :key="ref.id" class="entry">
             <strong>{{ ref.id }} · {{ caption(ref.kind) }} · {{ ref.label }}</strong>
+            <p v-if="origins.get(ref.id)" class="native-origin"><strong>{{ origins.get(ref.id) }}</strong></p>
             <small v-if="ref.source_revision">{{ t.revision }} {{ ref.source_revision }}</small>
             <small v-if="ref.source_revision">{{ t.page }} {{ ref.declared_page ?? ref.page ?? '—' }} · {{ ref.start }}–{{ ref.end }}</small>
             <small v-if="ref.effective || ref.known">{{ t.effective }} {{ ref.effective }} · {{ t.known }} {{ ref.known }}</small>
@@ -604,6 +611,7 @@ onBeforeUnmount(resetReader)
         <summary>{{ t.showEvidence }} · {{ documentData.evidence.length }}</summary>
         <details v-for="ref in documentData.evidence" :key="ref.id">
           <summary>{{ ref.id }} · {{ caption(ref.kind) }} · {{ ref.label }}</summary>
+          <p v-if="origins.get(ref.id)" class="native-origin"><strong>{{ origins.get(ref.id) }}</strong></p>
           <blockquote>{{ ref.text }}</blockquote>
           <small class="literal">{{ text(ref) }}</small>
           <button v-if="ref.source_revision" type="button" :disabled="busy" @click="emit('open-original', ref)">{{ t.original }}</button>

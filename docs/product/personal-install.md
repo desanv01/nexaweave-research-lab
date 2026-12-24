@@ -1,6 +1,6 @@
 # Install and recover NexaWeave on Windows x64
 
-Use this source launcher for personal testing with one Windows user and one project per installation. Start with fictional documents. **Installed verification is pending.** Public binaries and production deployment remain blocked. The launcher does not establish isolation from other software under your account, Docker administrators or outbound network access.
+Use this source launcher for personal testing with one Windows user and one project per installation. Start with fictional documents. The [#317 source edition](https://github.com/desanv01/nexaweave-research-lab/pull/317) was exercised on Windows with local stores, a synthetic hosted report and a fresh recovery. See [the operator checklist](personal-acceptance.md) for the limits of that evidence and how to check your installation. Public binaries and production deployment remain blocked. The launcher does not establish isolation from other software under your account, Docker administrators or outbound network access.
 
 For a prepared computer, go straight to [Install and open](#install-and-open). For an existing installation, [back up before changing anything](#back-up-and-verify).
 
@@ -77,6 +77,8 @@ The installation root contains `active.json`, tool settings and separate version
 **If you plan to restore, leave the original closed.** Under the same Windows account only the latest eligible backup can replace the current writer. Opening the original again can invalidate that eligibility even with Flash off. Take a fresh backup after any such session. A verified fingerprint proves integrity alone. A [Move research](move-research.md) ZIP transfers permitted history and cannot replace this full backup.
 
 ## Upgrade, interrupt or return
+
+This controller also recognizes the [tested #317 head](https://github.com/desanv01/nexaweave-research-lab/commit/e48b01081e125cc699428391cf622fb0511727a8) and [its merge](https://github.com/desanv01/nexaweave-research-lab/commit/99914a8ef1057bb578155a8d03870a69b3b2f973) for upgrade and full restoration. The two commits share tree `24cdaa50853c6e87d3a98486729b323f7390d334`. An older launcher may refuse a backup from the other commit. Check the exact origin and target. Retain the matching source checkout and backup, and never change a revision or fingerprint to make it pass.
 
 Use **Upgrade** from the reviewed target checkout for a managed installation at [the supported #316 base](https://github.com/desanv01/nexaweave-research-lab/commit/f0d9abf0d49d6e9094a3e55bc02b58ccf70d049e), [the first personal preview](https://github.com/desanv01/nexaweave-research-lab/commit/02cc2388df70889726595a08fc339b522a3b4b26), [the report preview](https://github.com/desanv01/nexaweave-research-lab/commit/4b6d439ab905af40667de8545d8ff933b31c4e67), [the Flash reader preview](https://github.com/desanv01/nexaweave-research-lab/commit/9b35fe9bdbfd3014ced6a37b3229f2f156d26d4c) or the exact target revision. A development tree, arbitrary database or legacy export is ineligible. Preserve older or unknown formats for separate inspection.
 

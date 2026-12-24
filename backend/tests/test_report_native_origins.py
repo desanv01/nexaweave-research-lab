@@ -1,0 +1,145 @@
+"""Offline attribution checks. Native ledgers and historical downloads stay immutable."""
+from copy import deepcopy
+import hashlib
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from app.services import evidence_challenge
+from app.services.activity_report import require_activity_lookup
+from app.services.connected_report_client import ReportError, digest
+from app.services.connected_report_context import validate_context, validate_references
+from app.services.connected_report_tools import (
+    RecordedNativeEvents, connected_instruction, native_origin, validate_native_attribution,
+)
+from test_connected_report_sources import selected_context, reset_references
+
+
+def record(row, index=0):
+    raw = json.dumps(row)
+    return dict(index=index, raw_json=raw, record_sha256=hashlib.sha256(raw.encode()).hexdigest())
+
+
+def post(number=0, **changes):
+    row = dict(round=number, agent_id=0, action_type='CREATE_POST', success=True,
+               action_args=dict(content='People reacted voluntarily!'),
+               result=json.dumps(dict(success=True, post_id=1)))
+    row.update(changes)
+    return row
+
+
+def frozen(second=None):
+    context = selected_context()
+    for platform, row in [('twitter', post()), ('reddit', second or post())]:
+        item = record(row)
+        context['native_records'][platform] = [item]
+        blob = (item['raw_json'] + '\n').encode()
+        for file in context['native_manifest']['files']:
+            if file['name'] == platform + '/actions.jsonl':
+                file.update(size=len(blob), sha256=hashlib.sha256(blob).hexdigest())
+    context['binding']['native']['evidence_sha256'] = digest(context['native_manifest'])
+    reset_references(context)
+    admitted = validate_context(context)
+    return admitted, ['[[' + key + ']]' for key in admitted['binding']['reference_keys'][-2:]]
+
+
+@pytest.mark.parametrize('row,expected', [
+    (post(), 'initialization_seed'),
+    (post(action_type='FOLLOW'), 'initial_follow'),
+    (post(success=False), 'unsuccessful'),
+    (post(False), 'unknown'),
+    (post(agent_id=True), 'unknown'),
+    (post(1), 'unknown'),  # A later round alone is insufficient.
+    (post(2, result=None, action_args=dict(post_id=1)), 'later_action'),
+    (post(2, action_type='DO_NOTHING', result=None), 'abstention'),
+    (post(2, action_type='REFRESH', result=None), 'read'),
+    (post(2, action_args=dict(seed_transfer=dict(reddit_post_id=1))), 'seed_delivery'),
+    (post(action_args=dict(seed_transfer=dict(reddit_post_id=1))), 'seed_delivery'),
+    (post(2, action_args=dict(propagation=dict(status='delivered', delivery_round=2,
+                                               destination='reddit'))), 'live_delivery'),
+    (post(2, action_args=dict(propagation=dict(status='queued'))), 'unknown'),
+    (dict(event_type='propagation', round=2, transfer=dict(status='queued')), 'transfer_decision'),
+    (dict(event_type='propagation_feed', round=2, post_ids=[1]), 'exposure'),
+    (dict(event_type='propagation_feed', round=2, post_ids=[]), 'not_returned'),
+    (dict(event_type='bridge_feed', round=2, returned=False), 'not_returned'),
+    (dict(event_type='round_end', round=1, actions_count=5), 'lifecycle'),
+    (dict(event_type='post', text='Voluntarily posted.'), 'unknown'),
+])
+def test_stream_origin_uses_fields_not_text_or_round_alone(row, expected):
+    assert native_origin(dict(binding={}), 'reddit', record(row)) == expected
+
+
+@pytest.mark.parametrize('language', ['en', 'zh', 'ms'])
+def test_outline_and_tool_preserve_platform_occurrences_and_hide_unread_post_text(language):
+    context, pins = frozen()
+    saved = deepcopy(context)
+    prompt = connected_instruction(context, language)
+    assert 'People reacted voluntarily!' not in prompt
+    assert 'No successful later actor effect' in prompt
+    assert 'Round-zero posts are setup seeds' in prompt
+    assert '"twitter":{"initialization_seed":[0]}' in prompt
+    assert '"reddit":{"initialization_seed":[0]}' in prompt
+    assert pins[0] != pins[1]
+    tool = RecordedNativeEvents(context)
+    raw = tool(dict(platform='twitter', offset=0, limit=1))
+    result = json.loads(raw.split('\n', 1)[1])
+    assert result['records'] == [dict(context['native_records']['twitter'][0],
+                                     origin='initialization_seed', reference=pins[0])]
+    assert pins[1] not in raw and context == saved
+
+
+@pytest.mark.parametrize('claim', ['The public reacted.', 'These were voluntary reactions.',
+                                   '公众自发回应。', 'Orang ramai memberi reaksi.'])
+def test_resolvable_seed_citation_cannot_carry_a_reaction_claim(claim):
+    context, (seed, action) = frozen(post(2, action_type='LIKE_POST', result=None,
+                                         action_args=dict(post_id=1)))
+    prose = claim + ' ' + seed
+    assert validate_references(prose, context)
+    with pytest.raises(ReportError):
+        validate_native_attribution(prose, context)
+    validate_native_attribution('The seed does not prove voluntary reactions. ' + seed, context)
+    validate_native_attribution('One simulated actor reacted with a like. ' + action, context)
+    with pytest.raises(ReportError):
+        validate_native_attribution('The public reacted.', frozen()[0])
+
+
+def test_journal_uses_selected_event_not_dependency_and_accepts_both_saved_previews():
+    event = dict(event_id='abc', platform='reddit', round=1, kind='action', action='LIKE_POST',
+                 outcome='committed', actor_id=0, native_id=7, data=dict(origin='explicit', post_id=1))
+    item = record(dict(dependencies=[dict(kind='seed', content='x'*3000)], event=event), 8)
+    params = dict(platform='reddit', offset=8, limit=1)
+    context = dict(binding=dict(activity=dict(selection=dict(platform='reddit', platform_index=8)),
+                                coverage=[dict(platform='reddit')]), native_records=dict(reddit=[item]))
+    tool = RecordedNativeEvents(context)
+    current, old = tool(params)[:1500], tool(params, legacy_preview=True)[:1500]
+    assert 'explicit_action' in current and 'explicit_action' not in old
+    for observation in (current, old):
+        require_activity_lookup(context, [dict(tool='recorded_native_events', parameters=params,
+                                               observation=observation)])
+    for change, expected in [(dict(outcome='rejected'), 'unsuccessful'),
+                             (dict(data={}), 'unknown'), (dict(platform='twitter'), 'unknown'),
+                             (dict(kind='exposure', outcome='observed', action='REFRESH',
+                                   data=dict(origin='automatic', post_ids=[1])), 'exposure')]:
+        assert native_origin(context, 'reddit', record(dict(event=dict(event, **change)))) == expected
+
+
+def test_pinned_challenge_discloses_only_selected_origin_and_preserves_old_replay():
+    context, (seed, excluded) = frozen()
+    identity = dict(options=dict(question='[Evidence] ' + seed + ' What does this show?',
+                                 output_language='en'), history=dict(total_completed=0, pairs=[]))
+    prose = seed + ' ' + excluded
+
+    def chat(*, messages, temperature):
+        sent = json.loads(messages[1]['content'])
+        assert sent['native_origins'] == {seed: 'initialization_seed'}
+        assert excluded not in messages[1]['content']
+        return json.dumps(dict(quotes=[dict(reference=seed, quote='People reacted voluntarily!')]))
+
+    result = evidence_challenge.run_challenge(identity, context, prose, SimpleNamespace(chat=chat))
+    assert 'seeded during setup' in result['response']
+    evidence_challenge.verify_challenge(identity, context, prose, result['response'], result['executed_trace'])
+    evidence, trace = evidence_challenge._lookup(context, [seed])
+    old = evidence_challenge._render(identity, evidence, True)
+    evidence_challenge._bind_answer(trace, old)
+    evidence_challenge.verify_challenge(identity, context, prose, old, trace)

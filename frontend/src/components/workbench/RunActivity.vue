@@ -2,6 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { createActivityLedger } from '../../api/runActivity.js'
 import { activityCopyFor } from '../../i18n/runActivity.js'
+import { activityOrigin } from '../../utils/nativeOrigin.js'
+import { nativeOriginCopy } from '../../i18n/nativeOrigin.js'
 import { nativeLaunchCopyFor } from '../../i18n/nativeLaunch.js'
 
 const props = defineProps({
@@ -16,6 +18,7 @@ const page = shallowRef(null), summary = shallowRef(null), checked = ref(null), 
 const follow = ref(true), filter = ref('all'), tab = ref(platforms.value[0]), selected = ref(null)
 const drawer = ref(null), panel = ref(null), cursors = [0]
 const detail = computed(() => page.value?.events.find(event => event.event_id === selected.value))
+const origin = computed(() => detail.value && nativeOriginCopy(props.locale)[activityOrigin(detail.value)])
 const canReport = computed(() => props.reportable && props.launch.state === 'completed' &&
   props.launch.receipt?.outcome === 'completed' && page.value?.state === 'completed' &&
   detail.value?.graph_state === 'verified' && detail.value.platform_index < 10000 && phase.value === 'current')
@@ -186,6 +189,7 @@ onBeforeUnmount(() => { document.removeEventListener('visibilitychange', visibil
     <p v-if="checked">{{ copy.confirmed }} <time :datetime="new Date(checked).toISOString()">{{ timestamp(checked) }}</time></p>
     <template v-if="page">
       <p v-if="!page.latest">{{ copy.noData }}</p>
+      <p v-else>{{ nativeOriginCopy(locale).guide }}</p>
       <p v-if="summary.through < page.latest" class="warn">{{ copy.partial }} #{{ summary.through }} / {{ page.latest }}</p>
       <div class="progress">
         <section v-for="p in platforms" :key="p" :data-status-platform="p">
@@ -259,6 +263,7 @@ onBeforeUnmount(() => { document.removeEventListener('visibilitychange', visibil
           <button type="button" autofocus @click="drawer.close()">{{ copy.back }}</button>
         </header>
         <h4>{{ name(detail.platform) }} · {{ copy.round }} {{ detail.round }} · {{ copy[detail.kind] }} {{ copy[detail.action] }}</h4>
+        <p v-if="origin" class="native-origin"><strong>{{ origin }}</strong></p>
         <p><bdi>{{ actor(detail) }}</bdi> · {{ copy[detail.outcome] }} · {{ copy.graph }} {{ copy[detail.graph_state] }}</p>
         <p v-if="phase !== 'current'" class="warn">{{ copy[phase] }}</p>
         <dl class="evidence">

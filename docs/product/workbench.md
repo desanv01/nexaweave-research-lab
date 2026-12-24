@@ -1,5 +1,9 @@
 # Open a research project
 
+**Windows personal launcher.** Open Workbench from the manager, keep it running and enter the current eight-digit PIN on the displayed local site. Pair again after refresh, a browser restart or opening another tab. Choose the platforms in the manager before opening a hosted session. See [personal installation](personal-install.md) for this workflow. The separate original interface needs its own compatibility service.
+
+## Separately provisioned research service
+
 Start at **Home**. Choose English, 简体中文 or Bahasa Melayu. **Check connection** asks the default loopback service for its mode. It cannot verify access to a project. Use **Advanced connection** for another allowed loopback port. See [the graph host guide](../knowledge-graph-reads.md) for service configuration.
 
 Use the research access token issued by the local installation. Never paste a model provider key here. The token stays in this browser view. A new tab or a browser restart requires a fresh connection. Close or disconnect a view before leaving a shared computer.

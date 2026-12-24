@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { randomUUID, webcrypto } from 'node:crypto'
+import { createHash, randomUUID, webcrypto } from 'node:crypto'
+import { activityOrigin, logOrigin, reviewOrigin } from '../src/utils/nativeOrigin.js'
+import { nativeOriginCopy } from '../src/i18n/nativeOrigin.js'
 import { readFileSync } from 'node:fs'
 import { JSDOM } from 'jsdom'
 import { compileScript, parse } from '@vue/compiler-sfc'
@@ -72,6 +74,53 @@ async function mount(t, review, options = {}) {
   }
   return { root, find, field, props, calls, click, edit, change }
 }
+
+test('seed interpretation requires a successful setup action and preserves uncertain records', () => {
+  const post = { action_type: 'CREATE_POST', action_args: { content: 'Opening' }, success: true, round: 0 }
+  const origin = fields => {
+    const item = { ...post, ...fields }
+    return logOrigin(JSON.stringify(item), item)
+  }
+  assert.equal(origin({}), 'seed')
+  assert.equal(origin({ success: false }), 'unsuccessful')
+  assert.equal(origin({ event_type: 'round_start' }), '')
+  assert.equal(origin({ action_type: 'LIKE_POST' }), 'unknown')
+  assert.equal(origin({ action_type: 'FOLLOW' }), 'initial_follow')
+  assert.equal(origin({ action_type: 'DO_NOTHING', round: 2 }), 'abstained')
+  assert.equal(origin({ round: 2, action_args: { seed_transfer: {} } }), 'transfer')
+  assert.equal(origin({ round: 0, action_args: { propagation: {} } }), 'transfer')
+  assert.equal(origin({ round: 2 }), 'later')
+  assert.equal(logOrigin(JSON.stringify(post).replace('"round":0', '"round":1e-400'), post), 'unknown')
+  assert.equal(activityOrigin({ kind: 'selection', outcome: 'ineligible', round: 0 }), '')
+  assert.equal(activityOrigin({ kind: 'seed', outcome: 'committed', round: 2 }), 'seed')
+  assert.equal(activityOrigin({ kind: 'action', outcome: 'committed', action: 'REFRESH' }), 'exposure')
+})
+
+test('claim review labels the exact native occurrence and keeps literal evidence unchanged across languages', async t => {
+  const doc = record()
+  function native(index, item) {
+    const raw_json = JSON.stringify(item)
+    const record_sha256 = createHash('sha256').update(raw_json).digest('hex')
+    const id = `[[native:twitter:${index}:${record_sha256}]]`
+    return { kind: 'simulation', id, label: id, reference: id, index, platform: 'twitter', text: raw_json, raw_json, record_sha256 }
+  }
+  const seed = native(0, { round: 0, action_type: 'CREATE_POST', action_args: { content: malicious }, success: true })
+  const response = native(1, { event: { kind: 'action', outcome: 'committed', action: 'LIKE_POST', data: { origin: 'explicit' } },
+    dependencies: [{ kind: 'seed', outcome: 'committed' }] })
+  assert.equal(reviewOrigin({ ...seed, kind: 'source' }), '')
+  assert.equal(reviewOrigin({ ...seed, id: response.id }), '')
+  doc.evidence.push(seed, response)
+  doc.claims[0].refs = [seed.id, response.id]
+  const { root, props } = await mount(t, () => doc)
+  for (const locale of ['en', 'zh', 'ms']) {
+    props.locale = locale
+    await tick()
+    const copy = nativeOriginCopy(locale)
+    assert.deepEqual([...root.querySelectorAll('article.entry .native-origin')].map(e => e.textContent), [copy.seed, copy.explicit])
+    assert.equal(root.querySelector('article.entry blockquote').textContent, seed.raw_json)
+    assert.equal(root.querySelector('img'), null)
+  }
+})
 
 test('review messages cover all eight investigation locales', () => {
   const titles = new Set()
