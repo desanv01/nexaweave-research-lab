@@ -5,6 +5,23 @@ commit, installed revision, Windows build, mode and time before you start. Keep
 the reference files and expected answers outside the project. This checklist
 does not authorize a provider request, a release or a deployment.
 
+## Before starting a small cohort
+
+Inspect the saved hours, round interval and activity multipliers. A positive
+quota below one normally rounds down to zero, even for actors available all day.
+If every round has zero slots, save the original plan and prepare a **new**
+ordinary run with the minimum one-slot option enabled. Review the new cost,
+identities and schedule before Start. This option leaves a true zero at zero.
+Actors must still be eligible and pass the probability draw. Selection, a
+voluntary action and a delivered transfer require separate observations.
+Earlier preparations and checkpoint runs keep their original behavior.
+
+The reviewed upgrade from the previous Windows installation to the changed
+knowledge package requires an exact recognized package pair and empty native,
+question and report history. If the coordinator reports `runtime_changed`,
+preserve the original installation and its sealed backup. Do not edit a launch
+record, erase history or repeat a paid operation to get past the check.
+
 ## First session
 
 1. Follow [Install and open](personal-install.md#install-and-open). Confirm the

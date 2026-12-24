@@ -159,7 +159,26 @@ def _portable_rows(text):
     return rows
 
 
-def runtime_record(generation, app, *, restored=None):
+_PR317_RECORD = "0b959e114888db9067e13e0cd4148fbfc01519ee899aee7484f89e43cfc8e6a2"
+_PRELAUNCH_RECORD = "808a8f5a85592b976de6e7d0328e8952eb4da2bbd38cb64bba9b824236f2dc09"
+_UPDATED_RECORD = "2e601adaa4d71dcc934798add7d559d92f7a5fae915f5fb390a250f1fe439a00"
+_HISTORY = ("mf_native_launch.plans", "mf_native_execution.runs", "mf_actor.operations",
+            "mf_actor.conversations", "mf_actor.slots", "mf_report.plans", "mf_followup.turns")
+
+
+def _prelaunch_transition(body, before, after):
+    """Only accept the reviewed wheel transition before any native history exists."""
+    from .control import PR317, PRELAUNCH
+    source = body.get("revision")
+    expected = _PR317_RECORD if source in PR317 else _PRELAUNCH_RECORD if source == PRELAUNCH else None
+    tables = body.get("inventory", {}).get("tables", {})
+    empty = hashlib.sha256(b"").hexdigest()
+    return (expected is not None and before == expected and after == _UPDATED_RECORD
+            and all(tables.get(name) == [0, empty] and type(tables[name][0]) is int
+                    for name in _HISTORY))
+
+
+def runtime_record(generation, app, *, restored=None, backup=None):
     """Keep a launch identity across a relocation of the same verified overlay.
 
     Verify the current installation separately, including its new RECORD.
@@ -173,7 +192,15 @@ def runtime_record(generation, app, *, restored=None):
             return current
         require(path.stat().st_size <= 8 << 20, "runtime_record")
         original = json.loads(path.read_bytes())
-    require(_portable_rows(current) == _portable_rows(original), "runtime_changed")
+    previous, installed = _portable_rows(original), _portable_rows(current)
+    if previous != installed:
+        # A new pre-launch installation must carry its own identity. Never
+        # relabel changed code with the previous runtime's launch record.
+        def digest(rows):
+            return hashlib.sha256("".join(rows).encode()).hexdigest()
+        require(restored is not None and backup is not None
+                and _prelaunch_transition(backup, digest(previous), digest(installed)), "runtime_changed")
+        return current
     return original
 
 
@@ -214,7 +241,7 @@ def recover(generation, app, stores, folder, fingerprint):
     require(not target.exists(), "occupied_target")
     if "launch_record" in body:
         require(type(body["launch_record"]) is str, "runtime_record")
-        original = runtime_record(generation, app, restored=body["launch_record"])
+        original = runtime_record(generation, app, restored=body["launch_record"], backup=body)
         record(generation / "launch-record.json", original)
     require(shutil.disk_usage(generation).free > sum(v[0] for v in body["data"].values())
             + sum(v[0] for v in body["stores"].values()) + 128 * 1024**2, "restore_space")

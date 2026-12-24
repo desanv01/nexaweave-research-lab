@@ -43,6 +43,23 @@ class PersonalRecovery(unittest.TestCase):
             with authority.writer(self.root, self.folder):
                 self.fail()
 
+    def test_reviewed_prelaunch_upgrade_requires_empty_history_and_exact_pair(self):
+        import hashlib
+        empty = [0, hashlib.sha256(b"").hexdigest()]
+        tables = dict.fromkeys(recovery._HISTORY, empty)
+        for origin, old in [(control.PRELAUNCH, recovery._PRELAUNCH_RECORD),
+                            (control.PR317[1], recovery._PR317_RECORD)]:
+            def accepted(rows, source=origin, before=old, after=recovery._UPDATED_RECORD):
+                return recovery._prelaunch_transition(
+                    dict(revision=source, inventory=dict(tables=rows)), before, after)
+            self.assertTrue(accepted(tables))
+            self.assertFalse(accepted(tables, source="f"*40))
+            self.assertFalse(accepted(tables, before="a"*64))
+            self.assertFalse(accepted(tables, after="b"*64))
+            for key in tables:
+                self.assertFalse(accepted({k:v for k,v in tables.items() if k != key}))
+                self.assertFalse(accepted({**tables, key: [1, empty[1]]}))
+
     def test_relocation_preserves_launch_record_only_for_matching_code(self):
         app = self.folder / "app"
         path = app / recovery._RECORD

@@ -235,6 +235,13 @@ class PreparationRecord:
 _COLUMNS = ','.join(PreparationRecord.__dataclass_fields__)
 
 
+def _quota_floor(options):
+    controls = options.get('execution_controls', {})
+    if type(controls) is not dict or controls.get('positive_quota_floor', True) is not True:
+        raise ValueError
+    return 'positive_quota_floor' in controls
+
+
 def _record(row):
     if row is None:
         raise PreparationAuthorityError('not_found')
@@ -244,6 +251,7 @@ def _record(row):
         request = result.frozen['request']
         options = public.get('options', {}) if type(public) is dict else {}
         requested = request.get('options', {}) if type(request) is dict else {}
+        _quota_floor(options)
         if any(key in options or key in requested
                for key in (INFORMATION_BRIDGE, DYNAMIC_BRIDGE, PAIRED_CHECKPOINT_ROUND, 'execution_controls')):
             information_bridge_option(options, options['platforms'], max_rounds=options['max_rounds'])
@@ -367,6 +375,8 @@ def _restored_candidate(plan, ready, transfer_sha256, projection, frozen):
                     or pin['sha256'] != hashlib.sha256(member[1]).hexdigest()):
                 raise ValueError
         config = decode(dict(projection.files)['simulation_config.json'])
+        if _quota_floor(config) != _quota_floor(options):
+            raise ValueError
         validate_bridge_binding(options, config)
         validate_dynamic_bridge_binding(options, config)
         validate_paired_checkpoint_binding(options, config)
