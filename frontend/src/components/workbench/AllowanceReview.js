@@ -76,11 +76,11 @@ export default {
           ' · ' + c.routing + ' · ' + (c[routing?.destination] || c.unknown) +
           (routing?.model && routing.model !== props.model ? ' · ' + routing.model : '')]),
         props.kind && h('p', c.warning + ' ' + c[props.kind]),
-        props.kind && h('p', c.estimate + ' · ' + c.unknown + ' · ' + c.maximum + ' · ' + money(props.ceiling)),
+        props.kind && h('p', c.estimate + ' · ' + c.unknown + ' · ' + (data?.cap === null ? c.technical : c.maximum) + ' · ' + money(props.ceiling)),
         !operationId && h('div', { class: 'allowance-metrics' }, [
-          h('strong', c.available + ' · ' + money(data?.available)),
+          h('strong', data?.cap === null ? c.uncapped : c.available + ' · ' + money(data?.available)),
           h('span', c.held + ' · ' + money(data ? BigInt(data.reserved) + BigInt(data.uncertain) : null)),
-          props.kind && h('span', projection(c, locale.value, data?.available, props.ceiling)),
+          props.kind && data?.cap !== null && h('span', projection(c, locale.value, data?.available, props.ceiling)),
         ]),
         h('div', { class: 'allowance-buttons' }, controls),
         h('div', { role: 'status', 'aria-atomic': 'true' }, status),

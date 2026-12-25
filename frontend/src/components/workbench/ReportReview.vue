@@ -1,4 +1,5 @@
 <script setup>
+import { allowanceCopy } from '../../i18n/allowance.js'
 import { draftLanguage, outputCopy, outputLanguages as languages } from '../../i18n/outputLanguage.js'
 import { mayDeliver } from '../../api/access14.js'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
@@ -282,7 +283,7 @@ function preview() {
     const info = await props.review(snapshot(payload))
     if (!active() || planId !== payload.operation_id) return
     if (!info?.plan_sha256 || !info.model || !Number.isSafeInteger(info.ceiling_microusd) ||
-        !Number.isSafeInteger(info.available_microusd)) throw { code: 'invalid_reply' }
+        (info.available_microusd !== null && !Number.isSafeInteger(info.available_microusd))) throw { code: 'invalid_reply' }
     plan.value = { payload, info }
     await nextTick()
     editor.value?.focus()
@@ -291,7 +292,7 @@ function preview() {
 function start() {
   if (!plan.value || !canPlan.value) return
   const { payload, info } = plan.value
-  if (info.ceiling_microusd > info.available_microusd) return
+  if (info.available_microusd !== null && info.ceiling_microusd > info.available_microusd) return
   action(async active => {
     starting.value = true
     try {
@@ -720,14 +721,14 @@ onBeforeUnmount(resetReader)
           <dt>{{ t.language }}</dt><dd>{{ output[plan.payload.language] }}</dd>
           <dt>{{ t.model }}</dt><dd>{{ plan.info.model }}</dd>
           <dt>{{ t.ceiling }}</dt><dd>{{ plan.info.ceiling_microusd }} μUSD</dd>
-          <dt>{{ t.available }}</dt><dd>{{ plan.info.available_microusd }} μUSD</dd>
+          <dt>{{ t.available }}</dt><dd>{{ plan.info.available_microusd === null ? allowanceCopy(locale).uncapped : plan.info.available_microusd + ' μUSD' }}</dd>
         </dl>
         <small>{{ t.opId }} · {{ plan.payload.operation_id }}</small>
         <small>{{ plan.info.plan_sha256 }}</small>
         <button v-if="starting" id="review-cancel" type="button" :disabled="cancelling" @click="cancelGeneration">{{ t.cancel }}</button>
         <button v-else-if="uncertain" id="review-recover" type="button" :disabled="busy" @click="reopen(asReview(uncertain))">{{ t.retry }}</button>
         <button v-else id="review-start" type="button" class="primary"
-          :disabled="busy || !canPlan || plan.info.ceiling_microusd > plan.info.available_microusd" @click="start">{{ t.confirm }}</button>
+          :disabled="busy || !canPlan || (plan.info.available_microusd !== null && plan.info.ceiling_microusd > plan.info.available_microusd)" @click="start">{{ t.confirm }}</button>
       </div>
     </section>
   </section>

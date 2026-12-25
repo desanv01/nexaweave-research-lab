@@ -173,6 +173,12 @@ def _prelaunch_transition(body, before, after):
     expected = _PR317_RECORD if source in PR317 else _PRELAUNCH_RECORD if source == PRELAUNCH else None
     tables = body.get("inventory", {}).get("tables", {})
     empty = hashlib.sha256(b"").hexdigest()
+    if (source == "f11978c2924116983d6523c7b9305040fc83fd94" and before == _UPDATED_RECORD
+            and after == "0d06086b86f53257a9de0353c6a0b52eab7ccb1d62a905e142c5ed4681f701ab"):
+        # Only this exact verified distribution pair before any paid or native work.
+        return all(tables.get(name) == [0, empty] and type(tables[name][0]) is int
+                   for name in (*_HISTORY, "mf_execution.reservations", "mf_spending.operations",
+                                "mf_spending.calls"))
     return (expected is not None and before == expected and after == _UPDATED_RECORD
             and all(tables.get(name) == [0, empty] and type(tables[name][0]) is int
                     for name in _HISTORY))

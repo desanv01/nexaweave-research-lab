@@ -68,6 +68,30 @@ def _credential(path):
     return values[0][1]
 
 
+def personal_windows(account, price):
+    """Private build, scoped to the reviewed trial. No client-selected limits."""
+    from hashlib import sha256
+    if sha256(account.encode("ascii")).hexdigest() != "fba30d1a7c7b35efbb068b40d0c668f99d3ea6a034230e9b455be8725c62e5f5":
+        return {}
+
+    def reserve(count, wire, output, factor):
+        # Include maximum serialization overhead per message and tool entry,
+        # output tokens and per-request rounding. Keep protocol guards intact.
+        input_cost = (wire * factor + 256) * price["input_per_million"]
+        output_cost = output * price["output_per_million"]
+        return str(count * ((input_cost + output_cost + 999999) // 1000000 + price.get("per_item", 0)))
+
+    # Ingestion reserves an initial request and grows atomically as needed.
+    # All fixed-shape jobs cover their full server-side transport bounds.
+    return {
+        "KNOWLEDGE_INGESTION_CEILING_MICROUSD": reserve(1, 65536, 4096, 1),
+        "NEXAWEAVE_MANAGED_PREPARATION_CEILING_MICROUSD": reserve(304, 262144 + 4096, 4096, 2),
+        "NEXAWEAVE_MANAGED_NATIVE_CEILING_MICROUSD": reserve(32, 65536, 1024, 3),
+        "NEXAWEAVE_MANAGED_REPORT_CEILING_MICROUSD": reserve(64, 262144, 4096, 2),
+        "NEXAWEAVE_MANAGED_FOLLOWUP_CEILING_MICROUSD": reserve(8, 1048576, 4096, 2),
+    }
+
+
 def _hosted(assets):
     # A key is never authority. Missing or expired dispatch terms preserve
     # local reading, including the report and follow-up history hosts.
@@ -431,6 +455,8 @@ class Runtime:
                         KNOWLEDGE_RESEARCH_EMBEDDING_BASE_URL=embedding,
                         KNOWLEDGE_RESEARCH_EMBEDDING_DIMENSION="1024")
         dispatch = _hosted(self.assets)
+        if dispatch:
+            dispatch.update(personal_windows(identity["account"], self.assets["flash_policy"]["price"]))
         keys = dict(NEXAWEAVE_GRAPH_READ_KEY=_key(), NEXAWEAVE_GRAPH_OBSERVE_KEY=_key(),
                     NEXAWEAVE_GRAPH_VERIFY_KEY=_key())
         if dispatch:

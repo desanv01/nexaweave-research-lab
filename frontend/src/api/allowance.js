@@ -28,8 +28,11 @@ export function validateAllowance(value, operationId = null) {
   }
   if (!fields(value, keys) ||
       value.schema_version !== 1 || value.currency !== 'USD' || !costs(value) || !list(value.operations) ||
-      !totals.every(k => amount(value[k])) ||
-      totals.slice(1).reduce((sum, k) => sum + BigInt(value[k]), 0n) !== BigInt(value.cap)) reject()
+      !totals.slice(2).every(k => amount(value[k]))) reject()
+  if (value.cap !== null || value.available !== null) {
+    if (!amount(value.cap) || !amount(value.available) ||
+        totals.slice(1).reduce((sum, k) => sum + BigInt(value[k]), 0n) !== BigInt(value.cap)) reject()
+  }
   const operations = new Set(), calls = new Set()
   for (const op of value.operations) {
     if (!fields(op, ['operation_id', 'ceiling', 'state', 'confirmed', 'calculated', 'requests']) ||

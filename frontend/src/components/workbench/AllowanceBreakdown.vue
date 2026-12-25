@@ -37,15 +37,17 @@ async function save(op) {
     <template v-if="!snapshot.operationId">
       <dl>
         <div v-for="key in ['cap', 'accounted', 'reserved', 'uncertain', ...costFields]" :key="key">
-          <dt>{{ copy[key] }}</dt><dd :data-cost-field="key">{{ money(data[key]) }}</dd>
+          <dt>{{ copy[key] }}</dt><dd :data-cost-field="key">{{ key === 'cap' && data.cap === null ? copy.uncapped : money(data[key]) }}</dd>
         </div>
       </dl>
+      <template v-if="data.cap !== null">
       <label>{{ copy.scenario }}
         <input v-model="input" type="text" inputmode="decimal" autocomplete="off" maxlength="40"
           :aria-invalid="!!input && amount === null" aria-describedby="allowance-hint allowance-projection">
       </label>
       <p id="allowance-hint">{{ copy.hint }}</p>
       <output id="allowance-projection">{{ !input ? '' : amount === null ? copy.invalid : projection(copy, locale, data.available, amount) }}</output>
+      </template>
       <p>{{ copy.note }}</p>
     </template>
     <p v-if="data.uncertain !== '0'">{{ copy.pending }}</p>

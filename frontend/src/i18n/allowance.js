@@ -1,5 +1,5 @@
 const en = {
-  title: 'Project allowance', available: 'Available', held: 'Held', cap: 'Project cap', accounted: 'Accounted',
+  title: 'Project allowance', uncapped: 'No spending cap · provider charges apply', technical: 'Technical reservation', available: 'Available', held: 'Held', cap: 'Project cap', accounted: 'Accounted',
   reserved: 'Reserved', uncertain: 'Unresolved', confirmed: 'Confirmed charges', calculated: 'Calculated cost',
   maximum: 'Maximum', unknown: 'Unknown', checked: 'Checked', check: 'Check allowance', refresh: 'Refresh allowance',
   detail: 'Spending breakdown', inspect: 'Check operation costs', waiting: 'Checking allowance…',
@@ -19,7 +19,7 @@ const en = {
   states: { reserved: 'Reserved', started: 'Started', possible: 'Possibly sent', sent: 'Sent', charged: 'Charged', uncertain: 'Unresolved', released: 'Released', settled: 'Settled' },
 }
 const zh = {
-  title: '项目额度', available: '可用', held: '暂扣', cap: '项目上限', accounted: '已入账', reserved: '已预留', uncertain: '待核实',
+  title: '项目额度', uncapped: '不设支出上限 · 供应商仍会收费', technical: '技术预留', available: '可用', held: '暂扣', cap: '项目上限', accounted: '已入账', reserved: '已预留', uncertain: '待核实',
   confirmed: '已确认费用', calculated: '计算费用', maximum: '最高费用', unknown: '未知', checked: '查询时间', check: '查询额度', refresh: '刷新额度',
   detail: '支出明细', inspect: '查询操作费用', waiting: '正在查询额度…', error: '额度不可用。请核对权限后重试。', missing: '没有可用的操作费用记录。',
   pending: '费用核实前，待定金额仍会暂扣。重试前请查看原操作。', note: '可用额度已扣除已入账、预留和待核实的金额。计算费用与已确认费用分别列出。结算可能按保守上限入账。',
@@ -33,7 +33,7 @@ const zh = {
   states: { reserved: '已预留', started: '已开始', possible: '可能已发送', sent: '已发送', charged: '已收费', uncertain: '待核实', released: '已解除', settled: '已结算' },
 }
 const ms = {
-  title: 'Peruntukan projek', available: 'Baki tersedia', held: 'Ditahan', cap: 'Had projek', accounted: 'Direkodkan', reserved: 'Ditempah',
+  title: 'Peruntukan projek', uncapped: 'Tiada had perbelanjaan · caj penyedia dikenakan', technical: 'Rizab teknikal', available: 'Baki tersedia', held: 'Ditahan', cap: 'Had projek', accounted: 'Direkodkan', reserved: 'Ditempah',
   uncertain: 'Belum pasti', confirmed: 'Caj disahkan', calculated: 'Kos dikira', maximum: 'Kos maksimum', unknown: 'Tidak diketahui',
   checked: 'Disemak', check: 'Semak peruntukan', refresh: 'Muat semula peruntukan', detail: 'Pecahan perbelanjaan', inspect: 'Semak kos operasi',
   waiting: 'Menyemak peruntukan…', error: 'Peruntukan tidak tersedia. Semak akses dan cuba lagi.', missing: 'Tiada rekod kos tersedia bagi operasi ini.',

@@ -110,7 +110,8 @@ class RequestMeter:
             self._sequence += 1
             call_id = uuid5(self.owner[3], f"request-v1:{self.domain}:{self._sequence}")
             auth = self.ledger.reserve(*self.owner, call_id, policy=policy, input_sha256=digest,
-                                       input_tokens=input_tokens, output_tokens=output_tokens, items=items)
+                                       input_tokens=input_tokens, output_tokens=output_tokens, items=items,
+                                       ingestion=self.domain == "ingestion")
             self._calls[call_id] = auth
             try:
                 self._guard()

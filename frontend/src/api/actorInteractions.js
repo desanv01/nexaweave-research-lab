@@ -53,7 +53,7 @@ export function validateRoster(data, request) {
   if (data.expires_at != null) awareTimestamp(data.expires_at)
   if (data.available) {
     check(data.roster.length && digest(data.context_sha256) && text(data.model, 128))
-    check(number(data.remaining_microusd) && number(data.slot_ceiling_microusd))
+    check((data.remaining_microusd === null || number(data.remaining_microusd)) && number(data.slot_ceiling_microusd))
     if (data.mode === 'restored') check(digest(data.checkpoint_sha256))
   }
   return data

@@ -1,4 +1,5 @@
 <script setup>
+import { allowanceCopy } from '../../i18n/allowance.js'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { actorStates, audience, slotKey, validQuestions } from '../../api/actorInteractions.js'
 import { actorCopyFor } from '../../i18n/actorInteractions.js'
@@ -27,7 +28,7 @@ const wording = computed(() => {
 })
 const cost = computed(() => selected.value.length * roster.value?.slot_ceiling_microusd)
 const ready = computed(() => roster.value?.available && !expired.value && !busy.value &&
-  validQuestions(kind.value, selected.value.length, wording.value) && cost.value <= roster.value.remaining_microusd)
+  validQuestions(kind.value, selected.value.length, wording.value) && (roster.value.remaining_microusd === null || cost.value <= roster.value.remaining_microusd))
 const rows = computed(() => operation.value?.recipients || selected.value)
 const counts = computed(() => audience(rows.value))
 const active = computed(() => ['running', 'queued'].includes(operation.value?.state))
@@ -136,7 +137,7 @@ function plan() {
     source, mode, context_sha256, operation_id, kind: kind.value, language: language.value,
     recipients: rows.value, questions: wording.value, predecessor_sha256: predecessor.value?.artifact_sha256 ?? null,
   }, data => {
-    if (data.language !== language.value || data.model !== model || data.round !== round || data.ceiling_microusd !== cost.value || data.ceiling_microusd > remaining_microusd) {
+    if (data.language !== language.value || data.model !== model || data.round !== round || data.ceiling_microusd !== cost.value || (remaining_microusd !== null && data.ceiling_microusd > remaining_microusd)) {
       error.value = 'conflict'
       return
     }
@@ -276,7 +277,7 @@ function finish() {
       <p v-if="counts.unique < rows.length">{{ c.twin }}</p>
       <ol v-if="!operation"><li v-for="row in rows" :key="slotKey(row)">{{ label(row) }}</li></ol>
       <template v-if="roster?.available">
-        <p>{{ c.model }} · {{ roster.model }}<br>{{ c.remaining }} · {{ money(roster.remaining_microusd) }}<br>{{ c.perSlot }} · {{ money(roster.slot_ceiling_microusd) }}</p>
+        <p>{{ c.model }} · {{ roster.model }}<br>{{ c.remaining }} · {{ roster.remaining_microusd === null ? allowanceCopy(locale).uncapped : money(roster.remaining_microusd) }}<br>{{ c.perSlot }} · {{ money(roster.slot_ceiling_microusd) }}</p>
         <p v-if="!operation">{{ c.ceiling }} · {{ money(cost) }}</p>
       </template>
       <fieldset v-if="roster?.available && !operation && !expired" :disabled="busy || !!pendingId">
@@ -296,7 +297,7 @@ function finish() {
           </div>
           <button v-if="kind === 'survey'" type="button" :disabled="questions.length >= 10" @click="questions.push('')">{{ c.add }}</button>
         </template>
-        <p v-if="cost > roster.remaining_microusd" role="alert">{{ c.budget_denied }}</p>
+        <p v-if="roster.remaining_microusd !== null && cost > roster.remaining_microusd" role="alert">{{ c.budget_denied }}</p>
         <button type="button" class="primary actor-plan" :disabled="!ready" @click="plan">{{ c.plan }}</button>
       </fieldset>
     </div>

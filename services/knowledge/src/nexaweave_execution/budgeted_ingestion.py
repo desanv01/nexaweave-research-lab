@@ -11,6 +11,7 @@ from nexaweave_knowledge.ingestion import KnowledgeIngestionCoordinator
 from nexaweave_knowledge.operations import CompletionReceipt, OperationState, Conflict, InvalidTransition, _receipt
 from nexaweave_knowledge.source_bridge import IngestionPlan, SourceIngestionBridge
 
+from .budget import covers, same_ingestion_window
 from .budget import (BudgetBusy, BudgetConflict, BudgetDenied, BudgetLedger,
                      BudgetUncertain, ReservationState, _money, _transaction)
 
@@ -121,7 +122,7 @@ class BudgetedIngestion:
                 raise BudgetDenied()
             prior = self._ledger._row(conn, account_id, operation)
             if prior is not None:
-                if (prior.fingerprint != fingerprint or prior.ceiling_microusd != ceiling
+                if (prior.fingerprint != fingerprint or not same_ingestion_window(account_id, prior.ceiling_microusd, ceiling)
                         or prior.scope_group_id != scope.group_id or prior.episode_id != scope.episode_uuid(operation)
                         or prior.evidence_ids != evidence):
                     raise BudgetConflict()
@@ -139,7 +140,7 @@ class BudgetedIngestion:
                     raise BudgetBusy()
             else:
                 accounted, reserved, _ = self._ledger._totals(conn, account_id)
-                if ceiling > account[3] - accounted - reserved:
+                if not covers(account, accounted, reserved, ceiling):
                     raise BudgetDenied()
             conn.execute(
                 "INSERT INTO mf_knowledge.operations(group_id,operation_id,fingerprint,state) "
@@ -221,7 +222,7 @@ class BudgetedIngestion:
                 return (account[2] == plan.scope.project_id and parent is not None
                         and parent.state == ReservationState.started
                         and parent.attempt_id == reservation.attempt_id
-                        and parent.ceiling_microusd == reservation.ceiling_microusd
+                        and same_ingestion_window(account_id, parent.ceiling_microusd, reservation.ceiling_microusd)
                         and parent.scope_group_id == plan.scope.group_id
                         and parent.episode_id == plan.scope.episode_uuid(operation)
                         and parent.fingerprint == plan.request_fingerprint
