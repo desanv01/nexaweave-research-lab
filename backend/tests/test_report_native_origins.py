@@ -104,6 +104,44 @@ def test_resolvable_seed_citation_cannot_carry_a_reaction_claim(claim):
         validate_native_attribution('The public reacted.', frozen()[0])
 
 
+def test_repost_targets_post_identity_not_record_index():
+    context, _ = frozen()
+    ctx = deepcopy(context)
+    ctx['native_records']['twitter'] = [
+        record(post(), 2), record(post(result=json.dumps(dict(success=True, post_id=2))), 3),
+        record(post(1, action_type='REPOST', result=None,
+                    action_args=dict(reposted_id=2, new_post_id=5, original_content='private sample')), 9)]
+    prompt = connected_instruction(ctx, 'en')
+    line = next(line for line in prompt.splitlines() if 'Selected action metadata' in line)
+    facts = json.loads(line.split('per platform): ')[1])
+    assert [(r['index'], r['created_post_id']) for r in facts['twitter']] == [(2, 1), (3, 2), (9, 5)]
+    assert facts['twitter'][2]['target_post_id'] == 2
+    assert facts['twitter'][2]['target_record_index'] == 3
+    for extra in ([], [record(post(result=json.dumps(dict(success=True, post_id=2))), 4),
+                       ctx['native_records']['twitter'][1]]):
+        other = deepcopy(ctx)
+        other['native_records']['twitter'][1:2] = extra
+        assert 'target_record_index' not in connected_instruction(other, 'en')
+    assert 'private sample' not in prompt and 'People reacted voluntarily!' not in prompt
+    assert len(facts['reddit']) == 1
+    with pytest.raises(ReportError):
+        validate_native_attribution('The only simulation record mentioning the policy is the seed.', ctx)
+    validate_native_attribution('Of the two records examined, only one mentions the policy.', ctx)
+
+
+@pytest.mark.parametrize('denial', [
+    'No reaction record exists in this scope.',
+    '本范围内没有任何模拟回应。',
+    'Tiada reaksi simulasi dalam skop ini.',
+])
+def test_do_not_deny_recorded_activity_or_infer_public_opinion(denial):
+    context, pins = frozen(post(2, action_type='CREATE_COMMENT', result=None, action_args=dict(post_id=7)))
+    with pytest.raises(ReportError):
+        validate_native_attribution(denial, context)
+    validate_native_attribution('The simulated comment does not prove real public opinion. ' + pins[1], context)
+    validate_native_attribution(denial, frozen()[0])
+
+
 def test_journal_uses_selected_event_not_dependency_and_accepts_both_saved_previews():
     event = dict(event_id='abc', platform='reddit', round=1, kind='action', action='LIKE_POST',
                  outcome='committed', actor_id=0, native_id=7, data=dict(origin='explicit', post_id=1))

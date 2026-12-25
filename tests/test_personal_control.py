@@ -73,11 +73,12 @@ class PersonalOriginTests(unittest.TestCase):
 
     def test_upgrade_and_fresh_restore_preserve_sealed_origin(self):
         for revision in (HEAD, MERGE, control.BASE, control.PREVIEW, *control.REPORT_PREVIEWS,
-                         control.PAIRED_PREVIEW, control.CONTEXT_PREVIEW, TARGET):
+                         control.PAIRED_PREVIEW, control.CONTEXT_PREVIEW, control.PLAYBACK_PREVIEW, TARGET):
             for restore in (False, True):
                 with self.subTest(revision=revision, restore=restore):
                     tree = {control.PAIRED_PREVIEW: control.PAIRED_TREE,
-                            control.CONTEXT_PREVIEW: control.CONTEXT_TREE}.get(revision, TREE)
+                            control.CONTEXT_PREVIEW: control.CONTEXT_TREE,
+                            control.PLAYBACK_PREVIEW: control.PLAYBACK_TREE}.get(revision, TREE)
                     old, backup = self.original(revision, tree)
                     previous = old.active()
                     if restore:

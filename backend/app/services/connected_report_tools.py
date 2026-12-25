@@ -163,21 +163,82 @@ _NATIVE_POLICY = (
 )
 
 
+def _post_facts(record, origin):
+    """Only typed metadata from the admitted stream, never embedded prose."""
+    if origin not in ('initialization_seed', 'later_action'):
+        return None
+    row = json.loads(record['raw_json'])
+    action, args = row['action_type'], row['action_args']
+    fact = dict(index=record['index'], action=action, round=row['round'])
+    if action == 'CREATE_POST':
+        post_id = args.get('post_id')
+        if origin == 'initialization_seed':
+            result = row.get('result')
+            if isinstance(result, str):
+                try:
+                    result = json.loads(result)
+                except (ValueError, RecursionError):
+                    result = None
+            post_id = result.get('post_id') if type(result) is dict and result.get('success') is True else None
+        if _positive_id(post_id):
+            fact['created_post_id'] = post_id
+    elif action in ('REPOST', 'QUOTE_POST'):
+        target = args.get('reposted_id' if action == 'REPOST' else 'quoted_id')
+        if _positive_id(target):
+            fact['target_post_id'] = target
+        if _positive_id(args.get('new_post_id')):
+            fact['created_post_id'] = args['new_post_id']
+    elif action in ('CREATE_COMMENT', 'LIKE_POST', 'DISLIKE_POST') and _positive_id(args.get('post_id')):
+        fact['target_post_id'] = args['post_id']
+    return fact
+
+
 def _origin_instruction(context):
     # Compact per-platform offsets let the outline distinguish setup before any tool call.
     selected = {}
+    facts = {}
     for platform, records in context['native_records'].items():
         groups = {}
+        lane = []
         for record in records:
-            groups.setdefault(native_origin(context, platform, record), []).append(record['index'])
+            origin = native_origin(context, platform, record)
+            groups.setdefault(origin, []).append(record['index'])
+            if 'activity' not in context['binding'] and len(lane) < 32:
+                fact = _post_facts(record, origin)
+                if fact:
+                    lane.append(fact)
         if groups:
             selected[platform] = groups
+        if lane:
+            # A cited seed can have a different offset from its native ID.
+            # Leave absent and ambiguous targets unresolved.
+            indexes = {}
+            for fact in lane:
+                if 'created_post_id' in fact:
+                    indexes.setdefault(fact['created_post_id'], []).append(fact['index'])
+            for fact in lane:
+                matches = indexes.get(fact.get('target_post_id'), ())
+                if len(matches) == 1 and matches[0] < fact['index']:
+                    fact['target_record_index'] = matches[0]
+            facts[platform] = lane
     if not selected:
         return ''
     limit = ('' if any(origin in groups for groups in selected.values() for origin in _ACTOR_EFFECTS)
              else ' No successful later actor effect is identified in these selections.')
+    guidance = ''
+    if facts:
+        guidance = (
+            'Record indexes are not post IDs. Match target_post_id to created_post_id on the same '
+            'platform only. Never infer a link from a shared number, similar wording or position. '
+            'Separate simulated replies and endorsements from real public opinion. A sample cannot '
+            'establish that only one record mentions a topic or that no later responses exist. '
+            'Name the exact records examined and qualify missing evidence within that sample. '
+            'Mention conflicting simulated statements as simulation only. Label translations. '
+            'Use recorded_native_events to verify content before citing. '
+            'Selected action metadata (first 32 eligible records per platform): '
+            + encoded(facts).decode('utf-8') + '\n')
     return (_NATIVE_POLICY + limit + '\nSelected native origins by platform and record index: '
-            + encoded(selected).decode('utf-8') + '\n')
+            + encoded(selected).decode('utf-8') + '\n' + guidance)
 
 
 # Narrow contradiction check for new prose. This is not a support score, and
@@ -192,11 +253,47 @@ _QUALIFIED = re.compile(
     r"without|unsupported|lack|lacks|missing|tidak|tiada|bukan|belum|tanpa)\b"
     r"|并非|不是|不足|不能|无法|不代表|未能|没有|不等于|无证据|尚未|是否|[?？]", re.I)
 _NATIVE_PIN = re.compile(r'\[\[native:[^\[\]]+\]\]')
+_NO_SIMULATED_RESPONSE = re.compile(
+    r'\bno (?:simulated )?(?:reaction|response) records? exists? in (?:this|the selected) scope\b'
+    r'|\bthere (?:are|were) no simulated (?:responses|reactions) in (?:this|the selected) scope\b'
+    r'|(?:此|本|所选)范围内(?:没有|不存在)任何模拟(?:反应|回应)'
+    r'|tiada (?:reaksi|respons) simulasi dalam skop ini\b', re.I)
+_SINGLE_OBSERVATION = re.compile(
+    r'(?:^|[.!?]\s+)(?:the )?only (?:simulation|simulated|native) record '
+    r'(?:touching|mentioning|addressing|about|concerning)\b'
+    r'|(?:^|[。！？])(?:唯一|仅有)一条模拟记录(?:提及|涉及)'
+    r'|(?:^|[.!?]\s+)satu-satunya rekod simulasi yang (?:menyebut|membincangkan)\b', re.I | re.M)
+
+
+def _check_native_scope(prose, context, records):
+    # A tool page cannot prove topic-wide uniqueness. Reject blanket denials
+    # only on positive response evidence, never on a feed read or seed alone.
+    denial = _NO_SIMULATED_RESPONSE.search(prose)
+    unique = _SINGLE_OBSERVATION.search(prose)
+    if not (denial or unique):
+        return
+    posts = 0
+    for platform, rows in records.items():
+        for record in rows:
+            origin = native_origin(context, platform, record)
+            if origin not in (*_ACTOR_EFFECTS, 'initialization_seed'):
+                continue
+            raw = json.loads(record['raw_json'])
+            action = (raw['event']['action'] if 'activity' in context['binding']
+                      else raw['action_type'])
+            if action in ('CREATE_COMMENT', 'LIKE_POST', 'DISLIKE_POST', 'QUOTE_POST',
+                          'REPOST', 'LIKE_COMMENT', 'DISLIKE_COMMENT') and denial:
+                raise ReportError('report_failed')
+            if action in ('CREATE_POST', 'CREATE_COMMENT', 'QUOTE_POST', 'REPOST'):
+                posts += 1
+                if unique and posts > 1:
+                    raise ReportError('report_failed')
 
 
 def validate_native_attribution(prose, context):
     """Stop clear reaction claims resting solely on non-response occurrences."""
     records = context.get('native_records', {})
+    _check_native_scope(prose, context, records)
     if not any(records.values()) or not (_REACTION.search(prose) or re.search(r'\breactions?\b', prose, re.I)):
         return
     effects = {'[[native:%s:%d:%s]]' % (platform, r['index'], r['record_sha256'])
