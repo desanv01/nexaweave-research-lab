@@ -58,6 +58,16 @@ with funds remaining. Stop and inspect the plan instead of resubmitting.
    exposure. To describe a response, find a separate successful later action
    and its target. If it is missing, record the gap. Simulated activity cannot
    establish public opinion or prove why someone acted.
+   For a report with a full native history, put a directive such as
+   `recorded_native_events(twitter:2,3,9)` on its own line in a follow-up.
+   Use one to three distinct offsets from the report on Twitter or Reddit.
+   Choose the platform and offsets in your evidence reader. Ask the question
+   on a separate line in your preferred language. This replaces optional
+   searches with one access-checked read per record. The answer must cite
+   each record. An unavailable or oversized record stops the turn before
+   generation. Download the tools file and compare the offsets and results.
+   Existing answers retain their original traces. A citation alone does
+   not demonstrate that the assistant requested a fresh lookup.
 4. In **Interactions**, distinguish the report assistant from the selected
    actor, and a recorded answer from a live or restored one. Check the roster
    and missing slots in a survey. Compare [controlled runs](controlled-experiments.md)

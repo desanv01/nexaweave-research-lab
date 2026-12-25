@@ -17,6 +17,7 @@ from nexaweave_execution.followup_contracts import (FollowupError, FILE_BYTES,
     validate_manifest, validate_conversation)
 from nexaweave_execution.report_contracts import validate_manifest as validate_parent_manifest
 from .connected_report_context import validate_context, validate_references
+from .connected_report_tools import exact_native_lookups, verify_native_lookups
 from .evidence_challenge import PREFIX, run_challenge, verify_challenge
 from .report_models import BoundedReportModelFactory
 from .report_process import _pin_terminal, _terminal_manifest, _track_descendants, _signal_owned_group, _remaining_cleanup_targets
@@ -267,10 +268,11 @@ def _child(connection,cancelled,frozen,factory,operation,parent_bundle,prior,dea
         agent=create_connected_report_agent(context,
             requirement=frozen['parent_requirement'],
             output_language=identity['options']['output_language'],model_client=model)
-        if 'source_context' in context:
-            agent.authorize_tool=authorize_tool
         question=identity['options']['question']
         challenge=question.startswith(PREFIX)
+        lookups=exact_native_lookups(context, question)
+        if 'source_context' in context or lookups:
+            agent.authorize_tool=authorize_tool
         if challenge:
             # Preserve the ordinary sidecar preflight. Exact passage and
             # event lookups do not add synthetic graph retrievals to it.
@@ -292,7 +294,7 @@ def _child(connection,cancelled,frozen,factory,operation,parent_bundle,prior,dea
             raise FollowupError('followup_failed')
         validate_references(answer,context,require_native='activity' in context['binding'])
         trace=result.get('executed_trace')
-        if type(trace) is not list or len(trace)>2 or any(type(item) is not dict
+        if type(trace) is not list or len(trace)>(len(lookups) or 2) or any(type(item) is not dict
                 or set(item)!= {'tool','parameters','observation'}
                 or item['tool'] not in allowed_tools or item['tool']=='interview_agents'
                 or type(item['parameters']) is not dict or type(item['observation']) is not str
@@ -303,6 +305,7 @@ def _child(connection,cancelled,frozen,factory,operation,parent_bundle,prior,dea
         else:
             from .activity_report import require_activity_lookup
             require_activity_lookup(context, trace)
+            verify_native_lookups(context, lookups, trace, answer)
         if len(encoded(trace))>FILE_BYTES:
             raise FollowupError('result_too_large')
         answer_sha=hashlib.sha256(answer.encode('utf-8')).hexdigest()
@@ -391,6 +394,8 @@ class FollowupProcess:
                 if time.monotonic()>=deadline:
                     raise FollowupError('timeout')
             admission_checkpoint()
+            lookups=exact_native_lookups(self.frozen['context'], self.frozen['identity']['options']['question'])
+            pending_reads=len(lookups)
             process.start(); child.close()
             if os.name=='nt':
                 from ..utils.owned_process import _WindowsJob
@@ -428,13 +433,16 @@ class FollowupProcess:
                             raise FollowupError('followup_uncertain')
                         reauthorize()
                         admission_checkpoint(); parent.send(('go',)); ready=True
-                    elif message==('access',) and ready and 'source_context' in self.frozen['context']:
+                    elif (message==('access',) and ready and
+                          (pending_reads or (not lookups and 'source_context' in self.frozen['context']))):
                         parent.send(('checking','access'))
                         reauthorize()
                         admission_checkpoint()
                         parent.send(('access',))
+                        if pending_reads:
+                            pending_reads-=1
                     elif (type(message) is tuple and len(message)==2 and message[0]=='request'
-                            and ready and type(message[1]) is int and message[1]==next_request
+                            and ready and not pending_reads and type(message[1]) is int and message[1]==next_request
                             and next_request<=self.frozen['identity']['limits']['max_calls']):
                         parent.send(('checking','admitted',next_request))
                         reauthorize()

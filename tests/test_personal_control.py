@@ -75,7 +75,7 @@ class PersonalOriginTests(unittest.TestCase):
         for revision in (HEAD, MERGE, control.BASE, control.PREVIEW, *control.REPORT_PREVIEWS,
                          control.PAIRED_PREVIEW, control.CONTEXT_PREVIEW, control.PLAYBACK_PREVIEW,
                          control.ATTRIBUTION_PREVIEW, control.FIELD_PREVIEW, control.OUTLINE_PREVIEW,
-                         control.RECOVERY_PREVIEW, control.READER_PREVIEW, TARGET):
+                         control.RECOVERY_PREVIEW, control.READER_PREVIEW, control.BRIEF_PREVIEW, TARGET):
             for restore in (False, True):
                 with self.subTest(revision=revision, restore=restore):
                     tree = {control.PAIRED_PREVIEW: control.PAIRED_TREE,
@@ -85,7 +85,8 @@ class PersonalOriginTests(unittest.TestCase):
                             control.FIELD_PREVIEW: control.FIELD_TREE,
                             control.OUTLINE_PREVIEW: control.OUTLINE_TREE,
                             control.RECOVERY_PREVIEW: control.RECOVERY_TREE,
-                            control.READER_PREVIEW: control.READER_TREE}.get(revision, TREE)
+                            control.READER_PREVIEW: control.READER_TREE,
+                            control.BRIEF_PREVIEW: control.BRIEF_TREE}.get(revision, TREE)
                     old, backup = self.original(revision, tree)
                     previous = old.active()
                     if restore:

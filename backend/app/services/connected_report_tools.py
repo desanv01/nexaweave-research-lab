@@ -2,7 +2,7 @@
 import hashlib
 import json
 import re
-from .connected_report_client import ReportError, encoded, exact, integer
+from .connected_report_client import ReportError, digest, encoded, exact, integer
 from .connected_report_context import admitted_source_passages, selected_coverage
 
 
@@ -440,6 +440,67 @@ class RecordedNativeEvents:
             raise
         except (ValueError, TypeError, KeyError):
             raise ReportError('invalid_request') from None
+
+
+def exact_native_lookups(context, question):
+    """Recognize one explicit command in the current turn, never report or history text."""
+    if (question.startswith('[Evidence] ') or 'recorded_native_events' not in question.lower()
+            or 'activity' in context['binding']):
+        return []
+    # A standalone directive also works with non-English question text.
+    directives = [s.strip() for s in question.splitlines()
+                  if re.match(r'\s*recorded_native_events\s*\(', s, re.I)]
+    if directives:
+        match = re.fullmatch(
+            r'recorded_native_events\(\s*(twitter|reddit)\s*:\s*'
+            r'([0-9]{1,4}(?:\s*,\s*[0-9]{1,4}){0,2})\s*\)', directives[0], re.I | re.ASCII)
+    else:
+        sentences = re.split(r'(?<=[.!?])\s+|[\r\n]+', question.strip())
+        commands = [s for s in sentences if re.match(
+            r'(?:look\s+up|inspect|retrieve)\s+\w+\s+offsets?\b', s, re.I)
+            and re.search(r'\b(?:with|using)\s+recorded_native_events\b', s, re.I)]
+        if not commands:
+            return []
+        match = re.fullmatch(
+            r'(?:look\s+up|inspect|retrieve)\s+(twitter|reddit)\s+offsets?\s+'
+            r'([0-9]{1,4}(?:\s*,\s*[0-9]{1,4}){0,2}(?:,?\s+and\s+[0-9]{1,4})?)'
+            r'(?:\s+separately)?\s+(?:with|using)\s+recorded_native_events\s*\(limit\s+1(?:\s+each)?\)[.!]?',
+            commands[0], re.I | re.ASCII)
+    if not match or question.lower().count('recorded_native_events') != 1:
+        raise ReportError('invalid_request')
+    platform, numbers = match[1].lower(), match[2]
+    offsets = [int(n) for n in re.findall(r'[0-9]+', numbers)]
+    admitted = {r['index'] for r in context['native_records'].get(platform, ())}
+    if len(offsets) > 3 or len(set(offsets)) != len(offsets) or not set(offsets) <= admitted:
+        raise ReportError('invalid_request')
+    return [dict(platform=platform, offset=i, limit=1) for i in offsets]
+
+
+def stable_native_observation(observation):
+    """Order wrapper fields consistently across the worker and the durable store.
+
+    Preserve raw_json, its digest and the reference exactly as recorded.
+    """
+    header, body = observation.split('\n', 1)
+    return header + '\n' + json.dumps(json.loads(body), sort_keys=True, ensure_ascii=False,
+                                      allow_nan=False, separators=(',', ':'))
+
+
+def verify_native_lookups(context, lookups, trace, answer):
+    """Reconstruct the complete typed trace from the frozen parent at publication."""
+    if not lookups:
+        return
+    read = RecordedNativeEvents(context)
+    expected = [dict(tool='recorded_native_events', parameters=p,
+                     observation=stable_native_observation(read(p)))
+                for p in lookups]
+    # Canonical JSON distinguishes bool, int and float unlike Python equality.
+    if digest(trace) != digest(expected) or any(len(t['observation']) > 1500 for t in expected):
+        raise ReportError('conflict')
+    pins = {json.loads(t['observation'].split('\n', 1)[1])['records'][0]['reference']
+            for t in expected}
+    if set(_NATIVE_PIN.findall(answer)) != pins:
+        raise ReportError('conflict')
 
 
 def lexical_selector(context):

@@ -12,7 +12,7 @@ from app.services.connected_report_client import ReportError, digest
 from app.services.connected_report_context import validate_context, validate_references
 from app.services.connected_report_tools import (
     RecordedNativeEvents, connected_instruction, native_origin, validate_native_attribution,
-    validate_inspection_claims,
+    exact_native_lookups, stable_native_observation, validate_inspection_claims, verify_native_lookups,
 )
 from test_connected_report_sources import selected_context, reset_references
 
@@ -63,6 +63,81 @@ def frozen(second=None):
     reset_references(context)
     admitted = validate_context(context)
     return admitted, ['[[' + key + ']]' for key in admitted['binding']['reference_keys'][-2:]]
+
+
+LOOKUP = 'Look up Twitter offsets 2, 3 and 9 separately with recorded_native_events (limit 1 each).'
+
+
+def test_explicit_followup_inspects_all_offsets_before_answer_and_binds_trace():
+    from app.services.knowledge_report_tools import NeutralCapabilityError
+    from app.services.report_agent import ReportStatus
+    from app.services.report_dependencies import create_connected_report_agent
+    context, _ = frozen()
+    records = [record(post(), i) for i in range(10)]
+    context['native_records']['twitter'] = records
+    context['binding']['coverage'][0].update(total_records=10, selected_records=10,
+                                           windows=[dict(offset=0, count=10)])
+    blob = ''.join(r['raw_json'] + '\n' for r in records).encode()
+    manifest = context['native_manifest']
+    next(f for f in manifest['files'] if f['name'] == 'twitter/actions.jsonl').update(
+        size=len(blob), sha256=hashlib.sha256(blob).hexdigest())
+    context['binding']['native']['evidence_sha256'] = digest(manifest)
+    reset_references(context)
+    question = 'Compare both editions. ' + LOOKUP + ' Cite each.'
+    params = [dict(platform='twitter', offset=i, limit=1) for i in (2, 3, 9)]
+    pins = ['[[native:twitter:%d:%s]]' % (i, records[i]['record_sha256']) for i in (2, 3, 9)]
+    calls = []
+
+    def chat(*, messages, temperature):
+        calls.append('model')
+        assert all(stable_native_observation(RecordedNativeEvents(context)(p)) in messages[-1]['content']
+                   for p in params)
+        return ' '.join(pins)
+
+    agent = create_connected_report_agent(context, requirement='Compare', output_language='en',
+                                          model_client=SimpleNamespace(chat=chat))
+    agent.authorize_tool = lambda: calls.append('access')
+    report = SimpleNamespace(status=ReportStatus.COMPLETED, graph_id=agent.graph_id, markdown_content='Report')
+    with pytest.raises(ReportError):
+        agent._chat_impl(question.replace('and 9', 'and 10'), [], _pinned_report=report)
+    assert calls == []
+    result = agent._chat_impl(question, [], _pinned_report=report)
+    assert calls == ['access'] * 3 + ['model']
+    trace, answer = result['executed_trace'], result['response']
+    assert exact_native_lookups(context, question) == params == [t['parameters'] for t in trace]
+    verify_native_lookups(context, params, trace, answer)
+    verify_native_lookups(json.loads(json.dumps(context, sort_keys=True)), params, trace, answer)
+    forged = deepcopy(trace)
+    forged[0]['parameters']['limit'] = True
+    for altered in ([], trace[:-1], trace[::-1], forged, [dict(trace[0], observation='fake'), *trace[1:]]):
+        with pytest.raises(ReportError):
+            verify_native_lookups(context, params, altered, answer)
+    with pytest.raises(ReportError):
+        verify_native_lookups(context, params, trace, ' '.join(pins[:-1]))
+    agent.recorded_native_events = lambda p: 'x' * 1500 + pins[0]
+    with pytest.raises(NeutralCapabilityError, match='result_too_large'):
+        agent._chat_impl(question, [], _pinned_report=report)
+    assert calls.count('model') == 1
+
+
+def test_exact_followup_command_is_bounded_and_separate_from_other_paths():
+    context, _ = frozen()
+    single = 'Look up Reddit offset 0 with recorded_native_events (limit 1).'
+    assert exact_native_lookups(context, single) == [dict(platform='reddit', offset=0, limit=1)]
+    for label in ('检索这条记录。', 'Semak rekod ini.', 'Check this record.'):
+        assert exact_native_lookups(context, label + '\nrecorded_native_events(reddit:0)') == [
+            dict(platform='reddit', offset=0, limit=1)]
+    for invalid in ('reddit:0,0', 'unknown:0', 'twitter:1,2,3,4', 'reddit:-1'):
+        with pytest.raises(ReportError):
+            exact_native_lookups(context, f'recorded_native_events({invalid})')
+    for prose in ('Do not ' + single, '[Evidence] ' + single, 'What are Twitter offsets 2, 3 and 9?'):
+        assert not exact_native_lookups(context, prose)
+    for bad in (single + ' ' + single, single.replace('limit 1', 'limit 2'),
+                single.replace('offset 0', 'offsets 0, 0'), single.replace('0', '-1')):
+        with pytest.raises(ReportError):
+            exact_native_lookups(context, bad)
+    context['binding']['activity'] = {}
+    assert not exact_native_lookups(context, single)
 
 
 @pytest.mark.parametrize('row,expected', [
