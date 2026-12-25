@@ -28,6 +28,22 @@ def install_overlay(source, app, revision, *, offline):
 
 
 class PersonalOriginTests(unittest.TestCase):
+    def test_playback_census_requires_bound_observer_and_rechecks_authority(self):
+        from unittest.mock import Mock
+        service = Mock(return_value=b'{"result":3}')
+        read = runtime._with_census(service)
+        with patch.object(runtime, "_group_counts", return_value=(12, 8)) as counts:
+            with self.assertRaises(ValueError):
+                read("read", "activity_census", b"{}")
+            service.assert_not_called()
+            self.assertEqual(read("observe", "activity_census", b"{}"),
+                             b'{"edges":8,"nodes":12,"result":3}')
+            service.assert_called_once_with("observe", "activity_verify_complete", b"{}")
+            counts.assert_called_once_with(service.settings, {"result": 3})
+            service.authorize.side_effect = ValueError("revoked")
+            with self.assertRaises(ValueError):
+                read("observe", "activity_census", b"{}")
+
     def setUp(self):
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.dict(os.environ, {"LOCALAPPDATA": str(self.base)}))
@@ -57,10 +73,11 @@ class PersonalOriginTests(unittest.TestCase):
 
     def test_upgrade_and_fresh_restore_preserve_sealed_origin(self):
         for revision in (HEAD, MERGE, control.BASE, control.PREVIEW, *control.REPORT_PREVIEWS,
-                         control.PAIRED_PREVIEW, TARGET):
+                         control.PAIRED_PREVIEW, control.CONTEXT_PREVIEW, TARGET):
             for restore in (False, True):
                 with self.subTest(revision=revision, restore=restore):
-                    tree = control.PAIRED_TREE if revision == control.PAIRED_PREVIEW else TREE
+                    tree = {control.PAIRED_PREVIEW: control.PAIRED_TREE,
+                            control.CONTEXT_PREVIEW: control.CONTEXT_TREE}.get(revision, TREE)
                     old, backup = self.original(revision, tree)
                     previous = old.active()
                     if restore:

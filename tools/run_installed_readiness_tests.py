@@ -187,7 +187,7 @@ STARTUP = (
     ("backend/app/services/native_paired_simulation.py", 23559, "80094a4558edb88de4147dc3122bd762335cb796388896b5df304b36320d2f93"),
     ("backend/app/services/native_observations_client.py", 24502, "02931b24592e317dfad8293a96d00ae5e6e88c92ec2f303d463eeae3bf33ff67"),
     ("backend/app/services/native_interventions.py", 2779, "e9287b38641ce087af7d5660846567caf7e61d73669ae8401b69feaac2efff0b"),
-    ("backend/app/services/experiment_recording.py", 37025, "e75bebdb4916f6db407477ba0955fd9ead9420776ae032482cdafdbb14cb5bb9"),
+    ("backend/app/services/experiment_recording.py", 39460, "a8f0babe5dcbd1784ff21a9d9e2ba50230e27beda26f2edd0c07b760dbabdb09"),
     ("backend/app/services/checkpoint_history.py", 23872, "35449763f5fe8713dfe6eb056cdbe35740c7f7daee765b6eb652fdb7a753537c"),
     ("backend/app/services/review_research.py", 41110, "1612f9f713ed453ea4eb69cba21f8a9d864e48337e584a8ecb09962832c40758"),
     ("backend/app/services/review_artifacts.py", 6744, "2c92961d36947b039ba2ad1e51eb29d4b9fef236544addb0d99940a037903da1"),

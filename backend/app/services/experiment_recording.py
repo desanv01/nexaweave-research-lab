@@ -260,7 +260,6 @@ def _journal(launch, row, native, coverage, verify):
     from nexaweave_execution import activity_journal as journal
     request = row.request
     events, projections, models = [], [], []
-    driver = None
     offsets = Counter()
     with journal._transaction(launch.connect, snapshot=True) as conn:
         origin = journal._authority(conn, request, launch.scope_dto)
@@ -284,14 +283,20 @@ def _journal(launch, row, native, coverage, verify):
                 projections.append(projection.checksum)
             events.append(event)
     status = 'unavailable'
+    driver = None
+    census = None
     if not events:
         coverage.add('journal_unavailable')
     elif len(events) != len(projections):
         status = 'blocked' if any(e['graph_state'] == 'blocked' for e in events) else 'pending'
         coverage.add('graph_pending')
     else:
-        driver = getattr(getattr(launch, 'activity', None), 'driver', None)
-        if verify and driver is not None:
+        service = getattr(launch, 'activity', None)
+        if verify and getattr(service, 'observe', None) is not None:
+            census = _remote_census(service.observe, row, len(events))
+            status = 'verified'
+        elif verify and getattr(service, 'driver', None) is not None:
+            driver = service.driver
             observed = journal.ActivityJournal(launch.connect, root=launch.preparation.root)
             _require(observed.verify_complete(request, launch.scope_dto, driver) == len(events))
             status = 'verified'
@@ -300,8 +305,27 @@ def _journal(launch, row, native, coverage, verify):
     graph = dict(state=status, verified=len(projections), total=len(events),
                  projection_sha256=digest(projections))
     from .experiment_projection import reconstruct
-    logical = reconstruct(origin, models, driver=driver if status == 'verified' else None) if events else None
+    logical = reconstruct(origin, models, driver=driver) if events else None
+    if census is not None:
+        _require(census == (logical['nodes'], logical['edges']))
     return events, graph, logical
+
+
+def _remote_census(observe, row, count):
+    from nexaweave_knowledge.graph_channel import call
+    from .run_activity import _activity_identity
+    from .preparation_client import canonical
+    command = _activity_identity(row)
+    raw = call(observe[0], 'observe', observe[1], 'activity_census',
+               canonical(command), limit=4096, timeout=110)
+    try:
+        value = json.loads(raw)
+        nodes, edges = value['nodes'], value['edges']
+        _require(all(type(k) is int and k >= 0 for k in (nodes, edges)))
+        _require(canonical(dict(command, result=count, nodes=nodes, edges=edges)) == raw)
+        return nodes, edges
+    except (KeyError, TypeError, ValueError, RecursionError):
+        raise NativeObservationsError('invalid_reply') from None
 
 
 def _application(request, events, coverage):
@@ -364,13 +388,31 @@ def _reconcile(platform, lane, trace, journal, *, prefix, final, reddit):
         return False
     # Sign-up and automatic refresh are native housekeeping. Explicit refresh
     # decisions remain visible in the journal even when no post was produced.
-    logged = [(e['actor_id'], e['kind']) for e in lane if e['success'] is True and e['kind'] != 'REFRESH']
-    durable = [value for value in trace.values() if value[1] not in ('SIGN_UP', 'REFRESH')]
-    if logged != durable:
+    # A search with zero hits still has a native trace. Count it only when
+    # its occurrence, empty result and query also match the activity journal.
+    empty = Counter()
+    durable = [(key, value) for key, value in trace.items() if value[1] not in ('SIGN_UP', 'REFRESH')]
+    logged = []
+    for index, event in enumerate(lane):
+        kind = event['kind']
+        if (event['success'] is False and kind in ('SEARCH_USER', 'SEARCH_POSTS')
+                and event['record'].get('result') == 'empty'):
+            args = event['record']['action_args']
+            ids = ('user_ids',) if kind == 'SEARCH_USER' else ('post_ids', 'comment_ids')
+            if type(args.get('query')) is not str or any(args.get(k) != [] for k in ids):
+                return False
+            if len(logged) >= len(durable):
+                return False
+            if index >= prefix:
+                empty[durable[len(logged)][0], event['round'], event['actor_id'], kind, args['query']] += 1
+        elif event['success'] is not True or kind == 'REFRESH':
+            continue
+        logged.append((event['actor_id'], kind))
+    if logged != [value for _, value in durable]:
         return False
     observed = [e for e in journal if e['platform'] == platform and not e['data'].get('inherited')]
     if not observed:
-        return True  # Independently marked journal unavailable by the caller.
+        return not empty  # Independently marked journal unavailable by the caller.
     projected = Counter()
     for e in observed:
         key = e['native_id']
@@ -378,11 +420,16 @@ def _reconcile(platform, lane, trace, journal, *, prefix, final, reddit):
             continue
         if trace.get(key) != (e['actor_id'], e['action']):
             return False
+        if e['outcome'] == 'empty' and e['action'] in ('SEARCH_USER', 'SEARCH_POSTS'):
+            ids = ('user_ids',) if e['action'] == 'SEARCH_USER' else ('post_ids', 'comment_ids')
+            if type(e['data'].get('query')) is not str or any(e['data'].get(k) != [] for k in ids):
+                return False
+            empty[key, e['round'], e['actor_id'], e['action'], e['data']['query']] -= 1
         if e['outcome'] == 'committed':
             projected[e['round'], e['actor_id'], e['action']] += 1
     occurrences = Counter((e['round'], e['actor_id'], e['kind']) for e in lane[prefix:]
                           if e['success'] is True)
-    return not (projected - occurrences)
+    return not any(empty.values()) and not (projected - occurrences)
 
 
 _INCOMPLETE = {'unverified_totals', 'partial', 'missing_boundary'}

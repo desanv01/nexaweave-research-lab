@@ -299,7 +299,7 @@ class SharedCallBoundary:
                 raise NativeModelBoundExceeded()
             self.calls += 1
 
-    def accept(self, response, counter):
+    def accept(self, response, counter, *, hosted=False):
         # Streaming would escape the response/deadline boundary.
         try:
             if self.clock() >= self.deadline or not hasattr(response,'choices'):
@@ -310,10 +310,19 @@ class SharedCallBoundary:
             for choice in response.choices:
                 message = choice.message
                 messages.append(message.model_dump(exclude_none=True))
-            measured = counter.count_tokens_from_messages(messages)
-            if type(measured) is not int or not 0<=measured<=self.limits['max_output_tokens']:
-                raise ValueError
-            if count is None:count=measured
+            if hosted:
+                # The managed counter measures UTF-8 bytes including tool framing.
+                # Require provider usage for tokens and bound message bytes separately.
+                if (len(messages) != 1 or type(count) is not int or count <= 0
+                        or response.choices[0].finish_reason not in ('stop', 'tool_calls')
+                        or len(_local_json(messages)) > 4096 + 16 * self.limits['max_output_tokens']):
+                    raise ValueError
+            else:
+                measured = counter.count_tokens_from_messages(messages)
+                if type(measured) is not int or not 0 <= measured <= self.limits['max_output_tokens']:
+                    raise ValueError
+                if count is None:
+                    count = measured
             if type(count) is not int or not 0 <= count <= self.limits['max_output_tokens']:
                 raise ValueError
             # Bound tool arguments/content as well as reported usage.
@@ -461,11 +470,13 @@ class BoundedNativeModelFactory:
 
             def _run(self,messages,response_format=None,tools=None):
                 boundary.admit(messages,response_format,tools)
-                return boundary.accept(self.backend.run(messages,response_format=response_format,tools=tools),self.token_counter)
+                result = self.backend.run(messages, response_format=response_format, tools=tools)
+                return boundary.accept(result, self.token_counter, hosted=self_mode == 'hosted')
 
             async def _arun(self,messages,response_format=None,tools=None):
                 boundary.admit(messages,response_format,tools)
-                return boundary.accept(await self.backend.arun(messages,response_format=response_format,tools=tools),self.token_counter)
+                result = await self.backend.arun(messages, response_format=response_format, tools=tools)
+                return boundary.accept(result, self.token_counter, hosted=self_mode == 'hosted')
 
         self_mode=self.mode
         transport_seconds=min(self.transport_timeout_seconds,self.limits['max_run_seconds'])

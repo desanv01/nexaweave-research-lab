@@ -206,7 +206,12 @@ def test_managed_context_budget_is_independent_of_reply_limit(tmp_path, monkeypa
             body = json.loads(raw)
             wire, _ = _flash_body(body, "native")
             requests.append((len(wire), body["max_tokens"]))
-            return stub._response(body["tools"])
+            from openai.types.completion_usage import CompletionUsage
+            reply = stub._response(body["tools"])
+            reply.usage = CompletionUsage(prompt_tokens=2000, completion_tokens=510, total_tokens=2510)
+            reply.choices[0].message.tool_calls[0].function.arguments = json.dumps(
+                {"content": "研究图书馆。" * 60}, ensure_ascii=False)
+            return reply
 
     limits = dict(max_calls=8, max_input_bytes=input_bytes, max_output_tokens=1024, max_run_seconds=120)
     factory = BoundedNativeModelFactory(("twitter", "reddit"), limits,
