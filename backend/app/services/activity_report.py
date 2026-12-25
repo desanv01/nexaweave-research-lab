@@ -90,8 +90,11 @@ def require_activity_lookup(context, trace):
     params = dict(platform=s['platform'], offset=s['platform_index'], limit=1)
     for entry in trace:
         if entry['tool'] == 'recorded_native_events' and _canonical(entry['parameters']) == _canonical(params):
-            if entry['observation'] == RecordedNativeEvents(context)(params)[:1500]:
-                return
+            tool = RecordedNativeEvents(context)
+            # Archived follow-ups bind the original preview byte for byte.
+            for legacy in (True, False):
+                if entry['observation'] == tool(params, legacy_preview=legacy)[:1500]:
+                    return
     raise ReportError('conflict')
 
 

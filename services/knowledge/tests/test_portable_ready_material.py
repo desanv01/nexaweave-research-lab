@@ -82,6 +82,14 @@ def test_portable_ranked_controls_preserve_exact_percentage():
     restored = portable_execution_controls(config, ["twitter"], 2)
     assert restored["ranked"] and restored["agent_activity"][0]["probability_percent"] == 29
     assert controls["agent_activity"][0]["activity_probability"] == 0.29
+    assert "positive_quota_floor" not in restored
+    def with_floor(value):
+        return portable_execution_controls(
+            dict(config, execution_controls=dict(controls, positive_quota_floor=value)), ["twitter"], 2)
+    assert with_floor(True)["positive_quota_floor"] is True
+    for malformed in (1, False, None, "true"):
+        with pytest.raises(ValueError):
+            with_floor(malformed)
     for invalid in ({"feed_policy_version": 1}, dict(config, feed_policy_version=True),
                     dict(config, execution_controls=dict(controls, agent_activity=[
                         {"agent_id": 0, "activity_probability": 0.299}]))):

@@ -586,6 +586,9 @@ def read_result(method, value, graph_id, scope, payload):
 
 def _configuration_projection(raw, options, simulation_id, project_id, graph_id):
     config = _json_object(raw)
+    if 'execution_controls' in options or 'execution_controls' in config:
+        from .feed_policy import validate
+        validate(options, config)
     if (config['simulation_id'] != simulation_id or config['project_id'] != project_id
             or config['graph_id'] != graph_id or config['simulation_requirement'] != options['simulation_requirement']):
         raise ValueError

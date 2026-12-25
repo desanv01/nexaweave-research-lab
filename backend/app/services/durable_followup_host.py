@@ -11,12 +11,13 @@ from nexaweave_execution.followup_contracts import (FollowupError, DEFAULT_LIMIT
     FILE_BYTES, KINDS, budget_fingerprint, digest, encoded, validate_payload,
     validate_limits, validate_result, validate_read, validate_download,
     validate_history_page, validate_manifest, validate_receipt)
-from nexaweave_execution.followup_contracts import validate_conversation
+from nexaweave_execution.followup_contracts import strict_json, validate_conversation
 from .connected_followup_context import freeze_parent, verify_frozen_parent
 from .followup_process import (FollowupProcess, followup_files, prior_conversation,
     reserve_conversation, conversation_document)
 from .report_models import BoundedReportModelFactory
 from .connected_report_context import ReportError, check_input_references, validate_references
+from .connected_report_tools import exact_native_lookups, verify_native_lookups
 
 
 def _check_selected_history(context, pairs, question=''):
@@ -117,6 +118,11 @@ class DurableFollowupHost:
         if payload['question'].startswith('[Evidence] '):
             from .evidence_challenge import validate_selection
             validate_selection(payload['question'], context, bundle['full_report.md'].decode('utf-8'))
+        else:
+            try:
+                exact_native_lookups(context, payload['question'])
+            except ReportError:
+                raise FollowupError('invalid_request') from None
         history=self.store.latest(self.principal,payload['report_id'],payload['report_plan_sha256'])
         _check_selected_history(context, history['pairs'], payload['question'])
         if payload['expected_history_sha256'] is not None and payload['expected_history_sha256']!=history['head_sha256']:
@@ -344,12 +350,17 @@ class DurableFollowupHost:
                     or type(after_evidence.get('retrievals')) is not list
                     or len(after_evidence['retrievals'])>1000):
                 raise FollowupError('conflict')
-            trace=json.loads(content['tool_trace.json'])
+            question = row.frozen['identity']['options']['question']
+            lookups = exact_native_lookups(context, question)
+            try:
+                trace = strict_json(content['tool_trace.json'])
+            except ValueError:
+                raise FollowupError('conflict') from None
             if (type(trace) is not dict or set(trace)!={'schema_version','executed'}
                     or type(trace['schema_version']) is not int or trace['schema_version']!=1
-                    or type(trace['executed']) is not list or len(trace['executed'])>2):
+                    or type(trace['executed']) is not list or len(trace['executed'])>(len(lookups) or 2)):
                 raise FollowupError('conflict')
-            challenge = row.frozen['identity']['options']['question'].startswith('[Evidence] ')
+            challenge = question.startswith('[Evidence] ')
             tools = ('recorded_native_events','quick_search','panorama_search','insight_forge')
             if challenge:
                 tools += ('source_passages',)
@@ -366,6 +377,10 @@ class DurableFollowupHost:
             else:
                 from .activity_report import require_activity_lookup
                 require_activity_lookup(context, trace['executed'])
+                try:
+                    verify_native_lookups(context, lookups, trace['executed'], answer)
+                except ReportError:
+                    raise FollowupError('conflict') from None
             receipt=dict(schema_version=1,turn_id=str(row.turn_id),plan_sha256=row.plan_sha256,
                 parent_report_id=report['report_id'],parent_report_plan_sha256=report['plan_sha256'],
                 parent_report_receipt_sha256=report['receipt_sha256'],

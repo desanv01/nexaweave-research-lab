@@ -180,6 +180,8 @@ const phrases = {
   probability: ['Activity probability check', '活跃概率检查', 'Semakan kebarangkalian aktiviti'],
   missing_actor: ['Account unavailable', '账号不可用', 'Akaun tidak tersedia'],
   no_tool_call: ['No tool call', '未调用工具', 'Tiada panggilan alat'],
+  context_limit: ['Actor input exceeded the context limit', '角色输入超出上下文限制', 'Input pelaku melebihi had konteks'],
+  turn_terminated: ['Actor turn ended early', '角色回合提前结束', 'Giliran pelaku tamat awal'],
   signup: ['Account created', '已创建账号', 'Akaun dicipta'],
   interrupted_turn: ['Turn interrupted', '回合中断', 'Giliran terganggu'],
   model_error: ['Model request failed', '模型请求失败', 'Permintaan model gagal'],

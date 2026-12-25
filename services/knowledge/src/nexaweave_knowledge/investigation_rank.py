@@ -154,6 +154,33 @@ def _page_votes(question, passages):
             not terms.isdisjoint(_tokens(_normalize_days(row["excerpt"])))}
 
 
+def _defer_repeated_logs(question, passages, ranks, scores, check):
+    """Diversify semantic-only searches without dropping individual occurrences."""
+    if ranks["lexical"] or ranks["graph"] or any(c.isdecimal() for c in question):
+        return
+    seen = set()
+    for key in ranks["embedding"]:
+        check()
+        lines = passages[key]["excerpt"].strip().splitlines()
+        if len(lines) < 3:
+            continue
+        # Only the leading row counter may vary. Preserve amounts, dates,
+        # statuses and every other character of the message itself.
+        first = re.fullmatch(r"([^\W\d_]{1,24}\s+)?\d{1,12}([.:)]\s+.+)", lines[0])
+        if not first:
+            continue
+        prefix, body = first[1] or "", first[2]
+        counters = [line[len(prefix):-len(body)] for line in lines
+                    if line.startswith(prefix) and line.endswith(body)]
+        if (len(set(counters)) != len(lines) or
+                not all(len(value) <= 12 and value.isdecimal() for value in counters)):
+            continue
+        template = (prefix, body)
+        if template in seen:
+            scores[key] /= len(scores) + 1
+        seen.add(template)
+
+
 def _rankings(question, passages, edges, methods, limit, check, embed, rerank):
     check()
     if (not _text(question, 2000) or type(limit) is not int or not 1 <= limit <= 1000
@@ -200,6 +227,7 @@ def _rankings(question, passages, edges, methods, limit, check, embed, rerank):
                            for name in components if key in ranks[name]) + page_votes.get(key, 0.0)
             for key in ids
         }
+        _defer_repeated_logs(question, by_id, ranks, scores["hybrid"], check)
         order = _ordered(scores["hybrid"])
         ranks["hybrid"] = {key: i for i, key in enumerate(order, 1)}
         if "reranked" in methods:

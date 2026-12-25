@@ -6,6 +6,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { reportIdentity, validateConnectedReportResult, validateConnectedReportRead } from '../../api/connectedReports.js'
 import { reportCitations, challengeQuestion, matchesParent } from '../../api/evidenceChallenge.js'
 import { challengeCopy } from '../../i18n/evidenceChallenge.js'
+import { nativeOriginCopy } from '../../i18n/nativeOrigin.js'
 import { connectedFollowupPayload, followupIdentity, followupSnapshot, newFollowupId, validateConnectedFollowupResult, validateConnectedFollowupRead, validateConnectedFollowupDownload, validateConnectedFollowupHistory } from '../../api/connectedFollowups.js'
 import { connectedFollowupsCopyFor, connectedFollowupsError } from '../../i18n/connectedFollowups.js'
 import { MAX_MARKDOWN_CHARS, renderSafeMarkdown } from '../../utils/safeMarkdown.js'
@@ -292,6 +293,7 @@ async function savePrepared() {
       <div class="challenge-columns" :class="{ split: challenge && reportRead }">
         <section v-if="challenge && reportRead" class="challenge-panel" aria-labelledby="challenge-title">
           <h3 id="challenge-title" ref="citationPanel" tabindex="-1">{{ labels.heading }}</h3>
+          <p v-if="citations.some(c => c.native)" class="native-origin">{{ nativeOriginCopy(locale).guide }}</p>
           <details><summary>{{ labels.full }}</summary><pre class="literal" :lang="reportRead.report.options.output_language" dir="auto">{{ reportRead.content }}</pre></details>
           <p role="status">{{ labels.selected }} · {{ pinned.length }} / 6</p>
           <label v-for="citation in citations" :key="citation.key" class="challenge-pin">
@@ -335,6 +337,7 @@ async function savePrepared() {
       <p>{{ copy.question }} · {{ content.turn.options.question }}</p>
       <button v-if="!selected || !matchesParent(content.turn, selected)" type="button" :disabled="locked" @click="readCitations(content.turn)">{{ labels.original }}</button>
       <h4>{{ labels.evidence }}</h4>
+      <p v-if="content.turn.binding.native_binding.reference_keys.some(k => k.startsWith('native:'))" class="native-origin">{{ nativeOriginCopy(locale).guide }}</p>
       <p>{{ labels.warning }}</p>
       <div class="actions">
         <button v-for="kind in ['tools', 'evidence', 'native_evidence']" :key="kind" type="button"

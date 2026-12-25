@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.services.experiment_recording import (
-    _application, _counts, _difference, _log, _ordered, validate_request,
+    _application, _counts, _difference, _log, _ordered, _reconcile, validate_request,
 )
 from app.services.native_observations_client import NativeObservationsError
 
@@ -25,6 +25,30 @@ def fixture():
 def read(rows, coverage=None):
     return _log('twitter', b'\n'.join(json.dumps(row).encode() for row in rows),
                 set() if coverage is None else coverage, boundary='simulation_end')
+
+
+@pytest.mark.parametrize("action,ids", [("SEARCH_USER", {"user_ids": []}),
+                                        ("SEARCH_POSTS", {"post_ids": [], "comment_ids": []})])
+def test_empty_search_needs_all_three_witnesses(action, ids):
+    args = dict(ids, query="library")
+    item = dict(round=1, actor_id=2, kind=action, success=False,
+                record=dict(result="empty", action_args=args))
+    trace = {9: (2, action)}
+    event = dict(round=1, actor_id=2, kind="action", action=action, platform="reddit",
+                 native_id=9, data=dict(args), outcome="empty")
+    def matches(events):
+        return _reconcile("reddit", [item], trace, events, prefix=0, final=1, reddit=True)
+    assert matches([event])
+    assert not matches([]) and not matches([event, event])
+    assert not matches([dict(event, round=2)]) and not matches([dict(event, native_id=10)])
+    assert not matches([dict(event, data=dict(args, query="foreign"))])
+    assert not matches([dict(event, outcome="committed")])
+    assert not matches([dict(event, data={})])
+    assert _reconcile("reddit", [item], trace, [], prefix=1, final=1, reddit=True)
+    assert not _reconcile("reddit", [item, item], {9: trace[9], 10: trace[9]},
+                          [event, event], prefix=0, final=1, reddit=True)
+    args[next(iter(ids))] = [42]
+    assert not matches([event])
 
 
 def test_rebuild_preserves_round_zero_failed_and_identical_occurrences():

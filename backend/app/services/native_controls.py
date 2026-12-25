@@ -87,7 +87,9 @@ def parse_execution_controls(config, platforms, agent_ids):
         return None
     value = config["execution_controls"]
     _fields(value, ("schema_version", "recommendation_presets", "initial_follows",
-                    "agent_activity"), ("schema_version",))
+                    "agent_activity", "positive_quota_floor"), ("schema_version",))
+    if value.get("positive_quota_floor", True) is not True:
+        raise ValueError("invalid positive quota floor")
     if type(value["schema_version"]) is not int or value["schema_version"] != 1:
         raise ValueError("invalid native controls version")
     ids = set(agent_ids)

@@ -17,6 +17,34 @@ BASE = "f0d9abf0d49d6e9094a3e55bc02b58ccf70d049e"
 PREVIEW = "02cc2388df70889726595a08fc339b522a3b4b26"
 REPORT_PREVIEWS = ("4b6d439ab905af40667de8545d8ff933b31c4e67",
                    "9b35fe9bdbfd3014ced6a37b3229f2f156d26d4c")
+# The tested #317 head and its merge share one tree. Format 1 backups
+# identify their origin by commit alone, so list both revisions explicitly.
+PR317 = ("e48b01081e125cc699428391cf622fb0511727a8",
+         "99914a8ef1057bb578155a8d03870a69b3b2f973")
+PR317_TREE = "24cdaa50853c6e87d3a98486729b323f7390d334"
+PRELAUNCH = "d05a427b0543c8aa0e8b77abacd685aef5715597"
+PRELAUNCH_TREE = "eb380cbfb7a01831de139003abe9c9fe9b968e36"
+PAIRED_PREVIEW = "0d40f89b0a7328122ca08d0304f0e824484863e7"
+PAIRED_TREE = "451b91cc2a54b176948fac0c77dcd6a69d149677"
+CONTEXT_PREVIEW = "21507a9aa3a37d4a57879eb437cdcc03a2739700"
+CONTEXT_TREE = "24939e0c93e949652ff82102cb1680e7bbae660f"
+PLAYBACK_PREVIEW = "e1f1dabca48bdf87bced1bd69d4ae8651e8c2c4e"
+PLAYBACK_TREE = "88bce749f1a13bc80d6cf4859e4e584d369e429f"
+ATTRIBUTION_PREVIEW = "548e4ec5b027a421df57232d967f584408e7f62d"
+ATTRIBUTION_TREE = "e17d4b36cd19ef51176469829785293c8bccb68c"
+FIELD_PREVIEW = "5edbd674d1aea94ba2f8f000367bd5229ea493d5"
+FIELD_TREE = "7a462d25f77949c0a7dd35ad4f851f7d2f931399"
+OUTLINE_PREVIEW = "d17b0b24589000965884808c604969fa8e2d6265"
+OUTLINE_TREE = "e6206cc7ddd7ea88a2159a1966a10bfc493465f1"
+RECOVERY_PREVIEW = "a37e6c993e51bf03b85128aee9ec108b9745a199"
+RECOVERY_TREE = "aedcd3063c527529ad3e36732311eda07bbd55dc"
+READER_PREVIEW = "9411a3f5e6db7f733dd7c472d596115e6e29f340"
+READER_TREE = "0dda4d59a44f7cbb84957b63cd787e009724ed60"
+BRIEF_PREVIEW = "78566935edfbf6a5f844ccd792a5f70971f5d769"
+BRIEF_TREE = "2e31dea4991d3b64f2695cbab070028157aee88e"
+COMPATIBLE_ORIGINS = (BASE, PREVIEW, *REPORT_PREVIEWS, *PR317, PRELAUNCH, PAIRED_PREVIEW,
+                      CONTEXT_PREVIEW, PLAYBACK_PREVIEW, ATTRIBUTION_PREVIEW, FIELD_PREVIEW,
+                      OUTLINE_PREVIEW, RECOVERY_PREVIEW, READER_PREVIEW, BRIEF_PREVIEW)
 
 
 def revision(source):
@@ -41,6 +69,28 @@ def application(folder):
     path = folder / "app"
     pin = json.loads(clean(folder / "installed.json").read_bytes())
     require(package.verify(path) == pin, "damaged_installation")
+    if pin["revision"] in PR317:
+        require(pin.get("tree") == PR317_TREE, "damaged_installation")
+    if pin["revision"] == PRELAUNCH:
+        require(pin.get("tree") == PRELAUNCH_TREE, "damaged_installation")
+    if pin["revision"] == PAIRED_PREVIEW:
+        require(pin.get("tree") == PAIRED_TREE, "damaged_installation")
+    if pin["revision"] == CONTEXT_PREVIEW:
+        require(pin.get("tree") == CONTEXT_TREE, "damaged_installation")
+    if pin["revision"] == PLAYBACK_PREVIEW:
+        require(pin.get("tree") == PLAYBACK_TREE, "damaged_installation")
+    if pin["revision"] == ATTRIBUTION_PREVIEW:
+        require(pin.get("tree") == ATTRIBUTION_TREE, "damaged_installation")
+    if pin["revision"] == FIELD_PREVIEW:
+        require(pin.get("tree") == FIELD_TREE, "damaged_installation")
+    if pin["revision"] == OUTLINE_PREVIEW:
+        require(pin.get("tree") == OUTLINE_TREE, "damaged_installation")
+    if pin["revision"] == RECOVERY_PREVIEW:
+        require(pin.get("tree") == RECOVERY_TREE, "damaged_installation")
+    if pin["revision"] == READER_PREVIEW:
+        require(pin.get("tree") == READER_TREE, "damaged_installation")
+    if pin["revision"] == BRIEF_PREVIEW:
+        require(pin.get("tree") == BRIEF_TREE, "damaged_installation")
     evidence = json.loads(clean(folder / "evidence.json").read_bytes())
     require(evidence.get("launch_pin") == _launch_pin(folder), "runtime_changed")
     return path, pin["revision"]
@@ -103,17 +153,18 @@ class Controller:
         source = clean(source)
         require(revision(source) == expected, "revision_changed")
         require(not self.root.is_relative_to(source) and not source.is_relative_to(self.root), "install_location")
+        origins = (*COMPATIBLE_ORIGINS, expected)
         old = self.state["active"]
         if old:
             require(backup and not fingerprint, "upgrade_backup_required")
             origin = application(self.active())[1]
-            require(origin in (BASE, PREVIEW, *REPORT_PREVIEWS, expected), "unsupported_upgrade")
+            require(origin in origins, "unsupported_upgrade")
             progress("backup")
             fingerprint = self.backup(backup)
         if backup:
             backup = self._outside(backup)
             body = verify(backup, fingerprint)
-            require(body["revision"] in (BASE, PREVIEW, *REPORT_PREVIEWS, expected), "unsupported_upgrade")
+            require(body["revision"] in origins, "unsupported_upgrade")
             require(old or restore_authorized, "confirm_current_authority")
         key = secrets.token_hex(8)
         dest = generation(self.root, key)

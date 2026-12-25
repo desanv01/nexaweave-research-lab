@@ -176,6 +176,58 @@ test('real preparation READY handoff and frozen parent report survive catalog re
   } finally { m.cleanup(); globalThis.fetch = previous }
 })
 
+test('personal Home and bare /research use launcher pairing while standalone connections stay available', async () => {
+  const home = await compile('../src/views/ResearchHome.vue', {
+    '../i18n/index.js': localeUrl, '../components/LanguageSwitcher.vue': empty,
+  })
+  const standalone = mount(home.component)
+  try {
+    assert.ok(standalone.root.querySelector('a[href="/original"]'))
+    assert.ok(standalone.root.querySelector('a[href="/research"]'))
+  } finally { standalone.cleanup() }
+  const marker = document.createElement('meta')
+  marker.name = 'nexaweave-personal'
+  marker.content = '1'
+  document.head.append(marker)
+  const originalFetch = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, options })
+    return new Response('', { status: 403 })
+  }
+  let m
+  try {
+    m = mount(home.component)
+    assert.ok(m.root.querySelector('a[href="/research?entry=open"]'))
+    assert.equal(m.root.querySelector('a[href="/original"], a[href="/research"]'), null)
+    assert.doesNotMatch(m.root.textContent, /127\.0\.0\.1:5001/)
+    const notices = new Set()
+    for (const locale of ['en', 'zh', 'ms']) {
+      sharedLocale.setUiLocale(locale)
+      await nextTick()
+      notices.add(m.root.querySelector('footer').textContent)
+    }
+    assert.equal(notices.size, 3)
+    m.cleanup()
+    m = mount()
+    assert.equal(m.root.querySelector('#graph-id, #api-origin'), null)
+    assert.match(m.root.querySelector('label[for="bearer-token"]').textContent, /8-digit code/)
+    assert.equal(m.root.querySelector('.endpoint bdi').textContent, window.location.origin)
+    assert.doesNotMatch(m.root.textContent, /Use the research access token/)
+    input(m, '#bearer-token', '01234567')
+    m.root.querySelector('.connection-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
+    await waitFor(() => requests.length && !m.root.querySelector('#bearer-token').disabled)
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].url, '/_local/pair')
+    assert.equal(requests[0].options.body, '01234567')
+    assert.equal(m.root.querySelector('#bearer-token').value, '')
+  } finally {
+    m?.cleanup()
+    marker.remove()
+    globalThis.fetch = originalFetch
+  }
+})
+
 test('actual native report action is independent of inspect; parent captures credentials and localized state', async () => {
   const previous = globalThis.fetch, wire = transport(); globalThis.fetch = wire.fetch; const m = mount()
   try {

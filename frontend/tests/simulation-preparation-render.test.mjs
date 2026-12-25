@@ -756,6 +756,63 @@ test('lost Start fences duplicate clicks and explicit Refresh reuses same identi
     m.root.querySelector('.refresh').click(); await settle(); assert.deepEqual(ids[0], ids[1]); assert.ok(m.root.textContent.includes(preparationCopy.en.ready)); assert.equal(m.root.querySelectorAll('.manifest li').length, 4); assert.equal(m.root.querySelector('a,button.launch'), null)
   } finally { m.cleanup() }
 })
+test('quota floor requires opt-in and READY warnings use the saved plan in all three languages', async () => {
+  let known
+  const m = mount({ methods: {
+    plan: async p => known = planned(p),
+    start: async () => ready(known),
+    configuration: async () => ({
+      goal: known.options.simulation_requirement,
+      effective_controls: { platforms: ['twitter'], seed: 0, max_rounds: 10 },
+      hot_topics: [], hot_topics_omitted: 0, platform_controls: null,
+      time_activity: {
+        total_simulation_hours: 12, minutes_per_round: 30, agents_per_hour_min: 1, agents_per_hour_max: 2,
+        peak_hours: [], peak_activity_multiplier: 1, off_peak_hours: [0, 1, 2, 3, 4], off_peak_activity_multiplier: 0.3,
+        morning_hours: [], morning_activity_multiplier: 1, work_hours: [], work_activity_multiplier: 1
+      }
+    })
+  } })
+  try {
+    const find = selector => m.root.querySelector(selector)
+    const floor = () => find('#preparation-positive-quota-floor')
+    assert.equal(floor(), null)
+    find('.run-controls input').click(); await nextTick()
+    assert.equal(floor().checked, false)
+    begin(m.root); await settle()
+    assert.equal(Object.hasOwn(known.options.execution_controls, 'positive_quota_floor'), false)
+    assert.equal(find('.frozen-quota dd').textContent, 'Off')
+    floor().click(); await nextTick()
+    assert.equal(find('.start'), null)
+    submit(m.root); await settle()
+    assert.equal(known.options.execution_controls.positive_quota_floor, true)
+    assert.equal(known.options.execution_controls.ranked, false)
+    assert.equal(find('.frozen-quota dd').textContent, 'On')
+    floor().click(); await nextTick()
+    submit(m.root); await settle()
+    assert.equal(Object.hasOwn(known.options.execution_controls, 'positive_quota_floor'), false)
+    find('.start').click(); await settle()
+    assert.equal(find('#preparation-quota-warning'), null)
+    floor().click(); await nextTick() // Changing the draft must not change the saved settings.
+    find('.inspect-configuration').click(); await settle()
+    for (const [locale, off, help, warning] of [
+      ['en', 'Off', /Zero stays zero/, /zero sampling slots/],
+      ['zh', '已关闭', /零配额保持为零/, /抽样名额也为零/],
+      ['ms', 'Tidak aktif', /Sifar kekal sifar/, /sifar slot pensampelan/]
+    ]) {
+      m.props.locale = locale; await nextTick()
+      assert.equal(find('.frozen-quota dt').textContent, floor().closest('label').textContent.trim())
+      assert.equal(find('.frozen-quota dd').textContent, off)
+      assert.match(find('#' + floor().getAttribute('aria-describedby')).textContent, help)
+      const alert = find('#' + find('.prepared-configuration .feedback').getAttribute('aria-describedby'))
+      assert.equal(alert.getAttribute('role'), 'alert')
+      assert.match(alert.textContent, warning)
+    }
+    find('#preparation-reddit-checkpoint').click(); await nextTick()
+    assert.equal(floor(), null)
+    assert.equal(find('#preparation-quota-warning'), null)
+  } finally { m.cleanup() }
+})
+
 test('READY configuration opens explicitly and drops delayed replies across view changes', async () => {
   for (const action of ['source', 'graph', 'reset', 'disconnect', 'unmount']) {
     let known, finish, signal, configuration

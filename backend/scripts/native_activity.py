@@ -602,6 +602,20 @@ class RoundActivity:
         if not hasattr(self.env, "_activity_known"):
             self.env._activity_known = _prior_views(self.env.platform.db)
 
+        # OASIS discards CAMEL's response when the tool list is empty.
+        # Keep only a bounded reason from this turn, never the prompt.
+        terminated = {}
+
+        def observed_step(actor, step):
+            async def call(*args, **kwargs):
+                reply = await step(*args, **kwargs)
+                if getattr(reply, "terminated", False):
+                    reasons = reply.info.get("termination_reasons", [])
+                    terminated[actor] = ("context_limit" if reasons == ["max_tokens_exceeded"]
+                                         else "turn_terminated")
+                return reply
+            return call
+
         async def observe(agent):
             actor = agent.social_agent_id
             try:
@@ -611,6 +625,8 @@ class RoundActivity:
                 raise
             if isinstance(response, BaseException):
                 self.emit("diagnostic", "failed", actor, reason="model_error")
+            elif actor in terminated:
+                self.emit("diagnostic", "failed", actor, reason=terminated[actor])
             elif not self.calls[actor]:
                 self.emit("diagnostic", "observed", actor, reason="no_tool_call")
             return response
@@ -623,6 +639,7 @@ class RoundActivity:
                          agent.env.action.channel is self.env.channel and
                          {tool.func.__name__ for tool in agent.action_tools} == allowed)
                 self._bind_network(stack, actor, agent.env)
+                stack.enter_context(_replace(agent, "astep", observed_step(actor, agent.astep)))
                 stack.enter_context(_replace(agent.env, "get_posts_env",
                                              self._automatic_feed(actor, agent.env.get_posts_env)))
                 stack.enter_context(_replace(agent, "_aexecute_tool",

@@ -42,8 +42,11 @@ class ScriptedReportTransport:
         assert kwargs['stream'] is False and 0 < kwargs['timeout'] <= 15
         assert kwargs.get('max_tokens', kwargs.get('max_completion_tokens')) <= 4096
         system = kwargs['messages'][0]['content']
-        self._trace('request', ordinal=self.calls, native_channel='recorded_native_events' in system,
-                    language=next((lang for lang in ('English', 'Chinese', 'Malay') if 'write in ' + lang in system), None))
+        planning = bool(kwargs.get('response_format'))
+        instruction = 'Plan a research report in ' if planning else 'write in '
+        self._trace('request', ordinal=self.calls, planning=planning,
+                    native_channel='recorded_native_events' in system,
+                    language=next((lang for lang in ('English', 'Chinese', 'Malay') if instruction + lang + '.' in system), None))
         if self.mode == 'transport_failure':
             error = RuntimeError('private provider error')
             error.status_code = 400; error.body = dict(error=dict(param='response_format'))
@@ -400,7 +403,9 @@ def test_actual_concurrent_report_children_keep_outputs_sdk_logs_and_parent_glob
         closes = [entry for entry in trace if entry['event'] == 'close']
         assert [entry['ordinal'] for entry in requests] == list(range(1, 10))
         assert len(closes) == 1 and closes[0]['calls'] == 9
-        assert all(entry['native_channel'] and entry['language'] == ('English' if index == 0 else 'Malay') for entry in requests)
+        assert [entry['planning'] for entry in requests] == [True] + [False] * 8
+        assert [entry['native_channel'] for entry in requests] == [False] + [True] * 8
+        assert all(entry['language'] == ('English' if index == 0 else 'Malay') for entry in requests)
         assert all(Path(entry['cwd']) == root/'work' for entry in trace)
         assert len({entry['pid'] for entry in trace}) == 1
         pids.append(trace[0]['pid'])

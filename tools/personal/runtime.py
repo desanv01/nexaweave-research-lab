@@ -183,6 +183,48 @@ def _wait_parent():
         time.sleep(.15)
 
 
+def _with_census(service):
+    """Extend the personal graph service with a read-only playback check."""
+    def handle(role, operation, raw):
+        if operation != "activity_census":
+            return service(role, operation, raw)
+        if role != "observe":
+            raise ValueError("operation denied")
+        # The existing authenticated read verifies the launch, owner, scope,
+        # terminal receipt and every expected node and incident relationship.
+        reply = json.loads(service(role, "activity_verify_complete", raw))
+        nodes, edges = _group_counts(service.settings, reply)
+        service.authorize()
+        return json.dumps(dict(reply, nodes=nodes, edges=edges), sort_keys=True,
+                          separators=(",", ":")).encode("ascii")
+    return handle
+
+
+def _group_counts(settings, reply):
+    # A separate census also detects disconnected extras. The client cannot
+    # choose a graph ID, query, connection or principal.
+    from uuid import UUID
+    from neo4j import GraphDatabase
+    from nexaweave_execution import activity_journal as journal
+    from nexaweave_execution.native_launch_store import NativeLaunchStore
+    row = NativeLaunchStore(settings.connection).get(
+        settings.principal, UUID(reply["run_id"]), reply["launch_sha256"])
+    with journal._transaction(settings.connection, snapshot=True) as conn:
+        origin = journal._authority(conn, row.request, settings.scope.model_dump(mode="json"))
+        group = origin.scope.group_id
+    with GraphDatabase.driver(settings.neo4j_uri, auth=(settings.neo4j_user, settings.neo4j_password),
+                              connection_timeout=3, connection_acquisition_timeout=5,
+                              max_transaction_retry_time=0) as driver:
+        with driver.session(default_access_mode="READ") as session:
+            with session.begin_transaction(timeout=15) as tx:
+                nodes = tx.run("MATCH (n {group_id:$group}) RETURN count(n) AS n",
+                               group=group).single(strict=True)["n"]
+                edges = tx.run("MATCH (a)-[r]->(b) WHERE a.group_id=$group OR b.group_id=$group "
+                               "OR r.group_id=$group RETURN count(r) AS n",
+                               group=group).single(strict=True)["n"]
+                return nodes, edges
+
+
 def _child(role, backend, port):
     # EOF is a private control channel. Use the existing managed SIGTERM
     # handler (thread-safe loop notification) and graph broker stop event.
@@ -201,10 +243,10 @@ def _child(role, backend, port):
         sys.argv = [str(Path(backend) / "run.py"), "--managed-research-local"]
         runpy.run_path(sys.argv[0], run_name="__main__")
         return
-    from functools import partial
     from nexaweave_knowledge import graph_channel
-    graph_channel.serve = partial(graph_channel.serve, stop=stop)
     if role == "graph":
+        serve = graph_channel.serve
+        graph_channel.serve = lambda port, keys, handler: serve(port, keys, _with_census(handler), stop=stop)
         if "NEXAWEAVE_GRAPH_INGEST_KEY" in os.environ:
             os.environ["KNOWLEDGE_LLM_API_KEY"] = _credential(os.environ["NEXAWEAVE_DEEPSEEK_KEY_FILE"])
         sys.argv = ["graph_service", "research_local", port]
@@ -212,6 +254,8 @@ def _child(role, backend, port):
         raise SystemExit(graph_service.main())
     if role != "transfer":
         raise ValueError("unexpected_service")
+    from functools import partial
+    graph_channel.serve = partial(graph_channel.serve, stop=stop)
     sys.argv = ["transfer_service"]
     sys.path.insert(0, backend)
     from app.services import transfer_service

@@ -11,7 +11,7 @@ def prepared_policy(options, population):
         return None
     value = options['execution_controls']
     if ('paired_checkpoint_round' in options or 'reddit_checkpoint' in options
-            or type(value) is not dict or set(value) != {
+            or type(value) is not dict or set(value) - {'positive_quota_floor'} != {
                 'schema_version', 'ranked', 'recommendation_presets', 'initial_follows', 'agent_activity'}
             or type(value['ranked']) is not bool or type(value['agent_activity']) is not list):
         raise ValueError('invalid feed policy')
@@ -40,7 +40,10 @@ def freeze(options, config):
 
 def validate(options, config):
     native = prepared_policy(options, len(config['agent_configs']))
-    if native is not None and config.get('execution_controls') != native:
+    saved = config.get('execution_controls')
+    if (native is not None and saved != native
+            or isinstance(saved, dict) and 'positive_quota_floor' in saved
+            and (native is None or saved['positive_quota_floor'] is not True)):
         raise ValueError('changed native controls')
     ranked = native is not None and options['execution_controls']['ranked']
     if ('feed_policy_version' in config) != ranked or ranked and (

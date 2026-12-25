@@ -36,17 +36,23 @@ const PortableResearch = defineAsyncComponent(() => import('../components/workbe
 const JourneyRail = defineAsyncComponent(() => import('../components/workbench/JourneyRail.vue'))
 const JourneyGraph = defineAsyncComponent(() => import('../components/workbench/JourneyGraph.vue'))
 const app = getCurrentInstance().appContext.config.globalProperties
+const personal = !!document.querySelector('meta[name="nexaweave-personal"][content="1"]')
+const browserOrigin = window.location.origin
 const entry = computed(() => {
   const intent = app.$route ? app.$route.query.entry : new URLSearchParams(window.location.search).get('entry')
-  return ['open', 'new', 'inspect'].includes(intent) ? intent : ''
+  return ['open', 'new', 'inspect'].includes(intent) ? intent : personal ? 'open' : ''
 })
 const journey = computed(() => !!entry.value)
-const personal = !!document.querySelector('meta[name="nexaweave-personal"][content="1"]')
 const pairLabel = computed(() => ({
   en: '8-digit code from the NexaWeave launcher',
   zh: 'NexaWeave 启动器中的 8 位配对码',
   ms: 'Kod 8 digit daripada pelancar NexaWeave'
 })[locale.value] || 'NexaWeave PIN')
+const pairHelp = computed(() => ({
+  en: 'Check that this address matches the launcher. Use the current pairing code for this tab. If pairing fails, check the launcher for a new code.',
+  zh: '请核对此地址与启动器显示的地址一致，并在此标签页使用当前配对码。如果配对失败，请在启动器中查看新配对码。',
+  ms: 'Pastikan alamat ini sepadan dengan alamat dalam pelancar. Gunakan kod pasangan semasa untuk tab ini. Jika gagal, semak kod baharu dalam pelancar.',
+})[locale.value])
 const labels = computed(() => journeyCopy[locale.value])
 const project = ref(null), manualSettings = ref(false), accessMessage = ref('')
 const readOnly = computed(() => (project.value?.mode || guard.mode.value) === 'graphiti_readonly')
@@ -735,7 +741,7 @@ onBeforeUnmount(disconnect)
         <template v-if="!journey || !connected">
           <h1 v-if="journey" id="connection-title" ref="connectionTitle" tabindex="-1">{{ labels.entry[entry] }}</h1>
           <h2 v-else id="connection-title">{{ copy.connection }}</h2>
-          <p v-if="journey" class="endpoint">{{ labels.endpoint }} · <bdi>{{ origin }}</bdi></p>
+          <p v-if="journey" class="endpoint">{{ labels.endpoint }} · <bdi>{{ personal ? browserOrigin : origin }}</bdi></p>
           <div v-if="prompt" class="confirmation" @keydown.esc.prevent="!busy && disconnect()">
             <p>{{ labels[prompt] }}</p>
             <div class="actions">
@@ -746,10 +752,10 @@ onBeforeUnmount(disconnect)
             </div>
           </div>
           <form v-else v-show="connected || !transferOpen" ref="connectionForm" @submit.prevent="connect" class="connection-form">
-            <p v-if="journey">{{ labels.prompt }}</p>
+            <p v-if="journey && !personal">{{ labels.prompt }}</p>
             <button v-if="journey && !personal" type="button" class="settings-toggle" :disabled="busy" :aria-expanded="manualSettings"
               aria-controls="service-origin" @click="manualSettings = !manualSettings">{{ labels.manual }}</button>
-            <label id="service-origin" v-show="!journey || manualSettings" for="api-origin">{{ copy.origin }}
+            <label v-if="!personal" id="service-origin" v-show="!journey || manualSettings" for="api-origin">{{ copy.origin }}
               <input id="api-origin" v-model="origin" :disabled="connected || busy" required spellcheck="false"
                 autocomplete="off" aria-describedby="connection-help connection-status" @invalid="manualSettings = true">
             </label>
@@ -757,14 +763,14 @@ onBeforeUnmount(disconnect)
             <label v-if="!journey" for="graph-id">{{ copy.graph }}<input id="graph-id" v-model="graph" :disabled="connected || busy" required maxlength="128" spellcheck="false" autocomplete="off"></label>
             <label for="bearer-token">{{ personal && journey ? pairLabel : journey ? labels.token : copy.token }}
               <input id="bearer-token" v-model="token" :type="reveal ? 'text' : 'password'" :disabled="connected || busy"
-                required maxlength="505" :autocomplete="journey ? 'off' : 'current-password'" spellcheck="false"
+                required :maxlength="personal ? 8 : 505" :inputmode="personal ? 'numeric' : undefined" :autocomplete="journey ? 'off' : 'current-password'" spellcheck="false"
                 :aria-invalid="errorCode === 'unauthorized' || undefined" aria-describedby="connection-help connection-status">
             </label>
             <button type="button" :disabled="connected || busy" :aria-pressed="reveal" @click="reveal = !reveal">{{ reveal ? copy.hide : copy.reveal }}</button>
             <button v-if="!connected" class="primary" type="submit" :disabled="busy">{{ journey ? labels.authenticate : copy.connect }}</button>
             <button v-else type="button" @click="disconnect">{{ copy.disconnect }}</button>
           </form>
-          <p id="connection-help" class="help">{{ copy.privacy }}</p>
+          <p id="connection-help" class="help">{{ personal ? pairHelp : copy.privacy }}</p>
         </template>
         <p v-if="journey && connected" class="project">{{ labels.project }} · <bdi>{{ project?.project_id || graph }}</bdi></p>
         <p id="connection-status" class="status" :class="{ problem: bannerError || accessMessage }" role="status" aria-live="polite" aria-atomic="true">

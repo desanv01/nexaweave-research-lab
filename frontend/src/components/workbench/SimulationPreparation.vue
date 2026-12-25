@@ -2,7 +2,7 @@
 import AllowanceReview from './AllowanceReview.js'
 import { uniqueJson } from '../../api/workbench.js'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { configurationIdentity, LIVE_EVENTS, liveBridgeDraft, MAX_SELECTED_PREPARATION_EVIDENCE, pairedCheckpointRound, preparationIdentity, preparationInteger, preparationOptions, preparationSource, redditCheckpointText, newPreparationId, validatePreparationResult } from '../../api/simulationPreparation.js'
+import { allRoundQuotasZero, configurationIdentity, LIVE_EVENTS, liveBridgeDraft, MAX_SELECTED_PREPARATION_EVIDENCE, pairedCheckpointRound, preparationIdentity, preparationInteger, preparationOptions, preparationSource, redditCheckpointText, newPreparationId, validatePreparationResult } from '../../api/simulationPreparation.js'
 import { populationTypeLabels } from '../../api/populationWorkbench.js'
 import { preparationCopyFor, preparationError, suggestedPlatforms } from '../../i18n/simulationPreparation.js'
 const props = defineProps({ methods: { type: Object, required: true }, connected: Boolean, busy: Boolean, resetVersion: { type: Number, default: 0 }, locale: { type: String, default: 'en' }, source: { type: Object, default: null }, inspected: { type: Object, default: null }, sourceCatalog: { type: Array, default: null }, displayGraphId: { type: String, default: '' }, typeLabels: { type: Array, default: () => [] } })
@@ -20,8 +20,29 @@ const bridge = ref(bridgeDefaults())
 const transferCopy = computed(() => controlled.value ? copy.value.bridge : copy.value.seedTransfer)
 const canTransferSeed = computed(() => !redditCheckpoint.value && twitter.value && reddit.value)
 const pairedCut = ref('')
-const freshControls = () => ({ enabled: false, ranked: false, twitter: '', reddit: '', follows: [], actors: [] })
+const freshControls = () => ({ enabled: false, ranked: false, positiveQuotaFloor: false, twitter: '', reddit: '', follows: [], actors: [] })
 const controls = ref(freshControls())
+const quotaLabels = {
+  en: {
+    label: 'Round positive quotas below 1 up to one sampling slot',
+    help: 'The quota is the base draw times the period multiplier. Zero stays zero. This adds no candidates, changes no eligibility rules and never forces a reaction.',
+    on: 'On', off: 'Off',
+    warning: 'Warning — Even the maximum quota gives zero sampling slots in every planned round. Check the activity range and time multipliers before launching.'
+  },
+  zh: {
+    label: '将大于 0 且小于 1 的配额上调为一个抽样名额',
+    help: '配额为随机抽取的基础值乘以时段系数。零配额保持为零。此设置不会添加候选角色、改变参与资格或强制角色作出反应。',
+    on: '已开启', off: '已关闭',
+    warning: '注意　所有计划轮次即使按最高配额计算，抽样名额也为零。请在启动前检查活跃人数范围和时段系数。'
+  },
+  ms: {
+    label: 'Bundarkan kuota positif di bawah 1 kepada satu slot pensampelan',
+    help: 'Kuota ialah nilai asas yang diundi secara rawak didarab dengan pengganda tempoh. Sifar kekal sifar. Tetapan ini tidak menambah calon, mengubah kelayakan atau memaksa reaksi.',
+    on: 'Aktif', off: 'Tidak aktif',
+    warning: 'Amaran — Kuota maksimum sekalipun menghasilkan sifar slot pensampelan bagi setiap pusingan yang dirancang. Semak julat aktiviti dan pengganda masa sebelum memulakan simulasi.'
+  }
+}
+const quotaCopy = computed(() => quotaLabels[props.locale] || quotaLabels.en)
 const controlLabels = computed(() => ({
   en: ['Feed and activity settings', 'Customize this run. Checkpoint capture will be unavailable.', 'Native defaults', 'Balanced random', 'Following only', 'Compact popularity', 'Broad popularity', 'Apply feed weights and morning and work periods', 'Initial follow', 'Actor schedule', 'Account ID (from 0)', 'Follows account', 'Local hours (0–23, comma-separated)', 'UTC offset in minutes', 'Chance of activity (%)', 'Remove', 'Add', 'After native sampling, order posts by creation order, engagement relative to the viral threshold, topic overlap and follows.'],
   zh: ['动态与活跃设置', '使用自定义设置。此模式不支持保存检查点。', '原生默认值', '均衡随机', '仅关注', '精简热度', '广泛热度', '按建议权重排列帖子并启用早间与工作时段', '初始关注', '角色时间表', '账号编号（从 0 开始）', '关注的账号', '当地小时（0–23，逗号分隔）', 'UTC 偏移分钟', '活跃概率（%）', '移除', '添加', '原生采样后，按发布时间、互动与传播阈值、话题匹配及关注关系排序。'],
@@ -39,7 +60,8 @@ function executionOptions(platforms) {
     agent_id: a.id, timezone_offset_minutes: a.offset, probability_percent: a.probability,
     active_hours: a.hours.trim() ? a.hours.split(',').map(h => preparationInteger(h.trim(), 23)) : []
   }))
-  return { schema_version: 1, ranked: c.ranked, recommendation_presets, initial_follows, agent_activity }
+  return { schema_version: 1, ranked: c.ranked, recommendation_presets, initial_follows, agent_activity,
+    ...(c.positiveQuotaFloor ? { positive_quota_floor: true } : {}) }
 }
 const pairedLimit = computed(() => {
   if (!canTransferSeed.value || seedTransfer.value) return 0
@@ -252,6 +274,7 @@ const configurationReady = computed(() => {
     ready.scope.project_id === source.project_id && ready.display_graph_id === props.displayGraphId ? ready : null
 })
 const configurationResult = ref(null), configurationError = ref(''), configurationPending = ref(false)
+const zeroQuota = computed(() => allRoundQuotasZero(configurationResult.value, configurationReady.value?.options.execution_controls))
 const timeFields = ['total_simulation_hours', 'minutes_per_round', 'agents_per_hour_min', 'agents_per_hour_max']
 const activityPeriods = ['peak', 'off_peak', 'morning', 'work']
 const platformFields = ['viral_threshold', 'recency_weight', 'popularity_weight', 'relevance_weight', 'echo_chamber_strength']
@@ -719,6 +742,11 @@ async function inspectConfiguration(event) {
             </div>
             <label class="check"><input type="checkbox" v-model="controls.ranked">{{ controlLabels[7] }}</label>
             <p v-if="controls.ranked">{{ controlLabels[17] }}</p>
+            <label class="checkpoint-choice" for="preparation-positive-quota-floor">
+              <input id="preparation-positive-quota-floor" type="checkbox" v-model="controls.positiveQuotaFloor" aria-describedby="preparation-quota-help">
+              {{ quotaCopy.label }}
+            </label>
+            <p id="preparation-quota-help" class="limitations">{{ quotaCopy.help }}</p>
             <fieldset v-for="(edge, i) in controls.follows" :key="'follow-'+i"><legend>{{ controlLabels[8] }} {{ i + 1 }}</legend>
               <label>{{ copy.platforms }}<select v-model="edge.platform" required><option v-if="twitter" value="twitter">Twitter</option><option v-if="reddit" value="reddit">Reddit</option></select></label>
               <label>{{ controlLabels[10] }}<input type="number" min="0" :max="Number(maximum)-1" required v-model.number="edge.from"></label>
@@ -758,6 +786,9 @@ async function inspectConfiguration(event) {
       <AllowanceReview v-else :operation-id="record.value.operation_id" />
       <p>{{ copy.progress }}: {{ copy.stages[record.value.progress.stage] }} · {{ record.value.progress.completed }} / {{ record.value.progress.total }}</p>
       <dl><dt>{{ copy.maximum }}</dt><dd>{{ record.value.options.max_agents }}</dd><dt>{{ copy.seed }}</dt><dd>{{ record.value.options.seed }}</dd><dt>{{ copy.platforms }}</dt><dd>{{ record.value.options.platforms.join(', ') }}</dd><dt>{{ copy.rounds }}</dt><dd>{{ record.value.options.max_rounds }}</dd><dt>{{ copy.requirement }}</dt><dd>{{ record.value.options.simulation_requirement }}</dd></dl>
+      <dl v-if="!record.value.options.reddit_checkpoint && !record.value.options.paired_checkpoint_round" class="frozen-quota">
+        <dt>{{ quotaCopy.label }}</dt><dd>{{ record.value.options.execution_controls?.positive_quota_floor === true ? quotaCopy.on : quotaCopy.off }}</dd>
+      </dl>
       <p v-if="record.value.options.platforms.length === 2" class="frozen-paired-checkpoint">
         {{ frozenCut(record.value) }}
       </p>
@@ -788,8 +819,9 @@ async function inspectConfiguration(event) {
       <section v-if="record.value === configurationReady" class="prepared-configuration" aria-labelledby="prepared-configuration-title">
         <h4 id="prepared-configuration-title">{{ copy.configuration.title }}</h4>
         <div class="actions"><button class="inspect-configuration" type="button" :disabled="locked || configurationPending || profilePending" @click="inspectConfiguration">{{ copy.configuration.read }}</button></div>
-        <p class="feedback" role="status" aria-live="polite" aria-atomic="true" tabindex="-1">{{ configurationPending ? copy.pending : configurationError ? preparationError(copy, configurationError) : configurationResult ? copy.configuration.loaded : '' }}</p>
+        <p class="feedback" role="status" aria-live="polite" aria-atomic="true" tabindex="-1" :aria-describedby="zeroQuota ? 'preparation-quota-warning' : undefined">{{ configurationPending ? copy.pending : configurationError ? preparationError(copy, configurationError) : configurationResult ? copy.configuration.loaded : '' }}</p>
         <div v-if="configurationResult" class="prepared-configuration-result">
+          <p v-if="zeroQuota" id="preparation-quota-warning" role="alert">{{ quotaCopy.warning }}</p>
           <dl><dt>{{ copy.requirement }}</dt><dd class="configuration-goal">{{ configurationResult.goal }}</dd></dl>
           <figure v-if="configurationResult.bridge_preview" class="bridge-preview">
             <figcaption>{{ copy.bridge.label }} · {{ configurationResult.bridge_preview.index + 1 }} / {{ configurationResult.bridge_preview.total }} · {{ record.value.actors[configurationResult.bridge_preview.actor_id].name }}</figcaption>
@@ -908,6 +940,7 @@ async function inspectConfiguration(event) {
 .reddit-checkpoint label + label{margin-top:12px}.reddit-checkpoint-inputs dd{white-space:pre-wrap}
 .prepared-configuration,.prepared-profiles{border-top:1px solid var(--border,#b9c4d2);margin-top:16px;padding-top:16px}.preparation-workbench select{min-width:0;max-width:100%;width:100%;border:1px solid var(--control-border,#7b8797);border-radius:5px;min-height:44px;padding:8px 12px;font:inherit;background:var(--surface,#fff);color:inherit}.preparation-workbench select:focus-visible{outline:3px solid var(--primary,#174d96);outline-offset:3px}.profile-description,.profile-persona,.profile-summary{white-space:pre-wrap}
 .configuration-goal,.proposed-hot-topics li{white-space:pre-wrap}
+#preparation-quota-warning{border-inline-start:4px solid #b87511;padding:8px 12px;font-weight:550}
 .prepared-configuration h5{font-size:1rem;margin:16px 0 8px}
 .prepared-configuration h6{font-size:.9375rem;margin:12px 0 4px}
 </style>

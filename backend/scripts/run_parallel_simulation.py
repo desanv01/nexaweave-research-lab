@@ -592,7 +592,13 @@ def get_active_agents_for_round(
         multiplier = 1.0
     
     base_draw = random.uniform(base_min, base_max)
-    target_count = int(base_draw * multiplier)
+    weighted = base_draw * multiplier
+    target_count = int(weighted)
+    # The opt-in changes only the quota. Eligibility and probability still apply.
+    controls = config.get("execution_controls")
+    if (0 < weighted < 1 and isinstance(controls, dict)
+            and controls.get("positive_quota_floor") is True):
+        target_count = 1
     observations = []
     
     candidates = []
