@@ -446,6 +446,16 @@ class BoundedNativeModelFactory:
                 self.backend = backend
 
             @property
+            def token_limit(self):
+                # CAMEL uses this limit to build input memory. Its default
+                # instead reads max_tokens, which caps the provider's reply.
+                # The managed counter measures bytes. Full messages + tools
+                # still pass the separate child and parent wire checks.
+                if self_mode == 'hosted':
+                    return boundary.limits['max_input_bytes']
+                return super().token_limit
+
+            @property
             def token_counter(self):
                 return self.backend.token_counter
 

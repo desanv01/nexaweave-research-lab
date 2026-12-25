@@ -253,7 +253,7 @@ STARTUP = (
     ("backend/app/services/native_twitter_restore.py", 51399, "a385894b9a7ec7ac19ec4200843bd58755dc2a7151d9e331b5a572ec2bafe24b"),
     ("backend/app/services/preparation_client.py", 19572, "5e88b0cd41d5d1562487c3a81102e0c8e7cd4f13c26d80b72807b2d041b901e9"),
     ("backend/app/native_observations_api.py", 5798, "8a26151d8fa0e4243b4cdd9c216a569edbc5c8c3a1c749a181c8475dd2f4ad32"),
-    ("backend/scripts/native_activity.py", 30577, "f0945180a36a7a9a8ec3f1971a088aae60a0d948bf64aa8aa246dcd0277ff2c8"),
+    ("backend/scripts/native_activity.py", 31441, "7acb4ca0b75bbaa1686dd361c281274b1da84220c9b284a5534f3777e9bd642f"),
     ("backend/scripts/run_parallel_simulation.py", 54916, "abc33b4869753395b3aed8be2e92b7de96dafc262cb5da910bca911688f0eea6"),
     ("backend/scripts/simulation_action_trace.py", 16118, "62ddc35a2f4f315a1bf94b66496a92d170bef0404a66eb8254b96b2ab84242c7"),
     ("backend/app/operations_api.py", 2883, "1cc49aa0e2309835ec9426b358d09f7ad563c3a1e3ca2489c7aa24d15330f2ef"),

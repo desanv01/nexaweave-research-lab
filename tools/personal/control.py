@@ -24,7 +24,9 @@ PR317 = ("e48b01081e125cc699428391cf622fb0511727a8",
 PR317_TREE = "24cdaa50853c6e87d3a98486729b323f7390d334"
 PRELAUNCH = "d05a427b0543c8aa0e8b77abacd685aef5715597"
 PRELAUNCH_TREE = "eb380cbfb7a01831de139003abe9c9fe9b968e36"
-COMPATIBLE_ORIGINS = (BASE, PREVIEW, *REPORT_PREVIEWS, *PR317, PRELAUNCH)
+PAIRED_PREVIEW = "0d40f89b0a7328122ca08d0304f0e824484863e7"
+PAIRED_TREE = "451b91cc2a54b176948fac0c77dcd6a69d149677"
+COMPATIBLE_ORIGINS = (BASE, PREVIEW, *REPORT_PREVIEWS, *PR317, PRELAUNCH, PAIRED_PREVIEW)
 
 
 def revision(source):
@@ -53,6 +55,8 @@ def application(folder):
         require(pin.get("tree") == PR317_TREE, "damaged_installation")
     if pin["revision"] == PRELAUNCH:
         require(pin.get("tree") == PRELAUNCH_TREE, "damaged_installation")
+    if pin["revision"] == PAIRED_PREVIEW:
+        require(pin.get("tree") == PAIRED_TREE, "damaged_installation")
     evidence = json.loads(clean(folder / "evidence.json").read_bytes())
     require(evidence.get("launch_pin") == _launch_pin(folder), "runtime_changed")
     return path, pin["revision"]

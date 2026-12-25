@@ -185,6 +185,51 @@ def test_owned_directional_counts_are_distinct_in_paired_actor_context(tmp_path,
             assert db.execute("SELECT num_followers,num_followings FROM user WHERE user_id=1").fetchone() == observed[-1]
 
 
+@pytest.mark.parametrize("input_bytes", [65536, 1024])
+def test_managed_context_budget_is_independent_of_reply_limit(tmp_path, monkeypatch, input_bytes):
+    from app.services.native_launch_models import BoundedNativeModelFactory, ManagedHostedNativeBackend
+    from app.services.native_metering import _flash_body
+
+    monkeypatch.chdir(tmp_path)
+    root = _prepared(tmp_path)
+    for name in ("twitter_profiles.csv", "reddit_profiles.json"):
+        path = root / name
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("Synthetic profile", "研究员" * 200)
+                        .replace("Synthetic persona", "研究员" * 200), encoding="utf-8")
+    events, requests = [], []
+    monkeypatch.setattr(activity_channel, "publish", events.append)
+    stub = _offline_model()
+
+    class OfflineChannel:
+        async def complete(self, raw, deadline):
+            body = json.loads(raw)
+            wire, _ = _flash_body(body, "native")
+            requests.append((len(wire), body["max_tokens"]))
+            return stub._response(body["tools"])
+
+    limits = dict(max_calls=8, max_input_bytes=input_bytes, max_output_tokens=1024, max_run_seconds=120)
+    factory = BoundedNativeModelFactory(("twitter", "reddit"), limits,
+        ManagedHostedNativeBackend("deepseek-flash", "e" * 64), mode="hosted", cooperative_transport=True)
+    models = factory(channel=OfflineChannel())
+    with NativeSimulationSession(root, graph_id="graph-fixture", simulation_id="sim-fixture",
+                                 models=models, seed=19, max_rounds=1, timeout_seconds=120):
+        pass
+    turns = [(e["platform"], e["actor_id"]) for e in events
+             if e["kind"] == "selection" and e["outcome"] == "selected"]
+    assert len(turns) == 4
+    assert not any(e["data"].get("reason") == "no_tool_call" for e in events)
+    if input_bytes == 1024:
+        assert not requests
+        observed = [e for e in events if e["outcome"] == "failed"
+                    and e["data"].get("reason") == "context_limit"]
+    else:
+        assert len(requests) == 4
+        assert all(1024 < size <= input_bytes and output == 1024 for size, output in requests)
+        observed = [e for e in events if e["kind"] == "action" and e["outcome"] == "committed"]
+    assert sorted((e["platform"], e["actor_id"]) for e in observed) == sorted(turns)
+
+
 def test_interrupted_vote_is_rolled_back_and_no_tool_is_distinct(tmp_path, monkeypatch):
     class RejectVote(NativeSimulationSession):
         async def apply_initial_network(self, platform, env, action_logger, agent_names):

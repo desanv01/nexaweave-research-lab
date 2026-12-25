@@ -56,10 +56,12 @@ class PersonalOriginTests(unittest.TestCase):
         return control.Controller(folder.parent, state), case / "backup"
 
     def test_upgrade_and_fresh_restore_preserve_sealed_origin(self):
-        for revision in (HEAD, MERGE, control.BASE, control.PREVIEW, *control.REPORT_PREVIEWS, TARGET):
+        for revision in (HEAD, MERGE, control.BASE, control.PREVIEW, *control.REPORT_PREVIEWS,
+                         control.PAIRED_PREVIEW, TARGET):
             for restore in (False, True):
                 with self.subTest(revision=revision, restore=restore):
-                    old, backup = self.original(revision)
+                    tree = control.PAIRED_TREE if revision == control.PAIRED_PREVIEW else TREE
+                    old, backup = self.original(revision, tree)
                     previous = old.active()
                     if restore:
                         fingerprint = old.backup(backup)
