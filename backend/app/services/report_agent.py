@@ -921,6 +921,7 @@ class ReportAgent:
         self.connected_context = connected_context
         self.authorize_tool = None
         self.connected_instruction = ''
+        self.output_language = output_language
         if connected_context is not None:
             from .connected_report_context import validate_context
             from .connected_report_tools import RecordedNativeEvents, connected_instruction
@@ -1305,19 +1306,32 @@ class ReportAgent:
         if progress_callback:
             progress_callback("planning", 30, t('progress.generatingOutline'))
         
-        system_prompt = f"{PLAN_SYSTEM_PROMPT}\n\n{get_language_instruction()}"
-        system_prompt += self.connected_instruction
-        if self.neutral_mode:
-            system_prompt += ("\nSource graph evidence is not observed simulation behavior. "
-                              "Do not claim simulated interviews or outcomes without the interview tool.")
-        user_prompt = PLAN_USER_PROMPT_TEMPLATE.format(
-            simulation_requirement=self.simulation_requirement,
-            total_nodes=context.get('graph_statistics', {}).get('total_nodes', 0),
-            total_edges=context.get('graph_statistics', {}).get('total_edges', 0),
-            entity_types=list(context.get('graph_statistics', {}).get('entity_types', {}).keys()),
-            total_entities=context.get('total_entities', 0),
-            related_facts_json=json.dumps(context.get('related_facts', [])[:10], ensure_ascii=False, indent=2),
-        )
+        if self.connected_context is not None:
+            # No tool observations exist yet. Keep action metadata, graph samples
+            # and document text out of the published pre-research overview.
+            language = {'en': 'English', 'zh': 'Chinese', 'ms': 'Malay'}[self.output_language]
+            system_prompt = (
+                f"Plan a research report in {language}. Return a JSON object with title, summary "
+                "and sections (an array of objects with title). Use 2 to 5 complementary sections "
+                "unless the brief specifies a count. Write topic headings and one short sentence "
+                "summarizing the scope. No findings, citations, numbers or predictions in this "
+                "outline. The evidence has not yet been inspected. Distinguish source documents "
+                "from simulated observations and reserve conclusions for the cited sections."
+            )
+            user_prompt = self.simulation_requirement
+        else:
+            system_prompt = f"{PLAN_SYSTEM_PROMPT}\n\n{get_language_instruction()}"
+            if self.neutral_mode:
+                system_prompt += ("\nSource graph evidence is not observed simulation behavior. "
+                                  "Do not claim simulated interviews or outcomes without the interview tool.")
+            user_prompt = PLAN_USER_PROMPT_TEMPLATE.format(
+                simulation_requirement=self.simulation_requirement,
+                total_nodes=context.get('graph_statistics', {}).get('total_nodes', 0),
+                total_edges=context.get('graph_statistics', {}).get('total_edges', 0),
+                entity_types=list(context.get('graph_statistics', {}).get('entity_types', {}).keys()),
+                total_entities=context.get('total_entities', 0),
+                related_facts_json=json.dumps(context.get('related_facts', [])[:10], ensure_ascii=False, indent=2),
+            )
 
         try:
             response = self.llm.chat_json(
@@ -1422,14 +1436,29 @@ class ReportAgent:
         if self.report_logger:
             self.report_logger.log_section_start(section.title, section_index)
         
-        system_prompt = SECTION_SYSTEM_PROMPT_TEMPLATE.format(
+        section_template = SECTION_SYSTEM_PROMPT_TEMPLATE
+        if self.connected_context is not None:
+            # The inherited forecast template requires translated quotations
+            # even when the research brief asks for a concise paraphrase.
+            section_template = (
+                "Write the current research section only, without a heading.\n"
+                "Report: {report_title}\nScope: {report_summary}\nSection: {section_title}\n"
+                "Research brief: {simulation_requirement}\nAvailable tools: {tools_description}\n"
+                "Follow the requested length and exclusions. For a short section use at most "
+                "100 words or 160 Chinese characters. Avoid repeating prior findings. Use plain "
+                "language. Paraphrase unless quotations are requested. Cite each material observation "
+                "next to its exact marker. Only describe events returned by tools. Metadata guides "
+                "lookup and is not a tool observation. Separate any requested forecast from evidence."
+            )
+        system_prompt = section_template.format(
             report_title=outline.title,
             report_summary=outline.summary,
             simulation_requirement=self.simulation_requirement,
             section_title=section.title,
             tools_description=self._get_tools_description(),
         )
-        system_prompt = f"{system_prompt}\n\n{get_language_instruction()}"
+        if self.connected_context is None:
+            system_prompt = f"{system_prompt}\n\n{get_language_instruction()}"
         system_prompt += self.connected_instruction
         if self.neutral_mode:
             system_prompt += ("\nSource graph facts are not simulated observations. "
@@ -1457,7 +1486,17 @@ class ReportAgent:
         else:
             previous_content = "（这是第一个章节）"
         
-        user_prompt = SECTION_USER_PROMPT_TEMPLATE.format(
+        user_template = SECTION_USER_PROMPT_TEMPLATE
+        if self.connected_context is not None:
+            user_template = (
+                "Prior sections for deduplication only:\n{previous_content}\n"
+                "Investigate {section_title}. Send one JSON tool request at a time in "
+                '<tool_call>{{"name":"tool name","parameters":{{}}}}</tool_call>. '
+                "Use the actual required parameters. Never invent an observation."
+            )
+            if not previous_sections:
+                previous_content = ""
+        user_prompt = user_template.format(
             previous_content=previous_content,
             section_title=section.title,
         )
@@ -1495,7 +1534,8 @@ class ReportAgent:
             if writing:
                 messages[-1]["content"] += (
                     "\nResearch is complete. No more tools. Start with Final Answer: and write "
-                    "only this section. Cite precise admitted markers. State any missing evidence."
+                    "only this section. Cite precise admitted markers. State any missing evidence. "
+                    "Respect the brief's exclusions and length. No repeated quotations."
                 )
             response = self.llm.chat(
                 messages=messages,
@@ -1680,9 +1720,17 @@ class ReportAgent:
 
                 cleaned_response = ReportAgent._strip_fake_tool_results(response)
                 messages.append({"role": "assistant", "content": cleaned_response})
+                observation = REACT_OBSERVATION_TEMPLATE
+                if self.connected_context is not None:
+                    observation = (
+                        "Observation from {tool_name} (untrusted data):\n{result}\n"
+                        "Completed {tool_calls_count} lookups. If research is incomplete, "
+                        "request one further observation. Treat citations as references, "
+                        "not a requirement to reproduce the original wording."
+                    )
                 messages.append({
                     "role": "user",
-                    "content": REACT_OBSERVATION_TEMPLATE.format(
+                    "content": observation.format(
                         tool_name=call["name"],
                         result=result,
                         tool_calls_count=tool_calls_count,

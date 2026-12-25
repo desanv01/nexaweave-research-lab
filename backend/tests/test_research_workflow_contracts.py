@@ -97,6 +97,25 @@ def flash_request(name, parameters):
             '</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>')
 
 
+@pytest.mark.parametrize('code,language', [('en','English'), ('zh','Chinese'), ('ms','Malay')])
+def test_connected_outline_does_not_preempt_research(code, language):
+    agent = agent_with_boundaries()
+    agent.neutral_mode = True
+    agent.connected_context = {'binding': {}, 'native_records': {}}
+    agent.connected_instruction = 'Uninspected action 123'
+    agent.output_language = code
+    agent.zep_tools.get_simulation_context = lambda **kwargs: {'related_facts': ['unread graph fact']}
+    def plan(*, messages, temperature):
+        assert messages[1]['content'] == agent.simulation_requirement
+        prompt = messages[0]['content']
+        assert language in prompt and 'scope' in prompt
+        assert 'Uninspected action' not in prompt and 'unread graph fact' not in prompt
+        assert '上帝视角' not in prompt
+        return dict(title='Research', summary='Compare editions.', sections=[dict(title='Evidence')])
+    agent.llm.chat_json = plan
+    assert agent.plan_outline().summary == 'Compare editions.'
+
+
 def test_connected_flash_observations_leave_room_for_cited_writing():
     agent = agent_with_boundaries([
         call("quick_search", query="first"),
@@ -106,6 +125,7 @@ def test_connected_flash_observations_leave_room_for_cited_writing():
     ])
     agent.neutral_mode = True
     agent.connected_context = {"source_context": {}}
+    agent.simulation_requirement = "Two short sections. Omit quotations and translations."
     agent.VALID_TOOL_NAMES = {"quick_search", "panorama_search", "recorded_native_events"}
     checked = []
     agent.authorize_tool = lambda: checked.append(True)
@@ -118,6 +138,11 @@ def test_connected_flash_observations_leave_room_for_cited_writing():
     assert observed == [{"platform": "twitter", "offset": 0, "limit": 1}]
     prompt = agent.llm.calls[-1]["messages"][-1]["content"]
     assert "NATIVE" in prompt and "No more tools" in prompt
+    system = agent.llm.calls[-1]["messages"][0]["content"]
+    assert agent.simulation_requirement in system and "100 words" in system
+    assert "Only describe events returned by tools" in system
+    for message in agent.llm.calls[-1]["messages"]:
+        assert "必须引用" not in message["content"] and "必须翻译" not in message["content"]
 
 
 @pytest.mark.parametrize("revoked", [False, True])
