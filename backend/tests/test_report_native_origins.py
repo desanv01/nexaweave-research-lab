@@ -12,8 +12,29 @@ from app.services.connected_report_client import ReportError, digest
 from app.services.connected_report_context import validate_context, validate_references
 from app.services.connected_report_tools import (
     RecordedNativeEvents, connected_instruction, native_origin, validate_native_attribution,
+    validate_inspection_claims,
 )
 from test_connected_report_sources import selected_context, reset_references
+
+
+@pytest.mark.parametrize('claim', [
+    'A seed was visible. Offsets 3 and 9 were not inspected; the sample was limited.',
+    'Twitter offset 9 was not checked.',
+    'Twitter 偏移量 3 和 9 未检查。',
+    'Ofset 3 dan 9 tidak disemak.',
+])
+def test_report_reconciles_inspection_denials_across_sections(claim):
+    with pytest.raises(ReportError):
+        validate_inspection_claims([claim, 'Later section'], {'twitter': {2, 3, 9}})
+
+
+def test_inspection_guard_distinguishes_platform_and_scope():
+    validate_inspection_claims([
+        'Reddit offset 9 was not inspected.', 'Offset 9 was not inspected.',
+        'Twitter offset 1 was not inspected.', 'Twitter offset 9 was not inspected in the first section.',
+        'Twitter offset 9 was not checked by the original author.',
+    ], {'twitter': {9}, 'reddit': {3}})
+    validate_inspection_claims(['Offset 9 was not inspected.'], {})
 
 
 def record(row, index=0):

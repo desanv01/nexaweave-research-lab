@@ -1297,11 +1297,13 @@ class ReportAgent:
         if progress_callback:
             progress_callback("planning", 0, t('progress.analyzingRequirements'))
         
-        # 首先获取模拟上下文
-        context = self.zep_tools.get_simulation_context(
-            graph_id=self.graph_id,
-            simulation_requirement=self.simulation_requirement
-        )
+        # Only the legacy outline uses graph context. A connected brief can be
+        # 4,000 characters, while individual search queries are limited to 400.
+        if self.connected_context is None:
+            context = self.zep_tools.get_simulation_context(
+                graph_id=self.graph_id,
+                simulation_requirement=self.simulation_requirement
+            )
         
         if progress_callback:
             progress_callback("planning", 30, t('progress.generatingOutline'))
@@ -1466,6 +1468,15 @@ class ReportAgent:
                               "End a researched section with an explicit Final Answer.")
 
         if self.connected_context is not None:
+            other_sections = [item.title for item in outline.sections if item is not section]
+            system_prompt += (
+                "\nThe brief covers the whole report. Address only the current heading. "
+                "Other section titles (for routing only): " + json.dumps(other_sections, ensure_ascii=False)
+                + "\nLeave their questions to them. Do not repeat a heading, draft a second section, "
+                "or infer a gap in the report from a gap in this section's observations. "
+                "Tool budgets are internal, never attribute them to the user. "
+                "Distinguish an empty result field from an unsuccessful action."
+            )
             system_prompt += (
                 "\nFor this section make three separate evidence requests, one per turn. "
                 "Include recorded_native_events within those three if records are selected. "
@@ -1534,7 +1545,8 @@ class ReportAgent:
             if writing:
                 messages[-1]["content"] += (
                     "\nResearch is complete. No more tools. Start with Final Answer: and write "
-                    "only this section. Cite precise admitted markers. State any missing evidence. "
+                    "only this section, titled " + json.dumps(section.title, ensure_ascii=False) + ". "
+                    "Cite precise admitted markers. Qualify limitations only for this topic. "
                     "Respect the brief's exclusions and length. No repeated quotations."
                 )
             response = self.llm.chat(
@@ -1693,7 +1705,11 @@ class ReportAgent:
                 tool_calls_count += 1
                 used_tools.add(call['name'])
                 if self.connected_context is not None and call['name'] == 'recorded_native_events':
-                    observed_platforms.add(call['parameters']['platform'])
+                    params = call['parameters']
+                    observed_platforms.add(params['platform'])
+                    if self._report_reads is not None:
+                        self._report_reads.setdefault(params['platform'], set()).update(
+                            range(params['offset'], params['offset'] + params['limit']))
 
                 # A paired read establishes simulation coverage, not source facts.
                 # Do the missing source lookup locally instead of asking the model
@@ -1810,6 +1826,9 @@ class ReportAgent:
         
         return final_answer
     
+    # Allocated per report, never shared by separate instances or follow-ups.
+    _report_reads = None
+
     def generate_report(
         self, 
         progress_callback: Optional[Callable[[str, int, str], None]] = None,
@@ -1887,6 +1906,12 @@ class ReportAgent:
             
             # 记录规划开始日志
             self.report_logger.log_planning_start()
+
+            if self.connected_context is not None:
+                # Bind the frozen nodes and edges to the retrieval ledger even
+                # when later lexical lookups yield no matches. This inventory
+                # is neither an outline prompt nor a ranked search result.
+                self.zep_tools.get_graph_statistics(self.graph_id)
             
             if progress_callback:
                 progress_callback("planning", 0, t('progress.startPlanningOutline'))
@@ -1914,6 +1939,7 @@ class ReportAgent:
             report.status = ReportStatus.GENERATING
             
             total_sections = len(outline.sections)
+            self._report_reads = {} if self.connected_context is not None else None
             generated_sections = []  # 保存内容用于上下文
             
             for i, section in enumerate(outline.sections):
@@ -1989,6 +2015,13 @@ class ReportAgent:
                 completed_sections=completed_section_titles
             )
             
+            if self._report_reads:
+                from .connected_report_tools import validate_inspection_claims
+                validate_inspection_claims(
+                    [outline.summary, *(section.content for section in outline.sections)],
+                    self._report_reads,
+                )
+
             # 使用ReportManager组装完整报告
             publish = getattr(self, "legacy_publish", None)
             report.markdown_content = ReportManager.assemble_full_report(

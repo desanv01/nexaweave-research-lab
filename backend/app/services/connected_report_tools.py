@@ -330,6 +330,30 @@ def _check_native_scope(prose, context, records):
                     raise ReportError('report_failed')
 
 
+_UNINSPECTED = re.compile(
+    r'(?:^|[.!?。！？]\s*)(?:(twitter|reddit)\s*)?(?:offsets?\b|ofset\b|偏移量?)\s*'
+    r'([0-9]{1,4}(?:\s*(?:,|、|and|dan|和|及)\s*[0-9]{1,4}){0,19})\s*'
+    r'(?:(?:was|were|is|are)\s+not\s+(?:inspected|checked|reviewed)|'
+    r'(?:tidak|belum)\s+disemak|未(?:被)?(?:检查|查阅|核查))'
+    r'(?=\s*(?:$|[.!?;。！？；]))', re.I | re.M)
+
+
+def validate_inspection_claims(parts, reads):
+    """Refuse an explicit, unqualified denial contradicted by a successful lookup.
+
+    A lookup proves inspection only. Selection, available metadata and a citation
+    alone do not. Leave ambiguous platforms and local qualifications to review.
+    """
+    for part in parts:
+        for match in _UNINSPECTED.finditer(part):
+            platform, numbers = match.groups()
+            if not platform and len(reads) != 1:
+                continue
+            offsets = reads.get(platform.lower() if platform else next(iter(reads)), ())
+            if any(int(number) in offsets for number in re.findall(r'[0-9]+', numbers)):
+                raise ReportError('report_failed')
+
+
 def validate_native_attribution(prose, context):
     """Stop clear reaction claims resting solely on non-response occurrences."""
     records = context.get('native_records', {})

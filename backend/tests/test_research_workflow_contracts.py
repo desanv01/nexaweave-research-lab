@@ -104,7 +104,10 @@ def test_connected_outline_does_not_preempt_research(code, language):
     agent.connected_context = {'binding': {}, 'native_records': {}}
     agent.connected_instruction = 'Uninspected action 123'
     agent.output_language = code
-    agent.zep_tools.get_simulation_context = lambda **kwargs: {'related_facts': ['unread graph fact']}
+    agent.simulation_requirement = 'A' * 3990 + ' last line'
+    def premature_search(**kwargs):
+        pytest.fail('The outline must not send the report brief as a search query')
+    agent.zep_tools.get_simulation_context = premature_search
     def plan(*, messages, temperature):
         assert messages[1]['content'] == agent.simulation_requirement
         prompt = messages[0]['content']
@@ -114,6 +117,16 @@ def test_connected_outline_does_not_preempt_research(code, language):
         return dict(title='Research', summary='Compare editions.', sections=[dict(title='Evidence')])
     agent.llm.chat_json = plan
     assert agent.plan_outline().summary == 'Compare editions.'
+
+
+def test_unconnected_outline_still_uses_simulation_context():
+    agent = agent_with_boundaries()
+    agent.zep_tools.get_simulation_context = lambda **kwargs: {'related_facts': ['legacy graph fact']}
+    def plan(*, messages, temperature):
+        assert 'legacy graph fact' in messages[1]['content']
+        return dict(title='Research', summary='Review.', sections=[dict(title='Evidence')])
+    agent.llm.chat_json = plan
+    assert agent.plan_outline().title == 'Research'
 
 
 def test_connected_flash_observations_leave_room_for_cited_writing():
