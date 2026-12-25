@@ -34,8 +34,11 @@ ATTRIBUTION_PREVIEW = "548e4ec5b027a421df57232d967f584408e7f62d"
 ATTRIBUTION_TREE = "e17d4b36cd19ef51176469829785293c8bccb68c"
 FIELD_PREVIEW = "5edbd674d1aea94ba2f8f000367bd5229ea493d5"
 FIELD_TREE = "7a462d25f77949c0a7dd35ad4f851f7d2f931399"
+OUTLINE_PREVIEW = "d17b0b24589000965884808c604969fa8e2d6265"
+OUTLINE_TREE = "e6206cc7ddd7ea88a2159a1966a10bfc493465f1"
 COMPATIBLE_ORIGINS = (BASE, PREVIEW, *REPORT_PREVIEWS, *PR317, PRELAUNCH, PAIRED_PREVIEW,
-                      CONTEXT_PREVIEW, PLAYBACK_PREVIEW, ATTRIBUTION_PREVIEW, FIELD_PREVIEW)
+                      CONTEXT_PREVIEW, PLAYBACK_PREVIEW, ATTRIBUTION_PREVIEW, FIELD_PREVIEW,
+                      OUTLINE_PREVIEW)
 
 
 def revision(source):
@@ -74,6 +77,8 @@ def application(folder):
         require(pin.get("tree") == ATTRIBUTION_TREE, "damaged_installation")
     if pin["revision"] == FIELD_PREVIEW:
         require(pin.get("tree") == FIELD_TREE, "damaged_installation")
+    if pin["revision"] == OUTLINE_PREVIEW:
+        require(pin.get("tree") == OUTLINE_TREE, "damaged_installation")
     evidence = json.loads(clean(folder / "evidence.json").read_bytes())
     require(evidence.get("launch_pin") == _launch_pin(folder), "runtime_changed")
     return path, pin["revision"]
