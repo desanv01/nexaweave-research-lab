@@ -114,14 +114,27 @@ def test_repost_targets_post_identity_not_record_index():
     prompt = connected_instruction(ctx, 'en')
     line = next(line for line in prompt.splitlines() if 'Selected action metadata' in line)
     facts = json.loads(line.split('per platform): ')[1])
-    assert [(r['index'], r['created_post_id']) for r in facts['twitter']] == [(2, 1), (3, 2), (9, 5)]
-    assert facts['twitter'][2]['target_post_id'] == 2
-    assert facts['twitter'][2]['target_record_index'] == 3
+    assert 'post 1 (decoded result.post_id)' in facts['twitter'][0]
+    assert 'post 2 (decoded result.post_id)' in facts['twitter'][1]
+    assert 'target post 2 (action_args.reposted_id) from record 3' in facts['twitter'][2]
+    assert 'new post 5 (action_args.new_post_id), result is null' in facts['twitter'][2]
+    assert 'created_post_id' not in prompt and 'target_record_index' not in prompt
     for extra in ([], [record(post(result=json.dumps(dict(success=True, post_id=2))), 4),
                        ctx['native_records']['twitter'][1]]):
         other = deepcopy(ctx)
         other['native_records']['twitter'][1:2] = extra
-        assert 'target_record_index' not in connected_instruction(other, 'en')
+        assert 'from record 3' not in connected_instruction(other, 'en')
+    for wrong in ("Each record's own JSON carries a separate post_id in its result field.",
+                  "The created_post_id reported in offset 3's result is 2."):
+        with pytest.raises(ReportError):
+            validate_native_attribution(wrong, ctx)
+    validate_native_attribution('Not every record has result.post_id. The repost used action_args.new_post_id.', ctx)
+    validate_native_attribution('The repost of post 2 created post 5. Its result is null.', ctx)
+    # A duplicate in the selected stream beyond the summary limit is still ambiguous.
+    other = deepcopy(ctx)
+    other['native_records']['twitter'].extend(record(post(), i) for i in range(10, 42))
+    other['native_records']['twitter'].append(record(post(result=json.dumps(dict(success=True, post_id=2))), 42))
+    assert 'from record 3' not in connected_instruction(other, 'en')
     assert 'private sample' not in prompt and 'People reacted voluntarily!' not in prompt
     assert len(facts['reddit']) == 1
     with pytest.raises(ReportError):
