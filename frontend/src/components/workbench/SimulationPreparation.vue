@@ -300,6 +300,9 @@ function clearProfile(clearActor = true) {
 watch(profileReady, () => clearProfile(), { flush: 'sync' })
 watch(profileActor, () => clearProfile(false), { flush: 'sync' })
 let lifetime = 0, reviewEpoch = 0, updatingCatalog = false
+// An interrupted review may already have committed a plan. Keep its identity
+// only for the same inputs, evidence pins, graph and component lifetime.
+let pendingReview = null
 const locked = computed(() => !props.connected || props.busy || pending.value)
 const canStart = computed(() => !locked.value && !passagesIncomplete.value && plan.value?.state === 'planned' && plan.value.authorization.model_calls_enabled && !!plan.value.authorization.ceiling_microusd && !(attempted.value && durable.value?.operation_id === plan.value.operation_id))
 const records = computed(() => [plan.value && { key: 'plan', value: plan.value }, durable.value && durable.value.operation_id !== plan.value?.operation_id && { key: 'durable', value: durable.value }].filter(Boolean))
@@ -368,6 +371,7 @@ watch(labels, (current, previous) => {
   if (current.length !== previous.length || current.some((label, index) => label !== previous[index])) changed()
 }, { flush: 'pre' })
 function clear() {
+  pendingReview = null
   clearRestore()
   clearProfile()
   clearConfiguration()
@@ -459,15 +463,25 @@ async function review() {
     const context = selectedMode ? { schema_version: 1, kind: 'selected_passages',
       sources: passageGroups.value.map((group, index) => ({ source_revision: revisions[index], evidence_ids: group.evidenceIds })),
     } : null
-    const payload = { schema_version: version, operation_id: newPreparationId(), source_revision: revisions[0],
+    const payload = { schema_version: version, source_revision: revisions[0],
       options: options(version, context, revisions) }
     if (version === 2) payload.source_revisions = revisions
     const source = version === 2 ? sources : sources[0]
+    const key = JSON.stringify([props.displayGraphId, sources.map(sourcePin), payload])
+    if (pendingReview?.key !== key) pendingReview = { key, id: newPreparationId() }
+    payload.operation_id = pendingReview.id
     const value = await props.methods.plan(JSON.parse(JSON.stringify(payload)), JSON.parse(JSON.stringify(source)))
     const admitted = await validatePreparationResult(value, { graph: props.displayGraphId, payload, source, planning: true })
     if (life !== lifetime || epoch !== reviewEpoch) return
+    pendingReview = null
     plan.value = admitted
-  } catch (e) { if (life === lifetime && epoch === reviewEpoch) { if (['unauthorized', 'origin_denied', 'disconnected'].includes(e?.code)) clear(); error.value = e?.code || 'invalid_request' } }
+  } catch (e) {
+    if (life === lifetime && epoch === reviewEpoch) {
+      if (!['deadline', 'timeout', 'transport_failure', 'preparation_unavailable', 'invalid_reply', 'preparation_uncertain', 'busy'].includes(e?.code)) pendingReview = null
+      if (['unauthorized', 'origin_denied', 'disconnected'].includes(e?.code)) clear()
+      error.value = e?.code || 'invalid_request'
+    }
+  }
   finally { if (life === lifetime) { pending.value = false; await announce() } }
 }
 async function durableRequest(starting) {

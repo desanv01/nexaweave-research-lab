@@ -120,6 +120,18 @@ def test_explicit_followup_inspects_all_offsets_before_answer_and_binds_trace():
     assert calls.count('model') == 1
 
 
+def test_plain_followup_must_observe_the_cited_occurrence_in_this_turn():
+    context, pins = frozen()
+    params = dict(platform='twitter', offset=0, limit=1)
+    event = stable_native_observation(RecordedNativeEvents(context)(params))
+    entry = dict(tool='recorded_native_events', parameters=params, observation=event[:1500])
+    verify_native_lookups(context, [], [entry], pins[0])
+    verify_native_lookups(json.loads(json.dumps(context, sort_keys=True)), [], [entry], pins[0])
+    for trace, answer in (([], pins[0]), ([entry], pins[1]), ([dict(entry, observation='fake')], pins[0])):
+        with pytest.raises(ReportError):
+            verify_native_lookups(context, [], trace, answer)
+
+
 def test_exact_followup_command_is_bounded_and_separate_from_other_paths():
     context, _ = frozen()
     single = 'Look up Reddit offset 0 with recorded_native_events (limit 1).'

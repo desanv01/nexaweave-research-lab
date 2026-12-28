@@ -104,6 +104,10 @@ _OUTSIDE = object()
 
 async def _markers(provider, connection, scope, facts, check, allowed):
     ids = sorted({key for fact in facts if len(fact.episode_ids) <= 100 for key in fact.episode_ids})
+    return await _read_markers(provider, connection, scope, ids, check, allowed)
+
+
+async def _read_markers(provider, connection, scope, ids, check, allowed):
     markers = {}
     for start in range(0, len(ids), 100):
         check()
@@ -124,6 +128,62 @@ async def _markers(provider, connection, scope, facts, check, allowed):
                         and receipt.get('evidence_ids') and not set(receipt['evidence_ids']) <= allowed):
                     markers[key] = _OUTSIDE
     return markers
+
+
+async def source_passages(driver, connection, scope, known, allowed, resolve, check, coverage):
+    """Read original text independently of whether extraction produced an edge.
+
+    A completed, verified episode establishes membership in the guarded
+    display today. Only the retained source's recording time establishes
+    availability of the *text* at a cutoff. No edge, effective date, episode
+    metadata or claim may be inferred from this separate reading list.
+    """
+    if scope.layer != Layer.source:
+        return {}
+    selected = None if allowed is None else sorted(allowed)
+    with _transaction(connection) as conn:
+        rows = conn.execute("""
+            SELECT o.operation_id FROM mf_knowledge.operations o
+            JOIN mf_knowledge.attempts a
+              ON (a.group_id,a.operation_id,a.attempt_id)=(o.group_id,o.operation_id,o.current_attempt)
+            WHERE o.group_id=%s AND o.state='completed' AND o.error_code IS NULL
+              AND a.outcome='completed' AND a.error_code IS NULL AND a.finished_at IS NOT NULL
+              AND EXISTS (
+                  SELECT 1 FROM jsonb_array_elements_text(o.receipt->'evidence_ids') r(id)
+                  JOIN mf_app.passage_evidence p ON p.evidence_id=r.id::uuid
+                  JOIN mf_app.source_revisions s USING(project_id,source_revision)
+                  WHERE p.project_id=%s AND s.recorded_at<=%s
+                    AND (%s::text[] IS NULL OR r.id=ANY(%s::text[])))
+            ORDER BY o.operation_id LIMIT 101""",
+            (scope.group_id, scope.project_id, known, selected, selected)).fetchall()
+    if len(rows) > 100:
+        coverage['truncated'] = True
+    episodes = [str(scope.episode_uuid(operation)) for operation, in rows[:100]]
+    markers = await _read_markers(_Pages(driver), connection, scope, episodes, check, None)
+    result = {}
+    for key in episodes:
+        check()
+        marker = markers.get(key)
+        if not marker or not marker[2]:
+            coverage['unknown'] += 1
+            continue
+        _, ids, digest = marker
+        for eid in ids:
+            if allowed is not None and str(eid) not in allowed:
+                continue
+            if len(result) >= 1000:
+                coverage['truncated'] = True
+                return result
+            check()
+            item = resolve(eid)
+            if (item is None or item.evidence_id != eid or item.project_id != scope.project_id
+                    or not _aware(item.source_recorded_at)
+                    or not (digest == item.source_sha256
+                            or (len(ids) == 1 and digest == item.excerpt_sha256))):
+                coverage['unknown'] += 1
+            elif item.source_recorded_at <= known:
+                result[str(eid)] = item.model_dump(mode='json')
+    return result
 
 
 def _document(fact, markers, effective, known, allowed, citation):

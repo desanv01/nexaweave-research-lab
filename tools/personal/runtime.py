@@ -249,6 +249,24 @@ def _group_counts(settings, reply):
                 return nodes, edges
 
 
+def _bind_checkpoint_readers(backend):
+    """Load the same inert checkpoint readers used by the launch host.
+
+    The isolated graph interpreter only has the knowledge wheel. A child
+    census also verifies its producer's files in ActivityJournal._prefix.
+    Use the installed source directory, never a project or request path.
+    """
+    root = Path(backend).resolve(strict=True)
+    sys.path.insert(0, str(root))
+    try:
+        from app.services import native_paired_checkpoint_bundle, native_twitter_restore
+        for module in (native_paired_checkpoint_bundle, native_twitter_restore):
+            if Path(module.__file__).resolve(strict=True).parent != root / "app" / "services":
+                raise ValueError("unexpected_checkpoint_reader")
+    finally:
+        sys.path.pop(0)
+
+
 def _child(role, backend, port):
     # EOF is a private control channel. Use the existing managed SIGTERM
     # handler (thread-safe loop notification) and graph broker stop event.
@@ -269,6 +287,7 @@ def _child(role, backend, port):
         return
     from nexaweave_knowledge import graph_channel
     if role == "graph":
+        _bind_checkpoint_readers(backend)
         serve = graph_channel.serve
         graph_channel.serve = lambda port, keys, handler: serve(port, keys, _with_census(handler), stop=stop)
         if "NEXAWEAVE_GRAPH_INGEST_KEY" in os.environ:
@@ -446,7 +465,12 @@ class Runtime:
                        NEXAWEAVE_MANAGED_PROJECT_REVISION=str(state["revision"]),
                        NEXAWEAVE_MANAGED_BUDGET_ACCOUNT_ID=identity["account"])
         transfer_grant = dict(NEXAWEAVE_TRANSFER_ENDPOINT=f"bolt://{_HOST}:{transfer}", NEXAWEAVE_TRANSFER_KEY=_key())
-        transfer_env = {**common, **managed, **bolt, **transfer_grant, "KNOWLEDGE_READ_TOKEN": _key()}
+        # Full archives include only manifest-pinned artifacts from this generation.
+        # Transfer runs in a separate, sanitized process and never inherits backend paths.
+        artifacts = dict(KNOWLEDGE_PREPARATION_ARTIFACT_ROOT=str(preparation),
+                         NEXAWEAVE_MANAGED_REPORT_ARTIFACT_ROOT=str(reports),
+                         NEXAWEAVE_MANAGED_FOLLOWUP_ARTIFACT_ROOT=str(turns))
+        transfer_env = {**common, **managed, **bolt, **transfer_grant, **artifacts, "KNOWLEDGE_READ_TOKEN": _key()}
         observed = dict(NEXAWEAVE_OBSERVATION_ARTIFACT_ROOT=str(preparation),
                         NEXAWEAVE_OBSERVATION_RUNTIME_SHA256=runtime_sha,
                         KNOWLEDGE_RESEARCH_NATIVE_ROOT=str(preparation),
@@ -477,9 +501,7 @@ class Runtime:
             NEXAWEAVE_OBSERVATION_CHILD_SHA256=sha(bootstrap.with_name("native_observation_event_bootstrap.py")),
             NEXAWEAVE_MANAGED_TEMPORAL_ADDRESS=address, NEXAWEAVE_MANAGED_TEMPORAL_NAMESPACE="default",
             NEXAWEAVE_MANAGED_QUEUE_PREFIX="nw-" + state["scope"]["project_id"],
-            KNOWLEDGE_PREPARATION_ARTIFACT_ROOT=str(preparation),
-            NEXAWEAVE_MANAGED_REPORT_ARTIFACT_ROOT=str(reports),
-            NEXAWEAVE_MANAGED_FOLLOWUP_ARTIFACT_ROOT=str(turns),
+            **artifacts,
             NEXAWEAVE_MANAGED_RUNTIME_SHA256=runtime_sha,
             NEXAWEAVE_MANAGED_OVERLAY_RECORD_SHA256=overlay_sha,
             NEXAWEAVE_MANAGED_KNOWLEDGE_PYTHON_SHA256=sha(self.knowledge),

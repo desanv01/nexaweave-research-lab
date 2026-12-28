@@ -84,6 +84,21 @@ class PersonalRuntimeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             provision._grants(altered, False)
 
+    def test_transfer_artifacts_are_scoped_to_active_generation(self):
+        self.instance.provision()
+        for profile in ("confined", "hosted"):
+            if profile == "hosted":
+                self.hosted()
+            with patch.dict(os.environ, KNOWLEDGE_PREPARATION_ARTIFACT_ROOT="foreign"):
+                _, transfer, backend = self.settings()
+            for key, folder in (("KNOWLEDGE_PREPARATION_ARTIFACT_ROOT", "preparation"),
+                                ("NEXAWEAVE_MANAGED_REPORT_ARTIFACT_ROOT", "reports"),
+                                ("NEXAWEAVE_MANAGED_FOLLOWUP_ARTIFACT_ROOT", "followups")):
+                self.assertEqual(transfer[key], str(self.root / "data" / folder))
+                self.assertEqual(transfer[key], backend[key])
+            self.assertNotIn("NEXAWEAVE_DEEPSEEK_KEY_FILE", transfer)
+            self.assertNotIn("NEXAWEAVE_HOSTED_ALLOWED", transfer)
+
     def test_no_ambient_credentials_and_separate_broker_grants(self):
         self.instance.provision()
         with patch.dict(os.environ, PGOPTIONS="x", DEEPSEEK_API_KEY="private", NEXAWEAVE_HOSTED_ALLOWED="1"):

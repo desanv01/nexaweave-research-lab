@@ -85,7 +85,9 @@ def _send(url, key, raw, *, review=False):
                 raise ReportError("transport_failure")
             body = bytearray()
             for chunk in reply.iter_raw(chunk_size=16384):
-                if len(body) + len(chunk) > 2 * 1024 * 1024 or time.monotonic() >= deadline:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+                if len(body) + len(chunk) > 2 * 1024 * 1024:
                     raise ReportError("transport_failure")
                 body.extend(chunk)
             return bytes(body)
@@ -106,6 +108,7 @@ class ResearchTransport:
         self.hosted = type(self.route) is HostedReportTransportFactory
         self.lock, self.closed, self.count = threading.Lock(), False, 0
         self.price_refused = False
+        self.failure_code = None
         if self.hosted:
             self.url = FLASH_URL
             self.policy = configured_policy("generation", self.model)
@@ -175,10 +178,25 @@ class ResearchTransport:
             raise
         try:
             self._allowed()
-            body = _send(self.url, key, raw)
-            result = _json(body)
-            if self.hosted and (not result.get("id") or not result.get("model")):
-                raise ReportError("transport_failure")
+            # A report section can exceed the short interactive request window.
+            # Reuse the bounded review window for hosted requests only. The
+            # worker still enforces its absolute deadline and zero retries.
+            import httpx
+            try:
+                body = _send(self.url, key, raw, review=True) if self.hosted else _send(self.url, key, raw)
+            except (TimeoutError, httpx.TimeoutException):
+                self.failure_code = 'report_provider_timeout'
+                raise
+            except Exception:
+                self.failure_code = 'report_provider_transport'
+                raise
+            try:
+                result = _json(body)
+                if self.hosted and (not result.get("id") or not result.get("model")):
+                    raise ReportError("transport_failure")
+            except Exception:
+                self.failure_code = 'report_provider_response'
+                raise
             self.meter.success(auth, result)
         except BaseException:
             self.meter.failure(auth)

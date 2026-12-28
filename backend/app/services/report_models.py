@@ -61,6 +61,7 @@ class RequestBoundary:
         self.request_admission = request_admission
         self.request_timeout = 15
         self.calls, self.failed = 0, False
+        self.failure_code = None
         self.lock = threading.Lock()
         self.chat = SimpleNamespace(completions=self)
 
@@ -101,13 +102,16 @@ class RequestBoundary:
             if self.calls == 0:
                 self.first_call()
             self.calls += 1
+            boundary = None
             try:
                 self.checkpoint()
                 remaining = self.deadline - time.monotonic()
                 if remaining <= 0:
                     raise ReportError('timeout')
                 kwargs['timeout'] = min(self.request_timeout, remaining)
+                boundary = 'report_provider_transport'
                 response = self.transport.chat.completions.create(**kwargs)
+                boundary = 'report_provider_response'
                 self.checkpoint()
                 if time.monotonic() >= self.deadline:
                     raise ReportError('timeout')
@@ -122,10 +126,11 @@ class RequestBoundary:
                 if callable(getattr(response, 'model_dump', None)) and len(encoded(response.model_dump(mode='json'))) > self.limits['max_input_bytes']:
                     raise ReportError('result_too_large')
                 return response
-            except BaseException:
+            except BaseException as error:
                 # Fixed error removes compatibility status/body and fences all
                 # subsequent calls, including inherited catch-and-retry loops.
                 self.failed = True
+                self.failure_code = 'report_provider_timeout' if isinstance(error, TimeoutError) else boundary
                 raise ReportError('report_uncertain') from None
 
 

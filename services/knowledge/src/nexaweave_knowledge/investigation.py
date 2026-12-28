@@ -3,10 +3,12 @@ import asyncio
 from contextlib import ExitStack
 from dataclasses import asdict
 from datetime import datetime, timezone
+from decimal import Decimal
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import time
 from uuid import UUID
 
@@ -17,9 +19,9 @@ from nexaweave_storage.store import NotFound, ProjectStore, _transaction
 from .bindings import ScopeBindingStore
 from .evidence_research import ResearchFailure, MAX_RESPONSE_BYTES
 from .investigation_contract import Investigation
-from .investigation_history import scan
+from .investigation_history import scan, source_passages
 from .investigation_models import LocalModels, options
-from .investigation_rank import rank, paths
+from .investigation_rank import rank, paths, relevance, prefer_values, _relationship_terms, _QUANTITIES
 from .operations import Ledger
 from .research_contracts import Citation
 
@@ -126,13 +128,28 @@ def _sync_driver(settings):
 
 
 def _conflicts(edges):
+    """Conservative single-valued comparisons within the already eligible snapshot.
+
+    Preserve units, branch names, dates and every other qualifier. A list of
+    targets, different wording or an unbounded relationship is not a conflict.
+    """
     groups = {}
     for e in edges:
-        if e["name"]:
-            key = (e["display_graph_id"],e["source_node_id"],e["name"])
-            groups.setdefault(key, []).append(e)
-    return [sorted(x["provider_id"] for x in group) for group in groups.values()
-            if len({(x["target_node_id"],x["fact"]) for x in group}) > 1]
+        if not e["name"] or not e["valid_at"] or e["layer"] == "simulation":
+            continue
+        fact = " ".join(e["fact"].casefold().split()).rstrip(".")
+        terms = _relationship_terms(fact + " " + e["name"])
+        if not terms & _QUANTITIES or terms & {"about", "approximately", "over", "under",
+                                                "least", "most", "up", "between", "not"}:
+            continue
+        numbers = list(re.finditer(r"(?<![\w.,])\d+(?:\.\d+)?(?![\w.,])", fact))
+        if len(numbers) != 1:
+            continue
+        number, = numbers
+        key = (e["display_graph_id"], e["layer"], e["source_node_id"], e["target_node_id"],
+               e["name"], e["valid_at"], e["invalid_at"], fact[:number.start()], fact[number.end():])
+        groups.setdefault(key, {})[e["provider_id"]] = Decimal(number.group())
+    return [sorted(group) for group in groups.values() if len(set(group.values())) > 1]
 
 
 def _verify_observed(settings, scope, display, edges, known):
@@ -158,7 +175,7 @@ def _verify_observed(settings, scope, display, edges, known):
             _permit(current.get(field) == value)
 
 
-async def _snapshot(settings, req, displays, effective, known, check):
+async def _snapshot(settings, req, displays, effective, known, check, *, originals=None):
     store = SourceStore(settings.connection)
     cache = {}
 
@@ -199,6 +216,9 @@ async def _snapshot(settings, req, displays, effective, known, check):
                               resolve=resolve, check=check, native_root=Path(root) if root else None,
                               native_driver=lambda: _sync_driver(settings))
             group = dict(display_graph_id=display, layer=scope.layer.value)
+            if originals is not None:
+                originals.update(await source_passages(
+                    driver, settings.connection, scope, known, allowed, resolve, check, data["coverage"]))
             coverage.append({**data["coverage"], **group})
             events.extend({**event, **group} for event in data["events"])
             admitted = [{**edge, **group} for edge in data["edges"]]
@@ -223,28 +243,42 @@ async def _snapshot(settings, req, displays, effective, known, check):
     return edges, coverage, events, citations
 
 
-def _result(settings, project, req, stamp, effective, known, snapshot, deadline, check):
+def _result(settings, project, req, stamp, effective, known, snapshot, deadline, check, *, originals=None):
     edges, coverage, events, citations = snapshot
     provider = LocalModels(deadline)
     _permit(req.method in methods(provider.config))
-    # Alternative links with a different subject or predicate cannot settle conflicts.
-    conflicts = _conflicts(edges)
-    routes = dict(status="not_requested", paths=[])
-    if req.source_node_id:
-        routes = paths(req.text, [e for e in edges if e["layer"] != "simulation"],
-                       str(req.source_node_id), str(req.target_node_id), check=check)
+    matches = relevance(req.text)
     usable = [e for e in edges if e["layer"] != "simulation"
               and e["evidence_ids"] and all(i in citations for i in e["evidence_ids"])]
-    hits = rank(req.text, list(citations.values()), usable, method=req.method, limit=req.top_k,
+    routes = dict(status="not_requested", paths=[])
+    if req.source_node_id:
+        routes = paths(req.text, usable,
+                       str(req.source_node_id), str(req.target_node_id), check=check)
+    path_ids = {key for path in routes["paths"] for key in path["edge_ids"]}
+    relevant = [e for e in usable if matches(e["fact"] + " " + (e["name"] or ""))]
+    conflicts = _conflicts(relevant)
+    # Graph ingestion may link every passage of a document, including its
+    # title page, to the same edge. Rank only matching original excerpts.
+    linked = {key for edge in relevant for key in edge["evidence_ids"]}
+    candidates = {key: row for key, row in citations.items()
+                  if matches(row["excerpt"], table=key in linked)}
+    candidates = prefer_values(req.text, candidates)
+    votes = [{**e, "evidence_ids": [key for key in e["evidence_ids"] if key in candidates]}
+             for e in relevant]
+    hits = rank(req.text, list(candidates.values()), votes, method=req.method, limit=req.top_k,
                 check=check, embed=provider.embed, rerank=provider.rerank)
     for hit in hits:
         hit["citation"] = citations[hit["evidence_id"]]
+    keep = path_ids | {e["provider_id"] for e in relevant}
+    edges = [e for e in edges if e["layer"] == "simulation" or e["provider_id"] in keep]
+    cited = {key for e in edges for key in e["evidence_ids"]} | {h["evidence_id"] for h in hits}
+    citations = {key: row for key, row in citations.items() if key in cited}
     incomplete = any(c["unknown"] or c["truncated"] or c["pending"] for c in coverage)
     if incomplete or routes["status"] == "incomplete_scan":
         state = "incomplete_scan"
     elif req.source_node_id and routes["status"] not in ("candidate", "alternatives"):
         state = "insufficient_evidence"
-    elif conflicts or routes["status"] == "alternatives":
+    elif conflicts:
         state = "competing"
     elif hits or events or routes["paths"]:
         state = "evidence"
@@ -263,6 +297,14 @@ def _result(settings, project, req, stamp, effective, known, snapshot, deadline,
                   created_at=stamp.isoformat(),model=model,status=state,hits=hits,edges=edges,
                   citations=list(citations.values()),coverage=coverage,events=events,routes=routes,
                   conflicts=conflicts,history=history,usage=provider.usage)
+    if originals is not None:
+        # A source recorded before indexing can answer a textual question
+        # without establishing graph validity. Keep these out of hosted answers.
+        rows = {key: row for key, row in originals.items()
+                if key not in cited and matches(row["excerpt"], table=True)}
+        ordered = rank(req.text, list(prefer_values(req.text, rows).values()), [],
+                       method="lexical", limit=req.top_k, check=check)
+        result["source_history"] = [originals[h["evidence_id"]] for h in ordered]
     result["digest"] = digest(result)
     if len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode()) > MAX_RESPONSE_BYTES:
         raise ResearchFailure("result_too_large")
@@ -317,17 +359,28 @@ async def investigate(settings, req):
             for display, scope in [*targets, (settings.display_graph_id,anchor)]:
                 _permit(bindings.resolve(principal,display).scope == scope)
         validate()
-        snapshot = await _snapshot(settings,req,targets,effective if req.valid_at or req.recorded_before else None,known,check)
+        # Earlier saved v4 results did not depend on an original-text scan.
+        # Preserve their exact dependency digest and replay semantics.
+        historical = bool(req.valid_at or req.recorded_before)
+        include_text = ("source_history" in prior if existing else
+                        historical and not req.source_node_id and
+                        all(s.layer.value == "source" for _, s in targets))
+        originals = {} if include_text else None
+        snapshot = await _snapshot(settings,req,targets,effective if historical else None,known,check,
+                                   originals=originals)
         edges, coverage, events, citations = snapshot
         # Later out-of-scope documents can change page/exclusion counts.
         # A loss of coverage, however, must invalidate a complete result.
         gaps = [(c["unknown"], c["pending"], c["truncated"]) for c in coverage]
         dependencies = digest(dict(project=project.digest,edges=edges,events=events,citations=citations,gaps=gaps,
                                    groups=[scope.group_id for _,scope in targets]))
+        if originals is not None:
+            dependencies = digest([dependencies, originals])
         if existing:
             validate()
             _permit(dependencies == expected)
             return prior
-        result = _result(settings,project,req,started,effective,known,snapshot,deadline,check)
+        result = _result(settings,project,req,started,effective,known,snapshot,deadline,check,
+                         originals=originals)
         validate()
         return _save(settings,project,req,result,dependencies)

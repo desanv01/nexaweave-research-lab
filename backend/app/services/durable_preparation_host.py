@@ -308,17 +308,10 @@ class DurablePreparationHost(PreparationReadAuthority):
     def _whole_plan_sources(self, payload, check):
         snapshots = []
         characters = passage_count = 0
-        scope = project = None
-        for revision in payload['source_revisions']:
-            check()
-            current_scope, current_project, retained = self._owned(revision,
-                expected_revision=None if project is None else project.revision)
-            check()
-            if project is None:
-                scope, project = current_scope, current_project
-                project_revision = project.revision
-            elif current_scope != scope or current_project != project or current_project.revision != project_revision:
-                raise PreparationError('conflict')
+
+        def admit(scope, project, index, retained):
+            nonlocal characters, passage_count
+            revision = payload['source_revisions'][index]
             characters += len(retained.text); passage_count += len(retained.passages)
             if characters > 32768 or passage_count > 100:
                 raise PreparationError('result_too_large')
@@ -326,12 +319,16 @@ class DurablePreparationHost(PreparationReadAuthority):
             if snapshot['source_revision'] != revision or retained.project_id != scope.project_id:
                 raise PreparationError('conflict')
             snapshots.append(snapshot)
+
+        # One ordered transaction, with fresh binding and revision checks on both
+        # sides. Never retain a partial set or retry by dropping a document.
+        _, project, _ = self._owned_sources(payload['source_revisions'], check=check, validate_record=admit)
         try:
             validate_source_snapshots(snapshots, check)
             source_text = document_envelope(snapshots)
         except (ValueError, TypeError, KeyError, UnicodeError):
             raise PreparationError('invalid_request') from None
-        return project_revision, snapshots, source_text
+        return project.revision, snapshots, source_text
 
     def _selected_plan_sources(self, payload, selection, check):
         snapshots = []
@@ -378,7 +375,11 @@ class DurablePreparationHost(PreparationReadAuthority):
 
     def _plan_sources(self, payload):
         from nexaweave_execution.preparation_contracts import PreparationAuthorityError
-        check = self._source_check()
+        from .knowledge_read_facade import KnowledgeReadFacade
+        # The HTTP client waits 125 s. Preserve the 15 s source admission
+        # limit, but don't charge graph interpreter startup to that limit.
+        deadline = time.monotonic() + 105
+        check = self._source_check(deadline)
         selection = payload['options'].get('source_context')
         if selection is None:
             project_revision, snapshots, source_text = self._whole_plan_sources(payload, check)
@@ -399,7 +400,12 @@ class DurablePreparationHost(PreparationReadAuthority):
             self._owned_row(prior, expected_revision=project_revision, check=check)
             return result
         check()
-        graph = validate_graph(self.reader.graph_data(self.display_graph_id), self.display_graph_id)
+        # Reuse imports for node and edge pages. Each page still reads live
+        # authority. Revalidate every document after the independent graph read.
+        with KnowledgeReadFacade.delivery_session(self.reader, 'read'):
+            graph = validate_graph(self.reader.graph_data(self.display_graph_id), self.display_graph_id)
+        check = self._source_check(deadline)
+        check()
         if selection is not None:
             graph = _selected_graph(graph, snapshots, check)
         check()
@@ -431,7 +437,6 @@ class DurablePreparationHost(PreparationReadAuthority):
         self._check_selected_model_context(frozen)
         candidate = SimpleNamespace(frozen=frozen, project_revision=project_revision, state='planned', stage='planned',
             completed=0, model_calls_started=False, receipt=None, error_code=None)
-        self._owned_row(candidate, expected_revision=project_revision, check=check)
         self._dto(candidate, 'plan', payload)
         self._owned_row(candidate, expected_revision=project_revision, check=check)
         row = self._put_plan(frozen)

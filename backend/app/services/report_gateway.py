@@ -243,6 +243,11 @@ def managed_calls(host, row, checkpoint, reauthorize):
                 raise ReportError('report_uncertain')
         if getattr(sender, 'hosted', False) is True:
             ephemeral['_drained_meter'] = sender.meter
+            # Only a drained parent sender knows why a generic relay 502
+            # occurred. Never pass exception text, response bodies or headers.
+            failure = getattr(sender, 'failure_code', None)
+            if failure in ('report_provider_timeout', 'report_provider_transport', 'report_provider_response'):
+                ephemeral['_provider_failure'] = failure
             if sender.price_refused is True:
                 ephemeral['_price_refused'] = True
 

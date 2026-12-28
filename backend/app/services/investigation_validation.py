@@ -88,7 +88,12 @@ def validate_reply(data, payload, scope):
     require([r["display_graph_id"] for r in data["coverage"]] == req["displays"])
     require(len(data["hits"]) <= req["top_k"])
     refs = {}
-    for row in data["citations"]:
+    originals = data.get("source_history", [])
+    if "source_history" in data:
+        require(type(originals) is list and len(originals) <= req["top_k"]
+                and (req.get("valid_at") or req.get("recorded_before"))
+                and not req.get("source_node_id") and all(c["layer"] == "source" for c in data["coverage"]))
+    for row in data["citations"] + originals:
         key = row["evidence_id"]
         identity(key)
         require(key not in refs and row["project_id"] == data["project_id"]
@@ -96,6 +101,8 @@ def validate_reply(data, payload, scope):
                 and (not req.get("evidence_ids") or key in req["evidence_ids"])
                 and sha256(row["excerpt"].encode()).hexdigest() == row["excerpt_sha256"])
         refs[key] = row
+    for row in originals:
+        del refs[row["evidence_id"]]
     for i,hit in enumerate(data["hits"],1):
         require(hit["rank"] == i and refs[hit["evidence_id"]] == hit["citation"])
     for edge in data["edges"]:

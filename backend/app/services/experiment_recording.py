@@ -312,12 +312,17 @@ def _journal(launch, row, native, coverage, verify):
 
 
 def _remote_census(observe, row, count):
-    from nexaweave_knowledge.graph_channel import call
+    from nexaweave_knowledge.graph_channel import Unavailable, call
     from .run_activity import _activity_identity
     from .preparation_client import canonical
     command = _activity_identity(row)
-    raw = call(observe[0], 'observe', observe[1], 'activity_census',
-               canonical(command), limit=4096, timeout=110)
+    try:
+        raw = call(observe[0], 'observe', observe[1], 'activity_census',
+                   canonical(command), limit=4096, timeout=110)
+    except Unavailable:
+        # No authenticated census means no verification. Do not compare a
+        # reconstructed graph alone or try to repair the outbox on a read.
+        raise NativeObservationsError('observations_unavailable') from None
     try:
         value = json.loads(raw)
         nodes, edges = value['nodes'], value['edges']
@@ -460,7 +465,12 @@ def _load(launch, row, *, verify=True, parent=None, persist=True):
         if parent is None:
             parent = _load(launch, producer, verify=False)
         _require(parent['launch_id'] == str(producer.run_id))
-    cut, blobs, logs = _sources(launch, row, prep, native, identity)
+    try:
+        cut, blobs, logs = _sources(launch, row, prep, native, identity)
+    except OSError:
+        raise NativeObservationsError('observations_unavailable') from None
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise NativeObservationsError('evidence_invalid') from None
     coverage = {'historical_views_unavailable', 'snapshot_only'}
     if len(request.platforms) > 1 and version != 5:
         coverage.add('display_order')

@@ -1337,6 +1337,7 @@ class ReportAgent:
             )
 
         try:
+            self._failure_boundary = 'report_provider_response'
             response = self.llm.chat_json(
                 messages=[
                     {"role": "system", "content": system_prompt},
@@ -1347,6 +1348,7 @@ class ReportAgent:
             
             if progress_callback:
                 progress_callback("planning", 80, t('progress.parsingOutline'))
+            self._failure_boundary = 'report_outline_validation'
             
             if self.neutral_mode and (
                     type(response) is not dict
@@ -1550,6 +1552,7 @@ class ReportAgent:
                     "Cite precise admitted markers. Qualify limitations only for this topic. "
                     "Respect the brief's exclusions and length. No repeated quotations."
                 )
+            self._failure_boundary = 'report_provider_response'
             response = self.llm.chat(
                 messages=messages,
                 temperature=0.5,
@@ -1579,6 +1582,21 @@ class ReportAgent:
             tool_calls = self._parse_tool_calls(response)
             has_tool_calls = bool(tool_calls)
             has_final_answer = "Final Answer:" in response
+            if self.connected_context is not None:
+                # Mixed replies, malformed calls and incomplete writing turns
+                # are terminal. Never spend a correction request on bad output.
+                if (len(tool_calls) > 1 or (has_tool_calls and has_final_answer)
+                        or (not has_tool_calls and not has_final_answer)
+                        or (has_tool_calls and (
+                            type(tool_calls[0]) is not dict
+                            or set(tool_calls[0]) != {'name', 'parameters'}
+                            or type(tool_calls[0]['name']) is not str
+                            or tool_calls[0]['name'] not in self.tools
+                            or type(tool_calls[0]['parameters']) is not dict))):
+                    raise NeutralCapabilityError("section_failed")
+                self._failure_boundary = 'report_section_validation'
+                if writing != has_final_answer:
+                    raise NeutralCapabilityError("section_incomplete")
 
             # ── 冲突处理：LLM 同时输出了工具调用和 Final Answer ──
             if has_tool_calls and has_final_answer:
@@ -1688,6 +1706,7 @@ class ReportAgent:
                         iteration=iteration + 1
                     )
 
+                self._failure_boundary = 'report_tool_execution'
                 result = self._execute_tool(
                     call["name"],
                     call.get("parameters", {}),
@@ -1874,6 +1893,7 @@ class ReportAgent:
         
         # 已完成的章节标题列表（用于进度追踪）
         completed_section_titles = []
+        self._failure_boundary = 'report_persistence'
         
         try:
             # 初始化：创建报告文件夹并保存初始状态
@@ -1912,6 +1932,7 @@ class ReportAgent:
                 # Bind the frozen nodes and edges to the retrieval ledger even
                 # when later lexical lookups yield no matches. This inventory
                 # is neither an outline prompt nor a ranked search result.
+                self._failure_boundary = 'report_tool_execution'
                 self.zep_tools.get_graph_statistics(self.graph_id)
             
             if progress_callback:
@@ -1922,6 +1943,7 @@ class ReportAgent:
                     progress_callback(stage, prog // 5, msg) if progress_callback else None
             )
             report.outline = outline
+            self._failure_boundary = 'report_persistence'
             
             # 记录规划完成日志
             self.report_logger.log_planning_complete(outline.to_dict())
@@ -1963,6 +1985,7 @@ class ReportAgent:
                     )
                 
                 # 生成主章节内容
+                self._failure_boundary = 'report_section_validation'
                 section_content = self._generate_section_react(
                     section=section,
                     outline=outline,
@@ -1977,12 +2000,20 @@ class ReportAgent:
                 )
                 
                 if self.connected_context is not None:
-                    from .connected_report_tools import validate_native_attribution
+                    from .connected_report_tools import require_inspected_citations, validate_native_attribution
+                    from .connected_report_context import validate_references
+                    # Fail before spending on later sections. The assembled
+                    # document still undergoes independent publication checks.
+                    self._failure_boundary = 'report_unsupported_citation'
+                    validate_references(section_content, self.connected_context, require_native=False)
+                    require_inspected_citations(section_content, self._report_reads)
+                    self._failure_boundary = 'report_section_validation'
                     validate_native_attribution(section_content, self.connected_context)
                 section.content = section_content
                 generated_sections.append(f"## {section.title}\n\n{section_content}")
 
                 # 保存章节
+                self._failure_boundary = 'report_persistence'
                 ReportManager.save_section(report_id, section_num, section)
                 completed_section_titles.append(section.title)
 
@@ -2017,6 +2048,7 @@ class ReportAgent:
             )
             
             if self._report_reads:
+                self._failure_boundary = 'report_section_validation'
                 from .connected_report_tools import validate_inspection_claims
                 validate_inspection_claims(
                     [outline.summary, *(section.content for section in outline.sections)],
@@ -2025,13 +2057,17 @@ class ReportAgent:
 
             # 使用ReportManager组装完整报告
             publish = getattr(self, "legacy_publish", None)
+            self._failure_boundary = 'report_persistence'
             report.markdown_content = ReportManager.assemble_full_report(
-                report_id, outline, write_file=publish is None)
+                report_id, outline, write_file=publish is None and self.connected_context is None)
             if self.connected_context is not None:
-                from .connected_report_context import validate_references
-                validate_references(report.markdown_content, self.connected_context)
+                from .connected_report_context import validate_full_report
+                self._failure_boundary = 'report_unsupported_citation'
+                validate_full_report(report.markdown_content, self.connected_context)
+                require_inspected_citations(report.markdown_content, self._report_reads)
                 for section in outline.sections:
                     validate_references(section.content, self.connected_context, require_native=False)
+            self._failure_boundary = 'report_persistence'
             if self.neutral_mode:
                 if not self.zep_tools.retrieval_ledger:
                     raise NeutralCapabilityError("insufficient_evidence")
@@ -2086,6 +2122,19 @@ class ReportAgent:
             report.error = ((NeutralCapabilityError.safe_code(e.code)
                              if isinstance(e, NeutralCapabilityError) else "report_failed")
                             if self.neutral_mode else str(e))
+            if self.connected_context is not None:
+                report.error = self._failure_boundary
+                report.markdown_content = ""
+                report.completed_at = ""
+                provider_failure = getattr(getattr(self.llm, 'client', None), 'failure_code', None)
+                if provider_failure in ('report_provider_timeout', 'report_provider_transport', 'report_provider_response'):
+                    report.error = provider_failure
+                elif isinstance(e, TimeoutError):
+                    report.error = 'report_provider_timeout' if self._failure_boundary == 'report_provider_response' else 'timeout'
+                elif isinstance(e, OSError):
+                    report.error = 'report_provider_transport' if self._failure_boundary == 'report_provider_response' else 'report_persistence'
+                elif getattr(e, 'code', None) in ('timeout', 'report_cancelled', 'result_too_large', 'conflict'):
+                    report.error = e.code
             
             # 记录错误日志
             if self.report_logger:
@@ -2252,6 +2301,12 @@ class ReportAgent:
         if self.connected_context is not None:
             from .connected_report_tools import exact_native_lookups, stable_native_observation
             lookups = exact_native_lookups(self.connected_context, message)
+            if not lookups:
+                messages[0]['content'] += (
+                    '\nBefore answering, perform at least one new evidence lookup for this question. '
+                    'Start with one <tool_call> JSON request. Use at most two tools. The parent '
+                    'and history are context only. For each native citation, retrieve its exact '
+                    'offset with limit 1 in this turn and cite only visible observation markers.')
             if lookups:
                 # This fixed batch replaces optional model-selected calls. Never
                 # send a partial batch or truncate a record's citation marker.
@@ -2301,6 +2356,9 @@ class ReportAgent:
                 if len(tool_calls_made) >= self.MAX_TOOL_CALLS_PER_CHAT:
                     break
                 result = self._execute_tool(call["name"], call.get("parameters", {}))
+                if (self.connected_context is not None and call["name"] == 'recorded_native_events'
+                        and 'activity' not in self.connected_context['binding']):
+                    result = stable_native_observation(result)
                 tool_results.append({
                     "tool": call["name"],
                     "result": result[:1500]  # 限制结果长度
@@ -2324,7 +2382,7 @@ class ReportAgent:
             messages=messages,
             temperature=0.5
         )
-        if max_iterations == 0 and self._parse_tool_calls(final_response):
+        if self.connected_context is not None and self._parse_tool_calls(final_response):
             raise NeutralCapabilityError('chat_failed')
         
         # 清理响应

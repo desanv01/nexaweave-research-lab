@@ -52,6 +52,25 @@ function input(root, selector, value) { const node = root.querySelector(selector
 function submit(root) { root.querySelector('form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })) }
 function begin(root) { input(root, '#preparation-requirement', 'Study responses 中😀'); submit(root) }
 
+test('a lost plan reply reuses one review identity until the inputs change', async () => {
+  const ids = []
+  const { root, cleanup } = mount({ methods: { plan: async p => {
+    ids.push(p.operation_id)
+    if (ids.length <= 2) throw { code: 'timeout' }
+    return planned(p)
+  } } })
+  try {
+    begin(root); await settle()
+    submit(root); await settle()
+    input(root, '#preparation-requirement', 'Review revised evidence')
+    submit(root); await settle()
+    assert.equal(ids.length, 3)
+    assert.equal(ids[0], ids[1])
+    assert.notEqual(ids[1], ids[2])
+    assert.ok(root.querySelector('.start'))
+  } finally { cleanup() }
+})
+
 const catalog = () => [source, ...[31, 32].map(n => ({ ...source, source_revision: uid(n), source_name: `Document ${n} <literal> 中😀` }))].map(clone)
 function checked(root, revision) {
   const field = [...root.querySelectorAll('.preparation-source-checkbox')].find(node => node.value === revision)

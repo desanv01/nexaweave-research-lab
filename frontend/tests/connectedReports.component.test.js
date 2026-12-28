@@ -232,6 +232,25 @@ test('all nine interface and output pairs preserve the exact report plan across 
     } finally { m.cleanup() }
   }
 })
+test('failed second section reopens with a localized boundary and no generation or publication controls', async () => {
+  for (const locale of ['en', 'zh', 'ms']) {
+    const known = { ...report(), state: 'failed', error_code: 'report_provider_timeout',
+      progress: { stage: 'failed', percent: 44, completed_sections: 1, total_sections: 4 } }
+    let reads = 0
+    const m = mount({ locale, methods: { status: async () => { reads++; return clone(known) }, clear: () => {} } })
+    try {
+      await recover(m, known)
+      const reason = m.root.querySelector('.report-failure').textContent
+      assert.ok(reason.includes('2 / 4'))
+      assert.ok(reason.includes(connectedReportsCopy[locale].failureReasons.report_provider_timeout))
+      assert.ok(reason.includes(connectedReportsCopy[locale].failedRecovery))
+      assert.equal(m.root.querySelector('.report-start, .report-followup, .report-read, .report-download, .report-cancel'), null)
+      m.root.querySelector('.report-refresh').click()
+      await waitFor(() => reads === 2)
+    } finally { m.cleanup() }
+  }
+})
+
 test('lost Start retains original identity across option changes and permits only same-ID Refresh', async () => {
   let starts = 0, known; const m = mount({ selection: selection(), methods: { plan: async p => known = report(p), start: async () => { starts++; throw { code: 'transport_failure' } }, status: async () => ({ ...clone(known), state: 'uncertain', error_code: 'report_uncertain', progress: { stage: 'uncertain', percent: 0, completed_sections: 0, total_sections: 0 } }), clear: () => {} } })
   try {

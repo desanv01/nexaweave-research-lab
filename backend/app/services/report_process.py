@@ -10,7 +10,7 @@ import pickle
 import signal
 import time
 from types import SimpleNamespace
-from .connected_report_client import (ReportError, BASE_NAMES, DEFAULT_LIMITS, FILE_BYTES, RESULT_BYTES, TOTAL_BYTES, digest,
+from .connected_report_client import (ReportError, FAILURE_CODES, BASE_NAMES, DEFAULT_LIMITS, FILE_BYTES, RESULT_BYTES, TOTAL_BYTES, digest,
     artifact_name, encoded, strict_json, validate_identity, validate_manifest)
 from .connected_report_context import native_evidence, validate_context, validate_full_report, validate_references
 from .report_models import BoundedReportModelFactory
@@ -226,6 +226,13 @@ def _await_control(connection, cancelled, action, deadline):
         raise ReportError('report_uncertain')
 
 
+def _failure_code(code, fallback='report_uncertain'):
+    if type(code) is str and (code in FAILURE_CODES or code in (
+            'report_failed', 'report_cancelled', 'timeout', 'conflict', 'result_too_large', 'report_uncertain')):
+        return code
+    return fallback
+
+
 def _child(connection, cancelled, frozen, factory, operation, deadline):
     """All preflight runs before inherited imports or transport construction."""
     model = None
@@ -303,7 +310,8 @@ def _child(connection, cancelled, frozen, factory, operation, deadline):
         report = agent.generate_report(report_id=report_id, progress_callback=progress)
         checkpoint()
         if report.status != ReportStatus.COMPLETED or report.outline is None:
-            raise ReportError('report_failed')
+            connection.send(('failed', _failure_code(report.error, 'report_failed')))
+            return
         root = output / report_id
         (root / 'native_evidence.json').write_bytes(encoded(native_evidence(context, identity['context_sha256'])))
         _append_claim_review(root, len(report.outline.sections), context)
@@ -325,8 +333,12 @@ def _child(connection, cancelled, frozen, factory, operation, deadline):
                 raise
     except BaseException as error:
         try:
-            code = getattr(error, 'code', 'report_failed')
-            connection.send(('failed', code if code in ('report_cancelled', 'timeout', 'conflict', 'result_too_large', 'report_uncertain') else 'report_failed'))
+            code = getattr(error, 'code', None)
+            if isinstance(error, TimeoutError):
+                code = 'timeout'
+            elif isinstance(error, OSError) and not isinstance(error, ConnectionError):
+                code = 'report_persistence'
+            connection.send(('failed', _failure_code(code, 'report_failed')))
         except BaseException:
             pass
     finally:
@@ -450,7 +462,7 @@ class ReportProcess:
                     elif type(message) is tuple and len(message) == 2 and message[0] == 'done' and ready and first_admitted:
                         manifest = validate_manifest(message[1]); state, code = 'completed', None; break
                     elif type(message) is tuple and len(message) == 2 and message[0] == 'failed':
-                        code = message[1] if message[1] in ('report_failed', 'report_cancelled', 'timeout', 'conflict', 'result_too_large', 'report_uncertain') else 'report_uncertain'
+                        code = _failure_code(message[1])
                         state = 'cancelled' if code == 'report_cancelled' else ('uncertain' if code in ('timeout', 'report_uncertain') else 'failed')
                         break
                     else:
@@ -748,10 +760,7 @@ class ReportProcess:
                 elif len(message) == 2 and message[0] == 'done' and ready and first_admitted:
                     terminal = 'completed', None, validate_manifest(message[1])
                 elif len(message) == 2 and message[0] == 'failed':
-                    error = message[1]
-                    if error not in ('report_failed', 'report_cancelled', 'timeout', 'conflict',
-                                     'result_too_large', 'report_uncertain'):
-                        error = 'report_uncertain'
+                    error = _failure_code(message[1])
                     terminal = ('cancelled' if error == 'report_cancelled' else
                                 'uncertain' if error in ('timeout', 'report_uncertain') else 'failed'), error, None
                 else:

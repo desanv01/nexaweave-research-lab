@@ -113,6 +113,24 @@ test('two directed links must join on the cited middle and stay in scope', () =>
   assert.equal(investigationReply(data, query), data)
   data.edges[1].target_node_id = start
   assert.throws(() => investigationReply(data, query))
+  Object.assign(data.edges[1], { source_node_id: end, target_node_id: middle })
+  assert.throws(() => investigationReply(data, query))
+  data.routes.paths[0].reason = 'shared_neighbor'
+  assert.equal(investigationReply(data, query), data)
+  data.edges[1].evidence_ids = []
+  assert.throws(() => investigationReply(data, query))
+})
+test('original text respects cutoff, selection and hash without qualifying as a graph hit', async () => {
+  const q = { ...request, evidence_ids: [ref.evidence_id] }
+  const data = { ...reply(q), citations: [], hits: [], source_history: [{ ...ref }], status: 'insufficient_evidence' }
+  assert.equal(investigationReply(data, q), data)
+  await verifyInvestigationCitations(data)
+  for (const patch of [{ evidence_id: randomUUID() }, { source_recorded_at: later }]) {
+    assert.throws(() => investigationReply({ ...data, source_history: [{ ...ref, ...patch }] }, q))
+  }
+  assert.throws(() => investigationReply({ ...data, hits: reply(q).hits }, q))
+  data.source_history[0].excerpt_sha256 = digest('wrong')
+  await assert.rejects(verifyInvestigationCitations(data), { code: 'invalid_reply' })
 })
 test('answers preserve the question, parent and exact citation membership', () => {
   const item = reply()

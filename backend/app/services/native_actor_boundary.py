@@ -54,6 +54,10 @@ class _Boundary:
             raise ValueError("unknown actor slot")
         return self._records[platform, agent_id]
 
+    def snapshot(self, platform, agent_id):
+        """Copy a frozen review input without reserving an interaction position."""
+        return deepcopy(self._slot(platform, agent_id)[1])
+
     def context(self, platform, agent_id, command_id=None):
         context = self._slot(platform, agent_id)[1]
         if command_id is not None:

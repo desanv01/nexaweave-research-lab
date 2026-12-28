@@ -486,9 +486,38 @@ def stable_native_observation(observation):
                                       allow_nan=False, separators=(',', ':'))
 
 
+def require_inspected_citations(prose, reads):
+    """An admitted marker alone does not demonstrate a tool read."""
+    for marker in _NATIVE_PIN.findall(prose):
+        _, platform, offset, _ = marker[2:-2].split(':')
+        if int(offset) not in reads.get(platform, ()):
+            raise ReportError('report_failed')
+
+
 def verify_native_lookups(context, lookups, trace, answer):
     """Reconstruct the complete typed trace from the frozen parent at publication."""
     if not lookups:
+        if not trace:
+            raise ReportError('conflict')
+        if 'activity' in context['binding']:
+            # The selected journal event has its own strict preview verifier.
+            return
+        reads = {}
+        for entry in trace:
+            if entry['tool'] != 'recorded_native_events':
+                if not entry['observation'].startswith('[Source graph evidence; not observed simulation behavior]\n'):
+                    raise ReportError('conflict')
+                continue
+            params = entry['parameters']
+            observation = stable_native_observation(RecordedNativeEvents(context)(params))
+            if entry['observation'] != observation[:1500]:
+                raise ReportError('conflict')
+            # Count visible wrapper references, never markers embedded inside
+            # untrusted raw_json, or records beyond the chat preview.
+            for row in json.loads(observation.split('\n', 1)[1])['records']:
+                if '"reference":"' + row['reference'] + '"' in observation[:1500]:
+                    reads.setdefault(params['platform'], set()).add(row['index'])
+        require_inspected_citations(answer, reads)
         return
     read = RecordedNativeEvents(context)
     expected = [dict(tool='recorded_native_events', parameters=p,

@@ -8,6 +8,12 @@ from uuid import UUID, uuid5, NAMESPACE_URL
 
 REQUEST_BYTES, RESULT_BYTES, CONTENT_BYTES = 32768, 262144, 4194304
 CONTEXT_BYTES, FILE_BYTES, TOTAL_BYTES = 2097152, 2097152, 16777216
+# Terminal diagnostics only. These are never HTTP error envelopes or successful receipts.
+FAILURE_CODES = frozenset({
+    'report_provider_timeout', 'report_provider_transport', 'report_provider_response',
+    'report_outline_validation', 'report_tool_execution', 'report_section_validation',
+    'report_unsupported_citation', 'report_persistence',
+})
 CODES = frozenset(('invalid_request invalid_reply unauthorized origin_denied not_found conflict '
     'tombstoned busy result_too_large report_unavailable model_calls_disabled budget_denied '
     'report_failed report_cancelled report_uncertain timeout transport_failure internal_error').split())
@@ -435,7 +441,8 @@ def validate_result(value, graph_id, scope, payload, method, principal=None, kno
         elif cleanup['pending'] is not None or cleanup['owner_thread_alive'] is not None:
             raise ValueError
         code = value['error_code']
-        if code is not None and code not in CODES or (state in {'planned', 'queued', 'generating', 'completed'} and code is not None):
+        allowed_codes = CODES | FAILURE_CODES if state == 'failed' else CODES
+        if code is not None and code not in allowed_codes or (state in {'planned', 'queued', 'generating', 'completed'} and code is not None):
             raise ValueError
         if state in {'failed', 'uncertain'} and code is None:
             raise ValueError

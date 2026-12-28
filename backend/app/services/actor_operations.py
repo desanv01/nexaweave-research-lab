@@ -81,7 +81,7 @@ class ActorOperations:
         return endpoint
 
     @contextmanager
-    def boundary(self, payload):
+    def boundary(self, payload, *, review=False):
         row = self.source(payload['source'], generate=True)
         if payload['mode'] == 'live':
             owner = self.live(row)
@@ -91,7 +91,9 @@ class ActorOperations:
             finally:
                 owner.lock.release()
         else:
-            with restored_owner(self.host, row) as owner:
+            recipients = tuple((item['platform'], item['agent_id'], item['entity_id'])
+                               for item in payload.get('recipients', ())) if review else None
+            with restored_owner(self.host, row, recipients=recipients) as owner:
                 yield owner, row
 
     def roster(self, owner, row, mode):
@@ -155,18 +157,26 @@ class ActorOperations:
 
     def inputs(self, owner, plan, index, history, command=None):
         slot = plan['recipients'][index]
-        context = owner.call('context', platform=slot['platform'], agent_id=slot['agent_id'], command_id=command)
+        if plan['mode'] == 'restored' and command is None:
+            context = owner.contexts[index]
+        else:
+            context = owner.call('context', platform=slot['platform'], agent_id=slot['agent_id'], command_id=command)
         require(all(slot[k] == context[k] for k in ('platform', 'agent_id', 'entity_id', 'name'))
                 and context['round'] == plan['round'])
         raw = encode_request(plan, render(plan, index, context, history))
         return raw, [digest(context), hashlib.sha256(raw).hexdigest()]
 
     def plan(self, payload):
-        with self.boundary(payload) as (owner, row):
+        with self.boundary(payload, review=True) as (owner, row):
             plan, history = self.freeze(payload, owner, row)
             # Check all message sizes before funding any recipient.
             plan['bindings'] = [self.inputs(owner, plan, i, history)[1] for i in range(len(plan['recipients']))]
-            return self.summary(self.store.put(*self.binding, plan))
+            if payload['mode'] == 'live':
+                return self.summary(self.store.put(*self.binding, plan))
+        # An interrupted scratch read must not leave a hidden saved plan.
+        # Recheck the source after cleanup, before committing the review.
+        require(self.source(payload['source'], generate=True) == row)
+        return self.summary(self.store.put(*self.binding, plan))
 
     def summary(self, record):
         plan = record['plan']
@@ -304,7 +314,7 @@ class ActorOperations:
             endpoint = self.live(self.source(payload['source']))
             return endpoint.call('finish')
         if action == 'roster':
-            with self.boundary(payload) as (owner, row):
+            with self.boundary(payload, review=True) as (owner, row):
                 return self.roster(owner, row, payload['mode'])
         if action == 'plan':
             return self.plan(payload)

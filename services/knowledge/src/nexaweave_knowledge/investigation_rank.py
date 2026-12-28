@@ -65,7 +65,7 @@ def _cited(edge):
 
 
 _QUESTION_WORDS = {
-    "a", "an", "the", "to", "is", "was", "of", "for", "in", "on", "and",
+    "a", "an", "the", "to", "is", "was", "of", "for", "in", "on", "and", "at", "by",
     "who", "what", "which", "how", "does", "did", "when", "where",
     "yang", "di", "ke", "dan", "untuk", "siapa", "apa", "mana", "bagaimana",
     "的", "了", "是", "谁", "哪", "个", "在", "哪个", "什么", "如何",
@@ -76,6 +76,11 @@ _QUESTION_WORDS = {
 _RELATIONS = {
     token: family
     for family, words in {
+        "employment": "employer employers employee employees employ employs employment employed "
+                      "works work working bekerja majikan pekerja 雇主 就职 工作 任职",
+        "capacity": "capacity capacities seats seat seating places quota kapasiti tempat 座位 容量",
+        "budget": "budget budgets budgeted allocation peruntukan bajet 预算",
+        "price": "price cost costs harga kos 价格 费用",
         "rural": "village villages rural desa kampung luarbandar 村庄 乡村",
         "oversight": "supervise supervises supervised supervision supervisor oversees oversight "
                      "reports reporting accountable menyelia diselia penyelia melapor pengawasan mengawasi penyeliaan "
@@ -108,6 +113,46 @@ def _specific_terms(text):
 
 def _relationship_terms(text):
     return {_RELATIONS.get(term, term) for term in _specific_terms(text) if term not in _QUESTION_WORDS}
+
+
+_QUANTITIES = {"capacity", "budget", "price"}
+_MODIFIERS = {"a", "are", "do", "both", "their", "many", "much", "has", "have", "were",
+              "current", "currently", "original", "previous", "earlier", "revised", "old",
+              "latest", "new", "approved", "before", "after", "same", "shared", "common",
+              "from", "with", "show", "me", "please", "berapa", "apakah", "多少",
+              "available", "listed", "stated", "there", "now", "number", "total", "per", "each"}
+
+
+def relevance(question):
+    """A retrieval score alone (especially an embedding) cannot establish support."""
+    terms = _relationship_terms(question) - _MODIFIERS
+    required = terms & _QUANTITIES
+    anchors = terms - required
+
+    def matches(text, *, table=False):
+        actual = _relationship_terms(text)
+        if required and required.isdisjoint(actual):
+            # A table row can omit its column header. Require all row labels,
+            # a number and a known capacity question. Never treat an arbitrary
+            # number in the same document as monetary evidence.
+            return bool(table and required == {"capacity"} and anchors and anchors <= actual
+                        and any(term.isdecimal() for term in actual))
+        if not anchors:
+            return bool(required)
+        # When a question specifies a quantity and a subject, the quantity
+        # alone cannot qualify an unrelated subject's figure.
+        return len(anchors & actual) >= min(len(anchors), 2)
+    return matches
+
+
+def prefer_values(question, candidates):
+    """When a numeric row matches, a heading alone cannot displace it."""
+    if _relationship_terms(question) & _QUANTITIES:
+        numeric = {key: row for key, row in candidates.items()
+                   if any(term.isdecimal() for term in _tokens(row["excerpt"]))}
+        if numeric:
+            return numeric
+    return candidates
 
 
 def _overlap(terms, edge):
@@ -266,7 +311,7 @@ def rank(question, passages, edges, *, method, limit, check, embed=None, rerank=
 
 
 def paths(question, edges, source_node_id, target_node_id, *, check):
-    """Inspect directed, cited two-hop candidates. Even strong overlap needs review."""
+    """Keep A → B → C distinct from A → B ← C. Never reverse a stored claim."""
     check()
     if (not _text(question, 2000) or not _text(source_node_id, 256)
             or not _text(target_node_id, 256) or source_node_id == target_node_id):
@@ -275,6 +320,10 @@ def paths(question, edges, source_node_id, target_node_id, *, check):
         return dict(status="incomplete_scan", paths=[])
     terms = _relationship_terms(question)
     first, second = defaultdict(list), defaultdict(list)
+    shared_left, shared_right = defaultdict(list), defaultdict(list)
+    common = bool(terms & {"common", "same", "share", "shared", "both", "employment",
+                           "connect", "connects", "connected", "connection", "related",
+                           "sama", "bersama", "共同", "同一"})
     endpoints = (source_node_id, target_node_id)
     for key, edge in _unique(edges, "provider_id", check).items():
         check()
@@ -283,15 +332,23 @@ def paths(question, edges, source_node_id, target_node_id, *, check):
             index, middle = first, end
         elif end == target_node_id and start not in endpoints:
             index, middle = second, start
+        elif common and start == target_node_id and end not in endpoints:
+            index, middle = shared_right, end
         else:
             continue
         if not _text(middle, 256):
             continue
         scope = edge.get("scope") or {}
-        bucket = index[(middle, edge.get("display_graph_id"), edge.get("group_id"),
-                        scope.get("group_id"), edge.get("claim_class"))]
+        bridge = (middle, edge.get("display_graph_id"), edge.get("group_id"),
+                  scope.get("group_id"), edge.get("claim_class"), edge.get("layer"))
+        if index is not shared_right:
+            index.setdefault(bridge, [])
         if _cited(edge):
             score = _overlap(terms, edge)
+            quantities = terms & _QUANTITIES
+            if quantities and quantities.isdisjoint(
+                    _relationship_terms(edge["fact"] + " " + (edge.get("name") or ""))):
+                score = 0
             if index is first and "assignment" in terms:
                 first_kind = _relationship_terms(edge.get("name") or "")
                 if "procurement" in first_kind and "assignment" not in first_kind:
@@ -302,7 +359,17 @@ def paths(question, edges, source_node_id, target_node_id, *, check):
                 actual = _relationship_terms(edge.get("name") or "") & families
                 if wanted and actual and wanted.isdisjoint(actual):
                     score = 0
-            bucket.append((score, key))
+            if index is not shared_right:
+                index[bridge].append((score, key))
+            if common and index is not second:
+                # A common neighbour requires two comparable predicates.
+                # Endpoint names alone cannot turn an unrelated link into employment.
+                predicate = _relationship_terms(edge.get("name") or "")
+                family = "employment" if "employment" in predicate else tuple(sorted(predicate))
+                if not family or ("employment" in terms and family != "employment"):
+                    continue
+                side = shared_left if index is first else shared_right
+                side[(bridge, family)].append((score, key))
 
     bridges = first.keys() & second.keys()
     choices = []
@@ -311,6 +378,14 @@ def paths(question, edges, source_node_id, target_node_id, *, check):
     def best(rows):
         return sorted(rows, key=lambda row: (-row[0], row[1]))[:3]
 
+    for pair in shared_left.keys() & shared_right.keys():
+        check()
+        for left, left_id in best(shared_left[pair]):
+            for right, right_id in best(shared_right[pair]):
+                if min(left, right) and left_id != right_id:
+                    choices.append(dict(middle=pair[0][0], edge_ids=[left_id, right_id],
+                                        score=min(left, right) + (left + right) / (6 * len(terms) + 1),
+                                        reason="shared_neighbor"))
     for bridge in bridges:
         check()
         for left, left_id in best(first[bridge]):
@@ -326,7 +401,7 @@ def paths(question, edges, source_node_id, target_node_id, *, check):
     choices.sort(key=lambda row: (-row["score"], row["edge_ids"]))
     if not choices:
         status = "evidence_unavailable" if bridges else "no_route"
-    elif choices[0]["reason"] != "both_hops_match":
+    elif choices[0]["reason"] not in ("both_hops_match", "shared_neighbor"):
         status = "insufficient_evidence"
     else:
         status = "alternatives" if len(choices) > 1 else "candidate"

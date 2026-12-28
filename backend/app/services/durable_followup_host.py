@@ -348,6 +348,7 @@ class DurableFollowupHost:
             if (type(after_evidence) is not dict or set(after_evidence)!=set(before_evidence)
                     or any(after_evidence[key]!=before_evidence[key] for key in before_evidence if key!='retrievals')
                     or type(after_evidence.get('retrievals')) is not list
+                    or after_evidence['retrievals'][:len(before_evidence['retrievals'])] != before_evidence['retrievals']
                     or len(after_evidence['retrievals'])>1000):
                 raise FollowupError('conflict')
             question = row.frozen['identity']['options']['question']

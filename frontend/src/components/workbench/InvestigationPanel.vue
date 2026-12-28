@@ -28,6 +28,7 @@ const sourceOnly = computed(() => selectedLayers.value.length > 0 && selectedLay
 const hasSimulation = computed(() => selectedLayers.value.some(item => item.layer === 'simulation'))
 const inspected = computed(() => props.inspected?.source?.project_id === catalogue.value?.project_id ? props.inspected : null)
 const canAsk = computed(() => result.value?.status === 'evidence' && result.value.citations.length &&
+  result.value.routes.status !== 'alternatives' &&
   result.value.coverage.every(item => item.layer === 'source'))
 const panes = computed(() => [result.value, comparison.value].filter(Boolean))
 const anchorCount = computed(() => Math.max(0, ...panes.value.map(item => item.citations.length)))
@@ -299,13 +300,18 @@ function plain(item, answers) {
   return [copy.report, scope(item), item.operation_id, item.digest, copy.coverage,
     ...item.coverage.map(c => [c.display_graph_id, ...['scanned', 'eligible', 'excluded', 'unknown', 'pending'].map(k => copy[k] + ' ' + c[k]),
       c.truncated ? copy.incomplete_scan : ''].join(' · ')),
-    copy[item.routes.status], ...item.routes.paths.map(p => p.edge_ids.join(' → ') + ' · ' + copy[p.reason]),
+    copy[item.routes.status], ...item.routes.paths.map(p => [copy[p.reason], item.request.source_node_id,
+      '→', p.middle, p.reason === 'shared_neighbor' ? '←' : '→', item.request.target_node_id,
+      ...p.edge_ids].join(' ')),
     ...item.edges.map(e => [e.provider_id, copy[e.layer], e.display_graph_id, e.source_node_id, e.name, e.target_node_id, e.fact,
       e.valid_at, e.invalid_at, e.expired_at, e.evidence_ids.join(' ')].join(' · ')),
     ...item.events.map(e => [copy.simulation, e.platform, e.round, e.actor, e.id, e.run_id, e.branch_id, e.recorded_at, e.content].join(' · ')),
     ...answers.flatMap(a => [a.question, a.references.length ? a.answer : copy.insufficient_evidence, a.references.join(' ')]),
     copy.evidence, ...item.citations.flatMap(c => [c.evidence_id, [c.source_name, c.source_revision,
       c.declared_page && copy.page + ' ' + c.declared_page, c.start + '–' + c.end].filter(Boolean).join(' · '), c.excerpt]),
+    ...(item.source_history?.length ? [copy.sourceHistory, ...item.source_history.flatMap(c =>
+      [c.evidence_id, [c.source_name, c.source_revision, c.source_recorded_at,
+        c.declared_page && copy.page + ' ' + c.declared_page, c.start + '–' + c.end].filter(Boolean).join(' · '), c.excerpt])] : []),
   ].join('\n\n')
 }
 function exportRecord(json) {
@@ -470,6 +476,16 @@ function exportRecord(json) {
             <template v-if="b.kind === 'table_cell'"> · {{ t.cell }} {{ b.table }} / {{ b.row }} / {{ b.cell }}</template>
           </small>
         </article>
+        <template v-if="result.source_history?.length">
+          <h4>{{ t.sourceHistory }}</h4>
+          <article v-for="c in result.source_history" :key="c.evidence_id" class="entry">
+            <strong>{{ c.source_name }}</strong>
+            <small>{{ t.revision }} {{ c.source_revision }} · {{ t.recorded }} {{ c.source_recorded_at }}</small>
+            <small>{{ c.evidence_id }} · {{ t.page }} {{ c.declared_page || '—' }} · {{ c.start }}–{{ c.end }}</small>
+            <blockquote>{{ c.excerpt }}</blockquote>
+            <button v-if="props.original" type="button" :disabled="busy" @click="original(c)">{{ t.original }}</button>
+          </article>
+        </template>
         <article v-for="event in result.events" :key="event.id" class="entry">
           <strong>{{ t.simulation }} · {{ event.platform }} · {{ t.round }} {{ event.round }}</strong>
           <p>{{ event.actor || t.unknown }} · {{ event.actor_id }} · {{ event.action || event.kind }} · {{ event.outcome }}</p>
@@ -491,7 +507,8 @@ function exportRecord(json) {
         </div>
         <template v-if="selectedPath">
           <div class="route" :aria-label="t.paths" role="group">
-            <span>{{ result.request.source_node_id }}</span> → <mark>{{ selectedPath.middle }}</mark> → <span>{{ result.request.target_node_id }}</span>
+            <span>{{ result.request.source_node_id }}</span> → <mark>{{ selectedPath.middle }}</mark>
+            {{ selectedPath.reason === 'shared_neighbor' ? '←' : '→' }} <span>{{ result.request.target_node_id }}</span>
           </div>
           <ol>
             <li v-for="e in selectedPath.edge_ids.map(id => edgeIndex.get(id))" :key="e.provider_id">
@@ -533,6 +550,14 @@ function exportRecord(json) {
               <small v-if="h.invalid_at">{{ t.until }} {{ h.invalid_at }} · {{ t.expired }} {{ h.expired_at }}</small>
               <small>{{ h.evidence_ids.join(' · ') }}</small>
             </div>
+            <h4 v-if="item.source_history?.length">{{ t.sourceHistory }}</h4>
+            <div v-for="c in item.source_history" :key="c.evidence_id" class="entry">
+              <strong>{{ c.source_name }}</strong>
+              <small>{{ t.revision }} {{ c.source_revision }} · {{ t.recorded }} {{ c.source_recorded_at }}</small>
+              <small>{{ c.evidence_id }} · {{ t.page }} {{ c.declared_page || '—' }} · {{ c.start }}–{{ c.end }}</small>
+              <blockquote>{{ c.excerpt }}</blockquote>
+            </div>
+            <h4 v-if="item.source_history?.length && item.citations.length">{{ t.evidence }}</h4>
             <div v-for="(c,n) in item.citations" :key="c.evidence_id" class="entry" :data-anchor="!!comparison && n === anchor">
               <button v-if="comparison" type="button" :aria-pressed="anchor === n" @click="link(n)">#{{ n+1 }} · {{ t.anchor }}</button>
               <strong>{{ c.source_name }}</strong>

@@ -110,20 +110,24 @@ function validatePaths(routes, q, edges) {
     shape(path, 'middle edge_ids score reason')
     check(text(path.middle) && ![q.source_node_id, q.target_node_id].includes(path.middle) &&
       unique(path.edge_ids) && path.edge_ids.length === 2 && Number.isFinite(path.score) &&
-      ['both_hops_match', 'single_hop_match', 'no_question_match'].includes(path.reason))
+      ['both_hops_match', 'single_hop_match', 'no_question_match', 'shared_neighbor'].includes(path.reason))
     const key = JSON.stringify(path.edge_ids)
     check(!seen.has(key))
     seen.add(key)
     const [a, b] = path.edge_ids.map(id => edges.get(id))
+    const shared = path.reason === 'shared_neighbor'
     check(a && b && a.layer !== 'simulation' && a.display_graph_id === b.display_graph_id &&
       a.source_node_id === q.source_node_id && a.target_node_id === path.middle &&
-      b.source_node_id === path.middle && b.target_node_id === q.target_node_id &&
+      b.source_node_id === (shared ? q.target_node_id : path.middle) &&
+      b.target_node_id === (shared ? path.middle : q.target_node_id) &&
       a.evidence_ids.length && b.evidence_ids.length && a.episode_ids.length && b.episode_ids.length)
   }
 }
 
 function result(v, request) {
-  shape(v, common + ' project_id project_revision operation_id request effective known created_at model digest status hits edges citations coverage events routes conflicts history usage')
+  const hasOriginals = Object.hasOwn(v, 'source_history')
+  shape(v, common + ' project_id project_revision operation_id request effective known created_at model digest status hits edges citations coverage events routes conflicts history usage' +
+    (hasOriginals ? ' source_history' : ''))
   const q = normalize(v.request)
   validRequest(q, request.display_graph_id)
   check(q.operation === 'investigate' && q.operation_id === v.operation_id && q.project_revision === v.project_revision &&
@@ -148,7 +152,12 @@ function result(v, request) {
     if (c.unknown || c.pending || c.truncated) check(v.status === 'incomplete_scan')
   }
   const refs = index(v.citations, 'evidence_id', 1000)
-  for (const ref of v.citations) {
+  if (hasOriginals) {
+    check((q.valid_at || q.recorded_before) && !q.source_node_id && v.coverage.every(c => c.layer === 'source'))
+    const originals = index(v.source_history, 'evidence_id', q.top_k)
+    for (const id of originals.keys()) check(!refs.has(id))
+  }
+  for (const ref of [...v.citations, ...(v.source_history || [])]) {
     citation(ref)
     check(v.project_id === ref.project_id && instant(ref.source_recorded_at) <= known &&
       (!q.evidence_ids || q.evidence_ids.includes(ref.evidence_id)))
@@ -190,7 +199,7 @@ function result(v, request) {
       (q.round_number === null || q.round_number === e.round) && (!q.platform || q.platform === e.platform))
   }
   validatePaths(v.routes, q, edges)
-  if (v.status === 'evidence') check(!v.conflicts.length && ['candidate', 'not_requested'].includes(v.routes.status) &&
+  if (v.status === 'evidence') check(!v.conflicts.length && ['candidate', 'alternatives', 'not_requested'].includes(v.routes.status) &&
     (v.hits.length || v.events.length || v.routes.paths.length))
 }
 
@@ -212,7 +221,7 @@ export function investigationReply(data, request) {
 
 export async function verifyInvestigationCitations(data) {
   const encoder = new TextEncoder()
-  for (const c of data.citations) {
+  for (const c of [...data.citations, ...(data.source_history || [])]) {
     const digest = await globalThis.crypto.subtle.digest('SHA-256', encoder.encode(c.excerpt))
     check(Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, '0')).join('') === c.excerpt_sha256)
   }
@@ -221,7 +230,8 @@ export async function verifyInvestigationCitations(data) {
 export function investigationAnswer(data, request, investigation) {
   shape(data, 'operation_id parent_id question answer references cost')
   shape(data.cost, 'held_microusd estimated_microusd')
-  check(investigation.status === 'evidence' && investigation.coverage.every(c => c.layer === 'source'))
+  check(investigation.status === 'evidence' && investigation.routes.status !== 'alternatives' &&
+    investigation.coverage.every(c => c.layer === 'source'))
   const links = investigation.routes.paths[0]?.edge_ids.map(key =>
     investigation.edges.find(edge => edge.provider_id === key).evidence_ids) || []
   const allowed = new Set(links.length ? links.flat() : investigation.hits.map(c => c.evidence_id))

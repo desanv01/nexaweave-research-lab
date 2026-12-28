@@ -35,6 +35,7 @@ const cut = computed(() => props.boundary?.completed_round ?? saved.value?.cut)
 const canCompare = computed(() => [props.control, props.fork].every(child =>
   child?.value.state === 'completed' && child.value.receipt && !child.value.cancel_requested))
 const busy = ref(false), progress = ref(''), problem = ref(''), shared = ref(true), stage = ref(null)
+const failedArm = ref('')
 const locked = computed(() => busy.value || props.locked)
 const preview = shallowRef(null), selected = shallowRef(null), target = ref(version.value === 4 && original.value === 0 ? 1 : 0)
 const trusted = ref(''), offlineResult = ref(''), offlineError = ref(false)
@@ -154,11 +155,12 @@ function reset() {
   aligned.value = []
   switchHistory(true)
 }
-function fail(e) {
+function fail(e, arm = '') {
   reset()
   problem.value = ['unauthorized', 'origin_denied', 'source_denied', 'not_found', 'disconnected', 'tombstoned'].includes(e?.code)
     ? 'denied' : ['conflict', 'invalid_reply', 'evidence_invalid'].includes(e?.code) ? 'conflict'
       : e?.code === 'result_too_large' ? 'tooLarge' : 'error'
+  failedArm.value = problem.value === 'denied' ? '' : arm
 }
 function cancel() {
   epoch++
@@ -259,6 +261,7 @@ async function read(compare = false, format = '') {
   busy.value = true
   problem.value = progress.value = ''
   const old = comparison.value?.digest
+  let reading = ''
   const load = row => loadRecording(props.methods.recording, row.value, active,
     (done, total) => { progress.value = done + ' / ' + total })
   try {
@@ -273,13 +276,18 @@ async function read(compare = false, format = '') {
       saveReceipt(fresh, format, 'comparison', fresh.digest)
       return
     }
+    reading = compare ? 'shared' : ''
     const parent = await load(props.record)
     if (!active()) return
     if (capture.value && props.boundary && parent.cut !== props.boundary.completed_round) return fail({ code: 'conflict' })
     if (compare) {
+      reading = 'control'
       const control = await load(props.control)
+      if (!active()) return
+      reading = 'fork'
       const fork = await load(props.fork)
       if (!active()) return
+      reading = ''
       const result = await props.methods.compare(pair)
       if (!active()) return
       if (result.cut !== parent.cut || result.parent_id !== identity.value.launch_id ||
@@ -291,7 +299,7 @@ async function read(compare = false, format = '') {
     }
     saved.value = parent
   } catch (e) {
-    if (active()) fail(e)
+    if (active()) fail(e, reading)
   } finally {
     if (active()) busy.value = false
   }
@@ -340,7 +348,7 @@ async function previewFork() {
     <p v-if="capture && !canCompare">{{ t.requires }}</p>
     <p role="status" aria-atomic="true">
       <template v-if="busy">{{ t.busy }} {{ progress }}</template>
-      <strong v-else-if="problem">{{ t[problem] }}</strong>
+      <strong v-else-if="problem"><template v-if="failedArm">{{ t[failedArm] }} · </template>{{ t[problem] }}</strong>
       <template v-else-if="saved">{{ t.event }} · {{ saved.total }} · {{ t.journal }} · {{ saved.journal_count }}</template>
     </p>
     <button v-if="busy && !props.locked" type="button" @click="cancel">{{ t.cancel }}</button>

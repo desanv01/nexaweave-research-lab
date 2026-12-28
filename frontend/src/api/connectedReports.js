@@ -37,6 +37,11 @@ const same = (a, b) => ascii(a) === ascii(b)
 const digest = v => sha256(enc.encode(ascii(v)))
 const immutable = 'schema_version report_id binding options context_sha256 source_projection_sha256 model_label limits ceiling_microusd'.split(' ')
 const pickIdentity = v => Object.fromEntries(immutable.map(k => [k, v[k]]))
+const failureCodes = new Set([
+  'report_provider_timeout', 'report_provider_transport', 'report_provider_response',
+  'report_outline_validation', 'report_tool_execution', 'report_section_validation',
+  'report_unsupported_citation', 'report_persistence',
+])
 export const REPORT_ERROR_STATUS = Object.freeze({ invalid_request: 400, invalid_reply: 502, unauthorized: 401, origin_denied: 403, not_found: 404, conflict: 409, tombstoned: 410, busy: 409, result_too_large: 413, report_unavailable: 503, model_calls_disabled: 409, budget_denied: 409, report_failed: 409, report_cancelled: 409, report_uncertain: 409, timeout: 503, transport_failure: 503, internal_error: 500 })
 export const reportIdentity = v => ({ schema_version: 1, report_id: v.report_id, plan_sha256: v.plan_sha256 })
 
@@ -182,7 +187,10 @@ export async function validateConnectedReportResult(value, { graph, payload, sel
     if (value.authorization.budget_configured && value.ceiling_microusd === null || value.authorization.model_calls_enabled && !value.authorization.budget_configured) fail()
     const states = ['planned', 'queued', 'generating', 'completed', 'failed', 'cancelled', 'uncertain']
     if (!states.includes(value.state)) fail()
-    if (['failed', 'cancelled', 'uncertain'].includes(value.state)) { if (!Object.hasOwn(REPORT_ERROR_STATUS, value.error_code)) fail() } else if (value.error_code !== null) fail()
+    if (['failed', 'cancelled', 'uncertain'].includes(value.state)) {
+      if (typeof value.error_code !== 'string' || (!Object.hasOwn(REPORT_ERROR_STATUS, value.error_code)
+          && !(value.state === 'failed' && failureCodes.has(value.error_code)))) fail()
+    } else if (value.error_code !== null) fail()
     fields(value.progress, 'stage percent completed_sections total_sections'); int(value.progress.percent, 100); int(value.progress.total_sections, 8); int(value.progress.completed_sections, value.progress.total_sections)
     if (![...states, 'planning', 'researching', 'writing', 'publishing'].includes(value.progress.stage)) fail()
     if (['planned', 'queued'].includes(value.state) && (value.progress.percent !== 0 || value.progress.completed_sections !== 0)) fail()

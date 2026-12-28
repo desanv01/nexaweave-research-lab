@@ -167,6 +167,24 @@ def test_completed_requires_real_integrity_and_cleanup(change):
         validate_result(result, 'display-1', result['binding']['scope'], payload, 'status', 'owner')
 
 
+def test_failure_diagnostics_survive_status_but_never_substitute_for_publication():
+    from app.services.connected_report_client import FAILURE_CODES, ReportError, validate_result
+    row, _ = public_result('failed')
+    row['progress'].update(percent=44, completed_sections=1, total_sections=4)
+    def read():
+        return validate_result(row, 'display-1', row['binding']['scope'], reference(row), 'status', 'owner')
+    for code in FAILURE_CODES | {'report_failed'}:
+        row['error_code'] = code
+        assert read() == row and row['receipt'] is None and row['manifest'] is None
+    row['error_code'] = 'private error'
+    with pytest.raises(ReportError):
+        read()
+    row['error_code'] = 'report_provider_timeout'
+    row['receipt'] = {}
+    with pytest.raises(ReportError):
+        read()
+
+
 def test_read_and_download_verify_actual_content_not_only_metadata():
     from app.services.connected_report_client import ReportError, validate_read, validate_download
     result, content = public_result('completed'); payload = reference(result)
