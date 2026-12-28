@@ -483,6 +483,12 @@ def exact_native_lookups(context, question):
     return [dict(platform=platform, offset=i, limit=1) for i in offsets]
 
 
+# The free-form chat preview remains 1,500 characters. An explicit batch
+# admits at most three individual frozen rows, including full delivery text
+# and its citation. Keep this bound identical at dispatch and publication.
+EXACT_NATIVE_CHARS = 4096
+
+
 def stable_native_observation(observation):
     """Order wrapper fields consistently across the worker and the durable store.
 
@@ -531,7 +537,7 @@ def verify_native_lookups(context, lookups, trace, answer):
                      observation=stable_native_observation(read(p)))
                 for p in lookups]
     # Canonical JSON distinguishes bool, int and float unlike Python equality.
-    if digest(trace) != digest(expected) or any(len(t['observation']) > 1500 for t in expected):
+    if digest(trace) != digest(expected) or any(len(t['observation']) > EXACT_NATIVE_CHARS for t in expected):
         raise ReportError('conflict')
     pins = {json.loads(t['observation'].split('\n', 1)[1])['records'][0]['reference']
             for t in expected}

@@ -120,6 +120,42 @@ def test_explicit_followup_inspects_all_offsets_before_answer_and_binds_trace():
     assert calls.count('model') == 1
 
 
+@pytest.mark.parametrize('length, allowed', [(1500, True), (4600, False)])
+def test_exact_lookup_preserves_a_long_record_or_refuses_before_generation(length, allowed):
+    from app.services.report_agent import ReportStatus
+    from app.services.report_dependencies import create_connected_report_agent
+    from app.services.report_agent import NeutralCapabilityError
+    ctx, pins = frozen(post(2, action_args=dict(content='a' * length)))
+    params = [dict(platform='reddit', offset=0, limit=1)]
+    question = 'Look up Reddit offset 0 with recorded_native_events (limit 1).'
+    assert exact_native_lookups(ctx, question) == params
+    raw = stable_native_observation(RecordedNativeEvents(ctx)(params[0]))
+    assert len(raw) > 1500
+    calls = []
+
+    def chat(*, messages, temperature):
+        calls.append('model')
+        assert raw in messages[-1]['content']
+        return pins[1]
+
+    agent = create_connected_report_agent(ctx, requirement='Observe', output_language='en',
+                                           model_client=SimpleNamespace(chat=chat))
+    agent.authorize_tool = lambda: calls.append('access')
+    parent = SimpleNamespace(status=ReportStatus.COMPLETED, graph_id=agent.graph_id, markdown_content='Report')
+    if not allowed:
+        with pytest.raises(NeutralCapabilityError, match='result_too_large'):
+            agent._chat_impl(question, [], _pinned_report=parent)
+        assert calls == ['access']
+        return
+    result = agent._chat_impl(question, [], _pinned_report=parent)
+    assert calls == ['access', 'model']
+    trace = result['executed_trace']
+    assert trace[0]['observation'] == raw
+    verify_native_lookups(ctx, params, trace, result['response'])
+    with pytest.raises(ReportError):
+        verify_native_lookups(ctx, params, [dict(trace[0], observation=raw[:1500])], result['response'])
+
+
 def test_plain_followup_must_observe_the_cited_occurrence_in_this_turn():
     context, pins = frozen()
     params = dict(platform='twitter', offset=0, limit=1)

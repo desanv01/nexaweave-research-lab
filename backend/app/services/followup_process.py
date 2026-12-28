@@ -17,7 +17,7 @@ from nexaweave_execution.followup_contracts import (FollowupError, FILE_BYTES,
     validate_manifest, validate_conversation)
 from nexaweave_execution.report_contracts import validate_manifest as validate_parent_manifest
 from .connected_report_context import validate_context, validate_references
-from .connected_report_tools import exact_native_lookups, verify_native_lookups
+from .connected_report_tools import EXACT_NATIVE_CHARS, exact_native_lookups, verify_native_lookups
 from .evidence_challenge import PREFIX, run_challenge, verify_challenge
 from .report_models import BoundedReportModelFactory
 from .report_process import _pin_terminal, _terminal_manifest, _track_descendants, _signal_owned_group, _remaining_cleanup_targets
@@ -298,7 +298,7 @@ def _child(connection,cancelled,frozen,factory,operation,parent_bundle,prior,dea
                 or set(item)!= {'tool','parameters','observation'}
                 or item['tool'] not in allowed_tools or item['tool']=='interview_agents'
                 or type(item['parameters']) is not dict or type(item['observation']) is not str
-                or len(item['observation'])>1500 for item in trace):
+                or len(item['observation'])>(EXACT_NATIVE_CHARS if lookups else 1500) for item in trace):
             raise FollowupError('followup_failed')
         if challenge:
             verify_challenge(identity,context,prose,answer,trace)

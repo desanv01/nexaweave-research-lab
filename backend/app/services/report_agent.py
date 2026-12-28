@@ -2299,7 +2299,9 @@ class ReportAgent:
         executed_trace = []
         max_iterations = 2  # 减少迭代轮数
         if self.connected_context is not None:
-            from .connected_report_tools import exact_native_lookups, stable_native_observation
+            from .connected_report_tools import (
+                EXACT_NATIVE_CHARS, RecordedNativeEvents, exact_native_lookups, stable_native_observation,
+            )
             lookups = exact_native_lookups(self.connected_context, message)
             if not lookups:
                 messages[0]['content'] += (
@@ -2313,7 +2315,8 @@ class ReportAgent:
                 for params in lookups:
                     observation = self._execute_tool('recorded_native_events', params,
                                                      require_authorization=True)
-                    if len(observation) > 1500:
+                    if (len(observation) > EXACT_NATIVE_CHARS
+                            or observation != RecordedNativeEvents(self.connected_context)(params)):
                         raise NeutralCapabilityError('result_too_large')
                     observation = stable_native_observation(observation)
                     tool_calls_made.append(dict(name='recorded_native_events', parameters=params))

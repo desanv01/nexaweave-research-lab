@@ -17,7 +17,7 @@ from .followup_process import (FollowupProcess, followup_files, prior_conversati
     reserve_conversation, conversation_document)
 from .report_models import BoundedReportModelFactory
 from .connected_report_context import ReportError, check_input_references, validate_references
-from .connected_report_tools import exact_native_lookups, verify_native_lookups
+from .connected_report_tools import EXACT_NATIVE_CHARS, exact_native_lookups, verify_native_lookups
 
 
 def _check_selected_history(context, pairs, question=''):
@@ -369,7 +369,7 @@ class DurableFollowupHost:
                 if (type(entry) is not dict or set(entry)!={'tool','parameters','observation'}
                         or entry['tool'] not in tools
                         or type(entry['parameters']) is not dict or type(entry['observation']) is not str
-                        or len(entry['observation'])>1500):
+                        or len(entry['observation'])>(EXACT_NATIVE_CHARS if lookups else 1500)):
                     raise FollowupError('conflict')
             if challenge:
                 from .evidence_challenge import verify_challenge
