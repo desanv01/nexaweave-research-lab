@@ -274,6 +274,12 @@ _QUALIFIED = re.compile(
     r"\b(?:not|no|never|cannot|can't|insufficient|unproven|unknown|unverified|unclear|whether|"
     r"without|unsupported|lack|lacks|missing|tidak|tiada|bukan|belum|tanpa)\b"
     r"|并非|不是|不足|不能|无法|不代表|未能|没有|不等于|无证据|尚未|是否|[?？]", re.I)
+# Exclude only the negated predicate. A later positive claim in the same
+# sentence still needs its own actor effect. “Neither” alone is ambiguous.
+_NEITHER_RESPONSE = re.compile(
+    r'\bneither (?:record|event|observation|occurrence) '
+    r'(?:(?P<double>lacks|(?:is|was) missing)|is|was|constitutes|represents) '
+    r'(?P<claim>(?:a )?(?:voluntary|spontaneous|organic|public) (?:reaction|response))\b', re.I)
 _NATIVE_PIN = re.compile(r'\[\[native:[^\[\]]+\]\]')
 _JOIN_FIELD = re.compile(r'\b(?:created_post_id|target_record_index|target_post_id)\b')
 _ALL_RESULTS = re.compile(
@@ -366,6 +372,7 @@ def validate_native_attribution(prose, context):
                if native_origin(context, platform, r) in _ACTOR_EFFECTS}
     # Keep citations placed immediately after the sentence with their claim.
     for sentence in re.split(r'\n|(?<=[.!?。！？])\s*(?!\s|\[\[)', prose):
+        sentence = _NEITHER_RESPONSE.sub(lambda m: m['claim'] if m['double'] else '', sentence)
         pins = _NATIVE_PIN.findall(sentence)
         if not (_REACTION.search(sentence) or (pins and re.search(r'\breactions?\b', sentence, re.I))):
             continue

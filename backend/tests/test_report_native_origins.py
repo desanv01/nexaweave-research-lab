@@ -212,6 +212,19 @@ def test_resolvable_seed_citation_cannot_carry_a_reaction_claim(claim):
         validate_native_attribution('The public reacted.', frozen()[0])
 
 
+def test_neither_record_denies_response_without_excusing_a_second_positive_claim():
+    context, (first, second) = frozen()
+    pins = f'{first} {second}'
+    denial = 'Neither record is a voluntary response'
+    validate_native_attribution(f'{denial}: one is a delivery, the other feed placement {pins}.', context)
+    validate_native_attribution(f'Neither event represents a spontaneous reaction {pins}.', context)
+    for claim in [f'{denial}, but the public reacted', 'Neither source is dated, yet people responded',
+                  'Each record is a voluntary response', 'Neither record is missing a voluntary response',
+                  'Neither record lacks a voluntary response']:
+        with pytest.raises(ReportError):
+            validate_native_attribution(f'{claim} {pins}.', context)
+
+
 def test_repost_targets_post_identity_not_record_index():
     context, _ = frozen()
     ctx = deepcopy(context)
