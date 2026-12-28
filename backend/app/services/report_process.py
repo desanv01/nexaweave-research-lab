@@ -227,6 +227,11 @@ def _await_control(connection, cancelled, action, deadline):
 
 
 def _failure_code(code, fallback='report_uncertain'):
+    if not FAILURE_CODES and type(code) is str and code in (
+            'report_provider_timeout', 'report_provider_transport', 'report_provider_response',
+            'report_outline_validation', 'report_tool_execution', 'report_section_validation',
+            'report_unsupported_citation', 'report_persistence'):
+        return 'report_failed'
     if type(code) is str and (code in FAILURE_CODES or code in (
             'report_failed', 'report_cancelled', 'timeout', 'conflict', 'result_too_large', 'report_uncertain')):
         return code

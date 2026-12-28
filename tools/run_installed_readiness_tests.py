@@ -205,7 +205,7 @@ STARTUP = (
     ("backend/app/source_library_api.py", 7737, "e5e78009a6a4cef7a2d3998f56db24cc479a99398744210d67319616e61e0cfc"),
     ("backend/app/source_ingestion_api.py", 6394, "bdc220217ad0c76b2f640392d2dfd7c7019538bd045b60aace8134a088c6063c"),
     ("backend/app/services/report_windows_child.py", 6359, "2a8bd6d2668f49ac3a188286d19cadcd88c40434c40733410e22b3fe8d562095"),
-    ("backend/app/services/report_process.py", 40428, "935e7683d1558e75baaa0862fd438955c476e1858241dcfa0106c505225fbbfd"),
+    ("backend/app/services/report_process.py", 40777, "6eb4ccf7f474490273f32bb40fd37873b61c8818605046bc80c68e5fd57ba965"),
     ("backend/app/services/report_agent.py", 134291, "430b11fa4850d77ccfa85a61de704aa63dd5805038bf26d173d55dd4d1a09ada"),
     ("backend/app/services/knowledge_source_facade.py", 18039, "95b7f873d1bc569e58dd17ef23e2f1f0ad62e4fafffbcc14954f6854b8b4b2ec"),
     ("backend/app/services/knowledge_source_client.py", 43802, "a3c5ae6b67191389ab96e0b120c247511a2d95b3d42db38f5220f2cc9c0428c7"),
