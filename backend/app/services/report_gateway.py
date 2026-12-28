@@ -1,5 +1,5 @@
 """Operation-scoped bridge from spawned research workers to the trusted sender."""
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from contextvars import copy_context
 from dataclasses import dataclass, field, replace
 import hashlib
@@ -172,6 +172,36 @@ def _fingerprint(factory):
     return hashlib.sha256(pickle.dumps(factory)).hexdigest()
 
 
+class _EvidenceReader:
+    """One relay thread, one operation. Reuse imports only, never observations."""
+    def __init__(self, reader, check, verify):
+        self.reader, self.check, self.verify = reader, check, verify
+        self.stack = ExitStack()
+        self.opened = None
+
+    def close(self):
+        self.opened = None
+        self.stack.close()
+
+    def __call__(self):
+        # The installed reader has a 120 s watchdog. Leave sufficient room
+        # for a 45 s recheck, then close before a slow external request.
+        if self.opened is not None and time.monotonic() - self.opened >= 50:
+            self.close()
+        if self.opened is None:
+            now = time.monotonic()
+            self.stack.enter_context(self.reader.parent_verification_session(
+                deadline=now + 120, tick=self.check, page_seconds=40))
+            self.opened = now
+        try:
+            self.verify()
+        except BaseException:
+            self.close()
+            raise
+        if time.monotonic() - self.opened >= 50:
+            self.close()
+
+
 @contextmanager
 def managed_calls(host, row, checkpoint, reauthorize):
     """Keep authority and metering in the parent, including for managed loopback."""
@@ -213,10 +243,24 @@ def managed_calls(host, row, checkpoint, reauthorize):
         ephemeral = dict(frozen, configuration=dict(configuration, factory_sha256=_fingerprint(worker)))
         drained = threading.Event()
 
+        from .knowledge_read_facade import KnowledgeReadFacade
+        reader = getattr(host, 'reader', None)
+        # A follow-up already owns a scoped parent session. Only the
+        # multi-document report worker needs cross-turn interpreter reuse.
+        reuse = None
+        if (route is HostedReportTransportFactory and type(reader) is KnowledgeReadFacade
+                and reader._client_factory is None and not reader.has_parent_verification_session()
+                and frozen.get('declaration', {}).get('schema_version') == 2):
+            reuse = _EvidenceReader(reader, checkpoint, reauthorize)
+
         def serve():
             try:
                 try:
-                    _serve(listener, worker, sender, guarded_checkpoint, stopped)
+                    try:
+                        _serve(listener, worker, sender, guarded_checkpoint, stopped)
+                    finally:
+                        if reuse is not None:
+                            reuse.close()
                 finally:
                     sender.close()
                 drained.set()
@@ -226,7 +270,7 @@ def managed_calls(host, row, checkpoint, reauthorize):
 
         # Propagate the activity context for authorization and heartbeats.
         thread = threading.Thread(target=copy_context().run, args=(serve,), name='mf-report-gateway')
-        sender = ResearchTransport(host, row, guarded_checkpoint, reauthorize)
+        sender = ResearchTransport(host, row, guarded_checkpoint, reuse or reauthorize)
         try:
             thread.start()
         except BaseException:

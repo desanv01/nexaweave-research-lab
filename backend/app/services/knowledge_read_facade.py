@@ -111,7 +111,7 @@ class KnowledgeReadFacade:
         self._verification_client = ContextVar('nexaweave_parent_read_client', default=None)
 
     @contextmanager
-    def parent_verification_session(self, *, deadline=None, tick=None):
+    def parent_verification_session(self, *, deadline=None, tick=None, page_seconds=15):
         """Reuse only interpreter imports; each page still checks current access."""
         if self._client_factory is not None:
             yield
@@ -130,7 +130,7 @@ class KnowledgeReadFacade:
                     raise KnowledgeCooperativeAbort(getattr(error, 'code', 'report_uncertain')) from None
         script = str(Path(self._settings.bootstrap).with_name('read_session_bootstrap.py'))
         with KnowledgeReadSession(self._settings.python, script,
-                timeout_seconds=15 if deadline is not None else 120,
+                timeout_seconds=page_seconds if deadline is not None else 120,
                 child_environment=dict(self._settings.child_environment), deadline=deadline,
                 cooperative_tick=cooperative if tick is not None else None) as client:
             token = self._verification_client.set(client)

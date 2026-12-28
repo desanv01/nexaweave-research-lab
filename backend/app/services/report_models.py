@@ -44,7 +44,9 @@ class BoundedReportModelFactory:
             # verify evidence, meter the call and then contact the provider.
             # The parent's external HTTP timeout and retry policy are separate.
             if type(self.transport_factory) is GatewayTransportFactory:
-                model.client.request_timeout = 60
+                # Includes fresh parent evidence reads and the bounded sender.
+                # RequestBoundary clips this to the remaining job deadline.
+                model.client.request_timeout = 95
             return model
         except BaseException:
             if callable(getattr(transport, 'close', None)):

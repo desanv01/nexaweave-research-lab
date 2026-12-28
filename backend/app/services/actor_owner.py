@@ -281,7 +281,9 @@ def restored_owner(host, row, *, recipients=None):
             endpoint.spawned()
             if recipients is not None:
                 endpoint.read_review(recipients)
-            elif not endpoint.ready(45):
+            # Restored Start pays the same cold OASIS load as review. Keep both
+            # inside the 125 s client deadline. A timeout never retries a send.
+            elif not endpoint.ready(90):
                 error = NativeLaunchError('native_launch_unavailable')
                 error.add_note('restored owner refused' if endpoint.failure else 'restored owner not ready')
                 raise error

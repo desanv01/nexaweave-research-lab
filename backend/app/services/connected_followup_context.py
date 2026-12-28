@@ -11,7 +11,7 @@ from nexaweave_execution.followup_contracts import FollowupError, CODES, validat
 def freeze_parent(parent_host, report_id, report_plan_sha256, *, deadline=None, tick=None):
     from .knowledge_read_facade import KnowledgeReadFacade
     from .knowledge_transport import KnowledgeCooperativeAbort
-    session = (parent_host.reader.parent_verification_session(deadline=deadline, tick=tick)
+    session = (parent_host.reader.parent_verification_session(deadline=deadline, tick=tick, page_seconds=40)
                if isinstance(getattr(parent_host, 'reader', None), KnowledgeReadFacade)
                and not parent_host.reader.has_parent_verification_session() else nullcontext())
     try:

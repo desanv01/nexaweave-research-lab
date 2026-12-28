@@ -185,7 +185,39 @@ def test_windows_private_frame_roundtrip_and_exact_shape(tmp_path, parent):
         assert _bootstrap(frame)[1] == host.model_factory
 
 
-@pytest.mark.parametrize('budget, expected', [(120, 60), (32, 21)])
+def test_reader_reuses_only_interpreter_and_closes_before_reusing_after_error(monkeypatch):
+    from contextlib import contextmanager
+    from app.services import report_gateway
+    clock = [1]
+    monkeypatch.setattr(report_gateway, 'time', SimpleNamespace(monotonic=lambda:clock[0]))
+    events = []
+    @contextmanager
+    def session(**kwargs):
+        assert kwargs['page_seconds'] == 40
+        events.append('opened')
+        try:
+            yield
+        finally:
+            events.append('closed')
+    def verify():
+        events.append('read')
+        if clock[0] == 53:
+            raise ValueError('revoked')
+    reader = report_gateway._EvidenceReader(SimpleNamespace(parent_verification_session=session),
+                                            lambda:None, verify)
+    reader()
+    clock[0] = 12
+    reader()
+    clock[0] = 52
+    reader()
+    clock[0] = 53
+    with pytest.raises(ValueError):
+        reader()
+    reader.close()
+    assert events == ['opened','read','read','closed','opened','read','read','closed']
+
+
+@pytest.mark.parametrize('budget, expected', [(120, 95), (32, 21)])
 def test_loopback_wait_includes_parent_checks_but_respects_remaining_time(monkeypatch, budget, expected):
     from app.services import report_models
     clock = [0]
