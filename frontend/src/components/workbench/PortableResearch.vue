@@ -258,17 +258,22 @@ async function perform(action, input = {}) {
 </template>
 
 <style scoped>
-.portable { margin:0 0 24px; padding:clamp(14px,3vw,26px); background:var(--surface); color:var(--ink); border:1px solid var(--border); border-radius:8px; overflow-wrap:anywhere }
+.portable { margin:8px 0 24px; padding:var(--inset,clamp(14px,3vw,26px)); background:var(--surface); color:var(--ink); border:1px solid var(--border); border-radius:15px; overflow-wrap:anywhere; box-shadow:var(--elevation,none) }
 .portable :deep(*) { box-sizing:border-box; min-width:0 }
 header,.actions,.portable :deep(.controls) { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center }
 header { justify-content:space-between }
+header h2 { font:600 clamp(1.4rem,2.1vw,1.88rem)/1.22 var(--heading,system-ui,sans-serif); letter-spacing:-.023em }
+header p { font-size:.9rem; color:var(--muted) }
 h2,h3,p { margin:.5em 0 }
 .pair,.portable :deep(.comparison) { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr)); margin-block:16px }
-.pair section,.receipt,.review,.portable :deep(.panel) { border:1px solid var(--border); border-radius:6px; padding:clamp(12px,2vw,18px); background:var(--canvas); margin-block:10px }
+.pair section,.receipt,.review,.portable :deep(.panel) { border:1px solid var(--border); border-radius:11px; padding:clamp(12px,2vw,18px); background:var(--canvas); margin-block:10px }
 .review,.receipt,.portable :deep(.panel) { background:var(--surface) }
 .portable :deep(button),.portable :deep(input),.portable :deep(select) { font:inherit; color:inherit; background:var(--surface); border:1px solid var(--control-border); border-radius:5px; padding:9px 12px; max-width:100%; min-height:44px }
 .portable :deep(input:not([type=checkbox],[type=radio])),.portable :deep(select) { width:100% }
-.portable :deep(button) { color:var(--primary); cursor:pointer; font-weight:550; overflow-wrap:anywhere }
+.portable :deep(button) { color:var(--primary); cursor:pointer; font-weight:600; overflow-wrap:anywhere; border-radius:8px }
+.portable :deep(button:not(:disabled):not(.primary):hover) { border-color:var(--primary); background:var(--tint,var(--canvas)) }
+.portable :deep(button.primary:hover:not(:disabled)) { filter:brightness(.93) }
+.portable :deep(input[type=file]::file-selector-button) { border:0; border-radius:5px; padding:5px 9px; background:var(--tint,var(--canvas)); color:var(--primary); font:inherit; cursor:pointer; max-width:100% }
 .portable :deep(button.primary) { background:var(--primary); color:var(--surface); border-color:var(--primary) }
 .portable :deep(button:disabled) { cursor:default; opacity:.6 }
 .portable :deep(:focus-visible) { outline:3px solid var(--primary); outline-offset:3px }

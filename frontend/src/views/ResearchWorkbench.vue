@@ -1023,37 +1023,62 @@ onBeforeUnmount(disconnect)
 .revalidating :deep(dialog), .revalidating :deep(dialog::backdrop) { visibility: hidden !important }
 .checking { margin: 2rem auto; text-align: center }
 .journey {
-  --canvas: #f6f8fb;
-  --surface: white;
-  --ink: #0c1528;
-  --muted: #47546a;
-  --border: #d4dbe6;
-  --control-border: #7d8a9f;
-  --primary: #064fd6;
-  --accent: #97520b;
-  --tint: #e4efff;
-  --gutter: clamp(16px, 2vw, 32px);
-  font-family: "Segoe UI", "Noto Sans SC", system-ui, sans-serif;
-  background: var(--surface);
+  --canvas: #eff3f5;
+  --surface: #fff;
+  --ink: #142b39;
+  --muted: #506474;
+  --border: #d5e0e4;
+  --control-border: #748993;
+  --primary: #09695f;
+  --accent: #854506;
+  --tint: #d8f4ee;
+  --focus: #125eae;
+  --gutter: clamp(12px, 2vw, 34px);
+  --inset: clamp(14px, 1.7vw, 28px);
+  --heading: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  --identifier: "Cascadia Mono", Consolas, monospace;
+  --elevation: 0 2px 4px #19354105, 0 6px 16px #183a4e05;
+  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  background: var(--canvas);
   min-height: 100dvh;
   accent-color: var(--primary);
 }
 .with-rail { display: grid; grid-template-columns: 98px minmax(0,1fr); align-items: start }
+@media(min-width: 1300px) {
+  .with-rail { grid-template-columns: clamp(184px, 14.5vw, 224px) minmax(0,1fr) }
+}
 .journey .header {
   gap: 8px 18px;
   padding: 11px var(--gutter);
   justify-content: flex-start;
 }
-.journey .brand { font-size: 1.45rem; font-weight: 800; letter-spacing: -.045em; margin-right: auto }
+.journey .brand { font: 650 1.48rem/1.2 var(--heading); letter-spacing: -.045em; margin-right: auto; min-width: 0 }
 .journey .brand span { font-size: .95rem; border-inline-start: 1px solid var(--border); padding-inline-start: 14px }
 .journey .header label { font-size: .85rem; color: var(--muted); flex-direction: row; align-items: center; flex-wrap: wrap }
-.journey .header select { width: auto; max-width: 100%; padding: 6px; font-size: .95rem; color: var(--ink) }
+.journey .header select { width: auto; max-width: 100%; padding: 6px 10px; font-size: .95rem; color: var(--ink) }
 .journey main { max-width: 1580px; padding: 0 var(--gutter) 52px }
 .journey a:not(.brand) { color: var(--primary) }
 .journey .skip { z-index: 10 }
-.journey button { padding: 8px 14px; font-size: .94rem; border-radius: 6px }
+.journey button { padding: 8px 14px; font-size: .94rem; font-weight: 600; border-radius: 9px }
+.journey :is(input, select, textarea) { border-radius: 8px }
+.journey button:hover:not(:disabled) { filter: none; background: var(--tint); color: var(--primary) }
+.journey button.primary:hover:not(:disabled) { background: var(--primary); color: var(--surface); filter: brightness(.92) }
 .journey .primary { color: var(--surface) }
-.journey .onboarding { border: none; margin: clamp(28px,9vh,108px) auto; max-width: 560px; padding: 0 }
+.journey .connection:not(.compact), .journey .panes {
+  padding: var(--inset);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  box-shadow: var(--elevation);
+}
+.journey .onboarding {
+  margin: clamp(26px, 8vh, 96px) auto;
+  max-width: 620px;
+  padding: clamp(18px, 3vw, 40px);
+}
+.onboarding bdi, .compact .project bdi { font: .85rem/1.55 var(--identifier); user-select: all }
+.journey .onboarding .status { background: var(--canvas); border-radius: 0 8px 8px 0 }
+.journey .onboarding .connection-form > [aria-pressed] { border-color: var(--control-border) }
 .onboarding .endpoint { color: var(--muted); margin-block: 12px 24px }
 .onboarding .connection-form { grid-template-columns: minmax(0,1fr) auto; gap: 14px 8px }
 .onboarding .connection-form > :not([for=bearer-token], [aria-pressed]) { grid-column: 1 / -1 }
@@ -1063,8 +1088,9 @@ onBeforeUnmount(disconnect)
 .onboarding .settings-toggle[aria-expanded=true]::before { content: "−" }
 .confirmation { border-block: 1px solid var(--border); padding-block: 14px 24px }
 .journey .compact {
-  padding: 12px 0 4px;
+  padding: 14px 0 8px;
   border: none;
+  background: transparent;
   margin: 0;
   display: flex;
   flex-wrap: wrap;
@@ -1074,31 +1100,49 @@ onBeforeUnmount(disconnect)
 .compact .project, .compact .status { margin: 0; font-size: .9rem; min-width: 0 }
 .compact .status { border: none; padding: 0; color: var(--muted) }
 .compact .project { font-weight: 600 }
-.compact .project bdi { font-weight: 400 }
+.compact .project bdi { color: var(--muted) }
+.compact .status { border-inline-start: 2px solid var(--control-border); padding-inline-start: 12px }
 .journey .status.problem { color: var(--accent); border-color: currentColor; font-weight: 600 }
-.journey .operations-entry { gap: 0 12px; padding-block: 2px 6px; margin: 0; border-bottom: 1px solid var(--border) }
-.journey .operations-entry > button { padding: 6px 8px; border-color: transparent }
-.journey .operations-entry > button[aria-expanded=true] { background: var(--tint) }
+.journey .operations-entry { gap: 5px 8px; padding-block: 2px 8px; margin: 0 }
+.journey .operations-entry > button { padding: 6px 12px; font-size: .9rem }
+.journey .operations-entry > button[aria-expanded=true] { background: var(--tint); border-color: var(--primary) }
+.journey #recent-panel:empty { display: none }
+.journey .operations-entry + .operations-entry { border-bottom: 1px solid var(--border) }
 .journey #project-allowance { margin-top: 10px }
 .journey :deep(.allowance-header) { margin-block: 0 10px; background: var(--canvas); border: none; padding: 16px }
-.journey #recent-panel :deep(.recent-operations) { margin-block: 8px 18px }
+.journey #recent-panel :deep(.recent-operations) { margin-block: 8px 4px; box-shadow: var(--elevation) }
 .stage-title, .stage-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px }
-.stage-title { padding-block: 20px 12px }
+.stage-title { padding-block: 20px 14px }
 .stage-title h1, .journey .onboarding h1 {
-  font-size: clamp(1.65rem, 3.2vw, 2.55rem);
-  font-weight: 740;
-  letter-spacing: -.035em;
+  font-family: var(--heading);
+  font-size: clamp(1.6rem, 2.45vw, 2.22rem);
+  font-weight: 620;
+  letter-spacing: -.028em;
   line-height: 1.16;
   margin: 0 auto 0 0;
 }
-.stage-title h1 small { font-size: .84rem; color: var(--muted); letter-spacing: .03em; vertical-align: middle; margin-right: 8px }
-.segments { display: flex; max-width: 100%; min-width: 0; border: 1px solid var(--control-border); border-radius: 7px; padding: 2px }
-.journey .segments button { flex: 1 1 auto; min-width: 0; padding: 6px 16px; border: none; color: var(--ink); min-height: 38px }
-.segments button[aria-pressed=true] { background: var(--tint); font-weight: 700 }
+.stage-title h1 small {
+  display: inline-block;
+  font: 600 .8rem/1.6 var(--identifier);
+  color: var(--primary);
+  background: var(--tint);
+  vertical-align: middle;
+  padding: 4px 9px;
+  margin-right: 6px;
+  border-radius: 7px;
+}
+.segments {
+  display: flex; max-width: 100%; min-width: 0; gap: 3px;
+  border: 1px solid var(--border); background: var(--canvas); border-radius: 11px; padding: 3px;
+}
+.journey .segments button { flex: 1 1 auto; min-width: 0; padding: 6px 14px; border: none; color: var(--muted); min-height: 38px; background: transparent; border-radius: 7px }
+.journey .segments button[aria-pressed=true] { background: var(--surface); color: var(--primary); font-weight: 700; box-shadow: 0 1px 4px #10263425, 0 0 0 1px var(--border) }
 .topics { display: flex; flex-wrap: wrap; gap: 4px 8px; border-bottom: 1px solid var(--border) }
 .journey .topics button { color: var(--ink); border: none; border-radius: 0; border-bottom: 3px solid transparent }
 .journey .topics [aria-current] { color: var(--primary); border-bottom-color: currentColor; font-weight: 700 }
-.guide, .selection { margin: 0 0 16px; padding: 12px 0; color: var(--muted) }
+.journey .topics button { background: transparent }
+.guide, .selection { margin: 0; padding: 13px 0 17px; color: var(--muted) }
+.journey .stage-heading:has(.topics:last-child) { margin-bottom: 16px }
 .guide p { max-width: 82ch; margin: 0 }
 .guide .selected-source { margin-top: 8px; font-size: .9rem; color: var(--ink) }
 .selection { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,19rem),1fr)); gap: 8px 24px; font-size: .85rem }
@@ -1112,7 +1156,14 @@ onBeforeUnmount(disconnect)
   margin: 0;
   padding: 0;
 }
-.journey .editor :deep(h2), .journey .graph-overview h2 { font-size: 1.4rem; letter-spacing: -.018em }
+.journey .editor :deep(h2), .journey .graph-overview h2 {
+  font: 600 1.46rem/1.25 var(--heading);
+  letter-spacing: -.018em;
+}
+.journey .editor :deep(.source-list) { grid-template-columns: repeat(auto-fit,minmax(min(100%,24rem),1fr)) }
+.journey .editor :deep(.source-list li), .journey .editor :deep(.source-inspector) { border-radius: 11px }
+.journey .editor :deep(.source-library > .help) { max-width: 82ch; line-height: 1.6 }
+.journey .editor :deep(.source-library :is(input,textarea,select,button)) { border-radius: 8px }
 .journey .graph-overview .mono { display: block; margin-top: 6px; font-weight: 400; color: var(--muted) }
 .journey .editor :deep(.source-list li) { background: var(--canvas); border-color: transparent }
 .journey .editor :deep(.source-list li:focus-within) { background: var(--tint); border-color: var(--primary) }
@@ -1144,8 +1195,11 @@ onBeforeUnmount(disconnect)
 .journey .editor :deep(:is(input,select,textarea,button,fieldset,pre,progress,dialog)) { max-width: 100%; min-width: 0 }
 .journey .editor :deep(:is(fieldset,section,article,form,li,dd)) { min-width: 0; overflow-wrap: anywhere }
 .journey .editor :deep(pre) { white-space: pre-wrap; overflow-wrap: anywhere }
-.journey :deep(:focus-visible) { outline: 3px solid currentColor; outline-offset: 3px }
-.journey :deep(:is(.primary,button[aria-pressed=true]):focus-visible) { outline-color: var(--primary); outline-offset: 3px }
+.journey :deep(:focus-visible) { outline: 3px solid var(--focus); outline-offset: 3px }
+.journey :deep(.recent-operations :focus-visible) { outline-color: var(--blue) }
+.journey :deep(.recent-operations .operation-row:focus-visible) { outline-offset: -4px }
+.journey .segments button:focus-visible { outline-offset: 0; position: relative }
+.journey .two-hop-node-actions [aria-pressed=true] { color: var(--surface) }
 .journey :deep(.rail :focus-visible) { outline-color: white; outline-offset: 1px }
 .journey :deep(:is(h1,h2,h3,[tabindex])) { scroll-margin-block: 1rem }
 .stage-footer { justify-content: space-between; margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--border) }
@@ -1153,7 +1207,7 @@ onBeforeUnmount(disconnect)
 @media(min-width: 1120px) {
   .split { display: grid; grid-template-columns: minmax(0, .88fr) minmax(0,1.12fr); align-items: start }
   .split .editor { padding-inline-start: var(--gutter); border-inline-start: 1px solid var(--border) }
-  .journey .split .graph-overview { position: sticky; top: 0; max-height: 100dvh; overflow: auto; padding: 6px var(--gutter) 24px 5px }
+  .journey .split .graph-overview { position: sticky; top: 8px; max-height: calc(100dvh - 16px); overflow: auto; padding: 6px var(--gutter) 24px 6px }
 }
 @media(max-width: 1119px) {
   .journey .split .graph-overview { border-block-end: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 20px }
@@ -1167,29 +1221,41 @@ onBeforeUnmount(disconnect)
   .journey .segments button { padding: 6px 10px }
 }
 @media(max-width: 520px) {
+  .journey .header { padding-block: 12px; gap: 10px }
+  .journey .header .segments { flex: 1 1 100% }
+  .journey .header label { flex: 1 1 10rem }
+  .journey .header label select { width: 100% }
+  .journey .segments button { padding-inline: 7px; min-height: 44px; font-size: .88rem }
+  .journey .operations-entry > button { flex: 1 1 8rem; justify-content: center }
+  .journey .compact { gap: 6px }
+  .journey .compact .status { padding-inline-start: 8px }
   .journey .header label { font-size: .8rem; gap: 4px }
   .onboarding .connection-form { grid-template-columns: minmax(0,1fr) }
   .stage-title .segments { flex: 1 1 100% }
   .stage-title h1 { flex-basis: 100% }
-  .journey .operations-entry, .journey .topics { gap: 0 6px }
+  .journey .operations-entry, .journey .topics { gap: 6px }
   .journey .operations-entry > button, .journey .topics button { padding-inline: 5px }
   .journey .editor :deep(dl) { grid-template-columns: minmax(0,1fr) }
 }
 @media(prefers-color-scheme:dark) {
   .journey {
     color-scheme: dark;
-    --canvas: #111a26;
-    --surface: #182332;
-    --ink: #f3f6fc;
-    --muted: #bdcbe1;
-    --border: #41536a;
-    --control-border: #8394ab;
-    --primary: #9fc4ff;
+    --canvas: #0c1822;
+    --surface: #152633;
+    --ink: #f0f7fa;
+    --muted: #b1c5cf;
+    --border: #344e5d;
+    --control-border: #869faa;
+    --primary: #80e3cf;
     --accent: #ffbe70;
-    --tint: #203b62;
+    --tint: #174440;
+    --focus: #95cfff;
   }
+  .journey :deep(:is(.population-workbench,.two-hop-research,.report-review,.investigation) button.primary),
+  .journey :deep(.investigation button[aria-pressed=true]) { color: var(--surface) }
 }
 @media(forced-colors:active) {
+  .journey :deep(:focus-visible) { outline-color: Highlight }
   .journey :deep(button[aria-pressed=true]), .journey .topics [aria-current] { outline: 2px solid Highlight; outline-offset: -3px }
 }
 @media(prefers-reduced-motion:reduce) {
