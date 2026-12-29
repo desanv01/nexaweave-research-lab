@@ -133,7 +133,10 @@ export async function validateConnectedFollowupResult(input, { graph, payload, p
     for (const [k, max] of Object.entries({ max_calls: 128, max_input_bytes: 2097152, max_output_tokens: 4096, max_run_seconds: 600 })) integer(v.limits[k], max, 1)
     if (v.ceiling_microusd !== null) { if (typeof v.ceiling_microusd === 'bigint') { if (v.ceiling_microusd < 1n || v.ceiling_microusd > 9223372036854775807n) fail() } else integer(v.ceiling_microusd, Number.MAX_SAFE_INTEGER, 1) }
     fields(v.authorization, 'model_calls_enabled budget_configured'); bool(v.authorization.model_calls_enabled); bool(v.authorization.budget_configured)
-    if (v.authorization.budget_configured !== (v.ceiling_microusd !== null) || v.authorization.model_calls_enabled && !v.authorization.budget_configured) fail()
+    // The plan keeps its original ceiling across restarts. Authorization describes
+    // the current session, which can read saved results with generation disabled.
+    if (v.authorization.budget_configured && v.ceiling_microusd === null) fail()
+    if (v.authorization.model_calls_enabled && !v.authorization.budget_configured) fail()
     if (!['planned', 'queued', 'generating', 'completed', 'failed', 'cancelled', 'uncertain'].includes(v.state)) fail()
     if (['failed', 'cancelled', 'uncertain'].includes(v.state)) { if (!Object.hasOwn(FOLLOWUP_ERROR_STATUS, v.error_code)) fail() } else if (v.error_code !== null) fail()
     fields(v.progress, 'stage percent completed_sections total_sections'); integer(v.progress.percent, 100); integer(v.progress.completed_sections, 8); integer(v.progress.total_sections, 8)
