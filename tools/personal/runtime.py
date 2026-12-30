@@ -21,6 +21,7 @@ import time
 from uuid import uuid4
 
 if __package__:
+    from . import progress
     from .recovery import clean, record, require, sha
 
 _HOST = "127.0.0.1"
@@ -154,43 +155,118 @@ def _ports(count):
             sock.close()
 
 
-def _listener(owner, port):
-    # Distinguish a Windows venv launcher's interpreter from an unrelated
-    # process racing for the same port. Check before sending any bearer.
+def _listeners():
     count = ctypes.c_uint32()
     table = ctypes.WinDLL("iphlpapi").GetExtendedTcpTable
     args = (ctypes.byref(count), False, socket.AF_INET, 3, 0)  # TCP_TABLE_OWNER_PID_LISTENER
     require(table(None, *args) == 122 and count.value <= 16 * 1024**2, "listener_inventory")
-    buffer = ctypes.create_string_buffer(count.value)
-    code = table(buffer, *args)
-    if code == 122:
-        return False
+    for _ in range(3):
+        require(4 <= count.value <= 16 * 1024**2, "listener_inventory")
+        buffer = ctypes.create_string_buffer(count.value)
+        code = table(buffer, *args)
+        if code != 122:
+            break
     require(code == 0, "listener_inventory")
+    rows = []
     for i in range(struct.unpack_from("<I", buffer)[0]):
         _, address, local_port, _, _, pid = struct.unpack_from("<6I", buffer, 4 + i * 24)
-        if socket.ntohs(local_port & 0xffff) == port and address in (0, 0x0100007f):
-            require(address == 0x0100007f and pid in owner.job._process_ids(time.monotonic() + 3),
-                    "listener_owner")
-            return True
-    return False
+        if address in (0, 0x0100007f):
+            rows.append((socket.ntohs(local_port & 0xffff), address, pid))
+    return rows
 
 
-def _http(port, path, *, token=None, payload=None, status=200):
+def _listener(owner, port):
+    # Reject ambiguous listeners before handing a bearer to a venv child.
+    found = [(address, pid) for number, address, pid in _listeners() if number == port]
+    if not found:
+        return False
+    require(len(found) == 1 and found[0][0] == 0x0100007f
+            and found[0][1] in owner.job._process_ids(time.monotonic() + 3), "listener_owner")
+    return True
+
+
+def confirm_released(ports):
+    # A replacement listener can delay reconciliation. Never signal its PID.
+    if not ports:
+        return
+    deadline = time.monotonic() + 5
+    while any(port in ports for port, _, _ in _listeners()):
+        require(time.monotonic() < deadline, "listener_busy")
+        time.sleep(.2)
+
+
+def _http(port, path, *, token=None, payload=None, status=200, revision=None, timeout=40, owner=None):
     headers = {"Authorization": "Bearer " + token} if token else {}
     if payload is not None:
         headers["Content-Type"] = "application/json"
-    connection = http.client.HTTPConnection(_HOST, port, timeout=40)
+    if revision:
+        headers["X-Project-Revision"] = revision
+    connection = http.client.HTTPConnection(_HOST, port, timeout=timeout)
     try:
+        if owner is not None:
+            connection.connect()
+            require(owner.process.poll() is None and _listener(owner, port), "listener_owner")
+            # Do not reconnect implicitly to another process with these headers.
+            connection.auto_open = False
         connection.request("GET" if payload is None else "POST", path,
                            None if payload is None else json.dumps(payload), headers)
         reply = connection.getresponse()
-        require(reply.status == status, "readiness_" + path.split("/")[2 if path.startswith("/api/") else 1]
+        require(status is None or reply.status == status, "readiness_" + path.split("/")[2 if path.startswith("/api/") else 1]
                 + "_" + str(reply.status))
         body = reply.read(8 * 1024**2 + 1)
         require(len(body) <= 8 * 1024**2, "oversized_readiness")
+        if status is None:
+            return reply.status, reply.getheader("X-Project-Revision"), json.loads(body)
         return json.loads(body)
     finally:
         connection.close()
+
+
+def _allowance(read, display, revision, revalidate):
+    """One bounded retry of an authorized read. Never retry admissions or sends."""
+    path = "/api/operations/" + display + "/allowance"
+    deadline = time.monotonic() + 30
+    for attempt in range(2):
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, "transport_timeout")
+        try:
+            status, delivered, body = read(path, payload={}, revision=revision, status=None,
+                                           timeout=min(12, remaining))
+        except (OSError, http.client.HTTPException) as exc:
+            reason = "transport_timeout" if isinstance(exc, TimeoutError) else "transport_unavailable"
+        else:
+            require(isinstance(body, dict), "allowance_invalid")
+            code = body.get("error", {}).get("code") if isinstance(body.get("error"), dict) else None
+            require(status not in (401, 403, 404, 410), "access_denied_project")
+            if (status, code, delivered) == (503, "evidence_unavailable", None):
+                reason = "evidence_unavailable"
+            else:
+                require(delivered == revision, "binding_changed")
+                if status == 200:
+                    data = body.get("data")
+                    require(body.get("success") is True and isinstance(data, dict)
+                            and data.get("currency") == "USD" and isinstance(data.get("operations"), list)
+                            and all(isinstance(data.get(k), str) and re.fullmatch("[0-9]+", data[k])
+                                    for k in ("accounted", "reserved", "uncertain")), "allowance_invalid")
+                    return True
+                require(body.get("success") is False, "allowance_invalid")
+                # A disputed charge blocks dispatch. An independently authenticated
+                # project can still be opened with generation disabled.
+                if (status, code) in ((503, "unavailable"), (409, "conflict")):
+                    progress.event("allowance", "limited", reason="ledger_unavailable")
+                    return False
+                require((status, code) == (409, "busy"), "allowance_invalid")
+                reason = "busy"
+        if attempt:
+            if reason == "busy":
+                progress.event("allowance", "limited", reason=reason)
+                return False
+            raise ValueError(reason)
+        progress.event("allowance", "retry", reason=reason)
+        time.sleep(.5)
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, "transport_timeout")
+        revalidate(timeout=min(10, remaining))
 
 
 def _wait_parent():
@@ -319,6 +395,7 @@ class Runtime:
         self.knowledge = app / "env/knowledge/Scripts/python.exe"
         self.children = []
         self.cleanup_failures = []
+        self.reserve_ports = lambda ports: None
         self.env = _private_env(self.scratch)
 
     def _pg(self, *, privileged=False):
@@ -372,9 +449,15 @@ class Runtime:
             startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             startup.wShowWindow = subprocess.SW_HIDE
             options.update(creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=startup)
-        proc = owner.start(subprocess.Popen, args, env={**self.env, **env}, cwd=self.scratch,
-                           stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options)
+        try:
+            proc = owner.start(subprocess.Popen, args, env={**self.env, **env}, cwd=self.scratch,
+                               stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options)
+        except BaseException as error:
+            if getattr(error, "outcome_unknown", False) or getattr(error, "cleanup_stage", None):
+                self.cleanup_failures.append(role)
+            raise
         self.children.append((role, owner, port))
+        progress.event(role, "owned", pid=proc.pid, port=port)
         end = time.monotonic() + 120
         while time.monotonic() < end:
             require(proc.poll() is None, role + "_exited")
@@ -512,32 +595,61 @@ class Runtime:
 
     def start(self):
         require(os.name == "nt" and not self.children and not self.cleanup_failures, "windows_idle_required")
-        identity = _load(self.binding)
-        state = self._helper("inspect", identity)
+        with progress.stage("project"):
+            identity = _load(self.binding)
+            state = self._helper("inspect", identity)
         self.owner_type = runpy.run_path(str(self.app / "backend/app/utils/owned_process.py"))["OwnedProcess"]
         temporal, http, metrics, embed, graph, transfer, backend = _ports(7)
+        self.reserve_ports([temporal, http, metrics, embed, graph, transfer, backend])
         try:
-            address = self._temporal(temporal, http, metrics)
-            embedding = self._embed(embed)
+            with progress.stage("temporal"):
+                address = self._temporal(temporal, http, metrics)
+            with progress.stage("embedding"):
+                embedding = self._embed(embed)
             graph_env, transfer_env, backend_env = self._settings(
                 identity, state, backend=backend, graph=graph, transfer=transfer, address=address, embedding=embedding)
-            self._service("graph", graph, graph_env)
-            self._service("transfer", transfer, transfer_env)
-            self._service("backend", backend, backend_env)
+            for role, port, env in (("graph", graph, graph_env), ("transfer", transfer, transfer_env),
+                                    ("backend", backend, backend_env)):
+                with progress.stage(role):
+                    self._service(role, port, env)
             token, display = backend_env["KNOWLEDGE_READ_TOKEN"], state["display_graph"]
-            health = _http(backend, "/health")
-            require(health["status"] == "ok" and health["mode"] == "research_local", "managed_health")
             library = "/api/source/library/" + display
-            _http(backend, library, status=401)
-            receipt = _http(backend, "/api/projects/binding", token=token)["data"]
-            require(receipt["project_id"] == identity["project"] and receipt["graph_id"] == display
-                    and receipt["revision"] == identity["grant_revision"] and not receipt["can_initialize"],
-                    "binding_changed")
-            for path, body in ((library, None), ("/api/graph/data/" + display, None),
-                               ("/api/transfer/catalog/" + display, {})):
-                require(_http(backend, path, payload=body, token=token)["success"] is True, "readiness")
+            owner = self.children[-1][1]
+            with progress.stage("health"):
+                health = _http(backend, "/health", owner=owner)
+                require(health["status"] == "ok" and health["mode"] == "research_local", "managed_health")
+                _http(backend, library, status=401, owner=owner)
+
+            def read(path, **options):
+                return _http(backend, path, token=token, owner=owner, **options)
+
+            def binding(**options):
+                with progress.stage("binding"):
+                    status, delivered, body = read("/api/projects/binding", status=None, **options)
+                    require(status == 200 and body.get("success") is True, "access_denied_project")
+                    receipt = body["data"]
+                    require(receipt["project_id"] == identity["project"] and receipt["graph_id"] == display
+                            and receipt["revision"] == delivered == identity["grant_revision"]
+                            and receipt["mode"] == "research_local" and receipt["can_initialize"] is False,
+                            "binding_changed")
+
+            binding()
+            self.verify_pair = lambda: binding(timeout=8)
+            with progress.stage("authorized_reads"):
+                for path, body in ((library, None), ("/api/graph/data/" + display, None),
+                                   ("/api/transfer/catalog/" + display, {})):
+                    require(read(path, payload=body, revision=identity["grant_revision"])["success"] is True,
+                            "readiness")
+            progress.event("allowance", "begin")
+            try:
+                available = _allowance(read, display, identity["grant_revision"], binding)
+            except Exception as exc:
+                progress.event("allowance", "failed", reason=str(exc))
+                raise
+            if available:
+                progress.event("allowance", "ok")
             self.check()
-            return dict(port=backend, token=token, graph=display, project=state["display_project"],
+            return dict(port=backend, token=token, graph=display, project=state["display_project"], allowance_ready=available,
                         generation_enabled="NEXAWEAVE_HOSTED_ALLOWED" in backend_env)
         except BaseException:
             self.stop()
@@ -548,18 +660,28 @@ class Runtime:
         for role, owner, port in self.children:
             require(owner.process.poll() is None and _listener(owner, port), role + "_lost")
 
+    def close_admissions(self):
+        # The managed backend maps private pipe EOF to recovery.begin(), which
+        # fences new admissions before draining admitted work and late replies.
+        for role, owner, _ in self.children:
+            if role == "backend":
+                owner.process.stdin.close()
+
     def stop(self):
         while self.children:
             role, owner, _ = self.children.pop()
             try:
                 try:
-                    owner.process.stdin.close()
-                    if role != "embedding":
-                        require(owner.wait_for_exit(185) == 0, role + "_drain")
+                    with progress.stage("drain_" + role):
+                        owner.process.stdin.close()
+                        if role != "embedding":
+                            require(owner.wait_for_exit(185) == 0, role + "_drain")
                 finally:
-                    owner.stop([], timeout=10)
+                    with progress.stage("stop_" + role):
+                        owner.stop([], timeout=10)
                 if role == "temporal":
-                    _checkpoint(self.data / "temporal.db")
+                    with progress.stage("checkpoint"):
+                        _checkpoint(self.data / "temporal.db")
             except Exception:
                 self.cleanup_failures.append(role)
         if self.cleanup_failures:

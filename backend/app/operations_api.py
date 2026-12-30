@@ -3,7 +3,7 @@
 import json
 import threading
 
-from flask import jsonify, request
+from flask import g, jsonify, request
 from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
 
 from .services.recent_operations import RecoveryError, recent
@@ -47,7 +47,12 @@ def register_operation_routes(app, settings, **facades):
             try:
                 if allowance:
                     from .services.recent_operations import spending_summary
-                    return jsonify(success=True, data=spending_summary(settings, facades, body))
+                    summary = spending_summary(settings, facades, body)
+                    binding = getattr(g, "project_binding", None)
+                    if binding is not None and binding["project_id"] != summary["project_id"]:
+                        raise RecoveryError("unauthorized")
+                    summary["grant_revision"] = binding["revision"] if binding else None
+                    return jsonify(success=True, data=summary)
                 return jsonify(success=True, data=recent(settings, facades, body, cleanup=cleanup))
             finally:
                 capacity.release()

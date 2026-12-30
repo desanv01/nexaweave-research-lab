@@ -27,6 +27,11 @@ def validate(action, body):
                 if body['mode'] not in ('live', 'restored'):
                     raise ValueError
             if action == 'plan':
+                if 'repeat_of' in body:
+                    keys.add('repeat_of')
+                    validate('status', body['repeat_of'])
+                    if body['repeat_of']['operation_id'] == body['operation_id']:
+                        raise ValueError
                 keys.update(('operation_id', 'context_sha256', 'kind', 'language', 'recipients',
                              'questions', 'predecessor_sha256'))
                 uuid_string(body['operation_id'])

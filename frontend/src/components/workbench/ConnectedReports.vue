@@ -1,7 +1,7 @@
 <script setup>
 import { draftLanguage, outputCopy, outputLanguages } from '../../i18n/outputLanguage.js'
 import { mayDeliver, saveBytes } from '../../api/access14.js'
-import AllowanceReview from './AllowanceReview.js'
+import AllowanceReview, { useAllowanceGate } from './AllowanceReview.js'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { reportSelection } from '../../api/connectedReports.js'
 import { connectedReportPayload, newReportId, reportIdentity, reportSnapshot, validateConnectedReportResult, validateConnectedReportRead, validateConnectedReportDownload } from '../../api/connectedReports.js'
@@ -34,7 +34,8 @@ const additionalSources = computed(() => {
   })
 })
 const records = computed(() => [plan.value && { value: plan.value, reviewed: true }, ...history.value.filter(v => v.report_id !== plan.value?.report_id).map(value => ({ value, reviewed: false }))].filter(Boolean))
-const canStart = v => !locked.value && v === plan.value && v.state === 'planned' && !attempted.has(v.report_id) && v.authorization.model_calls_enabled && v.authorization.budget_configured && !!v.ceiling_microusd
+const gate = useAllowanceGate('report', () => plan.value?.model_label)
+const canStart = v => gate.ready.value && !locked.value && v === plan.value && v.state === 'planned' && !attempted.has(v.report_id) && v.authorization.model_calls_enabled && v.authorization.budget_configured && !!v.ceiling_microusd
 const rendered = computed(() => content.value && content.value.content.length <= MAX_MARKDOWN_CHARS ? renderSafeMarkdown(content.value.content) : '')
 function discardArtifacts(keepContent = false) { if (!keepContent) content.value = null; download.value = null }
 function invalidate(keepContent = false) { epoch++; props.methods.clear?.(); pending.value = false; declaration = null; discardArtifacts(keepContent) }
@@ -114,6 +115,7 @@ function handleError(e, life, method = '') {
 }
 async function request(method, target) {
   if (locked.value || !target || method === 'start' && !canStart(target) || method === 'cancel' && (target.receipt || target.cancel_requested)) return
+  if (method === 'start' && (!await gate.verify() || !canStart(target))) return
   const known = clone(target), payload = reportIdentity(known), life = epoch
   if (method === 'start' || method === 'cancel') { attempted.add(known.report_id); retain(known) }
   pending.value = true; error.value = ''; notice.value = ''; discardArtifacts()
@@ -128,7 +130,7 @@ async function request(method, target) {
     if (attempted.has(report.report_id) || report.state !== 'planned' || method === 'cancel') { attempted.add(report.report_id); retain(report) }
     if (method === 'read') { content.value = value; notice.value = 'readReady' }
   } catch (e) { handleError(e, life, method) }
-  finally { if (life === epoch) { pending.value = false; await announce() } }
+  finally { if (life === epoch) { pending.value = false; if (method !== 'read') gate.refresh(); await announce() } }
 }
 // A history handoff can inspect an existing operation, never review or start it.
 async function visitRecent(row, action, current) {

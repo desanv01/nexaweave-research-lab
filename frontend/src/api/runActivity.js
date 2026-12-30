@@ -67,7 +67,8 @@ export async function validateActivityPage(page, query, allowed) {
   if (!exact(c, ['eligible', 'verified', 'blocked', 'pending', 'excluded', 'through', 'oldest_pending_at']) ||
     ![c.eligible, c.verified, c.pending, c.blocked, c.excluded, c.through].every(number) ||
     c.eligible + c.excluded !== page.latest || c.verified + c.pending + c.blocked !== c.eligible ||
-    c.through > c.verified + c.excluded) fail()
+    c.through > c.verified + c.excluded ||
+    (c.through < page.latest && !c.pending && !c.blocked)) fail()
   if (c.oldest_pending_at !== null) timestamp(c.oldest_pending_at)
   let total = 0
   const seen = new Set()

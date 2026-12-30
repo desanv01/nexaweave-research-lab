@@ -1,5 +1,5 @@
 <script setup>
-import AllowanceReview from './AllowanceReview.js'
+import AllowanceReview, { useAllowanceGate } from './AllowanceReview.js'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { activityCopyFor } from '../../i18n/runActivity.js'
 import { checkpointVersion, completedCapture, nativeLaunchIdentity, nativeReadyPreparation, newNativeLaunchId, observableNativeLaunch, validateNativeForkPreviewResult, validateNativeLaunchResult } from '../../api/nativeLaunch.js'
@@ -146,7 +146,8 @@ let stopWatching = null, monitorRequest = null
 let declaration = null, forkDeclaration = null
 let lifetime = 0, reviewEpoch = 0
 const locked = computed(() => !props.connected || props.busy || pending.value)
-const canStart = computed(() => !locked.value && !attempted.value && plan.value?.state === 'planned' && plan.value.authorization.model_calls_enabled && !!plan.value.ceiling_microusd)
+const gate = useAllowanceGate('native', () => plan.value?.model_label)
+const canStart = computed(() => gate.ready.value && !locked.value && !attempted.value && plan.value?.state === 'planned' && plan.value.authorization.model_calls_enabled && !!plan.value.ceiling_microusd)
 function canCancel(value) {
   return !locked.value && !value.receipt && !value.cancel_requested && !unconfirmedCancels.value.has(value.request.run_id)
 }
@@ -230,6 +231,7 @@ async function readProgress(current, key) {
         && activeStates.indexOf(admitted.state) < activeStates.indexOf(known.state)) return 'manual'
     unconfirmedCancels.value.delete(payload.launch_id)
     applyLaunch(admitted, ready)
+    if (!canFollow(admitted)) gate.refresh()
     if (admitted.state === 'uncertain') return 'manual'
     return canFollow(admitted) ? 'following' : 'finished'
   } catch (e) {
@@ -380,6 +382,7 @@ function applyLaunch(admitted, ready) {
 async function request(method, record) {
   const target = record?.value || plan.value, targetBinding = record?.preparation || binding.value
   if (locked.value || !target || method === 'start' && (!canStart.value || target.request.run_id !== plan.value?.request.run_id) || method === 'cancel' && !canCancel(target)) return
+  if (method === 'start' && (!await gate.verify() || target !== plan.value || !canStart.value)) return
   stopMonitoring()
   const life = lifetime, known = JSON.parse(JSON.stringify(target)), ready = JSON.parse(JSON.stringify(targetBinding)), payload = nativeLaunchIdentity(known)
   if (method === 'start' || method === 'cancel') { if (plan.value?.request.run_id === known.request.run_id) attempted.value = true; started.add(known.request.run_id); retain(known, ready) }
@@ -405,7 +408,7 @@ async function request(method, record) {
         if (method === 'start' && ['deadline', 'timeout', 'cancelled', 'transport_failure', 'invalid_reply', 'native_launch_uncertain'].includes(error.value)) notice.value = 'lost'
       }
     }
-  } finally { if (life === lifetime) { pending.value = false; await announce(payload.launch_id) } }
+  } finally { if (life === lifetime) { pending.value = false; gate.refresh(); await announce(payload.launch_id) } }
 }
 </script>
 <template>

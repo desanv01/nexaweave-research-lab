@@ -49,9 +49,26 @@ const pairLabel = computed(() => ({
   ms: 'Kod 8 digit daripada pelancar NexaWeave'
 })[locale.value] || 'NexaWeave PIN')
 const pairHelp = computed(() => ({
-  en: 'Check that this address matches the launcher. Use the current pairing code for this tab. If pairing fails, check the launcher for a new code.',
-  zh: '请核对此地址与启动器显示的地址一致，并在此标签页使用当前配对码。如果配对失败，请在启动器中查看新配对码。',
-  ms: 'Pastikan alamat ini sepadan dengan alamat dalam pelancar. Gunakan kod pasangan semasa untuk tab ini. Jika gagal, semak kod baharu dalam pelancar.',
+  en: 'Match the address in the launcher. Each tab needs a new code. Codes change after use or 10 minutes. Pairing again does not restart a run or extend an actor session.',
+  zh: '请核对启动器中的地址。每个标签页都需要新配对码。配对码使用后或 10 分钟后更换。重新配对不会重启运行或延长角色会话。',
+  ms: 'Semak alamat dalam pelancar. Setiap tab memerlukan kod baharu. Kod berubah selepas digunakan atau selepas 10 minit. Memadankan semula tidak memulakan semula larian atau melanjutkan sesi pelaku.',
+})[locale.value])
+const connectionHint = computed(() => ({
+  en: {
+    code: 'Code not accepted. Enter the current code from the launcher. Existing work is unchanged.',
+    access: 'Project access could not be verified. Saved views are hidden. Reconnect with the current code, then check History for the original operation before starting anything.',
+    offline: 'Connection interrupted. Work may still be running. Check the launcher, reconnect and open History to see its status.'
+  },
+  zh: {
+    code: '未接受配对码。请输入启动器中的当前配对码。现有工作未更改。',
+    access: '无法验证项目访问权限。已隐藏保存的视图。请使用当前配对码重新连接，然后在历史记录中检查原操作，切勿重复启动。',
+    offline: '连接中断，任务可能仍在运行。请检查启动器、重新连接并在历史记录中查看状态。'
+  },
+  ms: {
+    code: 'Kod tidak diterima. Masukkan kod semasa daripada pelancar. Kerja sedia ada tidak berubah.',
+    access: 'Akses projek tidak dapat disahkan. Paparan disembunyikan. Sambung semula dengan kod semasa dan semak operasi asal dalam Sejarah sebelum memulakan kerja.',
+    offline: 'Sambungan terputus. Kerja mungkin masih berjalan. Semak pelancar, sambung semula dan buka Sejarah untuk melihat status.'
+  }
 })[locale.value])
 const labels = computed(() => journeyCopy[locale.value])
 const project = ref(null), manualSettings = ref(false), accessMessage = ref('')
@@ -234,7 +251,7 @@ function denied(code) {
   disconnect()
   errorCode.value = code
   status.value = 'denied'
-  if (journey.value) accessMessage.value = 'denied'
+  if (journey.value) accessMessage.value = personal ? 'access' : 'denied'
 }
 const recent = createRecentOperationsChannel({ denied, fetchImpl: guard.fetch })
 const activityChannel = createRunActivityChannel({ denied, fetchImpl: guard.fetch })
@@ -275,6 +292,10 @@ function closeActors() {
   actorToggle.value?.focus()
 }
 const spending = provideAllowance(locale, denied, guard.fetch)
+function toggleAllowance() {
+  allowanceOpen.value = !allowanceOpen.value
+  if (allowanceOpen.value) spending.refresh()
+}
 const recentMethods = Object.freeze({
   recent: recent.recent, verify: recent.verify, cleanup: recent.cleanup,
   async status(row, action, signal) {
@@ -599,12 +620,12 @@ async function checkAccess(confirmation = false) {
   const options = { ...credentials, signal: controller.signal }
   try {
     if (personal && !confirmation) {
-      if (!/^[0-9]{8}$/.test(credentials.token)) throw { code: 'unauthorized' }
+      if (!/^[0-9]{8}$/.test(credentials.token)) throw { code: 'pair_rejected' }
       const pairing = await fetch('/_local/pair', {
         method: 'POST', headers: { 'X-NexaWeave-Pair': '1' }, body: credentials.token,
         redirect: 'error', cache: 'no-store', credentials: 'omit', signal: controller.signal
       })
-      if (!pairing.ok) throw { code: 'unauthorized' }
+      if (!pairing.ok) throw { code: pairing.status === 403 ? 'pair_rejected' : 'pair_offline' }
       const session = await pairing.json()
       if (discovery !== controller) return
       credentials.token = options.token = session.token
@@ -643,11 +664,16 @@ async function checkAccess(confirmation = false) {
   } catch (error) {
     if (controller.signal.aborted) return
     disconnect()
-    if (['unauthorized', 'origin_denied', 'source_denied', 'tombstoned'].includes(error?.code)) {
+    if (personal && !creating && error?.code === 'pair_rejected') {
+      status.value = 'denied'
+      accessMessage.value = 'code'
+      nextTick(() => document.getElementById('bearer-token')?.focus())
+    } else if (['unauthorized', 'origin_denied', 'source_denied', 'tombstoned'].includes(error?.code)) {
       errorCode.value = error.code
       status.value = 'denied'
+      if (personal) accessMessage.value = 'access'
     } else {
-      accessMessage.value = creating ? 'uncertain' : 'setup'
+      accessMessage.value = creating ? 'uncertain' : personal ? 'offline' : 'setup'
       status.value = 'error'
     }
   } finally {
@@ -774,7 +800,7 @@ onBeforeUnmount(disconnect)
         </template>
         <p v-if="journey && connected" class="project">{{ labels.project }} · <bdi>{{ project?.project_id || graph }}</bdi></p>
         <p id="connection-status" class="status" :class="{ problem: bannerError || accessMessage }" role="status" aria-live="polite" aria-atomic="true">
-          {{ accessMessage ? labels[accessMessage] : journey && status === 'connecting' ? labels.checking : copy.status[status] }}
+          {{ accessMessage ? (connectionHint[accessMessage] ?? labels[accessMessage]) : journey && status === 'connecting' ? labels.checking : copy.status[status] }}
           <span v-if="bannerError && !accessMessage"> · {{ bannerError }}</span><span v-if="populationStatus"> · {{ populationStatus }}</span>
         </p>
         <button v-if="busy" type="button" @click="cancel">{{ journey ? labels.waitOnly : copy.cancel }}</button>
@@ -794,10 +820,11 @@ onBeforeUnmount(disconnect)
         </button>
         <span v-if="!journey" class="help">{{ recentCopy.intro }}</span>
         <button v-if="journey" ref="allowanceToggle" type="button" :aria-expanded="allowanceOpen"
-          aria-controls="project-allowance" @click="allowanceOpen = !allowanceOpen">{{ labels.allowance }}</button>
+          aria-controls="project-allowance" @click="toggleAllowance">{{ labels.allowance }}</button>
         <button ref="transferToggle" type="button" class="move-research" :aria-expanded="transferOpen"
           aria-controls="portable-panel" @click="toggleTransfer">{{ transferOpen ? transferLabels.close : transferLabels.move }}</button>
         <button type="button" class="actor-recent" @click="selectActors({ history: true })">{{ actorCopy.history }}</button>
+        <span v-if="journey && !allowanceOpen" class="help allowance-notice" role="status" aria-atomic="true">{{ spending.notice.value }}</span>
         <div id="project-allowance" v-show="!journey || allowanceOpen" @keydown.esc="journey && !$event.defaultPrevented && closeAllowance()">
           <AllowanceReview header />
         </div>

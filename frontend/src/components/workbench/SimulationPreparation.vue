@@ -1,5 +1,5 @@
 <script setup>
-import AllowanceReview from './AllowanceReview.js'
+import AllowanceReview, { useAllowanceGate } from './AllowanceReview.js'
 import { uniqueJson } from '../../api/workbench.js'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { allRoundQuotasZero, configurationIdentity, LIVE_EVENTS, liveBridgeDraft, MAX_SELECTED_PREPARATION_EVIDENCE, pairedCheckpointRound, preparationIdentity, preparationInteger, preparationOptions, preparationSource, redditCheckpointText, newPreparationId, validatePreparationResult } from '../../api/simulationPreparation.js'
@@ -304,7 +304,8 @@ let lifetime = 0, reviewEpoch = 0, updatingCatalog = false
 // only for the same inputs, evidence pins, graph and component lifetime.
 let pendingReview = null
 const locked = computed(() => !props.connected || props.busy || pending.value)
-const canStart = computed(() => !locked.value && !passagesIncomplete.value && plan.value?.state === 'planned' && plan.value.authorization.model_calls_enabled && !!plan.value.authorization.ceiling_microusd && !(attempted.value && durable.value?.operation_id === plan.value.operation_id))
+const gate = useAllowanceGate('preparation')
+const canStart = computed(() => gate.ready.value && !locked.value && !passagesIncomplete.value && plan.value?.state === 'planned' && plan.value.authorization.model_calls_enabled && !!plan.value.authorization.ceiling_microusd && !(attempted.value && durable.value?.operation_id === plan.value.operation_id))
 const records = computed(() => [plan.value && { key: 'plan', value: plan.value }, durable.value && durable.value.operation_id !== plan.value?.operation_id && { key: 'durable', value: durable.value }].filter(Boolean))
 function changed() { clearProfile(); clearConfiguration(); reviewEpoch++; if (plan.value) notice.value = 'changed'; plan.value = null; error.value = ''; suggestion.value = ''; emit('ready', null) }
 watch(canTransferSeed, available => {
@@ -486,6 +487,8 @@ async function review() {
 }
 async function durableRequest(starting) {
   if (locked.value || starting && !canStart.value || !starting && !durable.value) return
+  const selected = plan.value
+  if (starting && (!await gate.verify() || selected !== plan.value || !canStart.value)) return
   clearProfile()
   clearConfiguration()
   const life = lifetime, epoch = reviewEpoch
@@ -512,7 +515,7 @@ async function durableRequest(starting) {
       if (['unauthorized', 'origin_denied', 'disconnected'].includes(e?.code)) { clear(); error.value = e.code }
       else { error.value = e?.code || 'transport_failure'; if (starting && !['model_calls_disabled', 'budget_denied'].includes(error.value)) notice.value = 'lost' }
     }
-  } finally { if (life === lifetime) { pending.value = false; await announce() } }
+  } finally { if (life === lifetime) { pending.value = false; gate.refresh(); await announce() } }
 }
 async function inspectProfile(event) {
   const ready = profileReady.value, actor = profileActor.value

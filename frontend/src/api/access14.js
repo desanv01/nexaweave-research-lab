@@ -143,7 +143,9 @@ export function createAccessGuard({ denied }) {
       target.addEventListener(event, callback, { signal: listeners.signal })
     }
     listen(window, 'pagehide', conceal)
-    listen(window, 'offline', refresh)
+    // The browser can lose its connection while a server-side operation
+    // is still running. Hide protected content until a fresh binding arrives.
+    listen(window, 'offline', conceal)
     for (const name of ['pageshow', 'online', 'focus']) listen(window, name, refresh)
     listen(document, 'visibilitychange', refresh)
     try {
@@ -216,11 +218,28 @@ export function createAccessGuard({ denied }) {
       }
       return response
     }
+    // Only the bodyless project allowance query is safe to repeat here.
+    // Never repeat an operation on a lost reply. Revalidate the exact
+    // binding behind a concealed view before sending the read again.
+    if (owner === current && owner.revision && response.status === 503 && !revision &&
+        url === owner.origin + '/api/operations/' + owner.graph + '/allowance' &&
+        options.method === 'POST' && options.body === '{}' && !options.signal?.aborted) {
+      conceal()
+      await response.body?.cancel()
+      if (owner !== current || !await owner.check() || owner !== current ||
+          hidden.value || options.signal?.aborted) fail('cancelled')
+      const second = await globalThis.fetch(url, { ...options, headers })
+      if (owner === current && second.headers.get('X-Project-Revision') === owner.revision &&
+          ![401, 403, 410].includes(second.status)) return second
+      await second.body?.cancel()
+      invalidate(owner, second.status === 503 ? 'evidence_unavailable' : 'source_denied')
+      fail('source_denied')
+    }
     // A model-disabled 403 is an operation outcome. A successful admission
     // still carries its revision. Let the operation reconcile its own result.
     if (owner !== current || [401, 410].includes(response.status) ||
         (owner.revision && response.status === 403 && !revision) ||
-        (response.ok && owner.revision && revision !== owner.revision) ||
+        (owner.revision && (response.ok || revision) && revision !== owner.revision) ||
         (owner.revision && response.status === 503 && !revision)) {
       invalidate(owner, response.status === 401 ? 'unauthorized' : response.status === 403 && !owner.revision ? 'origin_denied' : 'source_denied')
       await response.body?.cancel()

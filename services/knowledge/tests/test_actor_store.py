@@ -123,6 +123,39 @@ def test_duplicate_plan_and_start_have_one_durable_winner(journal):
     assert store.get(*owner, op)['command_ids'] == [cmd, None, None]
 
 
+def test_distinct_tab_ids_share_review_and_partial_survives_reopen(factory, journal):
+    store, owner = journal
+    plan = dict(survey(), bindings=[['d' * 64, 'e' * 64]] * 3)
+    other = dict(plan, operation_id=uid())
+    left, right = race(lambda p: store.put(*owner, p), plan, other)
+    assert left == right and len(store.history(*owner, 0, 10)) == 1
+    op, attempt, command = left['operation_id'], uid(), uid()
+    assert store.claim(*owner, op, left['plan_sha256'], attempt)[1]
+    args = (*owner, op, attempt)
+    assert store.begin_slot(*args, 0, command, track=True)
+    for stage in ('context_verified', 'request_admitted', 'reply_received', 'trace_verified'):
+        store.stage(*args, 0, command, stage)
+    store.finish_slot(*args, 0, command, answer(left, 0, command))
+    cmd = uid()
+    assert store.begin_slot(*args, 1, cmd, track=True)
+    store.stage(*args, 1, cmd, 'context_verified')
+    store.stage(*args, 1, cmd, 'request_admitted')
+    assert store.put(*owner, dict(plan, operation_id=uid()))['operation_id'] == op
+    cold = ActorStore(factory)
+    assert cold.get(*owner, op)['slots'][1] is None
+    gaps = cold.fill_gaps(*args)
+    assert [slot['state'] for slot in gaps['slots']] == ['answered', 'uncertain', 'unavailable']
+    assert gaps['slots'][1]['progress'][-1]['stage'] == 'request_admitted'
+    sealed = cold.seal(*args, 'partial', digest(gaps['slots']))
+    with pytest.raises(ActorError):
+        store.stage(*args, 1, cmd, 'reply_received')
+    assert store.get(*owner, op) == sealed
+    assert store.put(*owner, dict(plan, operation_id=uid())) == sealed
+    repeat = dict(plan, operation_id=uid(), repeat_of=dict(operation_id=op, plan_sha256=left['plan_sha256']))
+    assert store.put(*owner, repeat)['operation_id'] == repeat['operation_id']
+    assert store.put(*owner, dict(repeat, operation_id=uid()))['operation_id'] == repeat['operation_id']
+
+
 def test_recovery_preserves_outcomes_and_fences_late_commands(factory, journal):
     store, owner = journal
     plan = survey()

@@ -1,5 +1,5 @@
 <script setup>
-import AllowanceReview from './AllowanceReview.js'
+import AllowanceReview, { useAllowanceGate } from './AllowanceReview.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { filters, allowsVisit, validOperationId, sameOperation } from '../../api/recentOperations.js'
 import { observableNativeLaunch } from '../../api/nativeLaunch.js'
@@ -135,7 +135,8 @@ function failure(code) {
   if (['busy', 'invalid_request', 'unavailable'].includes(code)) return 'unavailable'
   return 'invalidReply'
 }
-async function run(task) {
+const spending = useAllowanceGate('native')
+async function run(task, refreshCosts = false) {
   if (locked.value) return
   retire()
   const controller = new AbortController()
@@ -156,6 +157,7 @@ async function run(task) {
   } finally {
     if (current()) {
       pending.value = false
+      if (refreshCosts) spending.refresh()
       await nextTick()
       if (current() && (error.value || document.activeElement === document.body)) feedback.value?.focus()
     }
@@ -267,7 +269,7 @@ function perform(action, target = selected.value) {
       const updated = await props.methods.verify(row, 'check', signal)
       if (current()) replace(updated)
     }
-  })
+  }, target.kind !== 'source' && ['check', 'cancel', 'reconcile', 'verify_graph'].includes(action))
 }
 function inspect() {
   const row = selected.value, selection = proof.value

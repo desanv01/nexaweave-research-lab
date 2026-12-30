@@ -12,6 +12,8 @@ globalThis.crypto ||= webcrypto
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:5173/research' })
 for (const name of ['window', 'document', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Document', 'ShadowRoot']) globalThis[name] = name === 'window' ? dom.window : dom.window[name]
 const { createApp, h, nextTick, reactive } = await import('vue')
+const { allowanceGate } = await import('../src/components/workbench/AllowanceReview.js')
+const { mockSpendingGate } = await import('./allowance-render-fixture.mjs')
 const file = new URL('../src/components/workbench/ConnectedReports.vue', import.meta.url)
 const { descriptor } = parse(readFileSync(file, 'utf8'), { filename: file.pathname })
 const compiled = compileScript(descriptor, { id: 'connected-reports', inlineTemplate: true, genDefaultAs: '__component' })
@@ -58,7 +60,7 @@ function done(v = report()) {
 function downloadReply(known, payload) { const name = { report: 'full_report.md', native_evidence: 'native_evidence.json' }[payload.kind], f = known.manifest.files.find(v => v.name === name); return { schema_version: 1, report_id: known.report_id, plan_sha256: known.plan_sha256, receipt_sha256: known.receipt_sha256, artifact: { ...f, mime: name.endsWith('.md') ? 'text/markdown' : 'application/json', content_base64: Buffer.from(name.endsWith('.md') ? prose : '{}').toString('base64') } } }
 function mount(initial = {}) {
   const props = reactive({ methods: { plan: async p => report(p), status: async () => done(), clear: () => {} }, selection: null, connected: true, busy: false, displayGraphId: 'graph_1', resetVersion: 0, locale: 'en', ...initial })
-  const root = document.createElement('div'); document.body.append(root); const app = createApp({ setup: () => () => h(component, props) }); app.mount(root); let mounted = true
+  const root = document.createElement('div'); document.body.append(root); const app = createApp({ setup: () => () => h(component, props) }); app.provide(allowanceGate, mockSpendingGate); app.mount(root); let mounted = true
   return { props, root, cleanup() { if (mounted) { mounted = false; app.unmount(); root.remove() } } }
 }
 async function waitFor(predicate) { const end = Date.now() + 2000; do { await nextTick(); if (predicate()) return; await new Promise(r => setImmediate(r)) } while (Date.now() < end); assert.ok(predicate(), 'bounded component condition did not complete') }

@@ -11,6 +11,8 @@ globalThis.crypto ||= webcrypto
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:5173/research' })
 for (const name of ['window', 'document', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Document', 'ShadowRoot']) globalThis[name] = name === 'window' ? dom.window : dom.window[name]
 const { createApp, h, nextTick, reactive } = await import('vue')
+const { allowanceGate } = await import('../src/components/workbench/AllowanceReview.js')
+const { mockSpendingGate } = await import('./allowance-render-fixture.mjs')
 const file = new URL('../src/components/workbench/ConnectedFollowup.vue', import.meta.url)
 const { descriptor } = parse(readFileSync(file, 'utf8'), { filename: file.pathname })
 const compiled = compileScript(descriptor, { id: 'connected-followup', inlineTemplate: true, genDefaultAs: '__component' })
@@ -47,7 +49,7 @@ function complete(turnId = uid(40), parent = null) {
 }
 function mount(initial = {}) {
   const props = reactive({ methods: { status: async () => planned(), clear: () => {} }, selection: null, connected: true, busy: false, displayGraphId: 'graph_1', resetVersion: 0, locale: 'en', ...initial })
-  const root = document.createElement('div'); document.body.append(root); const app = createApp({ setup: () => () => h(component, props) }); app.mount(root); let mounted = true
+  const root = document.createElement('div'); document.body.append(root); const app = createApp({ setup: () => () => h(component, props) }); app.provide(allowanceGate, mockSpendingGate); app.mount(root); let mounted = true
   return { props, root, cleanup() { if (mounted) { mounted = false; app.unmount(); root.remove() } } }
 }
 async function waitFor(predicate) { const end = Date.now() + 2000; do { await nextTick(); if (predicate()) return; await new Promise(r => setImmediate(r)) } while (Date.now() < end); assert.ok(predicate(), 'bounded mounted condition did not complete') }

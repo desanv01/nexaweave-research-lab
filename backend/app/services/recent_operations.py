@@ -389,6 +389,7 @@ def spending_summary(settings, facades, body, *, connect=None):
     from contextlib import nullcontext
     from nexaweave_execution.budget import BudgetDenied, BudgetError, BudgetUncertain
     from nexaweave_execution.spending import SpendingLedger
+    from .spending_review import enrich
 
     if type(body) is not dict or set(body) - {"operation_id"}:
         raise RecoveryError("invalid_request")
@@ -405,25 +406,10 @@ def spending_summary(settings, facades, body, *, connect=None):
             params = _authority(conn, settings)
             summary = SpendingLedger(lambda: nullcontext(conn)).summary(
                 params["principal"], params["project"], operation_id=operation)
+            return enrich(conn, params, summary, _hosts(settings, facades), operation is not None)
     except BudgetDenied:
         raise RecoveryError("not_found" if operation else "unavailable") from None
     except BudgetUncertain:
         raise RecoveryError("conflict") from None
     except BudgetError:
         raise RecoveryError("unavailable") from None
-    # Only expose a reviewed route for an installed, bound model factory.
-    routes = set()
-    for host in _hosts(settings, facades).values():
-        model = getattr(host, "model_factory", None)
-        transport = getattr(model, "transport_factory", None)
-        if transport is None:
-            continue
-        from .report_gateway import HostedReportTransportFactory
-        from .managed_research_startup import _LocalReportTransportFactory
-        if type(transport) is HostedReportTransportFactory:
-            routes.add(("hosted", model.model_name))
-        elif type(transport) is _LocalReportTransportFactory:
-            routes.add(("loopback", model.model_name))
-    route, model = next(iter(routes)) if len(routes) == 1 else ("mixed" if routes else "unknown", None)
-    summary["routing"] = dict(destination=route, model=model)
-    return summary

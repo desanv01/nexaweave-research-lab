@@ -1,11 +1,11 @@
 <script setup>
 import { allowanceCopy } from '../../i18n/allowance.js'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { actorStates, audience, slotKey, validQuestions } from '../../api/actorInteractions.js'
+import { actorStates, audience, operationRef, slotKey, validQuestions } from '../../api/actorInteractions.js'
 import { actorCopyFor } from '../../i18n/actorInteractions.js'
 import { draftLanguage, outputCopy, outputLanguages } from '../../i18n/outputLanguage.js'
 import { mayDeliver } from '../../api/access14.js'
-import AllowanceReview from './AllowanceReview.js'
+import AllowanceReview, { useAllowanceGate } from './AllowanceReview.js'
 
 const props = defineProps({
   channel: { type: Object, required: true }, locale: { type: String, default: 'en' },
@@ -18,8 +18,31 @@ const busy = ref(false), error = ref(''), message = ref(''), pendingId = ref('')
 const page = shallowRef(null), roster = shallowRef(null), operation = shallowRef(null), result = shallowRef(null)
 const kind = ref('interview'), language = ref('en'), filter = ref(''), selected = ref([])
 const questions = ref(['']), prompts = ref({}), addressed = ref(false), predecessor = shallowRef(null)
-const canStart = ref(false), expired = ref(false), starting = ref(false)
+const gate = useAllowanceGate('actor', () => operation.value?.model)
+const canStart = ref(false), starting = ref(false), checking = ref(false)
+const recovery = shallowRef(props.channel.recovery?.())
+const clock = shallowRef(null), remaining = ref(0), matched = ref(false)
+const required = computed(() => clock.value ? clock.value.slot_ms * Math.max(1, rows.value.length) + clock.value.finalize_ms : 0)
+const expired = computed(() => !!clock.value && remaining.value <= 0)
+const feasible = computed(() => (operation.value || roster.value)?.mode !== 'live' ||
+  !!clock.value && remaining.value >= required.value)
+const warning = computed(() => expired.value ? 'session_closed' : !feasible.value ? 'short_window' :
+  clock.value && remaining.value - required.value <= 10000 ? 'almost' : '')
+const countdown = computed(() => c.value.timeLeft + ' ' + Math.floor(remaining.value / 1000) +
+  ' s · ' + c.value.minimum + ' ' + required.value / 1000 + ' s')
 let revision = 0, timer, release
+function observe(data, sent = performance.now()) {
+  clearInterval(timer)
+  clock.value = data.timing
+  if (!clock.value) return
+  const until = sent + clock.value.remaining_ms
+  const tick = () => {
+    remaining.value = Math.max(0, until - performance.now())
+    if (!remaining.value) clearInterval(timer)
+  }
+  timer = setInterval(tick, 250)
+  tick()
+}
 const visible = computed(() => roster.value.roster.filter(row =>
   [row.name, slotKey(row)].join(' ').toLowerCase().includes(filter.value.toLowerCase())))
 const wording = computed(() => {
@@ -27,11 +50,13 @@ const wording = computed(() => {
   return kind.value === 'survey' ? questions.value : questions.value.slice(0, 1)
 })
 const cost = computed(() => selected.value.length * roster.value?.slot_ceiling_microusd)
-const ready = computed(() => roster.value?.available && !expired.value && !busy.value &&
+const ready = computed(() => roster.value?.available && feasible.value && !busy.value &&
   validQuestions(kind.value, selected.value.length, wording.value) && (roster.value.remaining_microusd === null || cost.value <= roster.value.remaining_microusd))
 const rows = computed(() => operation.value?.recipients || selected.value)
 const counts = computed(() => audience(rows.value))
 const active = computed(() => ['running', 'queued'].includes(operation.value?.state))
+const finished = item => item && !['planned', 'running', 'queued'].includes(item.state)
+const outcomes = computed(() => operation.value?.outcomes || result.value?.slots.map(row => row.state))
 const money = n => Number.isSafeInteger(n) ? 'USD ' + (n / 1000000).toFixed(6) : '—'
 const label = row => row.name + ' · ' + row.platform + ' #' + row.agent_id
 const limit = 10
@@ -45,11 +70,12 @@ const reason = code => {
 function invalidate() {
   revision++
   props.channel.cancel()
-  clearTimeout(timer)
+  clearInterval(timer)
+  clock.value = null
   release?.()
   release = null
   busy.value = false
-  starting.value = false
+  matched.value = checking.value = starting.value = false
   canStart.value = false
 }
 function reset() {
@@ -60,23 +86,52 @@ function reset() {
   prompts.value = {}
   questions.value = ['']
   kind.value = 'interview'
-  addressed.value = expired.value = false
+  addressed.value = false
   language.value = draftLanguage(props.locale)
 }
 onBeforeUnmount(invalidate)
 async function perform(action, input, accept, focus = null) {
-  if (busy.value) return
-  const id = ++revision
-  busy.value = true
-  starting.value = action === 'start'
+  const parallel = starting.value && ['status', 'cancel'].includes(action)
+  if (checking.value || (busy.value && !parallel)) return
+  const id = parallel ? revision : ++revision
+  if (parallel) checking.value = true
+  else busy.value = true
   error.value = message.value = ''
   try {
-    const data = await props.channel.request(action, input)
+    if (action === 'start') {
+      canStart.value = false
+      const approved = await gate.verify()
+      if (id !== revision || operation.value !== input) return
+      if (!approved) { canStart.value = true; return }
+      const before = performance.now()
+      const current = await props.channel.request('status', input)
+      if (id !== revision || operation.value !== input) return
+      observe(current, before)
+      operation.value = current
+      if (current.state !== 'planned' || current.cancel_requested || !feasible.value) {
+        canStart.value = current.state === 'planned' && !current.cancel_requested
+        gate.refresh()
+        return
+      }
+      starting.value = true
+    }
+    let data, sent = performance.now()
+    try {
+      data = await props.channel.request(action, input)
+    } catch (failure) {
+      if (revision !== id || action !== 'start' || ['unauthorized', 'origin_denied', 'conflict', 'tombstoned', 'not_found'].includes(failure.code)) throw failure
+      // Exactly one read of the original reference. Never repeat a Start.
+      message.value = 'lost'
+      if (checking.value || finished(operation.value)) return
+      sent = performance.now()
+      data = await props.channel.request('status', input)
+    }
     if (revision !== id) return
-    await accept(data)
+    await accept(data, sent)
   } catch (e) {
     if (revision !== id) return
-    error.value = reason(e?.code)
+    if (action === 'plan') pendingId.value = ''
+    error.value = e?.code === 'native_launch_unavailable' && input.mode === 'live' ? 'liveUnavailable' : reason(e?.code)
     if (error.value === 'denied' || ['not_found', 'conflict'].includes(e?.code)) {
       reset()
       error.value = reason(e.code)
@@ -84,8 +139,9 @@ async function perform(action, input, accept, focus = null) {
     }
   } finally {
     if (revision === id) {
-      busy.value = false
-      starting.value = false
+      if (parallel) checking.value = false
+      else busy.value = starting.value = false
+      recovery.value = props.channel.recovery?.()
       await nextTick()
       if (revision === id) (error.value ? feedback : focus)?.value?.focus()
     }
@@ -97,13 +153,9 @@ function list(type, offset = 0) {
 }
 function discover(item, previous = null) {
   reset()
-  return perform('roster', item, data => {
+  return perform('roster', item, (data, sent) => {
     roster.value = data
-    if (data.expires_at) {
-      const delay = Date.parse(data.expires_at) - Date.now()
-      expired.value = delay <= 0
-      if (!expired.value) timer = setTimeout(() => { expired.value = true }, delay)
-    }
+    observe(data, sent)
     if (previous && data.available) {
       const actor = data.roster.find(row => slotKey(row) === slotKey(previous.recipients[0]))
       if (!actor || previous.context_sha256 !== data.context_sha256 || previous.round !== data.round) {
@@ -128,39 +180,58 @@ function toggle(row) {
   else if (i < 0) selected.value.push(row)
   else selected.value.splice(i, 1)
 }
-function plan() {
+function plan(repeat = false) {
   if (!ready.value || pendingId.value) return
   const { mode, source, context_sha256, round, model, remaining_microusd } = roster.value
   const operation_id = globalThis.crypto.randomUUID()
   pendingId.value = operation_id
   return perform('plan', {
+    repeat_of: repeat ? operationRef(operation.value) : undefined,
     source, mode, context_sha256, operation_id, kind: kind.value, language: language.value,
     recipients: rows.value, questions: wording.value, predecessor_sha256: predecessor.value?.artifact_sha256 ?? null,
-  }, data => {
+  }, (data, sent) => {
+    pendingId.value = ''
     if (data.language !== language.value || data.model !== model || data.round !== round || data.ceiling_microusd !== cost.value || (remaining_microusd !== null && data.ceiling_microusd > remaining_microusd)) {
       error.value = 'conflict'
       return
     }
+    result.value = null
     operation.value = data
-    pendingId.value = ''
+    matched.value = operation_id !== data.operation_id
+    if (matched.value) message.value = 'existing'
+    observe(data, sent)
+    gate.refresh()
     canStart.value = data.state === 'planned' && !data.cancel_requested
   }, review)
 }
-function refresh(action, item = operation.value) {
-  if (action === 'start' && (!canStart.value || expired.value)) return
-  if (starting.value && ['status', 'cancel'].includes(action)) {
-    revision++
-    props.channel.cancel()
-    busy.value = false
-  }
-  if (busy.value) return
-  canStart.value = false
+function refresh(action, item = operation.value, focus = review) {
+  if (action === 'start' && (!canStart.value || !feasible.value || !gate.ready.value)) return
+  if ((busy.value && !starting.value) || checking.value) return
   result.value = null
-  return perform(action, item, data => {
+  return perform(action, item, (data, sent) => {
+    const current = operation.value
+    if (current && (finished(current) && !finished(data) || current.cancel_requested && !data.cancel_requested ||
+        current.answered > data.answered || active.value && data.state === 'planned')) return
     operation.value = data
-    canStart.value = action === 'status' && data.state === 'planned' && !data.cancel_requested
-  }, review)
+    observe(data, sent)
+    canStart.value = data.state === 'planned' && !data.cancel_requested && (!starting.value || action === 'start')
+    gate.refresh()
+  }, focus)
 }
+function onReturn() {
+  if (document.hidden || !clock.value || finished(operation.value)) return
+  if (operation.value) return refresh('status', operation.value, null)
+  if (busy.value || !roster.value) return
+  remaining.value = 0
+  clearInterval(timer)
+  return perform('roster', roster.value, (data, sent) => {
+    if (data.context_sha256 !== roster.value.context_sha256) { reset(); error.value = 'conflict'; return }
+    roster.value = data
+    observe(data, sent)
+  })
+}
+document.addEventListener('visibilitychange', onReturn)
+onBeforeUnmount(() => document.removeEventListener('visibilitychange', onReturn))
 function reopen(item) {
   reset()
   return refresh('status', item)
@@ -186,8 +257,8 @@ function download() {
 }
 function finish() {
   return perform('finish', roster.value, () => {
-    clearTimeout(timer)
-    expired.value = true
+    clearInterval(timer)
+    remaining.value = 0
     message.value = 'ended'
   }, feedback)
 }
@@ -200,6 +271,8 @@ function finish() {
     <div class="buttons">
       <button type="button" class="actor-sources" @click="list('sources')">{{ c.sources }}</button>
       <button type="button" class="actor-history" @click="list('history')">{{ c.history }}</button>
+      <button v-if="recovery && recovery.operation_id !== operation?.operation_id" type="button" class="actor-recover"
+        :disabled="busy" @click="reopen(recovery)">{{ c.recover }}</button>
       <button v-if="roster?.mode === 'live' && roster.available && !expired && !active" type="button" :disabled="busy" @click="finish">{{ c.finish }}</button>
     </div>
     <p ref="feedback" tabindex="-1" role="status" aria-live="polite" aria-atomic="true">
@@ -234,12 +307,13 @@ function finish() {
       <h3>{{ result ? c.recorded + ' · ' : '' }}{{ c[(operation || roster).mode] }} · {{ c.round }} {{ (operation || roster).round }}</h3>
       <p>{{ c.run }} · <code>{{ (operation || roster).source.launch_id }}</code></p>
       <p v-if="!result && (operation || roster).mode === 'restored'">{{ c.restoredInfo }}</p>
-      <p v-if="roster?.expires_at">{{ c.expires }} · {{ roster.expires_at }}</p>
+      <p v-if="clock?.expires_at && !finished(operation)">{{ c.expires }} · {{ clock.expires_at }}</p>
+      <p role="status" aria-atomic="true">{{ !operation && warning ? c[warning] : '' }}</p>
       <p v-if="!result">{{ c.contextNote }}</p>
-      <p v-if="!result && (operation || roster).hosted">{{ c.disclosure }}</p>
+      <p v-if="!operation && roster?.hosted">{{ c.disclosure }}</p>
       <p v-if="!operation && kind === 'interview' && !predecessor">{{ c.historyNote }}</p>
-      <p v-if="roster && (!roster.available || expired)" role="status">{{ c[reason(roster.reason)] }}</p>
-      <template v-if="roster?.available && !operation && !expired">
+      <p v-if="roster && !roster.available" role="status">{{ c[reason(roster.reason)] }}</p>
+      <template v-if="roster?.available && !operation">
         <fieldset :disabled="busy || !!pendingId">
           <legend>{{ c.kind }}</legend>
           <div class="buttons">
@@ -276,11 +350,11 @@ function finish() {
       <p class="totals"><strong>{{ c.requested }} {{ rows.length }} · {{ c.unique }} {{ counts.unique }}</strong> · Twitter {{ counts.twitter }} · Reddit {{ counts.reddit }}</p>
       <p v-if="counts.unique < rows.length">{{ c.twin }}</p>
       <ol v-if="!operation"><li v-for="row in rows" :key="slotKey(row)">{{ label(row) }}</li></ol>
-      <template v-if="roster?.available">
+      <template v-if="roster?.available && !operation">
         <p>{{ c.model }} · {{ roster.model }}<br>{{ c.remaining }} · {{ roster.remaining_microusd === null ? allowanceCopy(locale).uncapped : money(roster.remaining_microusd) }}<br>{{ c.perSlot }} · {{ money(roster.slot_ceiling_microusd) }}</p>
-        <p v-if="!operation">{{ c.ceiling }} · {{ money(cost) }}</p>
+        <p>{{ c.ceiling }} · {{ money(cost) }}</p>
       </template>
-      <fieldset v-if="roster?.available && !operation && !expired" :disabled="busy || !!pendingId">
+      <fieldset v-if="roster?.available && !operation" :disabled="busy || !!pendingId">
         <legend>{{ c.question }}</legend>
         <p>{{ c.limit }}</p>
         <label v-if="kind === 'batch'"><input type="checkbox" v-model="addressed">{{ c.addressed }}</label>
@@ -298,25 +372,28 @@ function finish() {
           <button v-if="kind === 'survey'" type="button" :disabled="questions.length >= 10" @click="questions.push('')">{{ c.add }}</button>
         </template>
         <p v-if="roster.remaining_microusd !== null && cost > roster.remaining_microusd" role="alert">{{ c.budget_denied }}</p>
-        <button type="button" class="primary actor-plan" :disabled="!ready" @click="plan">{{ c.plan }}</button>
+        <p v-if="clock" class="totals" role="timer" aria-live="off">{{ countdown }}</p>
+        <button type="button" class="primary actor-plan" :disabled="!ready" @click="plan()">{{ c.plan }}</button>
       </fieldset>
     </div>
     <article v-if="operation" ref="review" tabindex="-1">
       <h3>{{ c[operation.kind] }} · {{ c[operation.state] }} · {{ output[operation.language] }}</h3>
       <p role="status" aria-live="polite">
         {{ c.answered }} {{ operation.answered }}/{{ operation.requested }}
-        <span v-if="active"> · {{ c.awaiting }} {{ operation.requested - operation.answered }}</span>
-        <template v-if="result"><span v-for="state in actorStates.slice(1)" :key="state"> · {{ c[state] }} {{ result.slots.filter(row => row.state === state).length }}</span></template>
+        <span v-if="active"> · {{ c.awaiting }} {{ outcomes ? outcomes.filter(state => !state).length : operation.requested - operation.answered }}</span>
+        <template v-if="outcomes"><span v-for="state in actorStates.slice(1)" :key="state"> · {{ c[state] }} {{ outcomes.filter(value => value === state).length }}</span></template>
         <span v-if="operation.cancel_requested"> · {{ c.cancelling }}</span>
       </p>
       <p>{{ c.model }} · {{ operation.model }}<br>{{ c.ceiling }} · {{ money(operation.ceiling_microusd) }}<br>{{ c.held }} · {{ money(operation.held_microusd) }}</p>
       <p>{{ c.billing }}</p>
       <p>{{ operation.hosted ? c.hosted : c.scripted }} · {{ c.perSlot }} {{ money(operation.slot_ceiling_microusd) }}</p>
       <p v-if="operation.omitted_history">{{ c.omitted }}</p>
-      <AllowanceReview />
+      <AllowanceReview v-if="operation.state === 'planned'" kind="actor" :model="operation.model" :ceiling="operation.ceiling_microusd" />
+      <AllowanceReview v-else-if="operation.attempt_id" :operation-id="operation.operation_id" />
       <details>
         <summary>{{ c.references }}</summary>
         <p>{{ c.operation }} · <code>{{ operation.operation_id }}</code></p>
+        <p v-if="operation.attempt_id">{{ c.attempt }} · <code>{{ operation.attempt_id }}</code></p>
         <p>{{ c.run }} · <code>{{ operation.source.launch_sha256 }}</code></p>
         <p v-if="roster?.checkpoint_sha256 || result?.checkpoint_sha256">{{ c.checkpoint }} · <code>{{ roster?.checkpoint_sha256 || result?.checkpoint_sha256 }}</code></p>
         <p>{{ c.context }} · <code>{{ operation.context_sha256 }}</code></p>
@@ -334,8 +411,22 @@ function finish() {
             <th scope="row">{{ i+1 }}. {{ label(row) }}<br><code>{{ row.entity_id }}</code></th>
             <td>
               <p v-if="operation.kind === 'batch' && operation.questions.length > 1" class="verbatim">{{ operation.questions[i] }}</p>
+              <strong v-if="outcomes?.[i]">{{ c[outcomes[i]] }}</strong>
+              <p v-if="outcomes?.[i]">{{ c['help_' + outcomes[i]] }}</p>
+              <p v-if="operation.stages?.[i]">{{ c.stage }} · {{ c[operation.stages[i].stage] }} · <time>{{ operation.stages[i].at }}</time></p>
+              <p v-if="outcomes?.[i] === 'uncertain' && operation.response_evidence?.[i]">
+                {{ operation.response_evidence[i].after_close ? c.lateUsage : c.savedUsage }}
+                <time>{{ operation.response_evidence[i].at }}</time>
+                <br><code>{{ operation.response_evidence[i].request_reference }}</code>
+              </p>
               <template v-if="result">
-                <strong>{{ c[result.slots[i].state] }}</strong>
+                <p v-if="result.slots[i].reason === 'short_window'">{{ c.short_window }}</p>
+                <details v-if="result.slots[i].command_id">
+                  <summary>{{ c.references }}</summary>
+                  <p>{{ c.command }} · <code>{{ result.slots[i].command_id }}</code></p>
+                  <p v-if="result.slots[i].request_reference">{{ c.requestRef }} · <code>{{ result.slots[i].request_reference }}</code></p>
+                  <p v-for="step in result.slots[i].progress" :key="step.stage">{{ c[step.stage] }} · <time>{{ step.at }}</time></p>
+                </details>
                 <time v-if="result.slots[i].at"> · {{ result.slots[i].at }}</time>
                 <p v-if="result.slots[i].answer" class="verbatim" :lang="operation.language" dir="auto">{{ result.slots[i].answer }}</p>
                 <p v-if="operation.kind === 'survey'">{{ c.coverage }} ·
@@ -353,12 +444,15 @@ function finish() {
           </tr>
         </tbody>
       </table>
-      <p v-if="canStart">{{ c.disclosure }}</p>
+      <p v-if="canStart && operation.hosted">{{ c.disclosure }}</p>
+      <p v-if="clock && (canStart || starting || active)" class="totals" role="timer" aria-live="off">{{ countdown }}</p>
+      <p role="status" aria-atomic="true">{{ canStart && warning ? c[warning] : '' }}</p>
       <div class="buttons">
-        <button v-if="canStart" class="primary actor-start" type="button" :disabled="busy || expired" @click="refresh('start')">{{ c.start }}</button>
-        <button v-if="canStart" type="button" :disabled="busy" @click="operation = null; canStart = false">{{ c.edit }}</button>
-        <button v-if="!canStart" type="button" class="actor-status" :disabled="busy && !starting" @click="refresh('status')">{{ c.status }}</button>
-        <button v-if="(canStart || starting || active) && !operation.cancel_requested" type="button" :disabled="busy && !starting" @click="refresh('cancel')">{{ c.cancel }}</button>
+        <button v-if="canStart" class="primary actor-start" type="button" :disabled="busy || checking || !feasible || !gate.ready.value" @click="refresh('start')">{{ c.start }}</button>
+        <button v-if="canStart && roster" type="button" :disabled="busy" @click="operation = null; canStart = false">{{ c.edit }}</button>
+        <button v-if="matched && finished(operation) && roster" type="button" :disabled="!ready" @click="plan(true)">{{ c.repeat }}</button>
+        <button v-if="!canStart" type="button" class="actor-status" :disabled="checking || (busy && !starting)" @click="refresh('status')">{{ c.status }}</button>
+        <button v-if="(canStart || starting || active) && !operation.cancel_requested && !finished(operation)" type="button" :disabled="checking || (busy && !starting)" @click="refresh('cancel')">{{ c.cancel }}</button>
         <button v-if="operation.artifact_sha256" class="actor-read" type="button" :disabled="busy" @click="read">{{ c.read }}</button>
         <button v-if="result" class="actor-download" type="button" :disabled="busy" @click="download">{{ c.download }}</button>
         <button v-if="result?.kind === 'interview' && result.slots[0].state === 'answered'" type="button" :disabled="busy" @click="discover(operation, result)">{{ c.follow }}</button>

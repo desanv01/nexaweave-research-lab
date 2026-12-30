@@ -1,5 +1,5 @@
 """Single-writer personal installation state. All commands run inside one exclusive lease."""
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import json
 from pathlib import Path
 import re
@@ -8,8 +8,8 @@ import shutil
 import subprocess
 import time
 
-from . import package, authority
-from .recovery import clean, exclusive, files, inventory, private, record, recover, require, snapshot, verify
+from . import package, authority, progress
+from .recovery import OperationsPending, clean, exclusive, files, inventory, private, record, recover, require, snapshot, verify
 from .stores import Stores
 
 BASE = "f0d9abf0d49d6e9094a3e55bc02b58ccf70d049e"
@@ -103,19 +103,27 @@ def installation(folder, create=False):
     if create and not root.exists():
         private(root)
     require(root.is_dir(), "installation_missing")
-    with exclusive(root):
+    with ExitStack() as stack:
+        with progress.stage("lock"):
+            stack.enter_context(exclusive(root))
         pointer = clean(root / "active.json")
         if not pointer.exists():
             require(create and {f.name for f in root.iterdir()} == {".maintenance"}, "unknown_installation")
             record(pointer, {"format": 1, "active": None, "previous": None, "pending": None, "live": False})
         state = json.loads(pointer.read_bytes())
         require(state["format"] == 1, "installation_version")
-        yield Controller(root, state)
+        manager = Controller(root, state)
+        manager._locked = True
+        try:
+            yield manager
+        finally:
+            manager._locked = False
 
 
 class Controller:
     def __init__(self, root, state):
         self.root, self.state = root, state
+        self._locked = False
 
     def _save(self, **changes):
         updated = {**self.state, **changes}
@@ -126,8 +134,27 @@ class Controller:
         require(self.state["active"], "installation_missing")
         return generation(self.root, self.state["active"])
 
-    def _idle(self):
+    def _idle(self, *, opening=False):
         require(not self.state["live"], "shutdown_unconfirmed")
+        require(opening or self.state.get("recovery_only") is None, "recovery_required")
+
+    def _session_identity(self, current):
+        pin = json.loads(clean(current / "installed.json").read_bytes())["manifest_sha256"]
+        identity = dict(slot=current.name, manifest=pin, project=authority.binding(current))
+        fence = self.state.get("recovery_only")
+        require(fence is None or fence == identity, "shutdown_unconfirmed")
+        return identity
+
+    @staticmethod
+    def _shutdown_fence(app, settings, identity):
+        # Only a complete read of both stores can distinguish stranded work
+        # from damage. Never replay or settle a saved operation in the launcher.
+        try:
+            inventory(app, settings)
+        except OperationsPending:
+            progress.event("reconcile", "pending", reason="operations_pending")
+            return identity
+        return None
 
     def _outside(self, folder):
         folder = clean(folder)
@@ -265,21 +292,56 @@ class Controller:
     def reconcile_shutdown(self):
         # Only accessible under the exclusive installation and project leases.
         # Windows job objects kill children when their owning launcher dies.
-        from .runtime import _checkpoint
+        from .runtime import _checkpoint, confirm_released
+        require(self._locked and self.state["live"] is True and not self.state["pending"], "shutdown_unconfirmed")
         current = self.active()
-        with authority.writer(self.root, current):
-            app, _ = application(current)
+        with ExitStack() as stack:
+            with progress.stage("writer"):
+                stack.enter_context(authority.writer(self.root, current))
+            with progress.stage("inventory"):
+                app, _ = application(current)
+            identity = self._session_identity(current)
+            if "session" not in self.state:
+                # Legacy format 1 had only a live bit. Both locks, writer
+                # authority and the full installed manifest were checked above.
+                progress.event("listeners", "legacy_unknown")
+                self._save(session=dict(identity, ports=[], store_ports=[]))
+            marker = self.state["session"]
+            require(isinstance(marker, dict) and all(marker.get(k) == v for k, v in identity.items())
+                    and all(type(marker.get(key)) is list and len(marker[key]) <= 32
+                            and all(type(port) is int and 0 < port < 65536 for port in marker[key])
+                            for key in ("ports", "store_ports")), "shutdown_unconfirmed")
             services = Stores(current)
+            services.reserve_ports = self._reserve_store_ports
+            with progress.stage("listeners"):
+                confirm_released(marker["ports"])
             services.down()
+            with progress.stage("listeners"):
+                confirm_released(self.state["session"]["store_ports"])
+            self._save(session={**marker, "store_ports": []})
             scheduler = current / "data/temporal.db"
-            if scheduler.exists():
-                _checkpoint(scheduler)
-            files(current / "data", sqlite=True)
+            with progress.stage("checkpoint"):
+                if scheduler.exists():
+                    _checkpoint(scheduler)
+                files(current / "data", sqlite=True)
             try:
-                inventory(app, services.up())
+                with progress.stage("reconcile"):
+                    fence = self._shutdown_fence(app, services.up(), identity)
             finally:
                 services.down()
-            self._save(live=False)
+            with progress.stage("listeners"):
+                confirm_released(marker["ports"] + self.state["session"]["store_ports"])
+            self._save(live=False, session=None, recovery_only=fence)
+
+    def _reserve_store_ports(self, ports):
+        self._reserve_ports(ports, "store_ports")
+
+    def _reserve_ports(self, ports, key="ports"):
+        session = self.state["session"]
+        reserved = sorted(set(session[key]).union(ports))
+        require(len(reserved) <= 32, "shutdown_unconfirmed")
+        if reserved != session[key]:
+            self._save(session={**session, key: reserved})
 
     def abandon_stage(self):
         """Keep failed files isolated for diagnosis, never erase a user's destination."""
@@ -312,33 +374,82 @@ class Controller:
         record(self.root / "settings.json", json.loads((previous / "settings.json").read_bytes()))
 
     @contextmanager
-    def running(self, assets):
-        with authority.writer(self.root, self.active()) as lease:
+    def running(self, assets, *, browser=None):
+        require(self._locked, "already_running")
+        self._idle(opening=True)
+        require(not self.state["pending"], "unfinished_stage")
+        with ExitStack() as stack:
+            with progress.stage("writer"):
+                lease = stack.enter_context(authority.writer(self.root, self.active()))
             authority.invalidate(self.active())
             lease["latest"] = None
-            with self._running(assets) as result:
+            with self._running(assets, browser) as result:
                 yield result
 
     @contextmanager
-    def _running(self, assets):
-        from .runtime import Runtime
-        self._idle()
+    def _running(self, assets, browser=None):
+        from .runtime import Runtime, confirm_released
+        self._idle(opening=True)
         require(not self.state["pending"], "unfinished_stage")
         target = self.active()
-        app, unused = application(target)
+        with progress.stage("inventory"):
+            app, unused = application(target)
+            identity = self._session_identity(target)
+        fence = self.state.get("recovery_only")
+        if fence is not None:
+            assets = {k: assets[k] for k in ("temporal", "embedding", "weights", "origin") if k in assets}
+            assets["profile"] = "confined"
         stores = Stores(target)
-        self._save(live=True, exposed=True)
+        stores.reserve_ports = self._reserve_store_ports
+        self._save(live=True, exposed=True, session={
+            **identity,
+            "ports": [browser.server_port] if browser else [], "store_ports": []})
         runtime = None
+        opened = False
         try:
-            config = stores.up()
+            with progress.stage("stores"):
+                config = stores.up()
             runtime = Runtime(target, app, assets, config)
+            runtime.reserve_ports = self._reserve_ports
             self.runtime = runtime
             connection = runtime.start()
+            if fence is not None:
+                require(connection["generation_enabled"] is False, "shutdown_unconfirmed")
+            if not connection["allowance_ready"] and connection["generation_enabled"]:
+                # Never give the browser a token for a paid route without a ledger.
+                # Retire the entire hosted tree before creating confined services.
+                with progress.stage("confine"):
+                    runtime.stop()
+                    runtime = Runtime(target, app, {**assets, "profile": "confined"}, config)
+                    runtime.reserve_ports = self._reserve_ports
+                    self.runtime = runtime
+                    connection = runtime.start()
+                    require(not connection["generation_enabled"], "shutdown_unconfirmed")
+            progress.event("local_ready" if connection["allowance_ready"] else "reading_only", "ok")
+            opened = True
             yield app, connection
         finally:
-            try:
-                if runtime:
-                    runtime.stop()
-            finally:
-                stores.down()
-            self._save(live=False)
+            failures = []
+
+            def recheck():
+                nonlocal fence
+                if not failures:
+                    fence = self._shutdown_fence(app, config, identity)
+
+            for name, stop in (("stop_admissions", runtime.close_admissions if runtime else None),
+                               ("stop_browser", browser.close if browser else None),
+                               ("stop_services", runtime.stop if runtime else None),
+                               ("reconcile", recheck if opened and fence is not None else None),
+                               ("stop_stores", stores.down),
+                               ("listeners", lambda: confirm_released(self.state["session"]["ports"]
+                                                                      + self.state["session"]["store_ports"]))):
+                if stop:
+                    try:
+                        with progress.stage(name):
+                            stop()
+                    except Exception:
+                        failures.append(name)
+            if failures:
+                raise RuntimeError("cleanup_unconfirmed_" + "_".join(failures)) from None
+            self._save(live=False, session=None, recovery_only=fence)
+            progress.event("closed", "ok")

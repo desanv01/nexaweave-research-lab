@@ -116,14 +116,26 @@ def files(root, *, sqlite=False):
     return result
 
 
+class OperationsPending(ValueError):
+    """The full inventory succeeded but the stores are not quiescent."""
+
+    def __init__(self):
+        super().__init__("operations_pending")
+
+
 def inventory(app, settings):
     child = app / "env/knowledge/Scripts/python.exe"
     process = subprocess.run([child, "-IB", Path(__file__).with_name("inventory.py")],
                              input=json.dumps(settings).encode(), capture_output=True, timeout=300,
                              env={k: os.environ[k] for k in ("SystemRoot", "TEMP", "TMP", "PATH") if k in os.environ})
-    require(process.returncode != 3, "operations_pending")
+    if process.returncode == 3 and process.stdout.strip() == b"operations_pending":
+        raise OperationsPending()
     require(process.returncode == 0, "inventory_failed")
-    return json.loads(process.stdout)
+    receipt = json.loads(process.stdout)
+    require(isinstance(receipt, dict) and isinstance(receipt.get("tables"), dict) and receipt["tables"]
+            and isinstance(receipt.get("graph"), dict) and set(receipt["graph"]) == {"nodes", "edges"},
+            "inventory_failed")
+    return receipt
 
 
 def verify(folder, fingerprint):

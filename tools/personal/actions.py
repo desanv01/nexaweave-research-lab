@@ -9,7 +9,7 @@ import sys
 import time
 import webbrowser
 
-from . import package
+from . import package, progress
 from .browser import Browser
 from .control import installation, revision
 from .recovery import clean, record, require, sha, verify
@@ -64,8 +64,10 @@ def _check(source, root, fields):
 
 def _open(manager, fields, notify, stop):
     saved = json.loads(clean(manager.active() / "settings.json").read_bytes())
-    assets = dict(settings(fields, saved), profile="confined")
-    if fields.get("hosted") is True and fields.get("flash_file"):
+    with progress.stage("assets"):
+        assets = dict(settings(fields, saved), profile="confined")
+    recovering = manager.state.get("recovery_only") is not None
+    if not recovering and fields.get("hosted") is True and fields.get("flash_file"):
         policy = FLASH
         if fields.get("flash_policy"):
             path = clean(Path(fields["flash_policy"]))
@@ -76,11 +78,19 @@ def _open(manager, fields, notify, stop):
     notify("starting")
     with Browser() as server:
         assets["origin"] = server.origin
-        with manager.running(assets) as (app, session):
+        with manager.running(assets, browser=server) as (app, session):
             notify("revision", json.loads((manager.active() / "installed.json").read_bytes())["revision"])
-            if not session["generation_enabled"]:
+            if recovering:
+                notify("recovery_only")
+            if not session["allowance_ready"]:
+                notify("reading_only")
+            elif not session["generation_enabled"]:
                 notify("local_only")
-            url = server.launch(app / "frontend/dist", session, notify)
+            if stop.is_set():
+                return {}
+            with progress.stage("browser"):
+                server.verify_pair = manager.runtime.verify_pair
+                url = server.launch(app / "frontend/dist", session, notify)
             notify("ready", url)
             webbrowser.open(url)
             while not stop.wait(5):
@@ -90,6 +100,13 @@ def _open(manager, fields, notify, stop):
 
 
 def perform(action, fields, notify, stop):
+    if action in ("open", "reconcile"):
+        with progress.tracing(notify):
+            return _perform(action, fields, notify, stop)
+    return _perform(action, fields, notify, stop)
+
+
+def _perform(action, fields, notify, stop):
     source = clean(Path(fields["source"]))
     if action == "verify":
         pin = fields["fingerprint"].strip().lower()
@@ -99,16 +116,19 @@ def perform(action, fields, notify, stop):
         _check(source, root, fields)
         return {"revision": revision(source)}
     with installation(root, create=action in ("install", "restore")) as manager:
-        if action == "open":
-            return _open(manager, fields, notify, stop)
+        if action in ("reconcile", "open", "resume"):
+            if action == "reconcile":
+                manager.reconcile_shutdown()
+            elif action == "resume":
+                manager.activate()
+            else:
+                _open(manager, fields, notify, stop)
+            return {"recovery_only": True} if manager.state.get("recovery_only") is not None else {}
         if action == "backup":
             notify("backup")
             return {"fingerprint": manager.backup(Path(fields["backup"]))}
         if action == "abandon":
             manager.abandon_stage()
-            return {}
-        if action == "resume":
-            manager.activate()
             return {}
         if action == "rollback":
             manager.rollback()

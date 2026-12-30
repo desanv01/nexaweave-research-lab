@@ -30,6 +30,7 @@ const preparationSeed = dataModule(`import {h} from ${JSON.stringify(import.meta
 const native = await compile('../src/components/workbench/NativeLaunch.vue'), observations = await compile('../src/components/workbench/NativeObservations.vue'), reports = await compile('../src/components/workbench/ConnectedReports.vue'), followups = await compile('../src/components/workbench/ConnectedFollowup.vue')
 const sources = await compile('../src/components/workbench/SourceLibrary.vue')
 const replacements = { ...Object.fromEntries(['EvidenceResults', 'SourceIngestion', 'ExperimentComparison', 'PopulationWorkbench'].map(n => [`../components/workbench/${n}.vue`, empty])), '../components/workbench/SourceLibrary.vue': sources.url }
+replacements['../components/workbench/AllowanceReview.js'] = new URL('./allowance-render-fixture.mjs', import.meta.url).href
 const twoHop = await compile('../src/components/workbench/TwoHopResearch.vue')
 replacements['../components/workbench/InvestigationPanel.vue'] = (await compile('../src/components/workbench/InvestigationPanel.vue')).url
 const parent = await compile('../src/views/ResearchWorkbench.vue', { '../components/workbench/TwoHopResearch.vue': twoHop.url, ...replacements, '../i18n/index.js': localeUrl, '../components/workbench/SimulationPreparation.vue': preparationSeed, '../components/workbench/NativeLaunch.vue': native.url, '../components/workbench/NativeObservations.vue': observations.url, '../components/workbench/ConnectedReports.vue': reports.url, '../components/workbench/ConnectedFollowup.vue': followups.url })

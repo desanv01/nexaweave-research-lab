@@ -10,6 +10,8 @@ globalThis.crypto ||= webcrypto
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:5173/research' })
 for (const name of ['window', 'document', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Document', 'ShadowRoot']) globalThis[name] = name === 'window' ? dom.window : dom.window[name]
 const { createApp, nextTick, h, reactive } = await import('vue')
+const { allowanceGate } = await import('../src/components/workbench/AllowanceReview.js')
+const { mockSpendingGate } = await import('./allowance-render-fixture.mjs')
 const file = new URL('../src/components/workbench/SimulationPreparation.vue', import.meta.url)
 const { descriptor } = parse(readFileSync(file, 'utf8'), { filename: file.pathname })
 const compiled = compileScript(descriptor, { id: 'preparation', inlineTemplate: true, genDefaultAs: '__component' })
@@ -44,7 +46,8 @@ function ready(known) {
 function mount(initial = {}) {
   const props = reactive({ methods: { plan: async p => planned(p) }, connected: true, source: clone(source), displayGraphId: 'graph_1', typeLabels: ['Entity', 'Node', 'Person', 'Person', '<script>'], locale: 'en', ...initial })
   const root = document.createElement('div'); document.body.append(root)
-  const app = createApp({ setup: () => () => h(component, props) }); app.mount(root)
+  const app = createApp({ setup: () => () => h(component, props) }); app.provide(allowanceGate, mockSpendingGate)
+  app.mount(root)
   return { props, root, cleanup() { app.unmount(); root.remove() } }
 }
 async function settle() { for (let i = 0; i < 20; i++) { await new Promise(resolve => setTimeout(resolve, 0)); await nextTick() } }

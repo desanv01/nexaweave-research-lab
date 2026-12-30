@@ -8,12 +8,20 @@ from nexaweave_execution.budget import BudgetLedger
 
 from .actor_allowance import Allowance, encode_request, terms
 from .actor_artifact import verify
-from .actor_owner import restored_owner
+from .actor_owner import restored_owner, session_clock
 from .actor_protocol import coverage, render, verify_trace
 from .native_launch_client import NativeLaunchError
 from .preparation_client import digest, encoded, text
 
 ACTIVE = ('queued', 'running')
+
+
+class ShortWindow(Exception):
+    """Roll back any uncommitted claim when funding consumed the send window."""
+
+
+def live_clock(owner, plan, index=0):
+    return session_clock(owner, plan['context_sha256'], len(plan['recipients']) - index)
 
 
 def require(condition, code='conflict'):
@@ -28,10 +36,33 @@ def reference(row):
 
 class ActorOperations:
     def __init__(self, host):
+        from flask import g, has_request_context
         self.host = host
         self.store = ActorStore(host.connect)
         self.binding = host.principal, host.scope_dto
         self.root = host.preparation.root
+        # The access middleware resolved the immutable grant for this HTTP
+        # request. Re-pairing changes the bearer, not this grant incarnation.
+        binding = getattr(g, 'project_binding', None) if has_request_context() else None
+        self.grant_revision = binding['revision'] if binding else None
+
+    def grant_current(self, plan, *, recheck=False):
+        if 'grant_revision' not in plan:
+            return True  # Existing recordings retain their original project checks.
+        if plan['grant_revision'] != self.grant_revision:
+            return False
+        return not recheck or self.request_authorized()
+
+    def request_authorized(self):
+        from types import SimpleNamespace
+        from nexaweave_knowledge.contracts import KnowledgeScope
+        from nexaweave_knowledge.project_access import resolve
+        scope = KnowledgeScope.model_validate_json(encoded(self.host.scope_dto))
+        settings = SimpleNamespace(principal=self.host.principal, display_graph_id=self.host.display_graph_id,
+                                   scope=scope, connection=self.host.connect)
+        receipt = resolve(settings, 'research_local')
+        return (isinstance(receipt, dict) and not receipt['can_initialize']
+                and receipt['revision'] == self.grant_revision)
 
     def source(self, ref, *, generate=False):
         row = self.host._row(ref)
@@ -105,6 +136,7 @@ class ActorOperations:
         _, pricing = terms(self.host)
         return dict(source=reference(row), mode=mode, round=info['round'], roster=info['roster'],
                     available=True, reason=None, expires_at=owner.expires if mode == 'live' else None,
+                    timing=session_clock(owner, context, 1) if mode == 'live' else None,
                     context_sha256=context, checkpoint_sha256=owner.request.checkpoint_sha256,
                     remaining_microusd=available.remaining_microusd, **pricing)
 
@@ -113,6 +145,7 @@ class ActorOperations:
         turns, size = [], 0
         while previous:
             old = self.store.get_by_artifact(*self.binding, previous)
+            require(self.grant_current(old['plan']), 'unauthorized')
             self.source(old['plan']['source'])
             require(old['plan']['conversation_key'] == plan['conversation_key']
                     and old['state'] == 'completed' and old['slots'][0]['state'] == 'answered')
@@ -143,12 +176,15 @@ class ActorOperations:
                     source_run_id=str(row.request.source_run_id or row.run_id),
                     account_id=str(self.host.account_id), conversation_key=None,
                     ceiling_microusd=info['slot_ceiling_microusd'] * count)
+        if self.grant_revision:
+            plan['grant_revision'] = self.grant_revision
         if payload['kind'] == 'interview':
             if payload['predecessor_sha256'] is None:
                 plan['conversation_key'] = digest([payload['operation_id'], payload['context_sha256'], slots])
             else:
                 previous = self.store.get_by_artifact(*self.binding, payload['predecessor_sha256'])['plan']
                 require(previous['context_sha256'] == payload['context_sha256']
+                        and previous['language'] == payload['language']
                         and previous['recipients'] == slots and previous['kind'] == 'interview')
                 plan['conversation_key'] = previous['conversation_key']
         history, missing = self.history_messages(plan)
@@ -167,6 +203,12 @@ class ActorOperations:
         return raw, [digest(context), hashlib.sha256(raw).hexdigest()]
 
     def plan(self, payload):
+        if payload['mode'] == 'live':
+            source = self.source(payload['source'], generate=True)
+            existing = self.store.inflight(*self.binding, payload, source.project_revision, self.host.account_id)
+            if existing:
+                require(self.grant_current(existing['plan']), 'unauthorized')
+                return self.summary(existing)
         with self.boundary(payload, review=True) as (owner, row):
             plan, history = self.freeze(payload, owner, row)
             # Check all message sizes before funding any recipient.
@@ -188,6 +230,17 @@ class ActorOperations:
         data.update(requested=len(record['slots']),
                     answered=sum(bool(s and s['state'] == 'answered') for s in record['slots']),
                     held_microusd=Allowance(self.host, record).held() if record['attempt_id'] else 0)
+        data.update(attempt_id=record['attempt_id'], timing=None,
+                    outcomes=[s['state'] if s else None for s in record['slots']],
+                    stages=[steps[-1] if steps else None for steps in record['progress']])
+        if plan['mode'] == 'live':
+            endpoint = self.host.actor_owners.get(UUID(plan['source']['launch_id']))
+            if endpoint and endpoint.info:
+                context = digest(['live', endpoint.request.artifact_sha256, endpoint.info,
+                                  self.binding, endpoint.owner])
+                if context != plan['context_sha256']:
+                    endpoint = None
+            data['timing'] = live_clock(endpoint, plan)
         return data
 
     def sources(self, offset, limit):
@@ -217,28 +270,35 @@ class ActorOperations:
         op, attempt = record['operation_id'], record['attempt_id']
         key = (*self.binding, op, attempt)
 
-        def guard():
+        def guard(*, sending=False):
             latest = self.store.get(*self.binding, op, record['plan_sha256'])
             require(latest['attempt_id'] == attempt and latest['state'] in ACTIVE
-                    and not latest['cancel_requested'] and owner.ready())
+                    and not latest['cancel_requested'] and latest['slots'][index] is None and owner.ready())
+            require(self.grant_current(plan, recheck=True), 'unauthorized')
             row = self.source(plan['source'], generate=True)
             if plan['mode'] == 'live':
-                require(owner is self.live(row, send=plan['hosted']))
+                require(owner is self.live(row, send=sending and plan['hosted']))
+                if sending and not live_clock(owner, plan, index)['admissible']:
+                    raise ShortWindow
             else:
                 self.host._checkpoint_producer(owner.request, row.frozen['identity']['preparation'])
             return True
 
         for start in range(0, len(plan['recipients']), 10):
             for index, slot in enumerate(plan['recipients'][start:start + 10], start):
-                guard()
+                guard(sending=True)
                 cmd = str(uuid5(UUID(attempt), f'actor-slot:{index}'))
-                if not self.store.begin_slot(*key, index, cmd):
+                if not self.store.begin_slot(*key, index, cmd, track=True):
                     return
+                def stage(name):
+                    self.store.stage(*key, index, cmd, name)
+
                 actor = dict(platform=slot['platform'], agent_id=slot['agent_id'])
                 raw, binding = self.inputs(owner, plan, index, history, cmd)
                 require(binding == plan['bindings'][index])
+                stage('context_verified')
                 prompt = binding[1]
-                answer, call = allowance.answer(attempt, cmd, raw, guard)
+                answer, call = allowance.answer(attempt, cmd, raw, lambda: guard(sending=True), stage)
                 guard()
                 outcome = dict(slot, call_id=call, command_id=cmd, answer=None, at=None, coverage=None,
                                reason='missing_reply', state='missing', trace_sha256=None)
@@ -250,6 +310,7 @@ class ActorOperations:
                             and trace['name'] == slot['name'] and trace['position'] == trace['before'] + 1
                             and trace['context_sha256'] == owner.info['context_sha256']
                             and trace['actor_context_sha256'] == binding[0] and trace['round'] == plan['round'])
+                    stage('trace_verified')
                     declined = answer.strip() == '[DECLINED]'
                     outcome.update(state='declined' if declined else 'answered', answer=answer,
                                    reason='explicit_decline' if declined else None, at=trace['at'],
@@ -257,15 +318,44 @@ class ActorOperations:
                 guard()
                 self.store.finish_slot(*key, index, cmd, outcome)
 
-    def complete(self, record):
+    def recover_revoked(self, record):
+        """A replacement grant can trigger cleanup, never read the previous grant's work."""
+        if (record['state'] not in ACTIVE or self.grant_current(record['plan']) or not self.grant_revision
+                or record['plan']['account_id'] != str(self.host.account_id)):
+            return
+        op = record['operation_id']
+        with self.store.guard(*self.binding, op) as acquired:
+            if not acquired:
+                return
+            fresh = self.store.get(*self.binding, op, record['plan_sha256'])
+            if (fresh['state'] in ACTIVE and fresh['attempt_id'] == record['attempt_id']
+                    and not self.grant_current(fresh['plan']) and self.request_authorized()):
+                self.complete(fresh, quarantine=True)
+
+    def complete(self, record, reason='not_dispatched', *, quarantine=False):
         # No provider path here. The exclusive sender has drained or exited.
         key = (*self.binding, record['operation_id'], record['attempt_id'])
-        record = self.store.fill_gaps(*key)
-        if not self.readable(record['plan']['source']):
+        record = self.store.fill_gaps(*key, reason)
+        if quarantine or not self.grant_current(record['plan'], recheck=True) or not self.readable(record['plan']['source']):
             # Revoke content without losing the financial and speaker fences.
             proof = digest(['quarantined', record['plan_sha256'], record['command_ids'], record['slots']])
-            Allowance(self.host, record).settle(record, proof)
+            allowance = Allowance(self.host, record)
+            # A process may have closed spending before crashing just before
+            # seal. Reuse only an independently reproduced closure proof.
+            with self.host.connect() as conn:
+                prior = conn.execute(
+                    'SELECT closure_sha256 FROM mf_spending.operations WHERE account_id=%s AND operation_id=%s '
+                    'AND attempt_id=%s AND fingerprint=%s AND closure_sha256 IS NOT NULL',
+                    (allowance.account, allowance.operation, UUID(record['attempt_id']), allowance.fingerprint)
+                ).fetchone()
+            if prior and prior[0] != proof:
+                from .actor_artifact import result
+                require(prior[0] == digest(result(record)))
+                proof = prior[0]
+            allowance.settle(record, proof)
             self.store.seal(*key, 'failed', None)
+            if quarantine:
+                return
             raise NativeLaunchError('conflict')
         _, proof = verify(self.root, record, publish=True)
         Allowance(self.host, record).settle(record, proof)
@@ -286,26 +376,37 @@ class ActorOperations:
             with self.boundary(plan) as (owner, row):
                 frozen, history = self.freeze(plan, owner, row)
                 require(frozen == plan)
+                require(self.grant_current(plan, recheck=True), 'unauthorized')
                 allowance = Allowance(self.host, record)
                 # Nested store transactions become savepoints on the same
                 # connection. Losing a conversation race rolls back the hold.
-                with self.host.connect() as conn, conn.transaction():
-                    def shared():
-                        return nullcontext(conn)
-                    reservation = allowance.reserve(BudgetLedger(shared))
-                    require(reservation.state.value == 'reserved')
-                    active, won = ActorStore(shared).claim(*self.binding, op, record['plan_sha256'],
-                                                           str(reservation.attempt_id))
-                    require(won)
+                try:
+                    with self.host.connect() as conn, conn.transaction():
+                        def shared():
+                            return nullcontext(conn)
+                        if plan['mode'] == 'live' and not live_clock(owner, plan)['admissible']:
+                            raise ShortWindow
+                        reservation = allowance.reserve(BudgetLedger(shared))
+                        require(reservation.state.value == 'reserved')
+                        active, won = ActorStore(shared).claim(*self.binding, op, record['plan_sha256'],
+                                                               str(reservation.attempt_id))
+                        require(won)
+                        if plan['mode'] == 'live' and not live_clock(owner, plan)['admissible']:
+                            raise ShortWindow
+                except ShortWindow:
+                    return self.summary(self.store.get(*self.binding, op, record['plan_sha256']))
+                reason = 'not_dispatched'
                 try:
                     self.host.budget.start(*allowance.key, reservation.attempt_id)
                     self.dispatch(active, allowance, owner, history)
+                except ShortWindow:
+                    reason = 'short_window'
                 except Exception:
                     # Do not retry an ambiguous send. Pending slots stay in
                     # the denominator and the durable call inventory survives.
                     import logging
                     logging.getLogger(__name__).warning('Actor dispatch interrupted, reconciling durable slots')
-            return self.summary(self.complete(active))
+            return self.summary(self.complete(active, reason))
 
     def execute(self, action, payload):
         if action == 'sources':
@@ -320,15 +421,22 @@ class ActorOperations:
             return self.plan(payload)
         if action == 'history':
             limit = payload['limit']
+            if payload['offset'] == 0 and self.grant_revision:
+                for pending in self.store.pending(*self.binding):
+                    self.recover_revoked(pending)
             records = self.store.history(*self.binding, payload['offset'], limit + 1)
             items = []
             for entry in records[:limit]:
-                if self.readable(entry['plan']['source']):
+                if self.grant_current(entry['plan']) and self.readable(entry['plan']['source']):
                     items.append(self.summary(entry))
             return dict(items=items, more=len(records) > limit)
         op = payload['operation_id']
         key = (*self.binding, op, payload['plan_sha256'])
         record = self.store.get(*key)
+        if action == 'status':
+            self.recover_revoked(record)
+        require(self.grant_current(record['plan']), 'unauthorized')
+        self.source(record['plan']['source'])
         if action == 'cancel':
             record = self.store.cancel(*key)
         if record['state'] in ACTIVE:
@@ -341,5 +449,10 @@ class ActorOperations:
             return self.start(record)
         if action in ('read', 'download'):
             require(record['artifact_sha256'])
-            return verify(self.root, record)[0]
-        return self.summary(record)
+            data = verify(self.root, record)[0]
+            self.source(record['plan']['source'])
+            return data
+        data = self.summary(record)
+        if action == 'status' and record['attempt_id'] and 'uncertain' in data['outcomes']:
+            data['response_evidence'] = Allowance(self.host, record).response_evidence(record)
+        return data

@@ -14,7 +14,21 @@ from uuid import uuid4
 from .native_launch_client import NativeLaunchError
 
 WINDOW = 120
+SLOT_MS = 15000
+FINALIZE_MS = 5000
 MAX_FRAME = 2**20
+
+
+def session_clock(endpoint, session_id, count):
+    """Observe only. Never poll the pipe or wait for the sender lock from status."""
+    available = endpoint is not None and not endpoint.closed and endpoint.info is not None
+    remaining = max(0, int((endpoint.deadline - time.monotonic()) * 1000)) if available else 0
+    required = SLOT_MS * count + FINALIZE_MS
+    return dict(server_time=datetime.now(timezone.utc).isoformat(), session_id=session_id,
+                expires_at=endpoint.expires if available else None, remaining_ms=remaining,
+                slot_ms=SLOT_MS, finalize_ms=FINALIZE_MS, required_ms=required,
+                available=remaining > 0, admissible=remaining >= required,
+                reason='session_closed' if not remaining else 'short_window' if remaining < required else None)
 
 
 def _write(pipe, value):

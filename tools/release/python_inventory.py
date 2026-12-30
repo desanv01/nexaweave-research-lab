@@ -55,6 +55,10 @@ INSTALLER_FILES = {"INSTALLER", "REQUESTED", "direct_url.json", "uv_cache.json",
 class InventoryError(ValueError):
     """Only fixed, non-sensitive error codes may be printed."""
 
+    def __init__(self, code, *, fields=()):
+        super().__init__(code)
+        self.fields = fields
+
 
 def require(condition, code):
     if not condition:
@@ -147,6 +151,22 @@ def identity(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_mode, info.st_nlink
 
 
+def changed_fields(before, after):
+    names = ("device", "inode", "size", "mtime_ns", "ctime_ns", "mode", "links")
+    return {name for name, a, b in zip(names, before, after, strict=True) if a != b}
+
+
+def check_directory(before, after, unstable=None):
+    if before != after:
+        fields = changed_fields(before, after)
+        if not fields <= {"size", "mtime_ns", "ctime_ns"}:
+            raise InventoryError("directory_identity_changed", fields=fields)
+        if unstable is None:
+            raise InventoryError("directory_changed", fields=fields)
+        # A caller collecting a complete diagnostic still has to reject this pass.
+        unstable.update(fields)
+
+
 def plain(path, directory=False):
     info = os.lstat(path)
     kind = stat.S_ISDIR if directory else stat.S_ISREG
@@ -194,7 +214,7 @@ def read_stable(path, limit, tick, *, expected=None, algorithm="sha256", capture
         os.close(fd)
 
 
-def snapshot(root, tick):
+def snapshot(root, tick, *, unstable=None):
     """One bounded pass. Never use a RECORD spelling to discover files."""
     dirs, files, keys = {"": plain(root, True)}, {}, set()
     pending = [""]
@@ -202,7 +222,7 @@ def snapshot(root, tick):
     while pending:
         parent = pending.pop()
         directory = root / parent
-        require(plain(directory, True) == dirs[parent], "directory_changed")
+        check_directory(dirs[parent], plain(directory, True), unstable)
         with os.scandir(directory) as entries:
             for entry in entries:
                 tick()
@@ -217,7 +237,7 @@ def snapshot(root, tick):
                     files[path] = plain(entry.path)
                     total += files[path][2]
                     require(total <= MAX_BYTES, "byte_limit")
-        require(plain(directory, True) == dirs[parent], "directory_changed")
+        check_directory(dirs[parent], plain(directory, True), unstable)
     return dirs, files
 
 
@@ -428,7 +448,7 @@ class Inventory:
     def read(self, path, limit, algorithm="sha256", capture=True):
         require(path in self.entries, "missing_input")
         parent = path.rpartition("/")[0]
-        require(plain(self.root / parent, True) == self.dirs[parent], "directory_changed")
+        check_directory(self.dirs[parent], plain(self.root / parent, True))
         return read_stable(self.root / path, limit, self.tick, expected=self.entries[path],
                            algorithm=algorithm, capture=capture)
 

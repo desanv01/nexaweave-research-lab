@@ -46,6 +46,23 @@ function text(value, key) {
 const timestamp = value => new Date(value).toLocaleString(props.locale)
 const name = p => p === 'twitter' ? 'Twitter' : 'Reddit'
 const graph = computed(() => page.value?.coverage)
+// A responsive read is a connection signal, not evidence that the worker advanced.
+const now = ref(Date.now()), changedAt = ref(null), readingSince = ref(null)
+let ticker, missed = 0
+const seconds = from => Math.max(0, Math.floor((now.value - from) / 1000))
+const pendingWork = computed(() => ['queued', 'starting', 'running'].includes(page.value?.state) ||
+  !!graph.value?.pending || !!graph.value?.blocked)
+const note = computed(() => {
+  if (readingSince.value && seconds(readingSince.value) >= 5) return 'slowRead'
+  if (phase.value !== 'current' || !pendingWork.value || !changedAt.value) return ''
+  if (seconds(changedAt.value) >= 90) return 'stalled'
+  return seconds(changedAt.value) >= 30 ? 'slowWork' : ''
+})
+function progressKey(row) {
+  if (!row) return null
+  const c = row.coverage
+  return [row.state, row.latest, c.through, c.verified, c.blocked, c.pending].join('/')
+}
 const graphLatency = computed(() => {
   const row = detail.value
   if (!row || row.graph_state !== 'verified') return copy.value[row?.graph_state] ?? copy.value.unknown
@@ -55,7 +72,7 @@ const graphLatency = computed(() => {
   return ms < 0 ? copy.value.clockMismatch : (ms / 1000).toFixed(3) + ' ' + copy.value.seconds
 })
 const pendingAge = computed(() => {
-  const age = checked.value - Date.parse(graph.value.oldest_pending_at)
+  const age = now.value - Date.parse(graph.value.oldest_pending_at)
   return age >= 0 ? Math.floor(age / 1000) + ' ' + copy.value.seconds : copy.value.lagMissing
 })
 function actor(row) {
@@ -85,25 +102,29 @@ function retire() {
   clearTimeout(timer)
   ticket?.abort()
   ticket = null
+  readingSince.value = null
 }
 function discard() {
   retire()
   if (drawer.value?.open) drawer.value.close()
   trigger = null
   page.value = summary.value = checked.value = selected.value = null
+  changedAt.value = null
+  missed = 0
   cursors.length = 1
   append = createActivityLedger()
 }
 function visibility() {
   retire()
   if (document.hidden) phase.value = 'hidden'
-  else refresh()
+  else { changedAt.value = null; refresh() }
 }
 async function read(after) {
   retire()
   if (document.hidden) { phase.value = 'hidden'; return }
   const controller = new AbortController()
   ticket = controller
+  readingSince.value = Date.now()
   const current = () => ticket === controller && !controller.signal.aborted
   if (!page.value) phase.value = 'loading'
   try {
@@ -111,12 +132,17 @@ async function read(after) {
     if (!current()) return
     if (selected.value && page.value?.after !== after) { refresh(); return }
     summary.value = append(next)
+    missed = 0
+    if (!changedAt.value || progressKey(next) !== progressKey(page.value)) changedAt.value = Date.now()
     if (after > cursors.at(-1)) cursors.push(after)
     else while (cursors.at(-1) > after) cursors.pop()
     page.value = next
     checked.value = Date.now()
     phase.value = 'current'
     const more = next.next < next.latest && follow.value && !selected.value && !panel.value?.querySelector('tbody :focus')
+    // Once a terminal run and graph have caught up there is nothing left to poll.
+    // Manual refresh and visibility renewal are still available.
+    if (next.next === next.latest && !pendingWork.value && ['completed', 'cancelled', 'failed'].includes(next.state)) return
     timer = setTimeout(() => {
       const advance = more && follow.value && !selected.value && !panel.value?.querySelector('tbody :focus')
       read(advance ? next.next : next.after)
@@ -124,16 +150,19 @@ async function read(after) {
   } catch (error) {
     if (!current()) return
     if (['deadline', 'transport_failure', 'busy', 'timeout'].includes(error?.code)) {
-      phase.value = 'stale'
-      timer = setTimeout(() => read(after), 2000)
+      if (++missed >= 3) { phase.value = 'stoppedRetry'; return }
+      phase.value = page.value ? 'stale' : 'staleEmpty'
+      timer = setTimeout(() => read(after), 2000 * missed)
     } else {
       discard()
       phase.value = ['conflict', 'invalid_reply'].includes(error?.code) ? 'conflict' : 'unavailable'
       emit('invalidated')
     }
+  } finally {
+    if (current()) readingSince.value = null
   }
 }
-function refresh() { read(page.value?.after ?? 0) }
+function refresh() { missed = 0; read(page.value?.after ?? 0) }
 function changePage(after) { follow.value = false; read(after) }
 async function inspect(row, event) {
   selected.value = row.event_id
@@ -161,10 +190,17 @@ watch(() => [props.launch.request.run_id, props.launch.launch_sha256, props.laun
   refresh()
 }, { flush: 'sync' })
 onMounted(() => {
+  ticker = setInterval(() => { if (!document.hidden) now.value = Date.now() }, 1000)
   document.addEventListener('visibilitychange', visibility)
+  window.addEventListener('online', refresh)
   refresh()
 })
-onBeforeUnmount(() => { document.removeEventListener('visibilitychange', visibility); discard() })
+onBeforeUnmount(() => {
+  clearInterval(ticker)
+  window.removeEventListener('online', refresh)
+  document.removeEventListener('visibilitychange', visibility)
+  discard()
+})
 </script>
 
 <template>
@@ -186,7 +222,12 @@ onBeforeUnmount(() => { document.removeEventListener('visibilitychange', visibil
       <template v-if="launch.cancel_requested && !launch.receipt"> · {{ copy.draining }}</template>
       <template v-if="launch.receipt?.outcome === 'cancelled'"> · {{ copy.settled }}</template>
     </p>
+    <p v-if="note" class="warn" role="status">{{ copy[note] }}</p>
     <p v-if="checked">{{ copy.confirmed }} <time :datetime="new Date(checked).toISOString()">{{ timestamp(checked) }}</time></p>
+    <p v-if="checked && pendingWork" class="pulse" aria-live="off">
+      {{ copy.lastRead }} · {{ seconds(checked) }} {{ copy.seconds }}
+      <template v-if="changedAt"> · {{ copy.unchanged }} · {{ seconds(changedAt) }} {{ copy.seconds }}</template>
+    </p>
     <template v-if="page">
       <p v-if="!page.latest">{{ copy.noData }}</p>
       <p v-else>{{ nativeOriginCopy(locale).guide }}</p>
@@ -202,6 +243,10 @@ onBeforeUnmount(() => { document.removeEventListener('visibilitychange', visibil
       </div>
       <section class="coverage">
         <h4>{{ copy.graph }}</h4>
+        <p class="graph-cursor">{{ copy.lastEvent }} · {{ page.latest }}
+          <span v-if="graph.through < page.latest" class="warn"> · {{ copy.gap }} #{{ graph.through + 1 }}. {{ copy.limited }}</span>
+          <span v-else-if="page.latest && graph.verified === page.latest"> · {{ copy.caughtUp }}</span>
+        </p>
         <dl class="metrics">
           <div v-for="key in ['eligible', 'verified', 'pending', 'blocked', 'excluded', 'through']" :key="key" :class="{ warn: key === 'blocked' && graph[key] }">
             <dt>{{ copy[key] }}</dt><dd>{{ graph[key] }}</dd>
@@ -280,6 +325,7 @@ onBeforeUnmount(() => { document.removeEventListener('visibilitychange', visibil
           <code>{{ detail.event_id }}</code><br><code>{{ detail.sha256 }}</code>
         </details>
         <template v-if="reportable">
+          <p v-if="graph.through < page.latest" class="warn">{{ copy.limited }}</p>
           <button type="button" class="activity-report" :disabled="!canReport || busy" @click="selectReport">{{ copy.report }}</button>
           <p v-if="!canReport">{{ detail.platform_index >= 10000 ? copy.limit : detail.graph_state !== 'verified' ? copy.needsGraph : copy.needsReceipt }}</p>
         </template>
@@ -336,6 +382,7 @@ details,.connection { margin-block:.75rem; border-block:1px solid var(--line) }
 .progress section,.coverage { background:var(--wash); padding:.8rem; border-radius:.35rem }
 progress { width:100%; height:.6rem; accent-color:var(--blue) }
 .coverage { margin-top:.7rem }
+.pulse,.graph-cursor { font-variant-numeric:tabular-nums; overflow-wrap:anywhere; margin-block:.5rem }
 .metrics { grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr)); gap:.5rem; margin-top:.4rem }
 dd { font-weight:600; white-space:pre-wrap }
 .feeds { grid-template-columns:repeat(auto-fit,minmax(min(100%,21rem),1fr)); align-items:start }

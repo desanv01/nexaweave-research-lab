@@ -11,6 +11,58 @@ const response = (data = grant) => new Response(JSON.stringify({ success: true, 
 })
 const options = { headers: { Authorization: 'Bearer ' + connection.token } }
 
+test('cold project allowance rechecks access once while concealed and never repeats a start', async t => {
+  const dom = new JSDOM('<input>', { pretendToBeVisual: true })
+  globalThis.window = dom.window
+  globalThis.document = window.document
+  const calls = [], lost = []
+  const guard = createAccessGuard({ denied: code => lost.push(code) })
+  t.after(() => { guard.clear(); dom.window.close() })
+  const binding = { ...connection, revision: grant.revision }
+  const route = connection.origin + '/api/operations/library/allowance'
+  const body = { ...options, body: '{}', method: 'POST' }
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push([url, init.method])
+    if (calls.length === 2) {
+      assert.equal(guard.hidden.value, true)
+      return response()
+    }
+    if (calls.length === 3) {
+      assert.equal(init.headers.get('X-Project-Revision'), grant.revision)
+      return response()
+    }
+    return new Response(null, { status: 503 })
+  })
+  guard.bind(binding)
+  assert.equal((await guard.fetch(route, body)).status, 200)
+  assert.deepEqual(calls, [[route, 'POST'], [connection.origin + '/api/projects/binding', 'GET'], [route, 'POST']])
+  assert.equal(guard.hidden.value, false)
+  window.dispatchEvent(new window.Event('offline'))
+  assert.equal(guard.hidden.value, true)
+  guard.bind(binding)
+  await assert.rejects(guard.fetch(connection.origin + '/api/native-launch/start/library', body))
+  assert.equal(calls.length, 4)
+  assert.deepEqual(lost, ['source_denied'])
+})
+
+test('a changed grant during a cold read cannot expose previous totals or repeat the read', async t => {
+  const dom = new JSDOM('<input>', { pretendToBeVisual: true })
+  globalThis.window = dom.window
+  globalThis.document = window.document
+  const lost = [], calls = []
+  const guard = createAccessGuard({ denied: code => lost.push(code) })
+  t.after(() => { guard.clear(); dom.window.close() })
+  t.mock.method(globalThis, 'fetch', async url => {
+    calls.push(url)
+    return calls.length === 1 ? new Response(null, { status: 503 }) : response({ ...grant, revision: 'c'.repeat(64) })
+  })
+  guard.bind({ ...connection, revision: grant.revision })
+  await assert.rejects(guard.fetch(connection.origin + '/api/operations/library/allowance', { ...options, method: 'POST', body: '{}' }))
+  assert.equal(calls.length, 2)
+  assert.deepEqual(lost, ['source_denied'])
+  assert.equal(await mayDeliver(), false)
+})
+
 test('only authenticated loopback discovery can identify or initialize an owned slot', async t => {
   const seen = []
   t.mock.method(globalThis, 'fetch', async (url, init) => {

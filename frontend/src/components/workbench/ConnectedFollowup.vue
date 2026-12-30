@@ -1,7 +1,7 @@
 <script setup>
 import { draftLanguage, outputCopy, outputLanguages } from '../../i18n/outputLanguage.js'
 import { mayDeliver, saveBytes } from '../../api/access14.js'
-import AllowanceReview from './AllowanceReview.js'
+import AllowanceReview, { useAllowanceGate } from './AllowanceReview.js'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { reportIdentity, validateConnectedReportResult, validateConnectedReportRead } from '../../api/connectedReports.js'
 import { reportCitations, challengeQuestion, matchesParent } from '../../api/evidenceChallenge.js'
@@ -32,7 +32,8 @@ const output = computed(() => outputCopy(props.locale))
 const clone = followupSnapshot
 const locked = computed(() => !props.connected || props.busy || pending.value)
 const shown = computed(() => [plan.value && { value: plan.value, reviewed: true }, ...records.value.filter(v => v.turn_id !== plan.value?.turn_id).map(value => ({ value, reviewed: false }))].filter(Boolean))
-const canStart = v => !locked.value && v === plan.value && v.state === 'planned' && v.history.total_completed < 1000 && !attempted.has(v.turn_id) && v.authorization.model_calls_enabled && v.authorization.budget_configured && !!v.ceiling_microusd
+const gate = useAllowanceGate('followup', () => plan.value?.model_label)
+const canStart = v => gate.ready.value && !locked.value && v === plan.value && v.state === 'planned' && v.history.total_completed < 1000 && !attempted.has(v.turn_id) && v.authorization.model_calls_enabled && v.authorization.budget_configured && !!v.ceiling_microusd
 const rendered = computed(() => content.value && content.value.content.length <= MAX_MARKDOWN_CHARS ? renderSafeMarkdown(content.value.content) : '')
 function discardArtifacts(keepAnswer = false) { if (!keepAnswer) content.value = null; download.value = null }
 function invalidate(keepAnswer = false) { epoch++; props.methods.clear?.(); pending.value = false; declaration = null; discardArtifacts(keepAnswer) }
@@ -132,6 +133,7 @@ async function review() {
 }
 async function request(method, target) {
   if (locked.value || !target || method === 'start' && !canStart(target) || method === 'cancel' && (target.receipt || target.cancel_requested)) return
+  if (method === 'start' && (!await gate.verify() || !canStart(target))) return
   const known = clone(target), payload = followupIdentity(known), life = epoch
   if (method === 'start' || method === 'cancel') { attempted.add(known.turn_id); retain(known) }
   pending.value = true; error.value = ''; notice.value = ''; discardArtifacts(); recoveryId.value = known.turn_id; recoveryHash.value = known.plan_sha256
@@ -145,7 +147,7 @@ async function request(method, target) {
     if (attempted.has(turn.turn_id) || turn.state !== 'planned' || method === 'cancel') { attempted.add(turn.turn_id); retain(turn) }
     if (method === 'read') { content.value = value; notice.value = 'readReady' }
   } catch (e) { handleError(e, life, method) }
-  finally { if (life === epoch) { pending.value = false; await announce() } }
+  finally { if (life === epoch) { pending.value = false; if (method !== 'read') gate.refresh(); await announce() } }
 }
 // A history handoff can inspect an existing operation, never review or start it.
 async function visitRecent(row, action, current) {

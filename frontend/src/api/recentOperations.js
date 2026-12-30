@@ -113,6 +113,7 @@ export function createRecentOperationsChannel({ fetchImpl = globalThis.fetch, de
         const code = response.status === 401 ? 'unauthorized' : 'origin_denied'
         clear(); denied?.(code); fail(code)
       }
+      if (route === 'allowance' && response.status === 503 && response.headers.get('X-Project-Revision')) fail('allowance_unavailable')
       if (response.status === 404) fail('not_found')
       if (response.status === 409 || response.status === 410) fail('conflict')
       if (response.status === 503 || response.status === 501) fail('unsupported')
@@ -133,6 +134,8 @@ export function createRecentOperationsChannel({ fetchImpl = globalThis.fetch, de
       }
       const result = uniqueJson(raw + decoder.decode())
       if (!exact(result, ['success', 'data']) || result.success !== true) fail()
+      if (route === 'allowance' && result.data?.schema_version === 2 &&
+          result.data.grant_revision !== response.headers.get('X-Project-Revision')) fail('invalid_reply')
       return result.data
     } catch (error) {
       if (error instanceof WorkbenchError && ['unauthorized', 'origin_denied'].includes(error.code)) throw error

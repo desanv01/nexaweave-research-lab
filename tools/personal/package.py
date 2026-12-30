@@ -15,9 +15,12 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import zipfile
+
+from . import progress
 
 if __package__ == "personal":
     from release import runtime_bundle as runtime
@@ -254,25 +257,53 @@ def _environment_files(app, uv, env, label):
 def _inventory(app):
     # Directory metadata can settle after a Windows process exits. Discard
     # the entire unstable traversal, never relax the final two-pass equality.
+    boundary = native.boundary(app)
+    baseline = None
     for attempt in range(2):
         try:
-            return _consistent_inventory(app)
+            result = _consistent_inventory(app, baseline)
+            _require(native.boundary(app) == boundary, "installation_changed")
+            return result
         except native.InventoryError as error:
             if attempt or str(error) != "directory_changed":
                 raise
+            baseline = getattr(error, "baseline", None)
+            progress.event("inventory", "retry", reason="directory_changed", fields=error.fields)
+            time.sleep(.35)
+            _require(native.boundary(app) == boundary, "installation_changed")
 
 
-def _consistent_inventory(app):
+def _compare_observations(dirs, entries, after_dirs, after_entries, unstable):
+    if dirs.keys() != after_dirs.keys() or entries.keys() != after_entries.keys():
+        raise native.InventoryError("installation_changed", fields={"paths"})
+    for name, old in entries.items():
+        if old != after_entries[name]:
+            raise native.InventoryError("installation_changed", fields=native.changed_fields(old, after_entries[name]))
+    for name, old in dirs.items():
+        native.check_directory(old, after_dirs[name], unstable)
+
+
+def _consistent_inventory(app, baseline=None):
     # Enumerate independently. Manifest paths never determine what we open.
     root = native.boundary(app)
-    dirs, entries = native.snapshot(app, lambda: None)
+    unstable = set()
+    dirs, entries = native.snapshot(app, lambda: None, unstable=unstable)
+    if baseline:
+        # Time may have settled between attempts. A path, identity, mode,
+        # link-count or file change during the wait is never retryable.
+        _compare_observations(*baseline, dirs, entries, set())
     hashes = {}
     for name, identity in entries.items():
         if name != MANIFEST:
             hashes[name] = native.read_stable(app / name, native.MAX_BYTES,
                                               lambda: None, expected=identity)[0]
-    _require(root == native.boundary(app) and native.snapshot(app, lambda: None) == (dirs, entries),
-             "installation_changed")
+    _require(root == native.boundary(app), "installation_changed")
+    after_dirs, after_entries = native.snapshot(app, lambda: None, unstable=unstable)
+    _compare_observations(dirs, entries, after_dirs, after_entries, unstable)
+    if unstable:
+        error = native.InventoryError("directory_changed", fields=unstable)
+        error.baseline = (dirs, entries)
+        raise error
     return hashes, sorted(dirs)
 
 

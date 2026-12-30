@@ -23,6 +23,8 @@ localeSource = localeSource.replace(/import languages from [^\n]+/, `const langu
 localeSource = localeSource.replace(/import\.meta\.glob\([^\n]+\)/, JSON.stringify(localeFiles)).replace(/from (['"])(vue|vue-i18n)\1/g, (_m, _q, name) => `from ${JSON.stringify(import.meta.resolve(name))}`)
 const localeUrl = `data:text/javascript;base64,${Buffer.from(localeSource).toString('base64')}`, sharedLocale = await import(localeUrl)
 async function compile(path, replacements = {}) {
+  if (path.endsWith('/ResearchWorkbench.vue')) replacements['../components/workbench/AllowanceReview.js'] =
+    new URL('./allowance-render-fixture.mjs', import.meta.url).href
   const file = new URL(path, import.meta.url)
   const { descriptor } = parse(readFileSync(file, 'utf8'), { filename: file.pathname })
   const compiled = compileScript(descriptor, { id: path, inlineTemplate: true, genDefaultAs: '__component' })

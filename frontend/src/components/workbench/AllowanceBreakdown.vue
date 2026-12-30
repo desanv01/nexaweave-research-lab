@@ -1,34 +1,27 @@
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { displayUSD, parseUSD, projection } from '../../api/allowance.js'
 import { allowanceCopy } from '../../i18n/allowance.js'
-import { mayDeliver } from '../../api/access14.js'
+import { mayDeliver, saveBytes } from '../../api/access14.js'
 
-const props = defineProps({ snapshot: { type: Object, required: true }, locale: String })
+const props = defineProps({ snapshot: { type: Object, required: true }, locale: String, stale: Boolean })
 const copy = computed(() => allowanceCopy(props.locale))
 const money = v => displayUSD(v, props.locale) ?? copy.value.unknown
 const data = computed(() => props.snapshot.data)
 const input = ref(''), amount = computed(() => parseUSD(input.value))
 const costFields = ['confirmed', 'calculated']
-let url = null
-function revoke() {
-  if (url) URL.revokeObjectURL(url)
-  url = null
-}
-watch(() => props.snapshot, revoke, { flush: 'sync' })
-onBeforeUnmount(revoke)
-async function save(op) {
+const fields = ['initial', 'ceiling', 'reserved', 'sent_maximum', 'calculated', 'uncertain', 'accounted', 'released', 'confirmed']
+async function save(op = null) {
   const selected = props.snapshot
-  if (!await mayDeliver() || props.snapshot !== selected) return
-  revoke()
-  // Only validated cost fields. No parent content or project context.
-  const receipt = { schema_version: 1, currency: 'USD', unit: 'microUSD', checked_at: new Date(props.snapshot.time).toISOString(), operation: op }
-  url = URL.createObjectURL(new Blob([JSON.stringify(receipt, null, 2)], { type: 'application/json' }))
-  const link = document.createElement('a')
-  link.href = url
-  link.download = 'cost-' + op.operation_id + '.json'
-  link.click()
-  revoke()
+  if (props.stale || !await mayDeliver() || props.stale || props.snapshot !== selected) return
+  // Include only validated, authorized evidence. No credentials, prompts or raw receipts.
+  const { project_id, project_revision, grant_revision, observed_at, schema_version, currency } = selected.data
+  const receipt = op ? { project_id, project_revision, grant_revision, observed_at, schema_version, currency, operation: op }
+    : { ...selected.data, complete: selected.data.operations.length === selected.data.operation_count &&
+        selected.data.operations.every(row => row.requests.length === row.request_count) }
+  receipt.unit = 'microUSD'
+  receipt.checked_at = new Date(selected.time).toISOString()
+  saveBytes(JSON.stringify(receipt, null, 2), 'application/json', 'cost-' + (op?.operation_id || 'project') + '.json')
 }
 </script>
 
@@ -49,21 +42,42 @@ async function save(op) {
       <output id="allowance-projection">{{ !input ? '' : amount === null ? copy.invalid : projection(copy, locale, data.available, amount) }}</output>
       </template>
       <p>{{ copy.note }}</p>
+      <template v-if="data.schema_version === 2">
+        <p>{{ copy.operation }} · {{ data.operations.length }} / {{ data.operation_count }}</p>
+        <button type="button" class="allowance-export-project" :disabled="stale" @click="save()">{{ copy.saveProject }}</button>
+      </template>
     </template>
     <p v-if="data.uncertain !== '0'">{{ copy.pending }}</p>
     <p>{{ copy.limit }}</p>
+    <p v-if="data.schema_version === 2">{{ copy.explanation }}</p>
     <p v-if="!data.operations.length">{{ copy.missing }}</p>
     <details v-for="op in data.operations" :key="op.operation_id" :open="!!snapshot.operationId" :data-cost-operation="op.operation_id">
-      <summary>{{ copy.operation }} · {{ op.operation_id }} · {{ copy.states[op.state] }}</summary>
-      <dl>
+      <summary>{{ copy.kinds[op.kind] || copy.operation }} · {{ op.operation_id }} · {{ copy.states[op.state] }}</summary>
+      <template v-if="data.schema_version === 2">
+        <p>{{ copy.request }} · {{ op.requests.length }} / {{ op.request_count }} · {{ op.closed ? copy.closed : copy.open }}</p>
+        <dl>
+          <div v-for="key in fields" :key="key">
+            <dt>{{ copy[key] }}</dt><dd :data-operation-field="key">{{ money(op[key]) }}</dd>
+          </div>
+        </dl>
+        <p v-if="op.initial_source === 'derived'">{{ copy.derived }}</p>
+        <p v-else-if="op.initial_source === 'unknown'">{{ copy.incomplete }}</p>
+        <ol v-if="op.changes.length">
+          <li v-for="step in op.changes" :key="step.call_id">
+            {{ money(step.before) }} → {{ money(step.after) }} · {{ copy.request }} · {{ step.call_id }}
+          </li>
+        </ol>
+      </template>
+      <dl v-else>
         <div><dt>{{ copy.maximum }}</dt><dd>{{ money(op.ceiling) }}</dd></div>
         <div v-for="key in costFields" :key="key"><dt>{{ copy[key] }}</dt><dd>{{ money(op[key]) }}</dd></div>
       </dl>
-      <button type="button" class="allowance-export" @click="save(op)">{{ copy.save }}</button>
+      <button type="button" class="allowance-export" :disabled="stale" @click="save(op)">{{ copy.save }}</button>
       <p v-if="!op.requests.length">{{ copy.empty }}</p>
       <ol v-else>
         <li v-for="call in op.requests" :key="call.call_id">
           <strong>{{ copy[call.role] }} · {{ call.model }} · {{ copy.states[call.state] }}</strong>
+          <p v-if="call.destination">{{ copy.historical }} · {{ call.provider === 'deepseek' ? 'DeepSeek' : call.provider === 'local' ? copy.local : copy.unknown }} · {{ copy[call.destination] }}</p>
           <p>{{ copy.request }} · {{ call.call_id }}</p>
           <dl>
             <div><dt>{{ copy.maximum }}</dt><dd>{{ money(call.maximum) }}</dd></div>
@@ -77,6 +91,7 @@ async function save(op) {
 
 <style scoped>
 dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:12px}
+dl>div,dd{min-width:0;overflow-wrap:anywhere}
 dd{margin:0;font-weight:600;font-variant-numeric:tabular-nums}
 summary{cursor:pointer;padding:12px 0;min-height:44px;font-weight:600}
 details{border-top:1px solid var(--border);margin-top:12px}

@@ -47,6 +47,7 @@ def tables(config):
                           dbname=config["PG_DATABASE"], user=config["PG_USER"],
                           password=config["PG_PASSWORD"], connect_timeout=5)
     rows = {}
+    pending = False
     with con:
         con.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE")
         con.execute("SET LOCAL statement_timeout='90s'")
@@ -68,20 +69,20 @@ def tables(config):
                 if con.execute(sql.SQL("SELECT 1 FROM {} WHERE state=ANY(%s) LIMIT 1").format(relation),
                                (["queued", "pending", "running", "generating", "preparing",
                                  "starting", "staged", "graph"],)).fetchone():
-                    raise ValueError("operations_pending")
+                    pending = True
             if name == "mf_spending.calls" and pending_delivery(con):
-                raise ValueError("operations_pending")
+                pending = True
             if name in {"mf_execution.reservations", "mf_spending.calls"}:
                 if con.execute(sql.SQL("SELECT 1 FROM {} WHERE state=ANY(%s) LIMIT 1").format(relation),
                                (["reserved", "started", "possible"],)).fetchone():
-                    raise ValueError("operations_pending")
+                    pending = True
             with con.cursor(name="nw_read") as cursor:
                 cursor.execute(sql.SQL("""
                     SELECT encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')),'hex') COLLATE "C" AS h
                     FROM {} AS t ORDER BY 1
                 """).format(relation))
                 rows[name] = digest(row[0] for row in cursor)
-    return rows
+    return rows, pending
 
 
 def graph(config):
@@ -118,9 +119,21 @@ def graph(config):
         }
 
 
-if __name__ == "__main__":
+def main():
     try:
         cfg = {k.removeprefix("KNOWLEDGE_"): v for k, v in json.load(sys.stdin).items()}
-        print(json.dumps(dict(tables=tables(cfg), graph=graph(cfg)), sort_keys=True))
-    except Exception as error:
-        sys.exit(3 if type(error) is ValueError and error.args == ("operations_pending",) else 2)
+        rows, pending = tables(cfg)
+        topology = graph(cfg)
+        # Only issue this receipt after both stores passed the complete read.
+        # Pending work never produces a usable backup inventory.
+        if pending:
+            print("operations_pending")
+            return 3
+        print(json.dumps(dict(tables=rows, graph=topology), sort_keys=True))
+        return 0
+    except Exception:
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -12,6 +12,8 @@ for (const name of ['window', 'document', 'Element', 'HTMLElement', 'SVGElement'
   globalThis[name] = name === 'window' ? dom.window : dom.window[name]
 }
 const { createApp, h, nextTick, reactive } = await import('vue')
+const { allowanceGate } = await import('../src/components/workbench/AllowanceReview.js')
+const { mockSpendingGate } = await import('./allowance-render-fixture.mjs')
 const file = new URL('../src/components/workbench/NativeEnsemble.vue', import.meta.url)
 const { descriptor } = parse(readFileSync(file, 'utf8'), { filename: file.pathname })
 const compiled = compileScript(descriptor, { id: 'native-ensemble', inlineTemplate: true, genDefaultAs: '__component' })
@@ -108,7 +110,8 @@ test('ensemble does not offer declaration for a Reddit checkpoint donor', async 
   })
   const app = createApp({ render: () => h(component, props) })
   try {
-    app.mount(root)
+    app.provide(allowanceGate, mockSpendingGate)
+  app.mount(root)
     await nextTick()
     assert.equal(root.querySelector('.ensemble-declare'), null)
     props.ready = ready
@@ -154,7 +157,7 @@ async function mountParent() {
     NativeLaunch: await compileMounted('../src/components/workbench/NativeLaunch.vue'),
     NativeEnsemble: moduleUrl,
   }
-  const replacements = { '../i18n/index.js': locale }
+  const replacements = { '../i18n/index.js': locale, '../components/workbench/AllowanceReview.js': new URL('./allowance-render-fixture.mjs', import.meta.url).href }
   for (const name of ['EvidenceResults', 'InvestigationPanel', 'TwoHopResearch', 'SourceLibrary', 'SourceIngestion', 'ExperimentComparison',
     'PopulationWorkbench', 'SimulationPreparation', 'NativeLaunch', 'NativeEnsemble', 'NativeObservations',
     'ConnectedReports', 'ConnectedFollowup']) {
