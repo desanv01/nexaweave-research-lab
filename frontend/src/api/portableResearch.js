@@ -21,11 +21,45 @@ function receipt(value, known) {
   if (known?.state === 'graph' && value.state === 'staged' ||
       ['completed', 'cancelled'].includes(known?.state) && value.state !== known.state) fail()
 }
+// Mirror the states that can actually contribute an omission in the V1
+// history validator. The short codes are for display, never operation IDs.
+const omittedStates = {
+  'mf_preparation.plans': 'planned queued preparing failed cancelled uncertain',
+  'mf_native_launch.plans': 'planned queued starting running failed cancelled uncertain',
+  'mf_native_execution.runs': 'declared starting running completed failed cancelled uncertain',
+  'mf_actor.operations': 'planned queued running cancelled uncertain failed',
+  'mf_report.plans': 'planned queued generating failed cancelled uncertain',
+  'mf_followup.turns': 'planned queued generating failed cancelled uncertain',
+  'mf_app.report_review_intents': 'reserved',
+  'mf_app.investigation_turns': 'unresolved',
+}
+
+function omissionGroups(value) {
+  if (value.scope !== 'full' || !value.history || !Array.isArray(value.omission_groups)) fail()
+  const seen = new Set()
+  let total = 0
+  for (const group of value.omission_groups) {
+    fields(group, 'table state reason short_ids')
+    const { table, state, reason, short_ids } = group
+    if (!text(table) || !Object.hasOwn(omittedStates, table) || !omittedStates[table].split(' ').includes(state) ||
+        reason !== (state === 'completed' ? 'no_recording_seal' : 'no_completed_output') ||
+        !Array.isArray(short_ids) || !short_ids.length ||
+        !short_ids.every(code => text(code) && /^[a-f0-9]{12}$/.test(code))) fail()
+    total += short_ids.length
+    const key = table + '/' + state
+    if (seen.has(key) || total > 100000 || total > value.history) fail()
+    seen.add(key)
+  }
+  if (!total && value.omissions.includes('incomplete_history')) fail()
+}
+
 function summary(value) {
-  fields(value, 'sha256 version scope documents history graphs bytes omissions')
+  const details = object(value) && Object.hasOwn(value, 'omission_groups')
+  fields(value, 'sha256 version scope documents history graphs bytes omissions' + (details ? ' omission_groups' : ''))
   if (!hash(value.sha256) || value.version !== 1 || !['full', 'limited'].includes(value.scope) ||
       ![value.documents, value.history, value.graphs, value.bytes].every(count) ||
       !value.bytes || value.bytes > archiveLimit || !Array.isArray(value.omissions) || !value.omissions.every(text)) fail()
+  if (details) omissionGroups(value)
 }
 
 async function verifyProject(value, known, signal) {
@@ -39,6 +73,22 @@ async function verifyProject(value, known, signal) {
       !Array.isArray(value.legacy) || !Array.isArray(value.archives)) fail()
   if (Object.values(value.history).reduce((sum, rows) => sum + rows.length, 0) !== value.summary.history ||
       value.summary.scope === 'limited' && (value.summary.history || value.summary.graphs || value.legacy.length || value.archives.length)) fail()
+  if (value.summary.omission_groups) {
+    // On reopen the full inventory is also present. Match its order and
+    // multiplicity within each group, including any short-ID collisions.
+    if (!Array.isArray(value.history.omissions)) fail()
+    const groups = new Map(value.summary.omission_groups.map(group =>
+      [group.table + '/' + group.state, { group, index: 0 }]))
+    for (const row of value.history.omissions) {
+      fields(row, 'table state reason owner_id')
+      if (!id(row.owner_id) || !text(row.table) || !text(row.state)) fail()
+      const item = groups.get(row.table + '/' + row.state)
+      if (!item || row.table !== item.group.table || row.state !== item.group.state ||
+          row.reason !== item.group.reason ||
+          item.group.short_ids[item.index++] !== row.owner_id.slice(0, 8) + row.owner_id.slice(-4)) fail()
+    }
+    for (const { group, index } of groups.values()) if (index !== group.short_ids.length) fail()
+  }
   for (const g of value.graphs) {
     if (!object(g) || !Array.isArray(g.nodes) || !Array.isArray(g.edges)) fail()
   }

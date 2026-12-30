@@ -174,6 +174,21 @@ def pack(data, blobs):
     return output.getvalue()
 
 
+def _omission_groups(history):
+    """Project already-validated V1 history into display-only identifiers.
+
+    Up to 100,000 omissions fit the inspection response limit by sharing
+    repeated labels. Keep every occurrence, even if short IDs collide.
+    """
+    groups = {}
+    for row in history["omissions"]:
+        key = row["table"], row["state"], row["reason"]
+        owner = row["owner_id"]
+        groups.setdefault(key, []).append(owner[:8] + owner[-4:])
+    return [dict(table=table, state=state, reason=reason, short_ids=ids)
+            for (table, state, reason), ids in groups.items()]
+
+
 def unpack(raw, expected=None):
     """Only the canonical stored ZIP grammar is allowed. Never extract a path."""
     require(type(raw) is bytes and 22 < len(raw) <= MAX_SIZE)
@@ -222,10 +237,19 @@ def unpack(raw, expected=None):
                     blobs[name] = content
             require(set(data) == set(_SECTIONS))
             validate(data, blobs)
-        return data, blobs, {"sha256": digest, "version":1, "scope":data["project"]["scope"],
-                             "documents":len(data["documents"]), "graphs":len(data["graphs"]),
-                             "history":sum(len(v) for v in data["history"].values() if type(v) is list),
-                             "bytes":len(raw), "omissions":data["project"]["omissions"]}
+        summary = {"sha256": digest, "version": 1, "scope": data["project"]["scope"],
+                   "documents": len(data["documents"]), "graphs": len(data["graphs"]),
+                   "history": sum(len(v) for v in data["history"].values() if type(v) is list),
+                   "bytes": len(raw), "omissions": data["project"]["omissions"]}
+        # Only validated history carries the recomputed omissions inventory.
+        # Legacy and document-only bundles do not establish an empty list.
+        if data["history"]:
+            groups = _omission_groups(data["history"])
+            # An older broad warning may describe losses outside this
+            # inventory. Do not turn it into a contradictory zero count.
+            if groups or "incomplete_history" not in summary["omissions"]:
+                summary["omission_groups"] = groups
+        return data, blobs, summary
     except (zipfile.BadZipFile, UnicodeError, KeyError, ValueError, OverflowError, TypeError,
             AttributeError, IndexError, RecursionError, struct.error) as exc:
         raise ValueError("invalid_bundle") from exc
