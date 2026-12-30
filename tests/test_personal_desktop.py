@@ -146,6 +146,19 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.events("upgrade", perform), [
             ("backup_pin", "a" * 64), ("installing", ""), ("failed", "operation_failed")])
 
+    def test_install_identity_displays_verified_hashes_only(self):
+        def perform(action, fields, notify, stop):
+            notify("backup_origin", "e" * 40)
+            notify("native_slot", "0" * 16)
+            notify("reader_digest", "a" * 64)
+            notify("native_slot", "C:/private-root")
+            notify("reader_digest", "b" * 64 + "\n")
+            notify("backup_origin", "unknown")
+            return {}
+        self.assertEqual(self.events("restore", perform), [
+            ("backup_origin", "e" * 40), ("native_slot", "0" * 16),
+            ("reader_digest", "a" * 64), ("done", "")])
+
     def test_safe_errors_and_completed_receipts(self):
         self.assertEqual(desktop._failure(ValueError("unfinished_stage")), "unfinished_stage")
         self.assertEqual(desktop._failure(PermissionError("private path")), "access_denied")

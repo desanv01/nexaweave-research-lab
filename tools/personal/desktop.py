@@ -119,6 +119,9 @@ TEXT = {
                       "仍有未完成的操作。Flash 和备份已停用。请在工作台使用原操作 ID 查询状态，切勿重新启动操作。停止工作台后将再次检查。",
                       "Masih ada operasi belum selesai. Flash dan sandaran dimatikan. Dalam ruang kerja, semak status dengan ID operasi asal. Jangan mulakan semula operasi. Hentikan ruang kerja untuk menyemak semula."),
     "revision": ("Revision", "版本", "Semakan"),
+    "backup_origin": ("Verified backup revision", "已验证的备份版本", "Semakan sandaran disahkan"),
+    "native_slot": ("Active Windows installation", "当前 Windows 安装槽", "Pemasangan Windows aktif"),
+    "reader_digest": ("Verified application manifest · SHA-256", "已验证的应用清单 · SHA-256", "Manifes aplikasi disahkan · SHA-256"),
     "address": ("Local Workbench address", "本地工作台地址", "Alamat ruang kerja setempat"),
     "previous": ("Last step", "上一步", "Langkah terakhir"),
     "backup_pin": ("Save this SHA-256 fingerprint separately. You need it to restore.",
@@ -148,6 +151,10 @@ REPAIRS = {
               "Gunakan folder peribadi setempat tanpa pautan. Semak folder induk dan keizinan."),
              "unsafe_path local_path_required unsafe_store_path redirected_store_path install_location "
              "destination_inside_source access_denied file_missing"),
+    "languages": (("Language files are missing or damaged. Rebuild from the same verified revision before opening Population.",
+                   "语言文件缺失或已损坏。请使用同一已验证版本重新构建后再预览角色。",
+                   "Fail bahasa tiada atau rosak. Bina semula daripada semakan sah yang sama sebelum membuka Populasi."),
+                  "language_assets"),
     "new": (("Choose a new folder outside the source, installation and backup folders.",
              "请在源码、安装和备份目录之外选择新文件夹。", "Pilih folder baharu di luar folder sumber, pemasangan dan sandaran."),
             "occupied_target folder_exists backup_location new_backup_required external_backup_required unknown_installation"),
@@ -246,6 +253,7 @@ TEXT["seconds"] = ("s", "秒", "s")
 PHASES = {"install": "installing", "backup": "backing_up", "restore": "restoring",
           "verify": "verifying", "starting": "starting", "provision": "provision", "closing": "closing"}
 VALUES = {"revision": r"[0-9a-f]{40}", "backup_pin": r"[0-9a-f]{64}", "pair": r"[0-9]{8}",
+          "native_slot": r"[0-9a-f]{16}", "reader_digest": r"[0-9a-f]{64}", "backup_origin": r"[0-9a-f]{40}",
           "ready": r"http://127\.0\.0\.1:[1-9][0-9]{3,4}/research\?entry=open"}
 CONSENT = ("owner", "current", "isolated")
 

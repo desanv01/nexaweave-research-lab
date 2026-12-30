@@ -196,6 +196,24 @@ def _build(source, revision, scratch, env, tools):
     return data, files[GRANTS][1], summary
 
 
+def verify_languages(app):
+    """The rule-based actor generator loads sibling locales on first use.
+
+    Check the same layout during assembly and on reopen. No language files
+    may be resolved relative to the operator's working directory.
+    """
+    try:
+        root = _directory(app / "locales")
+        registry = src.parse_json(_read(root / "languages.json"))
+        for tag in ("en", "ms", "zh"):
+            name = registry[tag]["label"]
+            text = src.parse_json(_read(root / (tag + ".json")))["common"]["language"]
+            if not all(isinstance(value, str) and value.strip() for value in (name, text)):
+                raise ValueError
+    except (KeyError, TypeError, ValueError, OSError, native.InventoryError):
+        raise ValueError("language_assets") from None
+
+
 def _stage(app, data, grants, ocr):
     expected = {}
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -206,6 +224,7 @@ def _stage(app, data, grants, ocr):
     for path, raw in {GRANTS: grants, **ocr}.items():
         _write(app, path, raw)
         expected[path] = src.digest(raw)
+    verify_languages(app)
     return expected
 
 
@@ -310,6 +329,7 @@ def _consistent_inventory(app, baseline=None):
 def verify(app: Path) -> dict:
     """Read-only. Does not require build tools or run any installed code."""
     _directory(app)
+    verify_languages(app)
     _directory(app / ".mirofish-release")
     raw = _read(app / MANIFEST)
     document = src.parse_json(raw)

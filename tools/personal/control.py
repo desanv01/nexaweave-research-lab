@@ -42,7 +42,13 @@ READER_PREVIEW = "9411a3f5e6db7f733dd7c472d596115e6e29f340"
 READER_TREE = "0dda4d59a44f7cbb84957b63cd787e009724ed60"
 BRIEF_PREVIEW = "78566935edfbf6a5f844ccd792a5f70971f5d769"
 BRIEF_TREE = "2e31dea4991d3b64f2695cbab070028157aee88e"
-COMPATIBLE_ORIGINS = (BASE, PREVIEW, *REPORT_PREVIEWS, *PR317, PRELAUNCH, PAIRED_PREVIEW,
+# Personal Windows format 1. Match the actual installed origin, including
+# the native slot used beneath the earlier private Workbench launcher.
+PERSONAL_READERS = {
+    "1ebe073f02d8f8a972a9b04eda3dc75a6e0a3951": "0d1ca8d4a5edeb7b10d03f7498ecdf0a8b15e3be",
+    "4343f4b113f41eaf0272cc339ab0e77b75aeac5b": "b35df20be9375539315c5af1c487960090bf2f3b",
+}
+COMPATIBLE_ORIGINS = (*PERSONAL_READERS, BASE, PREVIEW, *REPORT_PREVIEWS, *PR317, PRELAUNCH, PAIRED_PREVIEW,
                       CONTEXT_PREVIEW, PLAYBACK_PREVIEW, ATTRIBUTION_PREVIEW, FIELD_PREVIEW,
                       OUTLINE_PREVIEW, RECOVERY_PREVIEW, READER_PREVIEW, BRIEF_PREVIEW,
                       "f11978c2924116983d6523c7b9305040fc83fd94")
@@ -70,6 +76,8 @@ def application(folder):
     path = folder / "app"
     pin = json.loads(clean(folder / "installed.json").read_bytes())
     require(package.verify(path) == pin, "damaged_installation")
+    if pin["revision"] in PERSONAL_READERS:
+        require(pin.get("tree") == PERSONAL_READERS[pin["revision"]], "damaged_installation")
     if pin["revision"] in PR317:
         require(pin.get("tree") == PR317_TREE, "damaged_installation")
     if pin["revision"] == PRELAUNCH:
@@ -174,7 +182,7 @@ class Controller:
         return pin
 
     def stage(self, source, expected, assets, *, offline=False, backup=None, fingerprint=None,
-              restore_authorized=False, progress=lambda phase: None):
+              restore_authorized=False, progress=lambda phase: None, verified_origin=None):
         from .runtime import Runtime
         self._idle()
         require(not self.state["pending"], "unfinished_stage")
@@ -194,6 +202,8 @@ class Controller:
             body = verify(backup, fingerprint)
             require(body["revision"] in origins, "unsupported_upgrade")
             require(old or restore_authorized, "confirm_current_authority")
+            if verified_origin is not None:
+                verified_origin(body["revision"])
         key = secrets.token_hex(8)
         dest = generation(self.root, key)
         private(dest)

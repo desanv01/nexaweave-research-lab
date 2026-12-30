@@ -62,6 +62,16 @@ def _check(source, root, fields):
         return settings(fields)
 
 
+def _show_reader(manager, notify):
+    """Display only the native slot that passed verification for this operation."""
+    folder = manager.active()
+    pin = json.loads(clean(folder / "installed.json").read_bytes())
+    notify("revision", pin["revision"])
+    notify("native_slot", folder.name)
+    if pin.get("manifest_sha256"):
+        notify("reader_digest", pin["manifest_sha256"])
+
+
 def _open(manager, fields, notify, stop):
     saved = json.loads(clean(manager.active() / "settings.json").read_bytes())
     with progress.stage("assets"):
@@ -79,7 +89,7 @@ def _open(manager, fields, notify, stop):
     with Browser() as server:
         assets["origin"] = server.origin
         with manager.running(assets, browser=server) as (app, session):
-            notify("revision", json.loads((manager.active() / "installed.json").read_bytes())["revision"])
+            _show_reader(manager, notify)
             if recovering:
                 notify("recovery_only")
             if not session["allowance_ready"]:
@@ -121,17 +131,21 @@ def _perform(action, fields, notify, stop):
                 manager.reconcile_shutdown()
             elif action == "resume":
                 manager.activate()
+                _show_reader(manager, notify)
             else:
                 _open(manager, fields, notify, stop)
             return {"recovery_only": True} if manager.state.get("recovery_only") is not None else {}
         if action == "backup":
             notify("backup")
-            return {"fingerprint": manager.backup(Path(fields["backup"]))}
+            fingerprint = manager.backup(Path(fields["backup"]))
+            _show_reader(manager, notify)
+            return {"fingerprint": fingerprint}
         if action == "abandon":
             manager.abandon_stage()
             return {}
         if action == "rollback":
             manager.rollback()
+            _show_reader(manager, notify)
             return {}
         require(action in ("install", "restore", "upgrade"), "unknown_action")
         require(bool(manager.state["active"]) == (action == "upgrade"), "occupied_target")
@@ -149,6 +163,7 @@ def _perform(action, fields, notify, stop):
         with ocr(fields.get("tessdata"), source):
             manager.stage(source, expected, assets, offline=fields.get("offline") is True, backup=backup,
                           fingerprint=pin, restore_authorized=fields.get("restore_authorized") is True,
-                          progress=progress)
+                          progress=progress, verified_origin=lambda rev: notify("backup_origin", rev))
+        _show_reader(manager, notify)
         record(root / "settings.json", dict(assets, tessdata=fields.get("tessdata", "")))
         return {"revision": expected}

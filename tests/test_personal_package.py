@@ -146,6 +146,10 @@ class PersonalPackageTests(unittest.TestCase):
                     qualified_release=False, all44_accepted=False, source_sha256="c" * 64,
                     wheel_sha256="d" * 64, proof_sha256="e" * 64)
         members = {name: b"payload" for name in pkg.runtime.REQUIRED}
+        languages = ("en", "ms", "zh")
+        members["locales/languages.json"] = pkg.src.canonical_json({k: {"label": k} for k in languages})
+        for language in languages:
+            members["locales/" + language + ".json"] = pkg.src.canonical_json({"common": {"language": language}})
         members.update({path: b"lock" for path in pkg.LOCKS})
         members[pkg.src.MANIFEST_PATH] = pkg.src.canonical_json({
             **info, "source_revision": info["revision"], "git_tree_id": info["tree"],
@@ -165,6 +169,20 @@ class PersonalPackageTests(unittest.TestCase):
         raw = pkg.src.canonical_json(dict(summary=info, files=files, directories=directories))
         pkg._write(self.app, pkg.MANIFEST, raw)
         return {**info, "manifest_sha256": pkg.src.digest(raw)}
+
+    def test_actor_languages_checked_before_lazy_import(self):
+        self._fixture()
+        pkg.verify_languages(self.app)
+        for name in ("languages.json", "ms.json", "en.json", "zh.json"):
+            file = self.app / "locales" / name
+            good = file.read_bytes()
+            file.unlink()
+            with self.assertRaisesRegex(ValueError, "language_assets"):
+                pkg.verify(self.app)
+            file.write_bytes(b"{}")
+            with self.assertRaisesRegex(ValueError, "language_assets"):
+                pkg.verify_languages(self.app)
+            file.write_bytes(good)
 
     def test_reopen_without_checkout_or_build_tools_and_detect_drift(self):
         pin = self._fixture()
