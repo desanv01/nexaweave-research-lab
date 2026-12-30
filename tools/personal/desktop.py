@@ -151,6 +151,10 @@ REPAIRS = {
               "Gunakan folder peribadi setempat tanpa pautan. Semak folder induk dan keizinan."),
              "unsafe_path local_path_required unsafe_store_path redirected_store_path install_location "
              "destination_inside_source access_denied file_missing"),
+    "reader": (("The backup and installed runtime differ. Keep the original project and its verified reader. Do not start another writer.",
+                "备份与安装的运行环境不匹配。请保留原项目及其已验证的读取版本，不要启动另一个写入进程。",
+                "Sandaran dan persekitaran dipasang berbeza. Kekalkan projek asal dan pembacanya yang disahkan. Jangan mulakan proses penulisan lain."),
+               "runtime_changed runtime_record"),
     "languages": (("Language files are missing or damaged. Rebuild from the same verified revision before opening Population.",
                    "语言文件缺失或已损坏。请使用同一已验证版本重新构建后再预览角色。",
                    "Fail bahasa tiada atau rosak. Bina semula daripada semakan sah yang sama sebelum membuka Populasi."),

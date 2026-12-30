@@ -60,6 +60,24 @@ class PersonalRecovery(unittest.TestCase):
                 self.assertFalse(accepted({k:v for k,v in tables.items() if k != key}))
                 self.assertFalse(accepted({**tables, key: [1, empty[1]]}))
 
+    def test_document_only_transition_never_relabels_a_run_or_hold(self):
+        import hashlib
+        origin, before, after = recovery._DOCUMENT_TRANSITION
+        empty = [0, hashlib.sha256(b"").hexdigest()]
+        tables = dict.fromkeys(recovery._DOCUMENT_ONLY, empty)
+        def accepted(rows, source=origin, old=before, new=after):
+            return recovery._prelaunch_transition(
+                dict(revision=source, inventory=dict(tables=rows)), old, new)
+        self.assertTrue(accepted(tables))
+        self.assertFalse(accepted(tables, source="1"*40))
+        self.assertFalse(accepted(tables, old="1"*64))
+        self.assertFalse(accepted(tables, new="2"*64))
+        for key in recovery._DOCUMENT_ONLY:
+            with self.subTest(table=key):
+                self.assertFalse(accepted({k:v for k,v in tables.items() if k != key}))
+                for wrong in ([1, empty[1]], [False, empty[1]], [0, "0"*64]):
+                    self.assertFalse(accepted({**tables, key: wrong}))
+
     def test_relocation_preserves_launch_record_only_for_matching_code(self):
         app = self.folder / "app"
         path = app / recovery._RECORD

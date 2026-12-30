@@ -177,6 +177,17 @@ _UPDATED_RECORD = "2e601adaa4d71dcc934798add7d559d92f7a5fae915f5fb390a250f1fe439
 _HISTORY = ("mf_native_launch.plans", "mf_native_execution.runs", "mf_actor.operations",
             "mf_actor.conversations", "mf_actor.slots", "mf_report.plans", "mf_followup.turns")
 
+# Only a document project may cross this wheel change. Credentials, payment
+# receipts and prior decisions never acquire the identity of a new runtime.
+_DOCUMENT_ONLY = (*_HISTORY, "mf_preparation.plans", "mf_execution.reservations",
+                  "mf_spending.operations", "mf_spending.calls", "mf_spending.events",
+                  "mf_spending.preparation_terms", "mf_spending.cap_increases")
+_DOCUMENT_TRANSITION = (
+    "4343f4b113f41eaf0272cc339ab0e77b75aeac5b",
+    "99aae9c80217f602be05ddb0e1852ff5b2e458e6a80a2b37b71b712cfd2f1e45",
+    "f21dc4f70817638b6309c8dbca248da55c6d4d81ce18cbe69484d6d0aa6033a4",
+)
+
 
 def _prelaunch_transition(body, before, after):
     """Only accept the reviewed wheel transition before any native history exists."""
@@ -185,6 +196,9 @@ def _prelaunch_transition(body, before, after):
     expected = _PR317_RECORD if source in PR317 else _PRELAUNCH_RECORD if source == PRELAUNCH else None
     tables = body.get("inventory", {}).get("tables", {})
     empty = hashlib.sha256(b"").hexdigest()
+    if (source, before, after) == _DOCUMENT_TRANSITION:
+        return all(tables.get(name) == [0, empty] and type(tables[name][0]) is int
+                   for name in _DOCUMENT_ONLY)
     if (source == "f11978c2924116983d6523c7b9305040fc83fd94" and before == _UPDATED_RECORD
             and after == "0d06086b86f53257a9de0353c6a0b52eab7ccb1d62a905e142c5ed4681f701ab"):
         # Only this exact verified distribution pair before any paid or native work.

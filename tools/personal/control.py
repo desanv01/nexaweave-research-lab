@@ -45,6 +45,7 @@ BRIEF_TREE = "2e31dea4991d3b64f2695cbab070028157aee88e"
 # Personal Windows format 1. Match the actual installed origin, including
 # the native slot used beneath the earlier private Workbench launcher.
 PERSONAL_READERS = {
+    "62edd17bf2696b11667e8e4b86a60f9b94329776": "afbbc32f41b2c94320aea0184d5c3027e8187775",
     "1ebe073f02d8f8a972a9b04eda3dc75a6e0a3951": "0d1ca8d4a5edeb7b10d03f7498ecdf0a8b15e3be",
     "4343f4b113f41eaf0272cc339ab0e77b75aeac5b": "b35df20be9375539315c5af1c487960090bf2f3b",
 }
