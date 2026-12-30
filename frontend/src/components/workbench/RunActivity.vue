@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { createActivityLedger } from '../../api/runActivity.js'
+import { workspaceCopyFor } from '../../i18n/workspace.js'
 import { activityCopyFor } from '../../i18n/runActivity.js'
 import { activityOrigin } from '../../utils/nativeOrigin.js'
 import { nativeOriginCopy } from '../../i18n/nativeOrigin.js'
@@ -12,6 +13,9 @@ const props = defineProps({
 })
 const emit = defineEmits(['report', 'invalidated'])
 const copy = computed(() => activityCopyFor(props.locale))
+const ui = computed(() => workspaceCopyFor(props.locale))
+const round = ref(null)
+const roundChoices = computed(() => [...new Set((page.value?.events || []).map(row => row.round).filter(Number.isSafeInteger))].sort((a, b) => a - b))
 const run = computed(() => nativeLaunchCopyFor(props.locale))
 const platforms = computed(() => props.launch.request.platforms)
 const page = shallowRef(null), summary = shallowRef(null), checked = ref(null), phase = ref('loading')
@@ -87,6 +91,7 @@ function targets(row) {
 const related = computed(() => page.value.events.filter(row =>
   row.platform === detail.value.platform && row.actor_id === detail.value.actor_id))
 function matches(row) {
+  if (round.value !== null && row.round !== round.value) return false
   if (filter.value === 'feeds') return row.kind === 'exposure'
   if (filter.value === 'logs') return row.kind === 'diagnostic' || attention.includes(row.outcome) ||
     ['round_start', 'round_end', 'selection'].includes(row.kind)
@@ -108,6 +113,7 @@ function discard() {
   retire()
   if (drawer.value?.open) drawer.value.close()
   trigger = null
+  round.value = null
   page.value = summary.value = checked.value = selected.value = null
   changedAt.value = null
   missed = 0
@@ -136,6 +142,7 @@ async function read(after) {
     if (!changedAt.value || progressKey(next) !== progressKey(page.value)) changedAt.value = Date.now()
     if (after > cursors.at(-1)) cursors.push(after)
     else while (cursors.at(-1) > after) cursors.pop()
+    if (page.value && next.after !== page.value.after) round.value = null
     page.value = next
     checked.value = Date.now()
     phase.value = 'current'
@@ -208,20 +215,30 @@ onBeforeUnmount(() => {
     <header>
       <div>
         <h3>{{ copy.title }}</h3>
-        <p>{{ run.run }} · <code>{{ launch.request.run_id }}</code></p>
-        <p>{{ run.revision }} {{ launch.request.project_revision }} · V{{ launch.schema_version }} · {{ run.simulation }} {{ launch.request.simulation_id }}</p>
-        <p v-if="launch.checkpoint?.source_run_id">{{ run.captureRun }} · <code>{{ launch.checkpoint.source_run_id }}</code></p>
+        <details class="activity-id">
+          <summary>{{ run.run }} · {{ launch.request.run_id.slice(0, 8) }} · {{ run.revision }} {{ launch.request.project_revision }}</summary>
+          <code>{{ launch.request.run_id }}</code>
+          <p>V{{ launch.schema_version }} · {{ run.simulation }} {{ launch.request.simulation_id }}</p>
+          <p v-if="launch.checkpoint?.source_run_id">{{ run.captureRun }} · <code>{{ launch.checkpoint.source_run_id }}</code></p>
+        </details>
       </div>
       <div class="tools">
         <button type="button" class="activity-refresh" @click="refresh">{{ phase === 'current' ? copy.refresh : copy.retry }}</button>
         <button type="button" :aria-pressed="follow" @click="follow = !follow">{{ follow ? copy.hold : copy.follow }}</button>
       </div>
     </header>
-    <p role="status" class="connection" :class="{ warn: !['loading', 'current'].includes(phase) }">
-      {{ copy[phase] }} <template v-if="page"> · {{ run.states[page.state] }}</template>
-      <template v-if="launch.cancel_requested && !launch.receipt"> · {{ copy.draining }}</template>
-      <template v-if="launch.receipt?.outcome === 'cancelled'"> · {{ copy.settled }}</template>
-    </p>
+    <div role="status" class="connection">
+      <dl class="run-strip">
+        <div><dt>{{ ui.readState }}</dt><dd :class="{ warn: !['loading', 'current'].includes(phase) }">{{ copy[phase] }}</dd></div>
+        <template v-if="page">
+          <div><dt>{{ ui.runState }}</dt><dd>{{ run.states[page.state] }}</dd></div>
+          <div><dt>{{ ui.recordsRead }}</dt><dd>{{ summary.through }} / {{ page.latest }}</dd></div>
+          <div><dt>{{ ui.through }}</dt><dd :class="{ warn: graph.through < page.latest }">{{ graph.through }} / {{ page.latest }}</dd></div>
+        </template>
+      </dl>
+      <p v-if="launch.cancel_requested && !launch.receipt">{{ copy.draining }}</p>
+      <p v-if="launch.receipt?.outcome === 'cancelled'">{{ copy.settled }}</p>
+    </div>
     <p v-if="note" class="warn" role="status">{{ copy[note] }}</p>
     <p v-if="checked">{{ copy.confirmed }} <time :datetime="new Date(checked).toISOString()">{{ timestamp(checked) }}</time></p>
     <p v-if="checked && pendingWork" class="pulse" aria-live="off">
@@ -270,6 +287,12 @@ onBeforeUnmount(() => {
       <div class="tools filter">
         <button v-for="key in ['all', 'public', 'feeds', 'logs']" :key="key" type="button"
           :aria-pressed="filter === key" @click="filter = key">{{ copy[key] }}</button>
+        <label v-if="roundChoices.length" class="round-picker">{{ ui.pageRounds }}
+          <select v-model="round" @change="follow = false">
+            <option :value="null">{{ copy.all }}</option>
+            <option v-for="n in roundChoices" :key="n" :value="n">{{ copy.round }} {{ n }}</option>
+          </select>
+        </label>
       </div>
       <div v-if="platforms.length > 1" class="tools tabs">
         <button v-for="p in platforms" :key="p" type="button" :aria-pressed="tab === p" @click="tab = p">{{ name(p) }}</button>
@@ -282,7 +305,7 @@ onBeforeUnmount(() => {
       <div class="feeds">
         <section v-for="p in platforms" :key="p" :data-activity-platform="p" :class="{ inactive: tab !== p }">
           <table>
-            <caption>{{ name(p) }} · {{ copy[filter] }}</caption>
+            <caption>{{ name(p) }} · {{ copy[filter] }} · {{ feeds[p].length }}<template v-if="round !== null"> · {{ copy.round }} {{ round }}</template></caption>
             <tbody>
               <tr v-if="!feeds[p].length"><td>{{ copy.emptyPage }}</td></tr>
               <tr v-for="row in feeds[p]" :key="row.event_id">
@@ -376,8 +399,15 @@ button:disabled { cursor:default; opacity:.6 }
 button:enabled:hover,summary:hover { background:var(--wash) }
 .filter button[aria-pressed=true],.tabs button[aria-pressed=true],dialog button[aria-pressed=true],.activity-report:enabled { background:var(--blue); color:#fff; border-color:var(--blue) }
 details,.connection { margin-block:.75rem; border-block:1px solid var(--line) }
-.connection { padding:.5rem 0; color:#14614f; font-weight:650 }
-.warn { color:#933416; font-weight:600 }
+.connection { padding:.75rem 0; color:var(--blue) }
+.activity-id { margin:0; border:0; font-size:.95rem; color:var(--quiet) }
+.activity-id summary { padding-inline:0 }
+.run-strip { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr)); gap:12px 16px }
+.run-strip dt { font-size:.94rem }
+.run-strip dd { margin-top:4px; line-height:1.3 }
+.round-picker { margin-inline-start:auto; display:flex; flex-wrap:wrap; align-items:center; gap:8px }
+.round-picker select { font:inherit; color:var(--text); background:var(--paper); padding:8px 12px; min-height:44px; border:1px solid var(--control-border,#7b8797); border-radius:6px }
+.warn { color:var(--accent,#933416); font-weight:600 }
 .progress,.feeds,.metrics { display:grid; gap:.8rem; grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr)) }
 .progress section,.coverage { background:var(--wash); padding:.8rem; border-radius:.35rem }
 progress { width:100%; height:.6rem; accent-color:var(--blue) }
@@ -393,7 +423,19 @@ td { border-bottom:1px solid var(--line); padding:0 }
 td button { display:grid; gap:.12rem; padding:.7rem; width:100%; text-align:start; border:0; color:var(--text) }
 .excerpt { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
 .outcome { font-size:.9rem; color:var(--blue) }
-.outcome.warn { color:#933416 }
+.outcome.warn { color:var(--accent,#933416) }
+.filter button[aria-pressed=true],.tabs button[aria-pressed=true],dialog button[aria-pressed=true],.activity-report:enabled { color:var(--paper) }
+.feeds section { border:1px solid var(--line); border-radius:8px; scroll-padding-top:5rem }
+.feeds td button { gap:.35rem; padding:.9rem .75rem }
+.feeds td button:focus-visible { outline-offset:-3px; background:var(--wash) }
+.feeds .excerpt { font-size:1.0625rem; line-height:1.6 }
+.feeds caption { color:var(--blue); border-bottom:1px solid var(--line); font-size:1.05rem }
+[data-status-platform] { border-top:3px solid var(--blue) }
+[data-status-platform=reddit] { border-color:var(--quiet) }
+@container (max-width:43rem) {
+  .run-strip { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .round-picker { flex-basis:100%; justify-content:space-between }
+}
 .tabs { display:none }
 dialog { position:fixed; inset:0 0 0 auto; width:min(100%,36rem); max-width:100%; height:100dvh; max-height:100%; padding:0 clamp(1rem,4vw,2rem) 2rem; margin:0; border:0; background:var(--paper); color:var(--text); overflow-wrap:anywhere; overscroll-behavior:contain }
 dialog::backdrop { background:rgb(18 32 53 / .48) }

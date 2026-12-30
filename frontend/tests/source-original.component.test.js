@@ -95,6 +95,8 @@ for (const field of ['project_id', 'source_name', 'text_sha256', 'byte_length', 
       // A failed read must not prevent a later exact read of the verified binding.
       changed = false
       mounted.button(copy.originalDownload).click(); await cryptoSettle()
+      assert.deepEqual(effects, ['blob', 'click'])
+      await new Promise(resolve => setTimeout(resolve, 0))
       assert.deepEqual(effects, ['blob', 'click', 'revoke'])
     } finally {
       mounted.close(); URL.createObjectURL = oldCreate; URL.revokeObjectURL = oldRevoke
@@ -387,6 +389,7 @@ test('owned original lookup and exact download revoke URL on completion and rese
     assert.equal(downloadBlob.type, 'application/pdf')
     assert.deepEqual(new Uint8Array(await downloadBlob.arrayBuffer()), bytes)
     assert.deepEqual(downloads, [`${retainedRevision}.pdf`])
+    await new Promise(resolve => setTimeout(resolve, 0))
     assert.deepEqual(revoked, ['blob:fixture'])
 
     const feedback = () => root.querySelector('#source-feedback').textContent

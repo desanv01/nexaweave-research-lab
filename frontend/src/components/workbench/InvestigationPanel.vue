@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { investigationCopy } from '../../i18n/investigation.js'
+import { researchDecisionCopy } from '../../i18n/researchDecision.js'
 import { mayDeliver } from '../../api/access14.js'
 import { investigationMethods, investigationPayload, investigationReply, investigationAnswer, verifyInvestigationCitations } from '../../api/investigation.js'
 import { originalExtension } from '../../api/sourceLibrary.js'
@@ -13,6 +14,8 @@ const props = defineProps({
   original: Function, disabled: Boolean, locale: { type: String, required: true },
 })
 const t = computed(() => investigationCopy(props.locale))
+const decision = computed(() => researchDecisionCopy(props.locale))
+const reopened = ref(false)
 const defaults = () => ({
   text: '', method: 'lexical', displays: [], limit: 10, effective: '', known: '',
   round: '', platform: '', start: '', end: '', restrict: false, selected: [],
@@ -52,6 +55,7 @@ function cancel() {
 }
 function clearResult() {
   cancel()
+  reopened.value = false
   result.value = comparison.value = null
   turns.value = []
   answer.value = requestId.value = turnId.value = ''
@@ -187,6 +191,7 @@ function reopen(compare) {
       anchor.value = 0
       view.value = 'history'
     } else {
+      reopened.value = true
       result.value = data
     }
   })
@@ -290,7 +295,8 @@ function original(c) {
 }
 function scope(item) {
   const q = item.request, copy = t.value
-  return [q.text, copy[item.status], copy[q.method], item.model, copy.effective + ' ' + item.effective,
+  return [q.text, decision.value.searched + ' ' + item.created_at, copy.method + ' · ' + copy[q.method],
+    item.model, decision.value.recorded + ' · ' + copy[item.status], copy.effective + ' ' + item.effective,
     copy.known + ' ' + item.known, ...item.coverage.map(row => copy[row.layer] + ' ' + row.display_graph_id),
     q.platform, q.round_number != null && copy.round + ' ' + q.round_number, q.source_node_id, q.target_node_id,
     q.evidence_ids && copy.selected + ' × ' + q.evidence_ids.length].filter(Boolean).join(' · ')
@@ -428,10 +434,11 @@ function exportRecord(json) {
       <button v-if="result" type="button" id="investigation-compare" :disabled="busy || !saved || saved === result.operation_id" @click="reopen(true)">{{ t.compare }}</button>
     </div>
     <p id="investigation-status" role="status" aria-live="polite" aria-atomic="true">
-      {{ pending ? t.loading : notice ? t[notice] : result ? t[result.status] : '' }}
+      {{ pending ? t.loading : notice ? t[notice] : result ? (reopened ? decision.previous + ' · ' + decision.recorded + ' · ' : '') + t[result.status] : '' }}
     </p>
     <article v-if="result" id="investigation-result" ref="report">
-      <h3>{{ t.current }}</h3>
+      <h3>{{ reopened ? decision.previous : t.current }}</h3>
+      <p v-if="reopened" class="archive-notice">{{ decision.warning }}</p>
       <p class="scope">{{ scope(result) }}</p>
       <small>{{ result.operation_id }} · {{ t.revision }} {{ result.project_revision }}</small>
       <details>
@@ -446,7 +453,7 @@ function exportRecord(json) {
         <small>SHA-256 · {{ result.digest }}</small>
       </details>
       <div v-if="result.conflicts.length" class="scope">
-        <strong>{{ t.competing }}</strong>
+        <strong>{{ reopened ? decision.recorded + ' · ' : '' }}{{ t.competing }}</strong>
         <ul v-for="(group,i) in result.conflicts" :key="i">
           <li v-for="id in group" :key="id">{{ t[edgeIndex.get(id).layer] }} · {{ edgeIndex.get(id).fact }}
             <small>{{ id }}</small>
@@ -540,8 +547,9 @@ function exportRecord(json) {
           <button type="button" @click="close">{{ t.close }} · {{ t.other }}</button>
         </div>
         <div class="panes">
-          <article v-for="(item,i) in panes" :key="item.operation_id" tabindex="0" :aria-label="i ? t.other : t.current" class="pane">
-            <strong>{{ i ? t.other : t.current }}</strong>
+          <article v-for="(item,i) in panes" :key="item.operation_id" tabindex="0" :aria-label="i || reopened ? decision.previous : t.current" class="pane">
+            <strong>{{ i || reopened ? decision.previous : t.current }}</strong>
+            <p v-if="i || reopened" class="archive-notice">{{ decision.warning }}</p>
             <p>{{ scope(item) }}</p>
             <small>{{ item.operation_id }}</small>
             <div v-for="h in item.history" :key="h.provider_id" class="entry">
@@ -606,6 +614,7 @@ function exportRecord(json) {
   border-radius: 8px; overflow-wrap: anywhere; line-height: 1.5;
 }
 .investigation * { box-sizing: border-box; min-width: 0; max-width: 100%; }
+.archive-notice { padding: 12px; border-inline-start: 4px solid var(--accent); background: var(--canvas); }
 h2 { margin: 0; font-size: 1.25rem; }
 h3, h4, p { margin: 8px 0; }
 fieldset, form { padding: 0; border: 0; margin: 12px 0 0; }

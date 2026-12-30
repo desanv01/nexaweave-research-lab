@@ -3,13 +3,22 @@ import AllowanceReview, { useAllowanceGate } from './AllowanceReview.js'
 import { uniqueJson } from '../../api/workbench.js'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { allRoundQuotasZero, configurationIdentity, LIVE_EVENTS, liveBridgeDraft, MAX_SELECTED_PREPARATION_EVIDENCE, pairedCheckpointRound, preparationIdentity, preparationInteger, preparationOptions, preparationSource, redditCheckpointText, newPreparationId, validatePreparationResult } from '../../api/simulationPreparation.js'
+import { workspaceCopyFor } from '../../i18n/workspace.js'
 import { populationTypeLabels } from '../../api/populationWorkbench.js'
 import { preparationCopyFor, preparationError, suggestedPlatforms } from '../../i18n/simulationPreparation.js'
-const props = defineProps({ methods: { type: Object, required: true }, connected: Boolean, busy: Boolean, resetVersion: { type: Number, default: 0 }, locale: { type: String, default: 'en' }, source: { type: Object, default: null }, inspected: { type: Object, default: null }, sourceCatalog: { type: Array, default: null }, displayGraphId: { type: String, default: '' }, typeLabels: { type: Array, default: () => [] } })
+const props = defineProps({ journey: Boolean, methods: { type: Object, required: true }, connected: Boolean, busy: Boolean, resetVersion: { type: Number, default: 0 }, locale: { type: String, default: 'en' }, source: { type: Object, default: null }, inspected: { type: Object, default: null }, sourceCatalog: { type: Array, default: null }, displayGraphId: { type: String, default: '' }, typeLabels: { type: Array, default: () => [] } })
 const emit = defineEmits(['ready', 'cleared'])
 const copy = computed(() => preparationCopyFor(props.locale)), labels = computed(() => populationTypeLabels(props.typeLabels))
 const selected = ref([]), maximum = ref('10'), seed = ref('0'), rounds = ref('10'), requirement = ref(''), twitter = ref(true), reddit = ref(false)
 const selectedExtras = ref([])
+const ui = computed(() => workspaceCopyFor(props.locale))
+const draftName = ref(''), advancedSettings = ref(null)
+const summary = computed(() => ({
+  platforms: redditCheckpoint.value ? ['reddit'] : [twitter.value && 'twitter', reddit.value && 'reddit'].filter(Boolean),
+  max_agents: maximum.value, max_rounds: redditCheckpoint.value ? '1' : rounds.value,
+  seed: seed.value, simulation_requirement: requirement.value,
+}))
+defineExpose({ summary })
 const redditCheckpoint = ref(false), poster = ref('0'), seedPost = ref(''), comment = ref('')
 const checkpointReviewed = ref(false), reviewForm = ref(null)
 const seedTransfer = ref(false), seedOrdinal = ref(''), seedTransferReviewed = ref(false)
@@ -377,6 +386,7 @@ function clear() {
   clearProfile()
   clearConfiguration()
   lifetime++; reviewEpoch++; plan.value = null; durable.value = null; attempted.value = false; pending.value = false
+  draftName.value = ''
   selected.value = []; selectedExtras.value = []; maximum.value = '10'; seed.value = '0'; rounds.value = '10'; requirement.value = ''; twitter.value = true; reddit.value = false
   redditCheckpoint.value = false; poster.value = '0'; seedPost.value = ''; comment.value = ''; checkpointReviewed.value = false
   seedTransfer.value = false; seedOrdinal.value = ''; seedTransferReviewed.value = false
@@ -447,7 +457,9 @@ async function review() {
   if (invalidCut.value || Object.values(checkpointInvalid.value).some(Boolean) || seedOrdinalError.value || seedDelayError.value ||
       liveMode.value && Object.keys(liveDraft.value.errors).length) {
     await nextTick()
-    reviewForm.value?.querySelector('[aria-invalid="true"]')?.focus()
+    const issue = reviewForm.value?.querySelector('[aria-invalid="true"]')
+    if (advancedSettings.value?.contains(issue)) advancedSettings.value.open = true
+    issue?.focus()
     return
   }
   clearProfile()
@@ -573,10 +585,40 @@ async function inspectConfiguration(event) {
 </script>
 <template>
   <section class="preparation-workbench" :lang="locale" aria-labelledby="preparation-title">
-    <h2 id="preparation-title">{{ copy.title }}</h2><p>{{ copy.intro }}</p>
+    <h2 id="preparation-title" tabindex="-1">{{ copy.title }}</h2><p>{{ copy.intro }}</p>
     <p v-if="source" class="source"><strong>{{ copy.source }}</strong>: {{ source.source_name }}<br><span class="mono">{{ source.source_revision }}</span></p><p v-else>{{ copy.selectSource }}</p>
-    <form ref="reviewForm" @submit.prevent="review">
+    <div :class="{ 'draft-layout': journey }">
+    <form ref="reviewForm" @submit.prevent="review" @invalid.capture="advancedSettings?.contains($event.target) && (advancedSettings.open = true)">
+      <label v-if="journey" for="draft-name">{{ ui.name }}<input id="draft-name" type="text" autocomplete="off" maxlength="120" v-model="draftName"></label>
       <fieldset :disabled="locked || !source"><legend>{{ copy.review }}</legend>
+        <fieldset class="type-choices"><legend>{{ copy.types }}</legend><label v-for="name in labels" :key="name"><input v-model="selected" type="checkbox" :value="name">{{ name }}</label></fieldset>
+        <label class="checkpoint-choice" for="preparation-reddit-checkpoint"><input id="preparation-reddit-checkpoint" v-model="redditCheckpoint" type="checkbox"> {{ copy.redditCheckpoint.label }}</label>
+        <p v-if="redditCheckpoint" id="preparation-reddit-help" class="limitations">{{ copy.redditCheckpoint.help }}</p>
+        <div class="options">
+          <label for="preparation-maximum">{{ copy.maximum }} ({{ redditCheckpoint ? '2–8' : '1–100' }})
+            <input id="preparation-maximum" v-model="maximum" inputmode="numeric" type="text" :required="!redditCheckpoint" maxlength="3" :aria-invalid="checkpointError('maximum') || undefined" :aria-describedby="checkpointError('maximum') ? 'preparation-reddit-maximum-error' : undefined">
+            <span v-if="checkpointError('maximum')" id="preparation-reddit-maximum-error" class="feedback">{{ copy.redditCheckpoint.maximumError }}</span>
+          </label>
+          <label for="preparation-seed">{{ copy.seed }} (0–4294967295)<input id="preparation-seed" v-model="seed" inputmode="numeric" type="text" required maxlength="10"></label>
+          <label v-if="!redditCheckpoint" for="preparation-rounds">{{ copy.rounds }} (1–24)<input id="preparation-rounds" v-model="rounds" inputmode="numeric" type="text" required maxlength="2"></label>
+        </div>
+        <fieldset v-if="!redditCheckpoint" class="platforms"><legend>{{ copy.platforms }}</legend><label><input v-model="twitter" type="checkbox">Twitter</label><label><input v-model="reddit" type="checkbox">Reddit</label></fieldset>
+        <fieldset v-else class="reddit-checkpoint" aria-describedby="preparation-reddit-help">
+          <legend>{{ copy.redditCheckpoint.label }}</legend>
+          <label for="preparation-reddit-poster">{{ copy.redditCheckpoint.poster }}
+            <input id="preparation-reddit-poster" v-model="poster" type="text" inputmode="numeric" maxlength="1" :aria-invalid="checkpointError('poster') || undefined" :aria-describedby="checkpointError('poster') ? 'preparation-reddit-poster-error' : undefined">
+            <span v-if="checkpointError('poster')" id="preparation-reddit-poster-error" class="feedback">{{ copy.redditCheckpoint.posterError }}</span>
+          </label>
+          <label for="preparation-reddit-post">{{ copy.redditCheckpoint.post }}
+            <input id="preparation-reddit-post" v-model="seedPost" type="text" maxlength="512" :aria-invalid="checkpointError('post') || undefined" :aria-describedby="checkpointError('post') ? 'preparation-reddit-post-error' : undefined">
+            <span v-if="checkpointError('post')" id="preparation-reddit-post-error" class="feedback">{{ copy.redditCheckpoint.textError }}</span>
+          </label>
+          <label for="preparation-reddit-comment">{{ copy.redditCheckpoint.comment }}
+            <input id="preparation-reddit-comment" v-model="comment" type="text" maxlength="512" :aria-invalid="checkpointError('comment') || undefined" :aria-describedby="checkpointError('comment') ? 'preparation-reddit-comment-error' : undefined">
+            <span v-if="checkpointError('comment')" id="preparation-reddit-comment-error" class="feedback">{{ copy.redditCheckpoint.textError }}</span>
+          </label>
+        </fieldset>
+        <label for="preparation-requirement">{{ copy.requirement }}<textarea id="preparation-requirement" v-model="requirement" rows="3" required maxlength="16384" aria-describedby="preparation-assumptions"></textarea></label>
         <fieldset class="preparation-sources" aria-describedby="preparation-sources-help"><legend>{{ copy.additionalSources }}</legend><p id="preparation-sources-help" class="limitations">{{ copy.sourcesHint }}</p><p v-if="!additionalSources.length" class="limitations">{{ copy.noAdditionalSources }}</p><label v-for="item in additionalSources" :key="item.source_revision" class="source-choice"><input v-model="selectedExtras" class="preparation-source-checkbox" type="checkbox" :value="item.source_revision" :disabled="selectedExtras.length >= 99 && !selectedExtras.includes(item.source_revision)"><span>{{ item.source_name }}<br><span class="mono">{{ item.source_revision }}</span></span></label></fieldset>
         <details ref="passageDisclosure" class="preparation-passage-context">
           <summary>{{ copy.passageContext.title }} · {{ copy.passageContext[sourceMode] }}</summary>
@@ -622,33 +664,8 @@ async function inspectConfiguration(event) {
             </section>
           </template>
         </details>
-        <fieldset class="type-choices"><legend>{{ copy.types }}</legend><label v-for="name in labels" :key="name"><input v-model="selected" type="checkbox" :value="name">{{ name }}</label></fieldset>
-        <label class="checkpoint-choice" for="preparation-reddit-checkpoint"><input id="preparation-reddit-checkpoint" v-model="redditCheckpoint" type="checkbox"> {{ copy.redditCheckpoint.label }}</label>
-        <p v-if="redditCheckpoint" id="preparation-reddit-help" class="limitations">{{ copy.redditCheckpoint.help }}</p>
-        <div class="options">
-          <label for="preparation-maximum">{{ copy.maximum }} ({{ redditCheckpoint ? '2–8' : '1–100' }})
-            <input id="preparation-maximum" v-model="maximum" inputmode="numeric" type="text" :required="!redditCheckpoint" maxlength="3" :aria-invalid="checkpointError('maximum') || undefined" :aria-describedby="checkpointError('maximum') ? 'preparation-reddit-maximum-error' : undefined">
-            <span v-if="checkpointError('maximum')" id="preparation-reddit-maximum-error" class="feedback">{{ copy.redditCheckpoint.maximumError }}</span>
-          </label>
-          <label for="preparation-seed">{{ copy.seed }} (0–4294967295)<input id="preparation-seed" v-model="seed" inputmode="numeric" type="text" required maxlength="10"></label>
-          <label v-if="!redditCheckpoint" for="preparation-rounds">{{ copy.rounds }} (1–24)<input id="preparation-rounds" v-model="rounds" inputmode="numeric" type="text" required maxlength="2"></label>
-        </div>
-        <fieldset v-if="!redditCheckpoint" class="platforms"><legend>{{ copy.platforms }}</legend><label><input v-model="twitter" type="checkbox">Twitter</label><label><input v-model="reddit" type="checkbox">Reddit</label></fieldset>
-        <fieldset v-else class="reddit-checkpoint" aria-describedby="preparation-reddit-help">
-          <legend>{{ copy.redditCheckpoint.label }}</legend>
-          <label for="preparation-reddit-poster">{{ copy.redditCheckpoint.poster }}
-            <input id="preparation-reddit-poster" v-model="poster" type="text" inputmode="numeric" maxlength="1" :aria-invalid="checkpointError('poster') || undefined" :aria-describedby="checkpointError('poster') ? 'preparation-reddit-poster-error' : undefined">
-            <span v-if="checkpointError('poster')" id="preparation-reddit-poster-error" class="feedback">{{ copy.redditCheckpoint.posterError }}</span>
-          </label>
-          <label for="preparation-reddit-post">{{ copy.redditCheckpoint.post }}
-            <input id="preparation-reddit-post" v-model="seedPost" type="text" maxlength="512" :aria-invalid="checkpointError('post') || undefined" :aria-describedby="checkpointError('post') ? 'preparation-reddit-post-error' : undefined">
-            <span v-if="checkpointError('post')" id="preparation-reddit-post-error" class="feedback">{{ copy.redditCheckpoint.textError }}</span>
-          </label>
-          <label for="preparation-reddit-comment">{{ copy.redditCheckpoint.comment }}
-            <input id="preparation-reddit-comment" v-model="comment" type="text" maxlength="512" :aria-invalid="checkpointError('comment') || undefined" :aria-describedby="checkpointError('comment') ? 'preparation-reddit-comment-error' : undefined">
-            <span v-if="checkpointError('comment')" id="preparation-reddit-comment-error" class="feedback">{{ copy.redditCheckpoint.textError }}</span>
-          </label>
-        </fieldset>
+        <details class="advance-preparation" ref="advancedSettings" open>
+          <summary>{{ ui.advanced }}</summary>
         <div v-if="canTransferSeed">
           <label v-if="pairedLimit || pairedCut" for="preparation-paired-checkpoint-round">
             {{ copy.pairedCheckpoint.label }} {{ pairedLimit ? copy.pairedCheckpoint.range(pairedLimit) : '' }}
@@ -781,10 +798,29 @@ async function inspectConfiguration(event) {
             <button type="button" :disabled="controls.actors.length>=Number(maximum)" @click="controls.actors.push({id:controls.actors.length,hours:'8,9,10,11,12,13,14,15,16,17,18,19,20,21,22',offset:0,probability:50})">{{ controlLabels[16] }} · {{ controlLabels[9] }}</button>
           </template>
         </fieldset>
-        <label for="preparation-requirement">{{ copy.requirement }}<textarea id="preparation-requirement" v-model="requirement" rows="3" required maxlength="16384" aria-describedby="preparation-assumptions"></textarea></label>
-        <div class="actions"><button class="primary review" type="submit">{{ copy.review }}</button><button v-if="!redditCheckpoint" class="suggest" type="button" :disabled="!requirement.trim()" @click="suggest">{{ copy.suggest }}</button></div>
+        </details>
+        <div class="actions"><button class="primary review" type="submit">{{ journey ? ui.readiness : copy.review }}</button><button v-if="!redditCheckpoint" class="suggest" type="button" :disabled="!requirement.trim()" @click="suggest">{{ copy.suggest }}</button></div>
       </fieldset>
     </form>
+    <aside v-if="journey" class="draft-summary" :aria-label="ui.preview">
+      <h3>{{ draftName.trim() || ui.preview }}</h3>
+      <p v-if="!source">{{ copy.selectSource }}</p>
+      <p v-else>{{ source.source_name }} · {{ includedSources.length }} {{ copy.frozenSources }}</p>
+      <dl>
+        <dt>{{ copy.platforms }}</dt><dd>{{ summary.platforms.join(', ') || ui.blocked }}</dd>
+        <dt>{{ copy.rounds }}</dt><dd>{{ summary.max_rounds || '—' }}</dd>
+        <dt>{{ copy.maximum }}</dt><dd>{{ summary.max_agents || '—' }}</dd>
+        <dt v-if="sourceMode === 'selected'">{{ copy.passageContext.title }}</dt><dd v-if="sourceMode === 'selected'">{{ passageTotal }}</dd>
+      </dl>
+      <template v-if="plan">
+        <strong>{{ copy.states[plan.state] }}</strong>
+        <p>{{ copy.actors }} · {{ plan.actors.length }}</p>
+        <p>{{ plan.actors.slice(0, 5).map(actor => actor.name).join(', ') }}{{ plan.actors.length > 5 ? '…' : '' }}</p>
+        <p>{{ copy.ceiling }} · {{ plan.authorization.ceiling_microusd ?? '—' }}</p>
+      </template>
+      <p v-else>{{ ui.estimate }}</p>
+    </aside>
+    </div>
     <p id="preparation-assumptions" class="limitations">{{ copy.assumptions }}</p><p class="limitations">{{ copy.snapshot }}</p><p class="limitations">{{ copy.reservation }}</p><p class="limitations">{{ copy.disconnected }}</p>
     <p ref="feedback" class="feedback" role="status" aria-live="polite" aria-atomic="true" tabindex="-1"><span v-if="pending">{{ copy.pending }}</span><span v-else-if="error">{{ preparationError(copy, error) }}</span><span v-if="suggestion && !pending && !error"> {{ copy[suggestion] }}</span><span v-if="notice"> {{ copy[notice] }}</span><span v-if="!pending && !error && plan"> {{ copy.states[plan.state] }}</span></p>
     <article v-for="record in records" :key="record.key" class="plan" :aria-label="record.key === 'durable' ? copy.recovered : copy.review">
@@ -945,6 +981,20 @@ async function inspectConfiguration(event) {
   </section>
 </template>
 <style scoped>
+.draft-layout { display:grid; gap:16px 24px; align-items:start; container-type:inline-size }
+.draft-layout form { min-width: 0 }
+.draft-summary { background: var(--canvas); padding: 16px; border-radius: 8px; border-top: 3px solid var(--primary); font-variant-numeric: tabular-nums }
+.draft-summary dl { display: block }
+.draft-summary dd { font-weight: 600 }
+.draft-summary dt { color: var(--muted); font-size: .94rem }
+.draft-layout .advance-preparation { margin-block: 16px; border-block: 1px solid var(--border) }
+.draft-layout .advance-preparation summary { color: var(--primary); font-weight: 600 }
+.draft-layout .options { grid-template-columns:repeat(auto-fit,minmax(min(100%,11rem),1fr)) }
+.preparation-workbench { container: draft / inline-size }
+@container draft (min-width: 56rem) {
+  .draft-layout { grid-template-columns: minmax(0,1fr) minmax(16rem,29%) }
+  .draft-summary { position: sticky; top: 12px; max-height: calc(100dvh - 24px); overflow: auto }
+}
 .restore-preparation{border-top:1px solid var(--border,#b9c4d2);margin-top:20px;padding-top:8px}
 .preparation-passage-modes input{width:20px;min-height:20px}
 .preparation-passage-group{border-top:1px solid var(--border,#b9c4d2);padding-block:8px}

@@ -1,4 +1,7 @@
 <script setup>
+import { FileReceipt, useDelivery } from './fileDelivery.js'
+import { PassagePositions, highlightedParts, passagePositions } from './passageDetails.js'
+import { readerCopy } from '../../i18n/evidenceReader.js'
 import { mayDeliver } from '../../api/access14.js'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { documentCopy } from '../../i18n/documentEvidence.js'
@@ -8,6 +11,8 @@ import { copyFor } from '../../i18n/workbench.js'
 import { sourceRevisionRecoveryCopyFor } from '../../i18n/sourceRevisionRecovery.js'
 const props = defineProps({ methods: { type: Object, required: true }, connected: Boolean, busy: Boolean, resetVersion: Number, locale: { type: String, default: 'en' } })
 const emit = defineEmits(['inspected', 'catalog'])
+const reader = computed(() => readerCopy(props.locale))
+const fileJob = useDelivery()
 const copy = computed(() => copyFor(props.locale).sources)
 const recoveryCopy = computed(() => sourceRevisionRecoveryCopyFor(props.locale))
 const windowData = ref(null), loadedAt = ref(''), inspected = ref(null), receipt = ref(null)
@@ -66,6 +71,7 @@ function errorText() {
 }
 function clearDraft() { name.value = ''; draft.value = ''; selectedFile.value = null; prepared.value = null; if (fileInput.value) fileInput.value.value = '' }
 function clearAll() {
+  fileJob.reset()
   emit('catalog', null)
   originalAbort?.abort(); originalAbort = null
   originalOperation = null
@@ -78,6 +84,7 @@ function clearAll() {
 watch(() => [props.connected, props.resetVersion], clearAll, { flush: 'sync' })
 watch([name, draft, inputMode, selectedFile], () => { prepared.value = null; if (preparing.value) { generation++; preparing.value = false } })
 watch(originalRevision, value => {
+  fileJob.reset()
   originalInfo.value = null
   if (originalOperation && value.trim() !== originalOperation.revision) {
     originalOperation.controller.abort()
@@ -258,11 +265,20 @@ function originalRead() {
   const expectedBinary = { ...originalInfo.value.binary }
   originalAbort?.abort(); originalAbort = new AbortController()
   const controller = originalAbort, signal = controller.signal
+  const job = fileJob.begin('fetching', expectedSource.source_name)
   originalOperation = { controller, revision }
-  return read(() => props.methods.originalRead({ source_revision: revision }, { signal }), async (data, current) => {
+  return read(async () => {
+    try {
+      return await props.methods.originalRead({ source_revision: revision }, { signal })
+    } catch (error) { job.fail(error); throw error }
+  }, async (data, current) => {
+    job.step('checking')
     await validateSourceOriginalResult('sourceOriginalRead', data, { source_revision: revision, project_id: expectedSource.project_id })
     if (!current() || signal.aborted || originalOperation?.controller !== controller || originalRevision.value.trim() !== revision) return
-    if (!await mayDeliver() || !current() || signal.aborted || originalOperation?.controller !== controller || originalRevision.value.trim() !== revision) return
+    job.step('authorizing')
+    const allowed = await mayDeliver()
+    if (!current() || signal.aborted || originalOperation?.controller !== controller || originalRevision.value.trim() !== revision) return
+    if (!allowed) { job.finish('denied'); originalInfo.value = null; return }
     if (!originalInfo.value || originalInfo.value.source.source_revision !== revision
       || Object.keys(expectedSource).some(key => data.source[key] !== expectedSource[key] || originalInfo.value.source[key] !== expectedSource[key])
       || data.binary.media_type !== expectedBinary.media_type || data.binary.sha256 !== expectedBinary.sha256 || data.binary.byte_length !== expectedBinary.byte_length
@@ -271,15 +287,21 @@ function originalRead() {
     if (originalUrl) URL.revokeObjectURL(originalUrl)
     originalUrl = URL.createObjectURL(new Blob([bytes], { type: expectedBinary.media_type }))
     const url = originalUrl
+    let handedOff = false
     try {
       const link = document.createElement('a')
-      link.href = url; link.download = `${revision}.${originalExtension(expectedBinary.media_type)}`; link.click()
+      link.href = url; link.download = revision + '.' + originalExtension(expectedBinary.media_type); link.click()
+      handedOff = true
+      job.finish('requested', { name: link.download, size: bytes.byteLength, sha256: expectedBinary.sha256 })
     } finally {
       if (originalUrl === url) originalUrl = null
-      URL.revokeObjectURL(url)
+      if (handedOff) setTimeout(() => URL.revokeObjectURL(url), 0)
+      else URL.revokeObjectURL(url)
     }
-    message.value = 'saved'
-  }).finally(() => { if (originalOperation?.controller === controller) originalOperation = null })
+  }).finally(() => {
+    if (job.current()) job.finish('interrupted')
+    if (originalOperation?.controller === controller) originalOperation = null
+  })
 }
 function discard() { if (disabled.value) return; generation++; clearDraft(); message.value = ''; error.value = '' }
 const search = ref(''), selectedOnly = ref(false), chosen = ref([]), matches = ref(null)
@@ -310,6 +332,13 @@ function findPassages() {
     matches.value = { rows, scan }
   })
 }
+const excerpts = computed(() => highlightedParts(excerpt.value, search.value))
+const positions = computed(() => passagePositions(inspected.value?.source, activePassage.value, excerpt.value, originalInfo.value))
+function viewPositions() {
+  if (disabled.value || !inspected.value) return
+  originalRevision.value = inspected.value.source.source_revision
+  return originalMetadata()
+}
 async function selectPassage(p, event) { passageReturnFocus = event.currentTarget; activePassage.value = p; await nextTick(); excerptPanel.value?.focus() }
 async function closePassage() { activePassage.value = null; await nextTick(); passageReturnFocus?.focus() }
 async function closeInspection() { inspected.value = null; activePassage.value = null; await nextTick(); inspectorReturnFocus?.focus() }
@@ -325,7 +354,8 @@ async function closeInspection() { inspected.value = null; activePassage.value =
       <p v-if="windowData.has_more" class="notice">{{ copy.more }}</p><p v-if="!windowData.sources.length">{{ copy.empty }}</p>
       <ul class="source-list"><li v-for="source in windowData.sources" :key="source.source_revision">
         <button type="button" :disabled="disabled" @click="inspect(source, $event)">{{ copy.select }}: {{ source.source_name }}</button>
-        <dl><dt>{{ copy.revision }}</dt><dd class="mono">{{ source.source_revision }}</dd><dt>{{ copy.digest }}</dt><dd class="mono">{{ source.text_sha256 }}</dd><dt>{{ copy.bytes }}</dt><dd>{{ source.byte_length }}</dd><dt>{{ copy.codepoints }}</dt><dd>{{ source.codepoint_length }}</dd><dt>{{ copy.recorded }}</dt><dd><time>{{ source.recorded_at }}</time></dd></dl>
+        <details><summary>{{ reader.edition }} · {{ source.source_revision.slice(0, 8) }} · {{ source.recorded_at }}</summary>
+        <dl><dt>{{ copy.revision }}</dt><dd class="mono">{{ source.source_revision }}</dd><dt>{{ copy.digest }}</dt><dd class="mono">{{ source.text_sha256 }}</dd><dt>{{ copy.bytes }}</dt><dd>{{ source.byte_length }}</dd><dt>{{ copy.codepoints }}</dt><dd>{{ source.codepoint_length }}</dd><dt>{{ copy.recorded }}</dt><dd><time>{{ source.recorded_at }}</time></dd></dl></details>
       </li></ul>
     </div>
     <form class="source-form" @submit.prevent="prepare">
@@ -385,6 +415,7 @@ async function closeInspection() { inspected.value = null; activePassage.value =
       </li></ol>
     </details>
     <div class="source-form"><h3>{{ copy.originalTitle }}</h3><p id="source-original-help" class="help">{{ copy.originalNotice }}</p><label for="source-original-revision">{{ copy.revision }}<input id="source-original-revision" v-model="originalRevision" autocomplete="off" spellcheck="false" aria-describedby="source-original-help source-feedback"></label><div class="source-actions"><button type="button" :disabled="disabled || !methods.originalMetadata" @click="originalMetadata">{{ copy.originalLookup }}</button><button v-if="originalInfo" type="button" :disabled="disabled || !methods.originalRead" @click="originalRead">{{ copy.originalDownload }}</button></div><dl v-if="originalInfo"><dt>{{ copy.inputDigest }}</dt><dd class="mono">{{ originalInfo.binary.sha256 }}</dd><dt>{{ copy.bytes }}</dt><dd>{{ originalInfo.binary.byte_length }}</dd></dl></div>
+    <FileReceipt :row="fileJob.receipt.value" :locale="locale" />
     <div class="source-actions"><button type="button" :disabled="disabled" @click="discard">{{ copy.discard }}</button></div>
     <div v-if="attempt" class="attempt"><h3>{{ attempt.uncertain ? copy.uncertain : copy.revision }}</h3><p>{{ attempt.source_name }}</p><dl><dt>{{ copy.revision }}</dt><dd class="mono">{{ attempt.source_revision }}</dd><dt>{{ copy.inputDigest }}</dt><dd class="mono">{{ attempt.input_sha256 }}</dd></dl><button type="button" :disabled="disabled" @click="inspect(attempt, $event)">{{ copy.inspectAttempt }}</button></div>
     <article v-if="receipt" class="receipt"><h3>{{ copy.receipt }}</h3><p>{{ receipt.source.source_name }}</p><dl><dt>{{ copy.revision }}</dt><dd class="mono">{{ receipt.source.source_revision }}</dd><dt>{{ copy.digest }}</dt><dd class="mono">{{ receipt.source.text_sha256 }}</dd><dt>{{ copy.bytes }}</dt><dd>{{ receipt.source.byte_length }}</dd><dt>{{ copy.codepoints }}</dt><dd>{{ receipt.source.codepoint_length }}</dd><dt>{{ copy.recorded }}</dt><dd><time>{{ receipt.source.recorded_at }}</time></dd></dl><p class="notice">{{ receipt.binary_retained ? docs.saved : copy.flags }}</p><p>{{ copy.noGraph }}</p><h4>{{ copy.extraction }}</h4><p>{{ receipt.binary_retained && receipt.extraction.format === 'pdf' ? (receipt.extraction.ocr_performed ? copy.originalOcrExtraction : copy.originalExtraction) : receipt.extraction.format === 'pdf' ? copy.pdfExtraction : receipt.extraction.format === 'docx' ? copy.docxExtraction : copy.textExtraction }}</p><dl><dt>{{ copy.format }}</dt><dd>{{ receipt.extraction.format }}</dd><dt>{{ copy.inputDigest }}</dt><dd class="mono">{{ receipt.extraction.input_sha256 }}</dd></dl>
@@ -426,13 +457,26 @@ async function closeInspection() { inspected.value = null; activePassage.value =
         </ol>
       </form>
       <details><summary>{{ copy.exact }} </summary><pre class="exact-text">{{ inspected.text }}</pre></details>
-      <h4>{{ copy.passages }}</h4><p v-if="!inspected.passages.length">{{ copy.noPassages }}</p><ol><li v-for="p in inspected.passages" :key="p.evidence_id"><button type="button" :aria-expanded="activePassage?.evidence_id === p.evidence_id" aria-controls="source-excerpt" @click="selectPassage(p, $event)"><span v-if="p.page !== null">{{ copy.page }} {{ p.page }} · </span>{{ p.start }}–{{ p.end }} · {{ p.evidence_id }}</button></li></ol>
-      <div v-if="activePassage" id="source-excerpt" ref="excerptPanel" class="source-excerpt" tabindex="-1" @keydown.esc.stop.prevent="closePassage"><dl><dt>{{ copy.evidence }}</dt><dd class="mono">{{ activePassage.evidence_id }}</dd><dt>{{ copy.offsets }}</dt><dd>{{ activePassage.start }}–{{ activePassage.end }}</dd><dt>{{ copy.page }}</dt><dd>{{ activePassage.page ?? copy.unknownLayout }}</dd><dt>{{ copy.excerptDigest }}</dt><dd class="mono">{{ activePassage.excerpt_sha256 }}</dd></dl><pre class="excerpt-text">{{ excerpt }}</pre><button type="button" @click="closePassage">{{ copy.close }}</button></div>
+      <h4>{{ copy.passages }}</h4><p v-if="!inspected.passages.length">{{ copy.noPassages }}</p><ol><li v-for="p in inspected.passages" :key="p.evidence_id"><button type="button" :aria-expanded="activePassage?.evidence_id === p.evidence_id" aria-controls="source-excerpt" @click="selectPassage(p, $event)"><span v-if="p.page !== null">{{ copy.page }} {{ p.page }} · </span>{{ p.start }}–{{ p.end }} · <span class="passage-id">{{ p.evidence_id }}</span></button></li></ol>
+      <div v-if="activePassage" id="source-excerpt" ref="excerptPanel" class="source-excerpt" tabindex="-1" @keydown.esc.stop.prevent="closePassage">
+        <h4>{{ inspected.source.source_name }} · {{ reader.edition }} {{ inspected.source.source_revision.slice(0, 8) }}
+          <span v-if="activePassage.page"> · {{ copy.page }} {{ activePassage.page }}</span>
+        </h4>
+        <pre class="excerpt-text"><template v-for="(part, i) in excerpts" :key="i"><mark v-if="i % 2">{{ part }}</mark><template v-else>{{ part }}</template></template></pre>
+        <PassagePositions :positions="positions" :locale="locale" />
+        <button v-if="methods.originalMetadata && originalInfo?.source.source_revision !== inspected.source.source_revision"
+          type="button" :disabled="disabled" @click="viewPositions">{{ reader.positions }}</button>
+        <details open><summary>{{ reader.exact }}</summary><dl><dt>{{ copy.evidence }}</dt><dd class="mono">{{ activePassage.evidence_id }}</dd><dt>{{ copy.offsets }}</dt><dd>{{ activePassage.start }}–{{ activePassage.end }}</dd><dt>{{ copy.page }}</dt><dd>{{ activePassage.page ?? copy.unknownLayout }}</dd><dt>{{ copy.excerptDigest }}</dt><dd class="mono">{{ activePassage.excerpt_sha256 }}</dd></dl></details><button type="button" @click="closePassage">{{ copy.close }}</button></div>
       <button type="button" @click="closeInspection">{{ copy.close }}</button>
     </article>
   </section>
 </template>
 <style scoped>
+.excerpt-text mark { color:#302307; background:#fce7a5; font-weight:650; }
+.source-excerpt { overflow-wrap:anywhere; }
+.passage-id { display:inline-block; vertical-align:bottom; max-width:10ch; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.source-excerpt .excerpt-text { font:1.075rem/1.65 system-ui,sans-serif; max-width:70ch; }
+
 .passage-search fieldset{display:grid;gap:.75rem;min-width:0;padding:1rem;border:1px solid var(--border)}
 .passage-search label{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem}
 .passage-search input,.passage-search select{min-width:0;max-width:100%;padding:.5rem;background:var(--surface);color:inherit;font:inherit}

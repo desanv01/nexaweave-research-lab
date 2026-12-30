@@ -273,6 +273,29 @@ test('mounted manual recovery displays the exact signed-64 ceiling without JSON 
   const m = mount({ methods: { status: async () => known, clear: () => {} } })
   try { await recover(m, known); assert.ok(m.root.textContent.includes('9223372036854775807')); m.root.querySelector('.report-refresh').click(); await waitFor(() => m.root.querySelector('section').getAttribute('aria-busy') === 'false'); assert.ok(m.root.querySelector('.report-record')); assert.equal(m.root.querySelector('.report-start'), null) } finally { m.cleanup() }
 })
+test('direct report save reads once, coalesces clicks and respects loss of access', async () => {
+  const known = done(), hooks = observeDownloads()
+  let reads = 0
+  const m = mount({ methods: { status: async () => known, clear: () => {},
+    download: async payload => {
+      if (++reads > 1) throw { code: 'unauthorized' }
+      return downloadReply(known, payload)
+    } } })
+  try {
+    await recover(m)
+    const save = m.root.querySelector('.report-save-now')
+    save.click(); save.click()
+    await waitFor(() => hooks.revoked.length === 1)
+    assert.equal(reads, 1)
+    assert.equal(await hooks.created[0].text(), prose)
+    assert.equal(hooks.clicked[0].name, 'full_report.md')
+    save.click()
+    await waitFor(() => !m.root.querySelector('.report-save-now'))
+    assert.equal(reads, 2)
+    assert.equal(hooks.clicked.length, 1)
+    assert.ok(!m.root.textContent.includes(known.report_id))
+  } finally { m.cleanup(); hooks.restore() }
+})
 test('Markdown stays inert and Save verifies the same report before issuing a transient URL', async () => {
   const hooks = observeDownloads(), calls = []
   const known = done(), m = mount({ methods: { status: async () => known, read: async () => ({ schema_version: 1, report: known, content: prose }),

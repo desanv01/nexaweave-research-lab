@@ -2,19 +2,30 @@
 import AllowanceReview, { useAllowanceGate } from './AllowanceReview.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { filters, allowsVisit, validOperationId, sameOperation } from '../../api/recentOperations.js'
+import { workspaceCopyFor } from '../../i18n/workspace.js'
+import { theme, themes, saveTheme } from '../../store/workspaceTheme.js'
 import { observableNativeLaunch } from '../../api/nativeLaunch.js'
 import { operationsCopyFor } from '../../i18n/recentOperations.js'
 
 const props = defineProps({
+  active: { type: Boolean, default: true },
   graph: { type: String, required: true }, methods: { type: Object, required: true },
   locale: { type: String, default: 'en' }, busy: Boolean, resetVersion: Number, context: Object,
 })
-const emit = defineEmits(['close'])
+const emit = defineEmits(['close', 'preparation', 'run'])
+const ui = computed(() => workspaceCopyFor(props.locale))
+const refreshed = ref(null)
+const pagingSelections = new Map()
+function focusRecord() {
+  if (detail.value && selected.value) inspector.value?.focus()
+  else (panel.value?.querySelector('.operation-row[aria-current=true]') || heading.value)?.focus()
+}
+defineExpose({ focusRecord })
 const copy = computed(() => operationsCopyFor(props.locale))
 const rows = shallowRef([]), chosen = shallowRef(null), proof = shallowRef(null)
 const filter = ref('all'), search = ref(''), order = ref('newest'), manual = ref(false), lookup = ref(''), exactId = ref('')
 const cursors = ref([null]), next = ref(null), pending = ref(false), error = ref(''), message = ref(''), stale = ref(false)
-const detail = ref(false), returned = ref(false), theme = ref('system'), width = ref(40)
+const detail = ref(false), returned = ref(false), width = ref(40)
 const panel = ref(null), heading = ref(null), inspector = ref(null), idField = ref(null), feedback = ref(null)
 const dialog = ref(null), confirmTarget = shallowRef(null)
 const nativeDialog = ref(null), nativeTarget = shallowRef(null)
@@ -43,21 +54,16 @@ const selected = computed(() => visible.value.find(row => sameOperation(row, cho
 const tone = state => ['completed', 'verified', 'closed', 'settled', 'released', 'ready'].includes(state) ? 'ok'
   : state === 'failed' ? 'bad' : ['unknown', 'reply_missing', 'held', 'pending', 'cancel_requested', 'stopping'].includes(state) ? 'warn' : 'normal'
 function reason(row) {
+  if (['failed', 'cancelled'].includes(row.work)) return row.work
   if (row.delivery === 'reply_missing') return 'lost'
   if (row.work === 'cancel_requested') return 'cancelling'
   if (row.charge === 'held') return 'held'
   if (['pending', 'stopping'].includes(row.cleanup)) return 'cleanup'
   if (fields.some(key => row[key] === 'unknown')) return 'unknown'
-  if (['failed', 'cancelled'].includes(row.work)) return row.work
   return ['running', 'queued', 'starting'].includes(row.work) ? 'active' : 'done'
 }
 const actions = computed(() => selected.value ? Object.keys(copy.value.actions).filter(action =>
   selected.value.actions.includes(action) && (action === 'check' || (!stale.value && allowsVisit(selected.value, action)))) : [])
-const themeKey = 'nexaweave.operations.appearance'
-const themes = ['system', 'light', 'dark']
-function saveTheme() {
-  try { localStorage.setItem(themeKey, theme.value) } catch { /* storage optional */ }
-}
 let owner = null
 function retire() {
   owner?.abort()
@@ -70,16 +76,29 @@ function retire() {
   proof.value = null
   returned.value = false
 }
+let needsRefresh = true
 function reset() {
+  needsRefresh = true
   retire()
   rows.value = []
+  refreshed.value = null
+  pagingSelections.clear()
   chosen.value = next.value = null
   cursors.value = [null]
   filter.value = 'all'
   lookup.value = exactId.value = search.value = message.value = error.value = ''
   stale.value = manual.value = detail.value = false
 }
-watch([() => props.graph, () => props.context, () => props.resetVersion], reset, { flush: 'sync' })
+function refreshIfNeeded() {
+  if (!needsRefresh || !props.active || locked.value || document.visibilityState === 'hidden') return
+  needsRefresh = false
+  void load()
+}
+watch([() => props.graph, () => props.context, () => props.resetVersion], () => {
+  reset()
+  nextTick(refreshIfNeeded)
+}, { flush: 'sync' })
+watch([() => props.active, locked], refreshIfNeeded, { flush: 'post' })
 watch(() => props.busy, busy => {
   if (busy && reviewingNative) {
     retire()
@@ -92,20 +111,17 @@ function hidePrivateHistory() {
   if (document.visibilityState === 'hidden') {
     reset()
     message.value = 'stale'
-  }
+  } else refreshIfNeeded()
 }
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', hidePrivateHistory)
   reset()
+  needsRefresh = false
 })
 onMounted(() => {
   document.addEventListener('visibilitychange', hidePrivateHistory)
-  try {
-    const saved = localStorage.getItem(themeKey)
-    if (themes.includes(saved)) theme.value = saved
-  } catch { /* default to system */ }
-  heading.value?.focus()
-  void load()
+  if (props.active) heading.value?.focus()
+  refreshIfNeeded()
 })
 function select(row, expanded = true) {
   if (pending.value) return
@@ -164,8 +180,10 @@ async function run(task, refreshCosts = false) {
   }
 }
 function load(stack = [null], scope = filter.value, id = '', preserve = false) {
-  const prior = preserve && selected.value
   const cursor = stack.at(-1)
+  const paging = !id && !exactId.value && scope === filter.value
+  if (paging && selected.value) pagingSelections.set(cursors.value.at(-1), selected.value)
+  const prior = preserve ? selected.value : paging && pagingSelections.get(cursor)
   const query = id ? { operation_id: id } : { filter: scope, limit: 20, ...(cursor ? { cursor } : {}) }
   return run(async (signal, current) => {
     const data = await props.methods.recent(query, { signal })
@@ -176,12 +194,14 @@ function load(stack = [null], scope = filter.value, id = '', preserve = false) {
     exactId.value = id
     next.value = data.next_cursor
     rows.value = data.items
-    if (!preserve) search.value = ''
+    refreshed.value = new Date()
+    if (!paging) pagingSelections.clear()
+    if (!preserve && !paging) search.value = ''
     const match = prior && visible.value.find(item => sameOperation(item, prior))
-    chosen.value = prior ? match || null : visible.value[0] || null
+    chosen.value = match || (preserve && prior ? null : visible.value[0] || null)
     detail.value = !!(match && detail.value || id && chosen.value && data.items.length === 1)
     stale.value = false
-    message.value = prior && !match ? 'missing' : id && !data.items.length ? 'missing' : 'loaded'
+    message.value = preserve && prior && !match ? 'missing' : id && !data.items.length ? 'missing' : 'loaded'
     if (id && detail.value) {
       await nextTick()
       if (current()) inspector.value?.focus()
@@ -256,6 +276,8 @@ function perform(action, target = selected.value) {
       if (action === 'open') {
         proof.value = value
         message.value = 'opened'
+        if (row.kind === 'preparation') emit('preparation', value.preparation)
+        else emit('run')
         return
       }
     } else {
@@ -375,6 +397,7 @@ function escape(event) {
       {{ pending ? copy.loading : error ? copy[error] : message ? copy[message] : '' }}
       <span v-if="!pending && stale && rows.length">{{ copy.stale }}</span>
     </p>
+    <p class="sub refresh-time">{{ ui.counts }} <span v-if="refreshed">{{ ui.recent }} · <time :datetime="refreshed.toISOString()">{{ refreshed.toLocaleString(locale) }}</time></span></p>
     <div class="op-panes" :aria-busy="pending">
       <section class="op-history" aria-labelledby="operation-list-title">
         <header><h3 id="operation-list-title">{{ copy.history }}</h3><span class="count">{{ visible.length }} / {{ rows.length }}</span></header>
@@ -416,8 +439,8 @@ function escape(event) {
             <template v-for="action in actions" :key="action">
               <button v-if="action === 'retry_cleanup'" type="button" data-action="retry_cleanup"
                 :disabled="locked" @click="confirmCleanup">{{ copy.actions.retry_cleanup }}</button>
-              <button v-else type="button" :class="{ primary: action === 'check' }" :data-action="action" :disabled="locked"
-                @click="perform(action)">{{ copy.actions[action] }}</button>
+              <button v-else type="button" :class="{ primary: action === (actions.includes('open') ? 'open' : 'check') }" :data-action="action" :disabled="locked"
+                @click="perform(action)">{{ selected.kind === 'preparation' && action === 'open' ? ui.view : copy.actions[action] }}</button>
             </template>
             <p v-if="!actions.length" class="sub">{{ copy.noAction }}</p>
           </div>
@@ -469,6 +492,7 @@ function escape(event) {
   </section>
 </template>
 <style scoped>
+.refresh-time { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin-bottom: 12px; font-variant-numeric: tabular-nums }
 .recent-operations {
   --paper:#f5f9fa; --card:#fff; --text:#142b39; --sub:#506474; --rule:#d5e0e4; --line:#748993;
   --blue:#086960; --selected:#d8f4ee; --green:#146342; --good-bg:#def5e8; --on-green:#fff;

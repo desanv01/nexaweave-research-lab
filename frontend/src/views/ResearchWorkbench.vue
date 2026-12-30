@@ -3,6 +3,8 @@ import { computed, defineAsyncComponent, getCurrentInstance, nextTick, onBeforeU
 import { createAccessGuard, discoverProject, initializeProject, mayDeliver } from '../api/access14.js'
 import { createQualityReader } from '../api/quality.js'
 import { qualityCopy } from '../i18n/quality.js'
+import { workspaceCopyFor } from '../i18n/workspace.js'
+import { theme, themes, saveTheme } from '../store/workspaceTheme.js'
 import { journeyCopy } from '../i18n/journey.js'
 import { createRecentOperationsChannel } from '../api/recentOperations.js'
 import { createRunActivityChannel } from '../api/runActivity.js'
@@ -33,6 +35,7 @@ import { uiLocale as locale } from '../i18n/index.js'
 import { createTransferChannel } from '../api/portableResearch.js'
 import { transferCopy } from '../i18n/portableResearch.js'
 const PortableResearch = defineAsyncComponent(() => import('../components/workbench/PortableResearch.vue'))
+const PreparationRecord = defineAsyncComponent(() => import('../components/workbench/PreparationRecord.vue'))
 const JourneyRail = defineAsyncComponent(() => import('../components/workbench/JourneyRail.vue'))
 const JourneyGraph = defineAsyncComponent(() => import('../components/workbench/JourneyGraph.vue'))
 const app = getCurrentInstance().appContext.config.globalProperties
@@ -71,6 +74,52 @@ const connectionHint = computed(() => ({
   }
 })[locale.value])
 const labels = computed(() => journeyCopy[locale.value])
+const ui = computed(() => workspaceCopyFor(locale.value))
+const displayTools = ref(false)
+const settingsOpen = ref(false)
+const historyMounted = ref(false), historyPane = ref(null)
+const savedPreparation = ref(null), preparationPane = ref(null)
+const showSaved = ref(false)
+const lastRecord = ref(null)
+function showPreparation(record) {
+  if (!journey.value || !recentOpen.value || !connected.value || hidden.value || record?.state !== 'ready' ||
+      record.display_graph_id !== graphData.value?.graph_id || record.scope?.project_id !== project.value?.project_id) return
+  savedPreparation.value = record
+  showSaved.value = true
+  goTo('prepare', false)
+  nextTick(() => document.getElementById('saved-preparation-title')?.focus())
+}
+function changeDraft(saved) {
+  showSaved.value = saved
+  nextTick(() => document.getElementById(saved ? 'saved-preparation-title' : 'preparation-title')?.focus())
+}
+function showRun() {
+  if (!journey.value || !recentOpen.value || !connected.value || hidden.value || !recovered.value) return
+  clearObservations()
+  goTo('events', false)
+  nextTick(() => document.getElementById('recovered-title')?.focus())
+}
+function returnToWork() {
+  if (!journey.value) return
+  if (transferOpen.value) transfer.cancel()
+  recentOpen.value = allowanceOpen.value = qualityOpen.value = transferOpen.value = false
+  displayTools.value = false
+}
+function switchTool(tool) {
+  if (journey.value) {
+    if (tool !== 'history') recentOpen.value = false
+    if (tool !== 'allowance') allowanceOpen.value = false
+    if (tool !== 'quality') qualityOpen.value = false
+    if (tool !== 'transfer' && transferOpen.value) {
+      transfer.cancel()
+      transferOpen.value = false
+    }
+  }
+}
+function toggleQuality() {
+  switchTool('quality')
+  qualityOpen.value = !qualityOpen.value
+}
 const project = ref(null), manualSettings = ref(false), accessMessage = ref('')
 const readOnly = computed(() => (project.value?.mode || guard.mode.value) === 'graphiti_readonly')
 const guard = createAccessGuard({ denied })
@@ -82,13 +131,18 @@ function closeQuality() {
   nextTick(() => qualityToggle.value?.focus())
 }
 const hidden = guard.hidden
+// Keep the document height stable while the access guard conceals all project content.
+const protectedArea = ref(null), concealedHeight = ref(0)
+watch(hidden, value => {
+  concealedHeight.value = value ? protectedArea.value?.offsetHeight || 0 : 0
+}, { flush: 'sync' })
 const stage = ref(0), detailed = ref(false), allowanceOpen = ref(false)
 const panels = [
   ['library', 'indexing', 'question'], ['prepare', 'population'], ['launch', 'events', 'experiments'],
   ['report', 'review', 'investigation', 'comparisons'], ['followup', 'actors'],
 ]
 const chosen = ref(panels.map(group => group[0]))
-const layouts = ref(['work', 'split', 'split', 'work', 'work'])
+const layouts = ref(panels.map(() => 'work'))
 const panel = computed(() => chosen.value[stage.value])
 const layout = computed(() => layouts.value[stage.value])
 const visible = name => !journey.value || (layout.value !== 'graph' && panel.value === name &&
@@ -104,6 +158,7 @@ const prompt = ref('')
 function navigate(index, name, focus = true) {
   if (!journey.value || !connected.value || hidden.value) return
   if (readOnly.value && !['question', 'population'].includes(name)) return
+  returnToWork()
   stage.value = index
   if (name) {
     chosen.value[index] = name
@@ -120,12 +175,18 @@ function selectActors(selection) {
   goTo('actors')
 }
 function selectFollowup(selection) {
+  lastRecord.value = null
   followupSelection.value = selection
   goTo('followup')
 }
 function selectObservations(selection) {
+  lastRecord.value = null
   observationSelection.value = selection
-  goTo('events')
+  goTo('events', false)
+  nextTick(() => {
+    const title = document.getElementById('native-observations-title')
+    if (title) { title.tabIndex = -1; title.focus() }
+  })
 }
 function addSource() {
   goTo('library', false)
@@ -133,12 +194,14 @@ function addSource() {
 }
 function openRecent(trigger) {
   if (recentOpen.value) return closeRecent()
+  switchTool('history')
   recentTrigger = trigger
   recentOpen.value = true
+  nextTick(() => historyPane.value?.focusRecord())
 }
 function closeAllowance() {
   allowanceOpen.value = false
-  allowanceToggle.value?.focus()
+  nextTick(() => allowanceToggle.value?.focus())
 }
 const ControlledExperiments = defineAsyncComponent(() => import('../components/workbench/ControlledExperiments.vue'))
 const experimentsOpened = ref(false)
@@ -184,6 +247,7 @@ function toggleTransfer() {
       return
     } finally { token.value = ''; reveal.value = false }
   }
+  switchTool('transfer')
   transferOpen.value = true
 }
 import InvestigationPanel from '../components/workbench/InvestigationPanel.vue'
@@ -244,8 +308,18 @@ async function reviewOriginal(item) {
 }
 const RecentOperations = defineAsyncComponent(() => import('../components/workbench/RecentOperations.vue'))
 const recentCopy = computed(() => operationsCopyFor(locale.value))
-const recentOpen = ref(false), sourcePane = ref(null), recentToggle = ref(null)
+const recentOpen = ref(false), sourcePane = ref(null), recentToggle = ref(null), journeyRail = ref(null)
 let recentTrigger = null
+watch(recentOpen, open => { if (open) historyMounted.value = true }, { flush: 'sync' })
+const workspaceOpen = computed(() => !journey.value || !(recentOpen.value || transferOpen.value || qualityOpen.value || allowanceOpen.value))
+const elapsed = ref(0)
+watch(busy, (working, _, cleanup) => {
+  elapsed.value = 0
+  if (!working) return
+  const start = Date.now()
+  const timer = setInterval(() => { elapsed.value = Math.floor((Date.now() - start) / 1000) }, 1000)
+  cleanup(() => clearInterval(timer))
+})
 const reportsPane = ref(null), followupPane = ref(null), ingestionPane = ref(null)
 function denied(code) {
   disconnect()
@@ -261,16 +335,45 @@ const recoveredLabOpen = ref(false)
 const activityCopy = computed(() => activityCopyFor(locale.value))
 const launchPane = ref(null), recovered = ref(null), viewingRecovered = ref(false)
 function clearRecovered() {
+  recoveredRead?.abort()
+  recoveredRead = null
+  recoveredIssue.value = ''
+  recoveredBusy.value = false
   client.clearRecoveredLab()
   recoveredLabOpen.value = false
   recovered.value = null
   viewingRecovered.value = false
+}
+let recoveredRead = null
+const recoveredBusy = ref(false), recoveredIssue = ref('')
+async function inspectRecovered() {
+  const snapshot = recovered.value
+  if (!snapshot?.row || recoveredBusy.value || busy.value || hidden.value || !observableNativeLaunch(snapshot.launch)) return
+  const controller = new AbortController()
+  recoveredRead = controller
+  recoveredBusy.value = true
+  recoveredIssue.value = ''
+  try {
+    await recent.verify(snapshot.row, 'open', controller.signal)
+    if (!controller.signal.aborted && connected.value && !hidden.value && snapshot === recovered.value &&
+        workspaceOpen.value && visible('events')) {
+      selectObservations({ launch: snapshot.launch, preparation: snapshot.preparation })
+    }
+  } catch {
+    if (recoveredRead === controller) recoveredIssue.value = 'unavailable'
+  } finally {
+    if (recoveredRead === controller) {
+      recoveredRead = null
+      recoveredBusy.value = false
+    }
+  }
 }
 function toggleRecovered() {
   launchPane.value?.closeActivity()
   viewingRecovered.value = !viewingRecovered.value
 }
 async function selectReport(selection) {
+  lastRecord.value = null
   if (!selection.activity) { reportSelection.value = selection; goTo('report'); return }
   if (busy.value || !connected.value || !observableNativeLaunch(selection.launch)) return
   // The report pane invalidates its own previous selection. A simultaneous
@@ -293,52 +396,71 @@ function closeActors() {
 }
 const spending = provideAllowance(locale, denied, guard.fetch)
 function toggleAllowance() {
+  switchTool('allowance')
   allowanceOpen.value = !allowanceOpen.value
   if (allowanceOpen.value) spending.refresh()
 }
 const recentMethods = Object.freeze({
   recent: recent.recent, verify: recent.verify, cleanup: recent.cleanup,
   async status(row, action, signal) {
-    clearRecovered()
+    if (row.kind === 'native') clearRecovered()
     const result = await recent.status(row, action, signal)
     // A recovered run is read-only and cannot re-enter the Start path.
-    if (!signal.aborted && connected.value && result.launch) recovered.value = result
+    if (journey.value && action === 'open' && (result.preparation.scope.project_id !== project.value?.project_id ||
+        result.preparation.display_graph_id !== graphData.value?.graph_id)) {
+      clearRecovered()
+      throw new WorkbenchError('invalid_reply')
+    }
+    if (!signal.aborted && connected.value && recentOpen.value && action === 'open' && result.launch) recovered.value = { ...result, row }
     return result
   },
   cancelNative: recent.cancelNative,
   async visit(row, action, current, selection, signal) {
     if (!connected.value || busy.value || !current()) return false
     const targetPanel = { source: 'library', ingestion: 'indexing', native: 'events', report: 'report', followup: 'followup' }[row.kind]
-    if (journey.value && targetPanel) {
-      goTo(targetPanel, false)
+    if (!journey.value || !targetPanel) return deliver()
+    if (!recentOpen.value) return false
+    goTo(targetPanel, false)
+    let visited = false
+    try {
       await nextTick()
       if (!connected.value || hidden.value || !current()) return false
+      visited = await deliver()
+      if (visited && current()) lastRecord.value = { id: row.operation_id, panel: targetPanel }
+      return visited
+    } finally {
+      if (!visited && connected.value && current() && workspaceOpen.value && panel.value === targetPanel) recentOpen.value = true
     }
-    if (row.kind === 'source' && action === 'open') {
-      return await sourcePane.value?.visitRecent(row, current) ?? false
+    async function deliver() {
+      if (row.kind === 'source' && action === 'open') {
+        return await sourcePane.value?.visitRecent(row, current) ?? false
+      }
+      if (row.kind === 'native' && action === 'open' && selection) {
+        observationSelection.value = selection
+        await nextTick()
+        if (!current()) return false
+        const target = document.getElementById('native-observations-title')
+        if (!target) return false
+        target.tabIndex = -1
+        target.focus()
+        return true
+      }
+      const pane = { ingestion: ingestionPane, report: reportsPane, followup: followupPane }[row.kind]
+      const verify = known => recent.verifyGraph(row, signal, known, inspectedSource.value?.source.project_id)
+      return await pane?.value?.visitRecent(row, action, current, verify) ?? false
     }
-    if (row.kind === 'native' && action === 'open' && selection) {
-      observationSelection.value = selection
-      await nextTick()
-      if (!current()) return false
-      const target = document.getElementById('native-observations-title')
-      if (!target) return false
-      target.tabIndex = -1
-      target.focus()
-      return true
-    }
-    const pane = { ingestion: ingestionPane, report: reportsPane, followup: followupPane }[row.kind]
-    const verify = known => recent.verifyGraph(row, signal, known, inspectedSource.value?.source.project_id)
-    return await pane?.value?.visitRecent(row, action, current, verify) ?? false
   }
 })
 function closeRecent() {
-  clearRecovered()
+  if (!journey.value) clearRecovered()
   recentOpen.value = false
   recent.cancel()
   const trigger = recentTrigger?.isConnected ? recentTrigger : recentToggle.value
   recentTrigger = null
-  trigger?.focus()
+  nextTick(() => {
+    if (trigger?.isConnected) trigger.focus()
+    else journeyRail.value?.focusHistory()
+  })
 }
 const sourceReset = ref(0)
 const experimentCancel = ref(0)
@@ -353,8 +475,8 @@ const nativeReady = ref(null), nativeReset = ref(0)
 const observationSelection = ref(null), observationReset = ref(0)
 const reportSelection = ref(null), reportReset = ref(0)
 const followupSelection = ref(null), followupReset = ref(0)
-function clearFollowups() { followupSelection.value = null; followupReset.value++; client.clearConnectedFollowups() }
-function clearReports() { clearFollowups(); reportSelection.value = null; reportReset.value++; client.clearConnectedReports() }
+function clearFollowups() { if (lastRecord.value?.panel === 'followup') lastRecord.value = null; followupSelection.value = null; followupReset.value++; client.clearConnectedFollowups() }
+function clearReports() { lastRecord.value = null; clearFollowups(); reportSelection.value = null; reportReset.value++; client.clearConnectedReports() }
 function clearNativeViews() { clearObservations(); clearReports() }
 const reportMethods = Object.freeze(Object.fromEntries([
   ['plan', 'connectedReportPlan'], ['start', 'connectedReportStart'], ['status', 'connectedReportStatus'],
@@ -519,13 +641,15 @@ const selectionDetails = computed(() => {
   ].filter(([, value]) => value != null && value !== '')
 })
 function clearProtected() {
+  historyMounted.value = showSaved.value = displayTools.value = settingsOpen.value = false
+  savedPreparation.value = lastRecord.value = null
   qualityOpen.value = false
   quality.value = null
   recentTrigger = null
   allowanceOpen.value = false
   stage.value = 0
   chosen.value = panels.map(group => group[0])
-  layouts.value = ['work', 'split', 'split', 'work', 'work']
+  layouts.value = panels.map(() => 'work')
   query.value = title.value = recordedBefore.value = validAt.value = populationFeedback.value = ''
   sections.value = [{ heading: '', query: '' }]
   graphKind.value = 'nodes'
@@ -742,13 +866,16 @@ watch(entry, () => {
 onBeforeUnmount(disconnect)
 </script>
 <template>
-  <div class="workbench" :class="{ journey, 'with-rail': journey && connected && !readOnly, revalidating: hidden }" :lang="locale">
+  <div class="workbench" :data-theme="journey ? theme : undefined" :class="{ journey, 'has-project': connected, 'with-rail': journey && connected && !readOnly, revalidating: hidden }" :lang="locale">
     <a class="skip" href="#research-main">{{ copy.skip }}</a>
-    <JourneyRail v-if="journey && connected && !readOnly" :labels="labels" :stage="stage" :home="copy.home"
-      :recent="recentOpen" :inert="hidden" @navigate="navigate" @history="openRecent" />
+    <JourneyRail v-if="journey && connected && !readOnly" ref="journeyRail" :labels="labels" :stage="stage" :home="copy.home"
+      :recent="recentOpen" :inert="hidden" :working="workspaceOpen" @navigate="navigate" @history="openRecent" />
     <div class="workspace">
     <header class="header">
       <RouterLink to="/" class="brand">NexaWeave <span>{{ copy.home }}</span></RouterLink>
+      <button v-if="journey && connected" class="settings-trigger" type="button" aria-controls="display-settings"
+        :aria-expanded="settingsOpen" @click="settingsOpen = !settingsOpen">{{ ui.settings }}</button>
+      <div id="display-settings" :class="{ 'display-closed': journey && connected && !settingsOpen }">
       <div v-if="journey && connected && !readOnly" class="segments" role="group" :aria-label="labels.mode">
         <button type="button" data-mode="guided" :aria-pressed="!detailed" @click="detailed = false">{{ labels.guided }}</button>
         <button type="button" data-mode="advanced" :aria-pressed="detailed" @click="detailed = true">{{ labels.advanced }}</button>
@@ -756,10 +883,18 @@ onBeforeUnmount(disconnect)
       <label for="workbench-language">{{ copy.language }}
         <select id="workbench-language" v-model="locale"><option value="en" lang="en">English</option><option value="zh" lang="zh-Hans">简体中文</option><option value="ms" lang="ms">Bahasa Melayu</option></select>
       </label>
+      <label v-if="journey" for="workspace-theme">{{ recentCopy.theme }}
+        <select id="workspace-theme" v-model="theme" @change="saveTheme">
+          <option v-for="value in themes" :key="value" :value="value">{{ recentCopy[value] }}</option>
+        </select>
+      </label>
       <button v-if="journey && connected" type="button" @click="disconnect">{{ copy.disconnect }}</button>
+      </div>
     </header>
-    <p v-if="hidden" class="checking" role="status">{{ labels.checking }}</p>
-    <div v-show="!hidden" :inert="hidden">
+    <div v-if="hidden" :style="{ minHeight: concealedHeight + 'px' }">
+      <p class="checking" role="status">{{ labels.checking }}</p>
+    </div>
+    <div ref="protectedArea" v-show="!hidden" :inert="hidden">
     <main id="research-main" tabindex="-1">
       <div v-if="!journey" class="intro"><p class="eyebrow">NEXAWEAVE RESEARCH LAB</p><h1>{{ copy.title }}</h1><p>{{ copy.intro }}</p></div>
       <section class="connection" :class="{ onboarding: journey && !connected, compact: journey && connected }"
@@ -798,13 +933,19 @@ onBeforeUnmount(disconnect)
           </form>
           <p id="connection-help" class="help">{{ personal ? pairHelp : copy.privacy }}</p>
         </template>
-        <p v-if="journey && connected" class="project">{{ labels.project }} · <bdi>{{ project?.project_id || graph }}</bdi></p>
+        <details v-if="journey && connected" class="project">
+          <summary>{{ labels.project }} · <bdi>{{ (project?.project_id || graph).slice(0, 8) }}</bdi></summary>
+          <dl class="selection" :aria-label="ui.details">
+            <div v-for="[key, value] in selectionDetails" :key="key"><dt>{{ key }}</dt><dd><bdi>{{ value }}</bdi></dd></div>
+          </dl>
+        </details>
         <p id="connection-status" class="status" :class="{ problem: bannerError || accessMessage }" role="status" aria-live="polite" aria-atomic="true">
           {{ accessMessage ? (connectionHint[accessMessage] ?? labels[accessMessage]) : journey && status === 'connecting' ? labels.checking : copy.status[status] }}
-          <span v-if="bannerError && !accessMessage"> · {{ bannerError }}</span><span v-if="populationStatus"> · {{ populationStatus }}</span>
+          <span v-if="bannerError && !accessMessage"> · {{ bannerError }}</span><span v-if="populationStatus && (!journey || visible('population'))"> · {{ populationStatus }}</span>
         </p>
         <button v-if="busy" type="button" @click="cancel">{{ journey ? labels.waitOnly : copy.cancel }}</button>
-        <p v-if="journey && busy && connected" class="help">{{ labels.waitingHint }}</p>
+        <p v-if="journey && busy && connected" class="help">{{ labels.waitingHint }} <span v-if="elapsed >= 10">{{ ui.waiting }}</span></p>
+        <span v-if="journey && busy && elapsed" role="timer">{{ ui.time }} · {{ elapsed }} s</span>
         <RouterLink v-if="accessMessage === 'noProject'" to="/research?entry=new">{{ labels.entry.new }}</RouterLink>
       </section>
       <div v-if="!connected && !journey" class="operations-entry">
@@ -812,13 +953,16 @@ onBeforeUnmount(disconnect)
           aria-controls="portable-panel" @click="toggleTransfer">{{ transferOpen ? transferLabels.close : transferLabels.inspect }}</button>
         <span v-if="!transferOpen" class="help">{{ transferLabels.entry }}</span>
       </div>
-      <div v-if="connected && graphData && !readOnly" class="operations-entry" id="operations-entry" role="group" :aria-label="labels.tools">
-        <button ref="recentToggle" class="recent-toggle" type="button" :aria-expanded="recentOpen" aria-controls="recent-panel"
+      <div v-if="connected && graphData && !readOnly" class="operations-entry" :class="{ 'with-tools': displayTools || allowanceOpen || transferOpen || qualityOpen }" id="operations-entry" role="group" :aria-label="labels.tools">
+        <button v-if="!journey" ref="recentToggle" class="recent-toggle" type="button" :aria-expanded="recentOpen" aria-controls="recent-panel"
           @click="openRecent($event.currentTarget)">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v6l4 2"/></svg>
           {{ recentOpen ? recentCopy.close : recentCopy.title }}
         </button>
         <span v-if="!journey" class="help">{{ recentCopy.intro }}</span>
+        <button v-else class="tools-trigger" type="button" :aria-expanded="displayTools" @click="displayTools = !displayTools">{{ labels.tools }}</button>
+        <button v-if="journey" ref="qualityToggle" type="button" :aria-expanded="qualityOpen" aria-controls="quality-panel"
+          @click="toggleQuality">{{ qualityCopy(locale).title }}</button>
         <button v-if="journey" ref="allowanceToggle" type="button" :aria-expanded="allowanceOpen"
           aria-controls="project-allowance" @click="toggleAllowance">{{ labels.allowance }}</button>
         <button ref="transferToggle" type="button" class="move-research" :aria-expanded="transferOpen"
@@ -828,14 +972,14 @@ onBeforeUnmount(disconnect)
         <div id="project-allowance" v-show="!journey || allowanceOpen" @keydown.esc="journey && !$event.defaultPrevented && closeAllowance()">
           <AllowanceReview header />
         </div>
-        <div id="recent-panel">
-          <RecentOperations v-if="recentOpen" :methods="recentMethods" :graph="graphData.graph_id"
+        <div id="recent-panel" v-show="recentOpen">
+          <RecentOperations v-if="journey ? historyMounted : recentOpen" :active="recentOpen" ref="historyPane" @preparation="showPreparation" @run="showRun" :methods="recentMethods" :graph="graphData.graph_id"
             :locale="locale" :busy="busy" :context="graphData" :reset-version="sourceReset" @close="closeRecent" />
         </div>
       </div>
       <div v-if="connected && graphData && quality" class="operations-entry">
-        <button ref="qualityToggle" type="button" :aria-expanded="qualityOpen" aria-controls="quality-panel"
-          @click="qualityOpen = !qualityOpen">{{ qualityCopy(locale).title }}</button>
+        <button v-if="!journey || readOnly" ref="qualityToggle" type="button" :aria-expanded="qualityOpen" aria-controls="quality-panel"
+          @click="toggleQuality">{{ qualityCopy(locale).title }}</button>
         <div id="quality-panel">
           <QualityResult v-if="qualityOpen && quality" :read="quality" :locale="locale"
             :review-label="connected && graphData ? reviewLabel : undefined" @review="showReview()"
@@ -846,29 +990,20 @@ onBeforeUnmount(disconnect)
         <PortableResearch v-if="transferOpen" :request="transfer.request" :graph="graph" :locale="locale"
           :connected="connected" @close="closeTransfer" />
       </div>
-      <section v-if="recovered && connected && recentOpen" class="connection">
-        <h2>{{ activityCopy.recovered }}</h2>
-        <p class="mono">{{ recovered.launch.request.run_id }}</p>
-        <button class="recovered-activity-toggle" type="button" :aria-expanded="viewingRecovered" @click="toggleRecovered">
-          {{ viewingRecovered ? activityCopy.close : activityCopy.open }}
-        </button>
-        <button v-if="recovered.launch.schema_version === 1 && observableNativeLaunch(recovered.launch)"
-          class="recovered-lab-toggle" type="button" :aria-expanded="recoveredLabOpen"
-          @click="recoveredLabOpen = !recoveredLabOpen">{{ labCopy(locale).title }}</button>
-        <ExperimentLab v-if="recoveredLabOpen" :key="recovered.launch.launch_sha256"
-          :record="{ value: recovered.launch, preparation: recovered.preparation }"
-          :methods="recoveredLabMethods" :locale="locale" :locked="busy" @close="recoveredLabOpen = false" />
-        <RunActivity v-if="viewingRecovered" :launch="recovered.launch" :read="activityChannel.page" :locale="locale"
-          :reportable="observableNativeLaunch(recovered.launch)" :busy="busy"
-          @report="selectReport({ ...recovered, activity: $event })" @invalidated="clearReports" />
-      </section>
+      <button v-if="journey && connected && !workspaceOpen" class="return-work" type="button"
+        @click="readOnly ? closeQuality() : navigate(stage, panel)">← {{ ui.return }} · {{ labels.short[stage] }}</button>
+      <div v-show="workspaceOpen" class="working-surface" :data-workspace="journey ? panel : undefined">
       <div v-if="journey && connected && graphData" class="stage-heading">
         <div class="stage-title">
           <h1 tabindex="-1" ref="activeStage" id="stage-title">
             <small v-if="!readOnly">{{ stage + 1 }} / {{ panels.length }}</small>
             {{ readOnly ? labels.graph : labels.stages[stage] }}
           </h1>
-          <button v-if="!readOnly && stage === 0" type="button" class="primary" :disabled="busy" @click="addSource">{{ labels.add }}</button>
+          <button v-if="!readOnly && visible('library')" type="button" :disabled="busy" @click="addSource">{{ labels.add }}</button>
+          <button v-if="!readOnly && stage === 0 && inspectedSource?.source && layout !== 'graph'" type="button"
+            class="primary" :disabled="busy" @click="panel === 'question' ? (showSaved = false, goTo('prepare')) : goTo('question')">
+            {{ panel === 'question' ? ui.prepare : ui.evidence }}
+          </button>
           <div v-if="!readOnly && stage <= 2" class="segments" role="group" :aria-label="labels.layout">
             <button v-for="view in ['graph','split','work']" :key="view" type="button" :data-layout="view"
               :aria-pressed="layout === view" @click="layouts[stage] = view">{{ labels[view] }}</button>
@@ -888,17 +1023,44 @@ onBeforeUnmount(disconnect)
             <button v-for="item in panels[stage]" :key="item" type="button" :data-panel="item"
               :aria-current="visible(item) ? 'page' : undefined" @click="goTo(item, false)">{{ labels.panels[item] }}</button>
           </nav>
-          <dl v-if="detailed" class="selection" :aria-label="labels.scope">
-            <div v-for="[key, value] in selectionDetails" :key="key"><dt>{{ key }}</dt><dd><bdi>{{ value }}</bdi></dd></div>
-          </dl>
-          <div v-else class="guide">
-            <p>{{ layout === 'graph' ? labels.graphHint : labels.guide[panel] }}</p>
-            <p v-if="inspectedSource?.source" class="selected-source">{{ copy.sources.title }} ·
-              <bdi>{{ inspectedSource.source.source_name }}</bdi> · <bdi>{{ inspectedSource.source.source_revision }}</bdi>
-            </p>
+          <div class="scope-line">
+            <span v-if="visible('prepare') && showSaved && savedPreparation">{{ ui.saved }} · {{ savedPreparation.operation_id.slice(0, 8) }}</span>
+            <span v-else-if="inspectedSource?.source && stage < 2">{{ ui.selection }} · <bdi>{{ inspectedSource.source.source_name }}</bdi> · {{ inspectedSource.source.source_revision.slice(0, 8) }}</span>
+            <span v-if="lastRecord?.panel === panel && !['library', 'indexing'].includes(panel)">{{ labels.history }} · {{ lastRecord.id.slice(0, 8) }}</span>
+            <span v-else-if="stage === 2 && nativeReady && panel === 'launch'">{{ labels.preparation }} · {{ nativeReady.operation_id.slice(0, 8) }}</span>
+            <span v-else-if="stage === 3 && reportSelection?.launch">{{ labels.reportRun }} · {{ reportSelection.launch.request.run_id.slice(0, 8) }}</span>
+            <span v-else-if="stage === 4 && followupSelection?.report_id">{{ labels.parent }} · {{ followupSelection.report_id.slice(0, 8) }}</span>
           </div>
+          <details v-if="detailed" class="advanced-scope">
+            <summary>{{ labels.scope }}</summary>
+            <dl class="selection" :aria-label="labels.scope">
+              <div v-for="[key, value] in selectionDetails" :key="key"><dt>{{ key }}</dt><dd><bdi>{{ value }}</bdi></dd></div>
+            </dl>
+          </details>
+          <details v-else-if="!visible('prepare') || !showSaved" :key="panel" class="guide">
+            <summary>{{ ui.nextHelp }}</summary>
+            <p>{{ layout === 'graph' ? labels.graphHint : labels.guide[panel] }}</p>
+          </details>
         </template>
       </div>
+      <section v-if="recovered && connected" v-show="!journey || visible('events') && (!observationSelection || observationSelection.launch?.request.run_id === recovered.launch.request.run_id)" class="connection saved-run">
+        <h2 id="recovered-title" tabindex="-1">{{ activityCopy.recovered }}</h2>
+        <p class="mono">{{ recovered.launch.request.run_id }}</p>
+        <button v-if="journey && observableNativeLaunch(recovered.launch)" type="button" @click="inspectRecovered" :disabled="busy || recoveredBusy">{{ recentCopy.inspect }}</button>
+        <p v-if="recoveredBusy || recoveredIssue" role="status">{{ recoveredBusy ? recentCopy.loading : recentCopy[recoveredIssue] }}</p>
+        <button class="recovered-activity-toggle" type="button" :aria-expanded="viewingRecovered" @click="toggleRecovered">
+          {{ viewingRecovered ? activityCopy.close : activityCopy.open }}
+        </button>
+        <button v-if="recovered.launch.schema_version === 1 && observableNativeLaunch(recovered.launch)"
+          class="recovered-lab-toggle" type="button" :aria-expanded="recoveredLabOpen"
+          @click="recoveredLabOpen = !recoveredLabOpen">{{ labCopy(locale).title }}</button>
+        <ExperimentLab v-if="recoveredLabOpen" :key="recovered.launch.launch_sha256"
+          :record="{ value: recovered.launch, preparation: recovered.preparation }"
+          :methods="recoveredLabMethods" :locale="locale" :locked="busy" @close="recoveredLabOpen = false" />
+        <RunActivity v-if="viewingRecovered" :launch="recovered.launch" :read="activityChannel.page" :locale="locale"
+          :reportable="observableNativeLaunch(recovered.launch)" :busy="busy"
+          @report="selectReport({ launch: recovered.launch, preparation: recovered.preparation, activity: $event })" @invalidated="clearReports" />
+      </section>
       <div v-if="!journey || connected" class="panes" :class="{ split: journey && layout === 'split' }">
       <section v-if="graphData" v-show="!journey || layout !== 'work'" class="graph-overview"><h2>{{ copy.graphOverview }} <span class="mono">{{ graphData.graph_id }}</span></h2><p>{{ copy.nodes }}: {{ graphData.node_count }} · {{ copy.edges }}: {{ graphData.edge_count }}</p>
         <button class="graph-refresh" type="button" :disabled="!connected || busy" aria-describedby="graph-refresh-help" @click="refreshGraph">{{ copy.refreshGraph }}</button><p id="graph-refresh-help" class="help">{{ copy.refreshGraphHint }}</p>
@@ -953,9 +1115,17 @@ onBeforeUnmount(disconnect)
       </div>
       <template v-if="!readOnly">
       <div v-show="visible('prepare')">
-      <SimulationPreparation :methods="preparationMethods" :connected="connected" :busy="busy" :reset-version="preparationReset" :locale="locale" :source="inspectedSource?.source || null" :inspected="inspectedSource" :source-catalog="sourceCatalog" :display-graph-id="graphData?.graph_id || ''" :type-labels="populationTypes" @ready="nativeReady = $event" @cleared="nativeReset++" />
+      <div v-if="journey && savedPreparation" class="segments record-switch" role="group" :aria-label="labels.preparation">
+        <button type="button" :aria-pressed="!showSaved" @click="changeDraft(false)">{{ ui.draft }}</button>
+        <button type="button" :aria-pressed="showSaved" @click="changeDraft(true)">{{ ui.saved }}</button>
+      </div>
+      <PreparationRecord v-if="journey && showSaved && savedPreparation" :record="savedPreparation" :locale="locale"
+        :draft="preparationPane?.summary" :inspected="inspectedSource?.source" @draft="changeDraft(false)" />
+      <button v-if="journey && !showSaved && !inspectedSource?.source" class="primary" type="button" @click="goTo('library')">{{ ui.source }}</button>
+      <SimulationPreparation v-show="!journey || !showSaved" ref="preparationPane" :journey="journey" :methods="preparationMethods" :connected="connected" :busy="busy" :reset-version="preparationReset" :locale="locale" :source="inspectedSource?.source || null" :inspected="inspectedSource" :source-catalog="sourceCatalog" :display-graph-id="graphData?.graph_id || ''" :type-labels="populationTypes" @ready="nativeReady = $event" @cleared="nativeReset++" />
       </div>
       <div v-show="visible('launch')">
+      <button v-if="journey && !nativeReady" type="button" class="primary" @click="goTo('prepare')">{{ labels.panels.prepare }}</button>
       <NativeLaunch ref="launchPane" :methods="nativeMethods" :ready="nativeReady" :connected="connected" :busy="busy" :reset-version="nativeReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" @inspect="selectObservations" @report="selectReport" @actors="selectActors" @cleared="clearNativeViews" @activity-open="viewingRecovered = false" @activity-invalidated="clearReports" />
       </div>
       <div v-if="connected && graphData" v-show="visible('actors')" class="actor-entry">
@@ -982,15 +1152,20 @@ onBeforeUnmount(disconnect)
       <NativeObservations :methods="observationMethods" :selection="observationSelection" :connected="connected" :busy="busy" :reset-version="observationReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" />
       </div>
       <div v-show="visible('report')">
+      <button v-if="journey && !reportSelection && lastRecord?.panel !== 'report'" class="primary" type="button" @click="openRecent($event.currentTarget)">{{ ui.report }}</button>
       <ConnectedReports :review-label="reviewLabel" @review="showReview" ref="reportsPane" :methods="reportMethods" :selection="reportSelection" :source-catalog="sourceCatalog" :connected="connected" :busy="busy" :reset-version="reportReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" @followup="selectFollowup" />
       </div>
       <div v-show="visible('followup')">
+      <div v-if="journey && !followupSelection && lastRecord?.panel !== 'followup'" class="recipient-picker">
+        <button type="button" class="primary" @click="goTo('report')">{{ ui.openReport }}</button>
+        <button type="button" @click="selectActors(actorSelection || {})">{{ ui.actor }}</button>
+      </div>
       <ConnectedFollowup :review-label="reviewLabel" @review="showReview" ref="followupPane" :methods="followupMethods" :selection="followupSelection" :connected="connected" :busy="busy" :reset-version="followupReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" />
       </div>
     <section v-if="connected && graphData" v-show="visible('review')" class="query-section" id="report-reader" tabindex="-1">
       <button type="button" id="open-report-review" :aria-expanded="reviewOpen" @click="reviewOpen ? (reviewOpen = false) : showReview()">{{ reviewLabel }}</button>
       <ReportReview v-if="reviewOpen" :key="graphData.graph_id" :locale="locale" :review="reviewRecord"
-        :target="reviewTarget" :connected="connected" :reset="reviewReset" :graph-id="graphData.graph_id"
+        :target="reviewTarget" :source-methods="{ originalMetadata: sourceMethods.originalMetadata, get: preparationMethods.sourceGet }" :connected="connected" :reset="reviewReset" :graph-id="graphData.graph_id"
         @open-original="reviewOriginal" />
     </section>
     <div v-show="visible('investigation')">
@@ -1019,6 +1194,7 @@ onBeforeUnmount(disconnect)
         <button type="button" v-if="stage > 0" @click="navigate(stage - 1)">← {{ labels.stages[stage - 1] }}</button>
         <button type="button" v-if="stage < panels.length - 1" @click="navigate(stage + 1)">{{ labels.stages[stage + 1] }} →</button>
       </nav>
+      </div>
     </main>
     </div>
     </div>
@@ -1041,14 +1217,14 @@ onBeforeUnmount(disconnect)
 .workbench :deep(.allowance-buttons button){background:transparent;color:var(--blue,var(--primary));border:1px solid currentColor;border-radius:5px;max-width:100%;font:inherit;padding:8px 12px;min-height:44px;cursor:pointer}
 .workbench :deep(.allowance-buttons button:focus-visible){outline:3px solid currentColor;outline-offset:3px}
 @media(prefers-color-scheme:dark){
-  .workbench :deep(.allowance-header),.workbench :deep(.allowance:not(.recent-operations *)){--ink:#eef4f5;--primary:#9abdfb;--border:#39494e;--surface:#1a2328;--canvas:#12191d;color-scheme:dark}
+  .workbench:not(.journey) :deep(.allowance-header),.workbench:not(.journey) :deep(.allowance:not(.recent-operations *)){--ink:#eef4f5;--primary:#9abdfb;--border:#39494e;--surface:#1a2328;--canvas:#12191d;color-scheme:dark}
 }
 .workspace, #project-allowance, .panes, .editor, .editor > * { min-width: 0 }
 #project-allowance { flex-basis: 100% }
 #quality-panel:not(:empty) { flex-basis: 100%; min-width: 0 }
 #quality-panel:empty { display: none }
 .revalidating :deep(dialog), .revalidating :deep(dialog::backdrop) { visibility: hidden !important }
-.checking { margin: 2rem auto; text-align: center }
+.checking { position: sticky; top: 40vh; padding: 1rem; text-align: center }
 .journey {
   --canvas: #eff3f5;
   --surface: #fff;
@@ -1060,9 +1236,9 @@ onBeforeUnmount(disconnect)
   --accent: #854506;
   --tint: #d8f4ee;
   --focus: #125eae;
-  --gutter: clamp(12px, 2vw, 34px);
-  --inset: clamp(14px, 1.7vw, 28px);
-  --heading: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  --gutter: clamp(12px, 2vw, 24px);
+  --inset: clamp(12px, 1.7vw, 24px);
+  --heading: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
   --identifier: "Cascadia Mono", Consolas, monospace;
   --elevation: 0 2px 4px #19354105, 0 6px 16px #183a4e05;
   font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
@@ -1071,8 +1247,10 @@ onBeforeUnmount(disconnect)
   accent-color: var(--primary);
 }
 .with-rail { display: grid; grid-template-columns: 98px minmax(0,1fr); align-items: start }
-@media(min-width: 1300px) {
-  .with-rail { grid-template-columns: clamp(184px, 14.5vw, 224px) minmax(0,1fr) }
+@media(min-width: 1180px) {
+  .with-rail { grid-template-columns: clamp(208px, 15vw, 244px) minmax(0,1fr) }
+  .with-rail .header .brand { display: none }
+  .with-rail .header { justify-content: flex-end }
 }
 .journey .header {
   gap: 8px 18px;
@@ -1134,7 +1312,7 @@ onBeforeUnmount(disconnect)
 .journey .operations-entry > button { padding: 6px 12px; font-size: .9rem }
 .journey .operations-entry > button[aria-expanded=true] { background: var(--tint); border-color: var(--primary) }
 .journey #recent-panel:empty { display: none }
-.journey .operations-entry + .operations-entry { border-bottom: 1px solid var(--border) }
+.journey .operations-entry:has(> #quality-panel:empty):not(:has(> button)) { display: none }
 .journey #project-allowance { margin-top: 10px }
 .journey :deep(.allowance-header) { margin-block: 0 10px; background: var(--canvas); border: none; padding: 16px }
 .journey #recent-panel :deep(.recent-operations) { margin-block: 8px 4px; box-shadow: var(--elevation) }
@@ -1159,7 +1337,7 @@ onBeforeUnmount(disconnect)
   border-radius: 7px;
 }
 .segments {
-  display: flex; max-width: 100%; min-width: 0; gap: 3px;
+  display: flex; flex-wrap: wrap; max-width: 100%; min-width: 0; gap: 3px;
   border: 1px solid var(--border); background: var(--canvas); border-radius: 11px; padding: 3px;
 }
 .journey .segments button { flex: 1 1 auto; min-width: 0; padding: 6px 14px; border: none; color: var(--muted); min-height: 38px; background: transparent; border-radius: 7px }
@@ -1232,12 +1410,12 @@ onBeforeUnmount(disconnect)
 .stage-footer { justify-content: space-between; margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--border) }
 .stage-footer button:last-child:not(:only-child),.stage-footer button:only-child { margin-left: auto }
 @media(min-width: 1120px) {
-  .split { display: grid; grid-template-columns: minmax(0, .88fr) minmax(0,1.12fr); align-items: start }
-  .split .editor { padding-inline-start: var(--gutter); border-inline-start: 1px solid var(--border) }
-  .journey .split .graph-overview { position: sticky; top: 8px; max-height: calc(100dvh - 16px); overflow: auto; padding: 6px var(--gutter) 24px 6px }
+  .split { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0,1fr); align-items: start }
+  .split .editor { grid-area: 1 / 1; padding-inline-end: var(--gutter) }
+  .journey .split .graph-overview { grid-area: 1 / 2; position: sticky; top: 8px; max-height: calc(100dvh - 16px); overflow: auto; padding: 6px 6px 24px var(--gutter); border-inline-start: 1px solid var(--border) }
 }
 @media(max-width: 1119px) {
-  .journey .split .graph-overview { border-block-end: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 20px }
+  .journey .split .graph-overview { border-block-start: 1px solid var(--border); padding-top: 16px; margin-top: 20px; order: 1 }
   .journey .split { display: flex; flex-direction: column }
   .journey .split > * { width: 100% }
 }
@@ -1265,7 +1443,7 @@ onBeforeUnmount(disconnect)
   .journey .editor :deep(dl) { grid-template-columns: minmax(0,1fr) }
 }
 @media(prefers-color-scheme:dark) {
-  .journey {
+  .journey:not([data-theme=light]) {
     color-scheme: dark;
     --canvas: #0c1822;
     --surface: #152633;
@@ -1281,6 +1459,19 @@ onBeforeUnmount(disconnect)
   .journey :deep(:is(.population-workbench,.two-hop-research,.report-review,.investigation) button.primary),
   .journey :deep(.investigation button[aria-pressed=true]) { color: var(--surface) }
 }
+.journey[data-theme=dark] {
+  color-scheme: dark;
+  --canvas: #0c1822;
+  --surface: #152633;
+  --ink: #f0f7fa;
+  --muted: #b1c5cf;
+  --border: #344e5d;
+  --control-border: #869faa;
+  --primary: #80e3cf;
+  --accent: #ffbe70;
+  --tint: #174440;
+  --focus: #95cfff;
+}
 @media(forced-colors:active) {
   .journey :deep(:focus-visible) { outline-color: Highlight }
   .journey :deep(button[aria-pressed=true]), .journey .topics [aria-current] { outline: 2px solid Highlight; outline-offset: -3px }
@@ -1289,3 +1480,4 @@ onBeforeUnmount(disconnect)
   .journey :deep(*) { animation: none !important; transition: none !important; scroll-behavior: auto !important }
 }
 </style>
+<style scoped src="./workspace.css"></style>

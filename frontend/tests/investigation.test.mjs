@@ -201,6 +201,30 @@ test('mounted panel ignores late replies after edits and does not reload on loca
   assert.equal(field('result'), null)
   assert.equal(calls.length, 2)
 })
+test('a saved decision keeps its original date and method and never becomes a current result', async t => {
+  const past = reply({ ...request, text: 'Renovation budget?' })
+  const { field, props } = await mount(t, async q => {
+    if (q.operation === 'catalogue') return { ...catalogue, saved: [{ operation_id: past.operation_id, created_at: later }] }
+    assert.equal(q.operation, 'reopen')
+    return past
+  })
+  field('saved').value = past.operation_id
+  field('saved').dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+  await nextTick()
+  field('reopen').click()
+  await waitUntil(() => field('result'))
+  for (const locale of ['en', 'ms', 'zh']) {
+    props.locale = locale
+    await nextTick()
+    const copy = investigationCopy(locale)
+    assert.ok(!field('result').textContent.includes(copy.current))
+    assert.ok(field('result').textContent.includes(copy.lexical))
+    assert.ok(field('result').textContent.includes(later))
+    assert.ok(field('result').textContent.includes('Renovation budget?'))
+    assert.ok(field('result').querySelector('.archive-notice'))
+  }
+  assert.equal(past.status, 'evidence')
+})
 test('lost acknowledgement retains the operation ID and export checks permissions again', async t => {
   const calls = []
   const { field } = await mount(t, async payload => {

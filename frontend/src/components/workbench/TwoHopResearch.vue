@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { twoHopCopy } from '../../i18n/twoHop.js'
+import { researchDecisionCopy } from '../../i18n/researchDecision.js'
 import { twoHopQuestion } from '../../api/twoHop.js'
 
 const props = defineProps({
@@ -11,6 +12,9 @@ const props = defineProps({
   locale: { type: String, required: true },
 })
 const copy = computed(() => twoHopCopy(props.locale))
+const decision = computed(() => researchDecisionCopy(props.locale))
+const mode = ref('directed')
+const shared = computed(() => mode.value === 'shared_neighbor')
 const nodes = computed(() => new Map(props.graphData.nodes.map(node => [node.uuid, node.name])))
 const source = ref(''), target = ref(''), question = ref('')
 const acceptedQuestion = computed(() => twoHopQuestion(question.value))
@@ -34,6 +38,7 @@ function reset() {
   clearResult()
   source.value = ''
   target.value = ''
+  mode.value = 'directed'
   question.value = ''
 }
 
@@ -47,7 +52,7 @@ function choose(endpoint, id) {
 }
 
 watch([() => props.graphData, () => props.resetVersion], reset, { flush: 'sync' })
-watch(question, clearResult, { flush: 'sync' })
+watch([question, mode], clearResult, { flush: 'sync' })
 onBeforeUnmount(clearResult)
 
 async function submit() {
@@ -69,6 +74,7 @@ async function submit() {
       display_graph_id: graph.graph_id,
       source_node_id: from,
       target_node_id: to,
+      ...(shared.value ? { path_mode: 'shared_neighbor' } : {}),
       ...(query ? { question: query } : {}),
     }, controller.signal)
     if (owns()) result.value = value
@@ -93,6 +99,11 @@ async function submit() {
         <div><dt>{{ copy.destination }}</dt><dd>{{ target ? nodeName(target) : copy.unselected }}</dd></div>
       </dl>
       <form @submit.prevent="submit">
+        <fieldset :disabled="disabled && !pending">
+          <legend>{{ decision.relation }}</legend>
+          <label><input type="radio" v-model="mode" value="directed" name="two-hop-mode"> {{ decision.directed }}</label>
+          <label><input type="radio" v-model="mode" value="shared_neighbor" name="two-hop-mode"> {{ decision.shared }}</label>
+        </fieldset>
         <label for="two-hop-question">{{ copy.question }}</label>
         <textarea id="two-hop-question" v-model="question" rows="2" @compositionstart="clearResult" maxlength="4000"
           :disabled="disabled && !pending" :aria-invalid="acceptedQuestion === null || undefined"
@@ -108,13 +119,19 @@ async function submit() {
         <template v-if="pending">{{ copy.loading }}</template>
         <template v-else-if="failure">{{ copy[failure] }}</template>
         <template v-else-if="result">
-          {{ copy[result.path_status] }}
+          <template v-if="shared && result.path">{{ decision.commonFound }}</template>
+          <template v-else-if="shared && result.path_status === 'no_path_in_scan'">{{ decision.noCommon }}</template>
+          <template v-else>{{ copy[result.path_status] }}</template>
+          <span v-if="!shared && result.path_status === 'no_path_in_scan'">{{ decision.tryCommon }}</span>
           <span v-if="result.path && acceptedQuestion" class="path-rank">
-            {{ result.rank_basis === 'directed_path_lexical_token_overlap' ? copy.rankMatched : copy.rankNoMatch }}
+            {{ result.rank_basis.endsWith('_lexical_token_overlap') ? copy.rankMatched : copy.rankNoMatch }}
           </span>
           <span v-if="!result.path">{{ copy.scanned }}: {{ result.scope_coverage.scanned }}.</span>
           <span v-if="result.scope_coverage.truncated">{{ copy.truncated }}</span>
         </template>
+      </p>
+      <p v-if="shared && result?.path" class="relation">
+        {{ nodeName(source) }} → {{ nodeName(result.path.intermediate_node_id) }} ← {{ nodeName(target) }}
       </p>
       <ol v-if="result?.path" class="hops">
         <li v-for="hop in result.path.hops" :key="hop.provider_id">
@@ -156,6 +173,11 @@ button.primary { background: var(--primary); color: white; }
 button:disabled { opacity: .65; cursor: default; }
 button:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
 form { margin-block-start: 12px; }
+fieldset { margin: 0 0 12px; padding: 0; border: 0; min-width: 0; }
+legend { padding: 0; }
+fieldset label { display: flex; gap: 8px; align-items: center; min-height: 44px; cursor: pointer; }
+input:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
+.feedback span { display: block; }
 form label { display: block; font-weight: 600; margin-block-end: 4px; }
 textarea { box-sizing: border-box; width: 100%; min-height: 44px; padding: 8px 12px; resize: vertical; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: inherit; font: inherit; }
 .question-help, .question-error { margin: 4px 0 8px; }

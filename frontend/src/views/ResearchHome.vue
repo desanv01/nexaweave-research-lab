@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { uiLocale } from '../i18n/index.js'
 import LanguageSwitcher from '../components/LanguageSwitcher.vue'
+import { theme } from '../store/workspaceTheme.js'
 
 const personal = !!document.querySelector('meta[name="nexaweave-personal"][content="1"]')
 const copy = {
@@ -64,7 +65,7 @@ async function probe() {
 </script>
 
 <template>
-  <div class="start">
+  <div class="start" :data-theme="theme">
     <header><strong><img src="/icon.png" alt="" width="32" height="32">NexaWeave</strong><LanguageSwitcher /></header>
     <main>
       <section class="lead">
@@ -73,8 +74,8 @@ async function probe() {
           <h1>{{ c.title }}</h1>
           <p>{{ c.intro }}</p>
           <div class="actions">
-            <RouterLink to="/research?entry=new" class="primary">{{ c.new }} <span aria-hidden="true">→</span></RouterLink>
-            <RouterLink to="/research?entry=open">{{ c.open }}</RouterLink>
+            <RouterLink to="/research?entry=open" class="primary">{{ c.open }} <span aria-hidden="true">→</span></RouterLink>
+            <RouterLink to="/research?entry=new">{{ c.new }}</RouterLink>
           </div>
         </div>
         <svg viewBox="0 0 396 278" aria-hidden="true">
@@ -132,4 +133,15 @@ a:hover,button:hover { text-decoration:underline }
 :focus-visible { outline:3px solid #155fd2; outline-offset:4px }
 @media(max-width:850px){.row{align-items:flex-start;flex-direction:column}.lead svg{width:29%}}
 @media(max-width:640px){.lead{align-items:flex-start;flex-direction:column-reverse}.lead svg{width:38%}header{gap:.5rem}header strong{font-size:1rem}}
+@media(prefers-color-scheme:dark) {
+  .start[data-theme=system] { color-scheme:dark }
+}
+.start[data-theme=dark] { color-scheme:dark }
+.start { --paper: light-dark(#fff,#152633); --teal: light-dark(#005e58,#80e3cf); --quiet: light-dark(#425762,#b1c5cf); color:light-dark(#142934,#f0f7fa); background:light-dark(#f7f7f3,#0c1822) }
+header,button,.lead a,.row>a { background:var(--paper); border-color:light-dark(#9dafb3,#526d7b) }
+a,button,.kicker,code { color:var(--teal) }
+.lead a.primary { color:var(--paper); background:var(--teal); border-color:var(--teal) }
+.row,footer { border-color:light-dark(#cbd6d9,#344e5d) }
+p,footer { color:var(--quiet) }
+:focus-visible { outline-color:light-dark(#155fd2,#95cfff) }
 </style>

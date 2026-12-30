@@ -67,6 +67,33 @@ test('protected two-hop preserves the legacy wire and accepts lexical rank only 
     invalidCitation.path.hops[1].citations[0].excerpt_sha256 = 'd'.repeat(64)
     next = invalidCitation
     await assert.rejects(client.twoHop(withQuestion), code('invalid_reply'))
+    const common = { ...base, path_mode: 'shared_neighbor' }
+    next = { ...result, rank_basis: 'shared_neighbor_edge_id_order' }
+    await assert.rejects(client.twoHop(common), code('invalid_reply'))
+    next = { ...next, path: { ...result.path, hops: [hops[0], { ...hops[1],
+      source_node_id: base.target_node_id, target_node_id: middle }] } }
+    assert.deepEqual(await client.twoHop(common), next)
+    assert.equal(JSON.parse(calls.at(-1).options.body).path_mode, 'shared_neighbor')
+    await assert.rejects(client.twoHop(base), code('invalid_reply'))
+    next.path.hops[0].name = 'WORKS_FOR'
+    next.path.hops[1].name = 'SUPPLIES'
+    await assert.rejects(client.twoHop(common), code('invalid_reply'))
+    next.path.hops[1].name = 'EMPLOYED_BY'
+    assert.deepEqual(await client.twoHop(common), next)
+    next.path.hops[1].citations[0].project_id = scope.graph_id
+    await assert.rejects(client.twoHop(common), code('invalid_reply'))
+    await assert.rejects(client.twoHop({ ...base, path_mode: 'reverse' }), code('invalid_request'))
+  } finally { client.disconnect() }
+})
+
+test('standalone relevance stays bound to the submitted question and actual source rows', async () => {
+  const next = { ...research(), query: payload().text, matching_source_indices: [] }
+  const { client } = await fixture(() => reply(next))
+  try {
+    assert.deepEqual(await client.research(payload()), next)
+    await assert.rejects(client.research({ ...payload(), text: 'another query' }), code('invalid_reply'))
+    next.matching_source_indices = [0]
+    await assert.rejects(client.research(payload()), code('invalid_reply'))
   } finally { client.disconnect() }
 })
 

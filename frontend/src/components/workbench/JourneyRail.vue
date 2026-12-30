@@ -1,6 +1,20 @@
 <script setup>
-defineProps({ labels: Object, stage: Number, home: String, recent: Boolean })
+import { ref } from 'vue'
+const historyButton = ref(null)
+defineExpose({ focusHistory: () => historyButton.value?.focus() })
+defineProps({ labels: Object, stage: Number, home: String, recent: Boolean, working: Boolean })
 defineEmits(['navigate', 'history'])
+function moveFocus(event) {
+  const options = [...event.currentTarget.querySelectorAll('button')]
+  const current = options.indexOf(event.target)
+  if (current < 0 || event.altKey || event.ctrlKey || event.metaKey) return
+  const offset = { ArrowUp: -1, ArrowLeft: -1, ArrowRight: 1, ArrowDown: 1 }[event.key]
+  if (!offset && !['Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 :
+    (current + offset + options.length) % options.length
+  options[next].focus()
+}
 const glyphs = [
   'M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10l-7-7Zm0 0v7h7M8 14h8M8 17h5',
   'M4 5h4m4 0h8M4 12h10m4 0h2M4 19h2m4 0h10M8 3v4h4V3H8Zm6 7v4h4v-4h-4Zm-8 7v4h4v-4H6Z',
@@ -10,19 +24,21 @@ const glyphs = [
 ]
 </script>
 <template>
-  <nav class="rail" :aria-label="labels.navigation">
+  <nav class="rail" :aria-label="labels.navigation" @keydown="moveFocus">
     <RouterLink to="/" :aria-label="home" :title="home" class="mirror">
       <svg width="44" height="28" viewBox="0 0 44 28" aria-hidden="true">
         <path d="M2 3C20 3 24 25 42 25M2 25C20 25 24 3 42 3M10 5C1 5 1 23 10 23M34 5C43 5 43 23 34 23"/>
       </svg>
+      <span>NexaWeave</span>
     </RouterLink>
-    <button v-for="(glyph,i) in glyphs" :key="i" type="button" :aria-current="i === stage ? 'step' : undefined"
+    <div class="rail-label">{{ labels.navigation }}</div>
+    <button v-for="(glyph,i) in glyphs" :key="i" type="button" :aria-current="working && i === stage ? 'step' : undefined"
       :aria-label="(i+1) + ' · ' + labels.stages[i]" :title="labels.stages[i]" :data-stage="i+1"
       @click="$emit('navigate', i)">
       <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path :d="glyph"/></svg>
-      <span>{{ labels.short[i] }}</span>
+      <span>{{ labels.short[i] }}</span><small aria-hidden="true">{{ i + 1 }}</small>
     </button>
-    <button class="history" type="button" aria-controls="recent-panel" :aria-expanded="recent"
+    <button ref="historyButton" class="history recent-toggle" type="button" :title="labels.history" aria-controls="recent-panel" :aria-expanded="recent"
       @click="$emit('history', $event.currentTarget)">
       <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v6l4 2"/></svg>
       <span>{{ labels.history }}</span>
@@ -33,7 +49,7 @@ const glyphs = [
 .rail {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   align-items: stretch;
   padding: 4px 6px 16px;
   position: sticky;
@@ -62,7 +78,11 @@ button,.mirror {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.mirror { min-height: 60px; margin-bottom: 6px; color: #7eead6 }
+.mirror { min-height: 60px; margin-bottom: 6px; color: #7eead6; text-decoration: none }
+.mirror span, .rail-label, button small { display: none }
+.rail-label { padding: 8px 12px; color: #a9c5d2; font-size: .875rem; font-weight: 600 }
+button small { font: .825rem/1.4 var(--identifier); margin-inline-start: auto; opacity: .87 }
+button { min-height: 44px }
 svg { fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linejoin: round; stroke-linecap: round }
 button:hover,.mirror:hover { background: #213e4e; color: white }
 button[aria-current],button[aria-expanded=true] {
@@ -74,26 +94,32 @@ button[aria-expanded=true] { border-color: #699f9e; box-shadow: none }
 button[aria-current] svg, button[aria-expanded=true] svg { color: #66e5ce }
 .history { margin-top: auto }
 .rail :focus-visible { outline: 2px solid white; outline-offset: 2px }
-@media (min-width: 1300px) {
-  .rail { padding: 4px 11px 18px; gap: 7px }
-  .mirror { padding-inline: 13px; justify-items: start; margin-bottom: 16px; border-bottom: 1px solid #354f5d; border-radius: 0 }
+@media (min-width: 1180px) {
+  .rail { padding: 8px 12px 16px }
+  .rail-label, .mirror span, button small { display: block }
+  .mirror { display: flex; gap: 10px; align-items: center; justify-content: start; padding-inline: 12px; border-bottom: 1px solid #354f5d; border-radius: 0 }
+  .mirror svg { width: 32px }
+  .mirror span { color: #f3fafc; font-size: 1.23rem; letter-spacing: -.04em; font-weight: 650 }
   button {
-    grid-template-columns: 22px minmax(0,1fr); justify-items: start; align-items: center;
-    text-align: start; font-size: .95rem; gap: 12px; padding: 13px; border-radius: 9px;
+    grid-template-columns: 22px minmax(0,1fr) auto; justify-items: start; align-items: center;
+    text-align: start; font-size: .95rem; gap: 10px; padding: 12px; border-radius: 8px;
   }
   button svg { width: 21px; height: 21px }
 }
 @media (max-width: 840px) {
-  .rail { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); position: static; height: auto; gap: 4px; padding: 6px }
-  .mirror,.history { display: none }
-  button { font-size: .8rem; padding: 9px 2px }
+  .rail { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); height: auto; gap: 4px; padding: 6px; z-index: 5; overflow: visible }
+  .mirror { display: none }
+  .history { margin-top: 0 }
+  button { font-size: .86rem; padding: 6px 2px }
   button[aria-current] { box-shadow: inset 0 -3px #66e5ce }
 }
-@media (max-width: 560px) {
-  .rail { grid-template-columns: repeat(3,minmax(0,1fr)) }
-  .history { display: grid; margin-top: 0 }
-  button { font-size: .765rem; gap: 3px; padding-block: 7px }
-  button svg { width: 20px; height: 20px }
+@media (max-width: 670px) {
+  button span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  button svg { width: 21px; height: 21px }
+  button { border-radius: 6px }
+}
+@media (max-height: 510px) and (max-width: 840px) {
+  .rail { position: static }
 }
 @media (forced-colors: active) {
   button[aria-current],button[aria-expanded=true] { border: 3px solid Highlight }

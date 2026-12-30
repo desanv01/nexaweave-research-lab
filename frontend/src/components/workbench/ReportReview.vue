@@ -1,4 +1,8 @@
 <script setup>
+import { readerCopy } from '../../i18n/evidenceReader.js'
+import { citedClaim, compactReference } from './citationReader.js'
+import { locatePassage, PassagePositions } from './passageDetails.js'
+import { FileReceipt, useDelivery, byteDigest, accessDenied } from './fileDelivery.js'
 import { allowanceCopy } from '../../i18n/allowance.js'
 import { draftLanguage, outputCopy, outputLanguages as languages } from '../../i18n/outputLanguage.js'
 import { mayDeliver } from '../../api/access14.js'
@@ -8,11 +12,15 @@ import { reviewDetails } from '../../utils/nativeOrigin.js'
 import { nativeOriginCopy } from '../../i18n/nativeOrigin.js'
 
 const props = defineProps({
-  review: { type: Function, required: true }, target: Object, graphId: String,
+  review: { type: Function, required: true }, target: Object, sourceMethods: Object, graphId: String,
   connected: Boolean, locale: { type: String, default: 'en' }, reset: Number,
 })
 const emit = defineEmits(['open-original'])
 const t = computed(() => reportReviewCopy(props.locale))
+const reader = computed(() => readerCopy(props.locale))
+const fileJob = useDelivery()
+const highlight = shallowRef(null)
+const detached = ref(false)
 const output = computed(() => outputCopy(props.locale))
 // Older records can lack a language field. Only attribute a language when
 // returned explicitly or known from the same verified operation and digest.
@@ -84,6 +92,40 @@ const annotations = item => item.binding?.ref_verdicts ?? item.ref_verdicts ?? {
 const disputed = item => {
   const head = histories.value.get(item.id)?.at(-1)
   return head?.verdict === 'contradicted' || Object.values(annotations(head || {})).includes('contradicted')
+}
+const compact = item => compactReference(item, reader.value)
+const opposition = computed(() => {
+  const marked = annotations(previous.value || {})
+  return [...new Set([...priorRefs(previous.value), ...referenceIds.value])]
+    .filter(id => marked[id] === 'contradicted' || ratings.value[id] === 'contradicted')
+    .map(id => ({ ref: evidence.value.get(id), saved: marked[id] === 'contradicted' }))
+})
+const legacy = computed(() => documentData.value?.limitations?.includes('legacy_scope'))
+const toolCount = computed(() => {
+  const tools = documentData.value?.tools
+  if (!Array.isArray(tools) || (legacy.value && !tools.length)) return reader.value.unavailable
+  return tools.length || reader.value.empty
+})
+const calculationCount = computed(() => {
+  const calculations = documentData.value?.calculations
+  return Array.isArray(calculations) && (!legacy.value || calculations.length) ? calculations.length : reader.value.unknown
+})
+watch([documentData, selection], () => {
+  highlight.value = null
+  detached.value = false
+}, { flush: 'sync' })
+watch(documentData, fileJob.reset, { flush: 'sync' })
+function pinpoint(item) {
+  action(async active => {
+    highlight.value = null
+    try {
+      const positions = await locatePassage(item, props.sourceMethods, active)
+      if (active()) highlight.value = { id: item.id, positions }
+    } catch (error) {
+      if (accessDenied(error)) throw error
+      if (active()) highlight.value = { id: item.id, failed: true }
+    }
+  })
 }
 const visible = computed(() => claims.value.map((item, index) => ({ item, index })).filter(({ item }) =>
   (!section.value || String(item.section) === section.value) && item.text.includes(search.value) &&
@@ -213,7 +255,7 @@ function checkRecord(data, target) {
 async function read(target) {
   return checkRecord(await props.review({ operation: 'read', target: snapshot(target) }), target)
 }
-async function display(data, focus) {
+async function display(data, focus, hint) {
   closePrompt()
   clearDraft()
   section.value = search.value = ''
@@ -223,17 +265,25 @@ async function display(data, focus) {
   let remembered
   try { if (data.target_key) remembered = sessionStorage.getItem('reader.' + data.target_key) } catch { /* private window */ }
   selection.value = data.claims.find(item => item.id === (remembered || selection.value))?.id || data.claims[0]?.id || ''
+  if (hint) {
+    const selected = citedClaim(data, hint)
+    selection.value = selected?.id || ''
+    detached.value = !selected
+  }
   record.value = data.target.kind === 'review' ? data.target.operation_id : ''
   await nextTick()
-  if (focus) {
+  if (hint && selection.value) detail.value?.focus()
+  else if (focus) {
     list.value?.querySelector('button[aria-pressed="true"]')?.scrollIntoView?.({ block: 'nearest' })
     heading.value?.focus()
   }
 }
 function reopen(target, focus = true) {
   action(async active => {
-    const data = await read(target)
-    if (active()) await display(data, focus)
+    // Navigation hints stay local. Only the exact original target reaches the service.
+    const { readerHint, ...identity } = target
+    const data = await read(identity)
+    if (active()) await display(data, focus, readerHint)
   })
 }
 function load() {
@@ -374,26 +424,42 @@ function verifyPackage(event) {
 function download(json, original = false) {
   action(async active => {
     const target = documentData.value.target
-    const data = await props.review({ operation: 'export', target: snapshot(target) })
-    if (!active()) return
-    checkRecord(data, target)
-    if (data.target_key !== documentData.value.target_key || data.digest !== documentData.value.digest ||
-        data.history.map(h => h.receipt_sha256).join() !== documentData.value.history.map(h => h.receipt_sha256).join()) {
-      throw { code: 'stale' }
-    }
-    if (!await mayDeliver() || !active() || data.digest !== documentData.value?.digest) return
-    // Indent every line in Markdown. Report and assessment text must stay inert.
-    const literal = s => s.replace(/\r\n?/g, '\n').split('\n').map(line => '    ' + line).join('\n')
-    const { markdown, ...metadata } = data
-    const body = original ? markdown : json ? text(data) : '# ' + t.value.report + '\n\n' + literal(markdown) +
-      '\n\n## ' + t.value.details + '\n\n' + literal(text(metadata)) + '\n'
-    const url = URL.createObjectURL(new Blob([body], { type: json ? 'application/json' : 'text/markdown;charset=utf-8' }))
+    const name = original ? 'report.md' : json ? 'review.json' : 'review.md'
+    const job = fileJob.begin('fetching', name)
     try {
-      const link = document.createElement('a')
-      link.download = original ? 'report.md' : json ? 'review.json' : 'review.md'
-      link.href = url
-      link.click()
-    } finally { URL.revokeObjectURL(url) }
+      const data = await props.review({ operation: 'export', target: snapshot(target) })
+      if (!active()) return
+      checkRecord(data, target)
+      if (data.target_key !== documentData.value.target_key || data.digest !== documentData.value.digest ||
+          data.history.map(h => h.receipt_sha256).join() !== documentData.value.history.map(h => h.receipt_sha256).join()) {
+        throw { code: 'stale' }
+      }
+      job.step('preparing')
+      // Indent every line in Markdown. Report and assessment text must stay inert.
+      const literal = s => s.replace(/\r\n?/g, '\n').split('\n').map(line => '    ' + line).join('\n')
+      const { markdown, ...metadata } = data
+      const body = original ? markdown : json ? text(data) : '# ' + t.value.report + '\n\n' + literal(markdown) +
+        '\n\n## ' + t.value.details + '\n\n' + literal(text(metadata)) + '\n'
+      const bytes = new TextEncoder().encode(body)
+      job.step('checking')
+      const sha256 = await byteDigest(bytes)
+      if (!active()) return
+      job.step('authorizing')
+      const allowed = await mayDeliver()
+      if (!active() || data.digest !== documentData.value?.digest) return
+      if (!allowed) throw { code: 'unauthorized' }
+      const url = URL.createObjectURL(new Blob([bytes], { type: json ? 'application/json' : 'text/markdown;charset=utf-8' }))
+      try {
+        const link = document.createElement('a')
+        link.download = name
+        link.href = url
+        link.click()
+        job.finish('requested', { name, size: bytes.byteLength, sha256 })
+      } finally { setTimeout(() => URL.revokeObjectURL(url), 1000) }
+    } catch (error) {
+      job.fail(error)
+      throw error
+    }
   })
 }
 
@@ -475,7 +541,10 @@ onBeforeUnmount(resetReader)
         </span>
       </div>
       <small v-for="pair in scopeTimes" :key="pair">{{ pair }}</small>
-      <small>{{ t.revision }} · {{ documentData.target.operation_id || documentData.target.kind }} · {{ documentData.digest }}</small>
+      <details>
+        <summary>{{ t.revision }} · {{ documentData.digest?.slice(0, 8) }}</summary>
+        <small>{{ documentData.target.operation_id || documentData.target.kind }} · {{ documentData.digest }}</small>
+      </details>
       <details>
         <summary>{{ t.scope }} · {{ graphId }}</summary>
         <p class="literal">{{ text(documentData.target) }}</p>
@@ -515,6 +584,7 @@ onBeforeUnmount(resetReader)
         </div>
       </section>
 
+      <p v-if="detached" role="status" class="note">{{ reader.detached }}</p>
       <div class="fields">
         <label>{{ t.find }}<input id="review-search" v-model="search" type="search" :disabled="busy"></label>
         <label>{{ t.section }}
@@ -551,7 +621,16 @@ onBeforeUnmount(resetReader)
             <button v-if="documentData.target.kind === 'review'" id="review-revise" type="button" :disabled="busy"
               @click="compose('revision')">{{ t.revisionAction }}</button>
           </div>
-          <details v-if="history.length" :key="selection + history.length" class="review-history" open>
+          <aside class="opposition">
+            <strong>{{ reader.against }}</strong>
+            <p v-if="!opposition.length">{{ reader.none }}</p>
+            <article v-for="item in opposition" :key="item.ref.id">
+              <small>{{ item.saved ? reader.assessment : reader.draft }}</small>
+              <button type="button" @click="locate(item.ref.id)">{{ compact(item.ref) }}</button>
+              <blockquote dir="auto">{{ item.ref.text }}</blockquote>
+            </article>
+          </aside>
+          <details v-if="history.length"  :key="selection + history.length" class="review-history" open>
             <summary>{{ t.history }} · {{ history.length }}</summary>
             <article v-for="row in history" :key="row.intent_id" class="entry">
               <strong>{{ t[row.verdict] }} · {{ row.assessor || row.principal }}</strong>
@@ -559,7 +638,7 @@ onBeforeUnmount(resetReader)
               <p class="literal">{{ row.reason }}</p>
               <div class="bar">
                 <button v-for="id in priorRefs(row)" :key="id" type="button" @click="locate(id)">
-                  {{ id }} · {{ t[annotations(row)[id] || 'unreviewed'] }}
+                  {{ compact(evidence.get(id)) }} · {{ t[annotations(row)[id] || 'unreviewed'] }}
                 </button>
               </div>
               <small>{{ t.receipt }} · {{ row.receipt_sha256 }}</small>
@@ -571,29 +650,35 @@ onBeforeUnmount(resetReader)
             <summary>{{ t.otherRefs }} · {{ extraRefs.length }}</summary>
             <label v-for="ref in otherRefs" :key="ref.id" class="choice">
               <input type="checkbox" v-model="extraRefs" :value="ref.id" :disabled="busy">
-              <span>{{ ref.id }} · {{ ref.label }}<small class="literal">{{ ref.text }}</small></span>
+              <span>{{ compact(ref) }}<small class="literal">{{ ref.text }}</small></span>
             </label>
           </details>
           <h4>{{ t.evidence }} · {{ references.length }}</h4>
           <p v-if="!references.length">{{ t.noRefs }}</p>
           <article v-for="ref in references" :key="ref.id" class="entry">
-            <strong>{{ ref.id }} · {{ caption(ref.kind) }} · {{ ref.label }}</strong>
+            <strong>{{ caption(ref.kind) }} · {{ compact(ref) }}</strong>
+            <details><summary>{{ reader.exact }}</summary><code>{{ ref.id }}</code><small>{{ ref.source_revision }}</small></details>
             <p v-if="origins.has(ref.id)">
               <strong class="native-origin">{{ origins.get(ref.id).label }}</strong>
               <small v-if="origins.get(ref.id).facts" class="native-facts">{{ origins.get(ref.id).facts }}</small>
             </p>
-            <small v-if="ref.source_revision">{{ t.revision }} {{ ref.source_revision }}</small>
             <small v-if="ref.source_revision">{{ t.page }} {{ ref.declared_page ?? ref.page ?? '—' }} · {{ ref.start }}–{{ ref.end }}</small>
             <small v-if="ref.effective || ref.known">{{ t.effective }} {{ ref.effective }} · {{ t.known }} {{ ref.known }}</small>
             <small v-if="ref.event_id">{{ t.simulation }} · {{ ref.actor }} · {{ ref.platform }} · {{ t.round }} {{ ref.round }} · {{ ref.event_id }}</small>
             <small v-if="ref.source_node_id">{{ ref.source_node_id }} → {{ ref.target_node_id }}</small>
-            <blockquote>{{ ref.text }}</blockquote>
+            <blockquote dir="auto" :class="{ located: highlight?.id === ref.id && !highlight.failed }">{{ ref.text }}</blockquote>
+            <div v-if="highlight?.id === ref.id" role="status">
+              <p v-if="highlight.failed">{{ reader.locationFailed }}</p>
+              <PassagePositions v-else :positions="highlight.positions" :locale="locale" />
+            </div>
             <div class="bar">
+              <button v-if="ref.source_revision && ref.evidence_id && sourceMethods?.get" type="button"
+                :disabled="busy" @click="pinpoint(ref)">{{ reader.locate }}</button>
               <button v-if="ref.source_revision" type="button" :disabled="busy" @click="emit('open-original', ref)">{{ t.original }}</button>
               <button v-for="id in ref.refs" :key="id" type="button" @click="locate(id)">{{ t.evidence }} · {{ id }}</button>
             </div>
             <details><summary>{{ t.details }}</summary><small class="literal">{{ text(ref) }}</small></details>
-            <label v-if="!previous || editing">{{ t.evidence }} · {{ ref.id }}
+            <label v-if="!previous || editing">{{ t.evidence }} · {{ compact(ref) }}
               <select v-model="ratings[ref.id]" :disabled="busy" class="review-rating">
                 <option :value="undefined">{{ t.unreviewed }}</option>
                 <option v-for="choice in choices" :key="choice" :value="choice">{{ t[choice] }}</option>
@@ -626,7 +711,7 @@ onBeforeUnmount(resetReader)
       <details ref="allEvidence" @keydown.esc.stop.prevent="allEvidence.open = false; back()">
         <summary>{{ t.showEvidence }} · {{ documentData.evidence.length }}</summary>
         <details v-for="ref in documentData.evidence" :key="ref.id">
-          <summary>{{ ref.id }} · {{ caption(ref.kind) }} · {{ ref.label }}</summary>
+          <summary>{{ caption(ref.kind) }} · {{ compact(ref) }}</summary>
           <p v-if="origins.has(ref.id)">
             <strong class="native-origin">{{ origins.get(ref.id).label }}</strong>
             <small v-if="origins.get(ref.id).facts" class="native-facts">{{ origins.get(ref.id).facts }}</small>
@@ -637,7 +722,7 @@ onBeforeUnmount(resetReader)
         </details>
       </details>
       <details class="review-calculations">
-        <summary>{{ t.calculations }} · {{ documentData.calculations?.length || 0 }}</summary>
+        <summary>{{ t.calculations }} · {{ calculationCount }}</summary>
         <article v-for="(calc,i) in documentData.calculations" :key="i" class="entry">
           <strong>{{ calc.label }} · {{ calc.formula }} = {{ calc.result }}</strong>
           <div class="bar"><button v-for="id in calc.refs" :key="id" type="button" @click="locate(id)">{{ t.evidence }} · {{ id }}</button></div>
@@ -645,7 +730,7 @@ onBeforeUnmount(resetReader)
         </article>
       </details>
       <details class="review-tools">
-        <summary>{{ t.tools }} · {{ documentData.tools?.length || 0 }}</summary>
+        <summary>{{ t.tools }} · {{ toolCount }}</summary>
         <details v-for="(tool,i) in documentData.tools" :key="i">
           <summary>#{{ tool.order ?? i+1 }} · {{ tool.name }} · {{ caption(tool.status) }}</summary>
           <small>{{ tool.section }} · {{ tool.started_at }} → {{ tool.finished_at }}</small>
@@ -666,9 +751,10 @@ onBeforeUnmount(resetReader)
         <button id="review-json" type="button" :disabled="busy" @click="download(true)">{{ t.exportReviewed }} · JSON</button>
         <button id="review-markdown" type="button" :disabled="busy" @click="download(false)">{{ t.exportReviewed }} · Markdown</button>
       </div>
+      <FileReceipt :row="fileJob.receipt.value" :locale="locale" />
     </article>
 
-    <section v-if="mode" class="compose" @keydown.esc.stop.prevent="!busy && documentData && (closePrompt(), back())">
+    <section v-if="mode"  class="compose" @keydown.esc.stop.prevent="!busy && documentData && (closePrompt(), back())">
       <div class="bar">
         <h3 ref="prompt" tabindex="-1">{{ mode === 'report' ? t.newReport : actionLabel(mode) }}</h3>
         <button v-if="documentData" type="button" :disabled="busy" @click="closePrompt(); back()">{{ t.close }}</button>
@@ -735,6 +821,10 @@ onBeforeUnmount(resetReader)
 </template>
 
 <style scoped>
+.opposition { margin:16px 0; padding:12px; background:color-mix(in srgb,#e9a33b 12%,var(--surface)); border-inline-start:4px solid #bd7a16; }
+.located { background:#fce7a5; color:#302307; }
+.entry blockquote, .opposition blockquote, .detail > .literal { font-size:1.075rem; line-height:1.65; white-space:pre-wrap; }
+
 .report-review {
   container-type: inline-size;
   min-width: 0;

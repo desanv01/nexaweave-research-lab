@@ -2,6 +2,7 @@
 import { allowanceCopy } from '../../i18n/allowance.js'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { actorStates, audience, operationRef, slotKey, validQuestions } from '../../api/actorInteractions.js'
+import { workspaceCopyFor } from '../../i18n/workspace.js'
 import { actorCopyFor } from '../../i18n/actorInteractions.js'
 import { draftLanguage, outputCopy, outputLanguages } from '../../i18n/outputLanguage.js'
 import { mayDeliver } from '../../api/access14.js'
@@ -12,6 +13,24 @@ const props = defineProps({
   selection: { type: Object, default: null },
 })
 const c = computed(() => actorCopyFor(props.locale))
+const ui = computed(() => workspaceCopyFor(props.locale))
+const rosterDrawer = ref(null)
+async function editRecipients() {
+  operation.value = null
+  canStart.value = false
+  await nextTick()
+  if (rosterDrawer.value) {
+    rosterDrawer.value.open = true
+    const chosen = rosterDrawer.value.querySelector('input[name="actor-slot"]:checked') ||
+      rosterDrawer.value.querySelector('input[type=search]')
+    chosen?.focus()
+  } else composer.value?.querySelector('textarea')?.focus()
+}
+function closeRoster() {
+  if (!rosterDrawer.value) return
+  rosterDrawer.value.open = false
+  rosterDrawer.value.querySelector('summary')?.focus()
+}
 const output = computed(() => outputCopy(props.locale))
 const heading = ref(null), feedback = ref(null), review = ref(null), composer = ref(null)
 const busy = ref(false), error = ref(''), message = ref(''), pendingId = ref('')
@@ -303,9 +322,12 @@ function finish() {
       </div>
     </template>
 
-    <div v-if="roster || operation" ref="composer" tabindex="-1">
+    <div v-if="roster || operation" ref="composer" tabindex="-1" class="actor-workspace">
       <h3>{{ result ? c.recorded + ' · ' : '' }}{{ c[(operation || roster).mode] }} · {{ c.round }} {{ (operation || roster).round }}</h3>
-      <p>{{ c.run }} · <code>{{ (operation || roster).source.launch_id }}</code></p>
+      <details class="actor-run">
+        <summary>{{ c.run }} · {{ (operation || roster).source.launch_id.slice(0, 8) }}</summary>
+        <code>{{ (operation || roster).source.launch_id }}</code>
+      </details>
       <p v-if="!result && (operation || roster).mode === 'restored'">{{ c.restoredInfo }}</p>
       <p v-if="clock?.expires_at && !finished(operation)">{{ c.expires }} · {{ clock.expires_at }}</p>
       <p role="status" aria-atomic="true">{{ !operation && warning ? c[warning] : '' }}</p>
@@ -313,8 +335,9 @@ function finish() {
       <p v-if="!operation && roster?.hosted">{{ c.disclosure }}</p>
       <p v-if="!operation && kind === 'interview' && !predecessor">{{ c.historyNote }}</p>
       <p v-if="roster && !roster.available" role="status">{{ c[reason(roster.reason)] }}</p>
+      <div :class="{ 'actor-grid': roster?.available && !operation && !predecessor }">
       <template v-if="roster?.available && !operation">
-        <fieldset :disabled="busy || !!pendingId">
+        <fieldset class="actor-format" :disabled="busy || !!pendingId">
           <legend>{{ c.kind }}</legend>
           <div class="buttons">
             <label v-for="value in ['interview', 'batch', 'survey']" :key="value">
@@ -330,8 +353,9 @@ function finish() {
           </label>
           <p v-if="predecessor" id="actor-language-inherited">{{ output.inherited }}</p>
         </fieldset>
-        <fieldset v-if="!predecessor" :disabled="busy || !!pendingId">
-          <legend>{{ c.participants }}</legend>
+        <details v-if="!predecessor" class="actor-roster-panel" ref="rosterDrawer" open @keydown.esc.prevent.stop="closeRoster">
+          <summary>{{ c.participants }} · {{ selected.length }} / {{ roster.roster.length }}</summary>
+          <fieldset :disabled="busy || !!pendingId" :aria-label="c.participants">
           <label>{{ c.filter }}<input v-model="filter" type="search"></label>
           <div class="buttons">
             <button v-if="kind !== 'interview'" type="button" @click="selected = [...roster.roster]">{{ c.selectAll }}</button>
@@ -344,12 +368,17 @@ function finish() {
               <span>{{ label(row) }}<br><code>{{ row.entity_id }}</code></span>
             </label>
           </div>
-        </fieldset>
+          </fieldset>
+        </details>
         <p v-else>{{ c.previousAnswer }} · {{ predecessor.questions[0] }}<br><span :lang="predecessor.language" dir="auto">{{ predecessor.slots[0].answer }}</span></p>
       </template>
-      <p class="totals"><strong>{{ c.requested }} {{ rows.length }} · {{ c.unique }} {{ counts.unique }}</strong> · Twitter {{ counts.twitter }} · Reddit {{ counts.reddit }}</p>
+      <div class="actor-message">
+      <p class="totals" role="status" aria-atomic="true"><strong>{{ c.requested }} {{ rows.length }} · {{ c.unique }} {{ counts.unique }}</strong> · Twitter {{ counts.twitter }} · Reddit {{ counts.reddit }}</p>
       <p v-if="counts.unique < rows.length">{{ c.twin }}</p>
-      <ol v-if="!operation"><li v-for="row in rows" :key="slotKey(row)">{{ label(row) }}</li></ol>
+      <details v-if="!operation && rows.length" class="recipients">
+        <summary>{{ c.participants }} · {{ rows.length }}</summary>
+        <ol><li v-for="row in rows" :key="slotKey(row)">{{ label(row) }}</li></ol>
+      </details>
       <template v-if="roster?.available && !operation">
         <p>{{ c.model }} · {{ roster.model }}<br>{{ c.remaining }} · {{ roster.remaining_microusd === null ? allowanceCopy(locale).uncapped : money(roster.remaining_microusd) }}<br>{{ c.perSlot }} · {{ money(roster.slot_ceiling_microusd) }}</p>
         <p>{{ c.ceiling }} · {{ money(cost) }}</p>
@@ -373,8 +402,14 @@ function finish() {
         </template>
         <p v-if="roster.remaining_microusd !== null && cost > roster.remaining_microusd" role="alert">{{ c.budget_denied }}</p>
         <p v-if="clock" class="totals" role="timer" aria-live="off">{{ countdown }}</p>
-        <button type="button" class="primary actor-plan" :disabled="!ready" @click="plan()">{{ c.plan }}</button>
+        <p id="recipient-guidance" v-if="!ready && !busy && feasible">
+          {{ !rows.length ? ui.choosePeople : !validQuestions(kind, rows.length, wording) ? ui.checkQuestions : c.budget_denied }}
+        </p>
+        <button type="button" class="primary actor-plan" :disabled="!ready || !!pendingId"
+          :aria-describedby="!ready && !busy && feasible ? 'recipient-guidance' : undefined" @click="plan()">{{ ui.reviewPeople }}</button>
       </fieldset>
+      </div>
+      </div>
     </div>
     <article v-if="operation" ref="review" tabindex="-1">
       <h3>{{ c[operation.kind] }} · {{ c[operation.state] }} · {{ output[operation.language] }}</h3>
@@ -406,6 +441,7 @@ function finish() {
       </ol>
       <table>
         <caption>{{ c.requested }} · {{ operation.requested }}</caption>
+        <thead><tr><th scope="col">{{ c.participants }}</th><th scope="col">{{ c.stage }} · {{ c.answered }}</th></tr></thead>
         <tbody>
           <tr v-for="(row, i) in rows" :key="slotKey(row)">
             <th scope="row">{{ i+1 }}. {{ label(row) }}<br><code>{{ row.entity_id }}</code></th>
@@ -449,7 +485,7 @@ function finish() {
       <p role="status" aria-atomic="true">{{ canStart && warning ? c[warning] : '' }}</p>
       <div class="buttons">
         <button v-if="canStart" class="primary actor-start" type="button" :disabled="busy || checking || !feasible || !gate.ready.value" @click="refresh('start')">{{ c.start }}</button>
-        <button v-if="canStart && roster" type="button" :disabled="busy" @click="operation = null; canStart = false">{{ c.edit }}</button>
+        <button v-if="canStart && roster" type="button" :disabled="busy" @click="editRecipients">{{ c.edit }}</button>
         <button v-if="matched && finished(operation) && roster" type="button" :disabled="!ready" @click="plan(true)">{{ c.repeat }}</button>
         <button v-if="!canStart" type="button" class="actor-status" :disabled="checking || (busy && !starting)" @click="refresh('status')">{{ c.status }}</button>
         <button v-if="(canStart || starting || active) && !operation.cancel_requested && !finished(operation)" type="button" :disabled="checking || (busy && !starting)" @click="refresh('cancel')">{{ c.cancel }}</button>
@@ -492,4 +528,29 @@ th{width:36%}
 code{font: .85rem/1.45 ui-monospace,monospace}
 .verbatim{white-space:pre-wrap;user-select:text}
 @container(max-width:540px){table,caption,tbody,tr,th,td{display:block;width:100%}td:empty{display:none}th,td{padding:.45rem 0}}
+.actor-workspace { margin-block: 16px; border-block: 1px solid var(--border); padding-block: 16px }
+.actor-workspace summary, .actors article summary { font-weight: 600; color: var(--primary); padding-block: 10px; min-height: 44px }
+.actor-format .buttons label { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px }
+.actor-format .buttons label:has(:checked), .picker label:has(:checked) { background: var(--tint, #deefed); border-color: var(--primary) }
+.actor-roster-panel { background: var(--canvas); border-radius: 8px; padding-inline: 16px; border: 1px solid var(--border) }
+.actor-roster-panel fieldset { margin-block: 0 12px }
+.actor-roster-panel .picker { background: var(--surface); padding: 4px }
+.actor-roster-panel .picker label { cursor: pointer; padding: 10px; min-height: 44px }
+.actor-message textarea { min-height: 8rem; line-height: 1.6 }
+.actor-message .totals { margin-top: 0; font-variant-numeric: tabular-nums }
+.recipients ol { max-height: 14rem; overflow: auto }
+#recipient-guidance { color: var(--accent); font-weight: 600 }
+thead th { background: var(--canvas) }
+thead th + th { width: 64% }
+tbody tr:focus-within { background: var(--canvas) }
+article .verbatim { line-height: 1.6; max-width: 70ch }
+@container (min-width: 52rem) {
+  .actor-grid { display: grid; grid-template-columns: minmax(16rem, .85fr) minmax(0, 1.45fr); gap: 16px 24px; align-items: start }
+  .actor-format { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; grid-column: 1 / -1; margin: 12px 0 }
+  .actor-roster-panel { position: sticky; top: 16px; max-height: calc(100dvh - 32px); overflow: auto }
+  .actor-roster-panel .picker { max-height: none }
+}
+@container (max-width: 540px) {
+  thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+}
 </style>

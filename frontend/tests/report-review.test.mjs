@@ -379,3 +379,55 @@ test('changing the project while comparing drops the late reply', async t => {
   assert.equal(field('document'), null)
   assert.ok(!root.textContent.includes(malicious))
 })
+
+test('a verified citation opens its exact repeated occurrence without leaking navigation hints into a challenge', async t => {
+  const marker = '[[source:' + randomUUID() + ']]'
+  const identity = { kind: 'report', report_id: randomUUID(), plan_sha256: 'a'.repeat(64) }
+  const doc = record(identity)
+  const line = statement + ' ' + marker
+  doc.markdown = line + '\n' + line
+  doc.digest = createHash('sha256').update(doc.markdown).digest('hex')
+  const start = Array.from(line).length + 1
+  doc.evidence[0].id = marker
+  doc.claims[0].refs = [marker]
+  Object.assign(doc.claims[1], { start, end: start + Array.from(statement).length, refs: [marker] })
+  const readerHint = { marker, digest: doc.digest, offset: doc.claims[1].end + 1 }
+  const { find, click, edit, calls, props } = await mount(t, payload => payload.operation === 'plan' ? plan : doc,
+    { target: { ...identity, readerHint } })
+  assert.deepEqual(calls[0].target, identity)
+  assert.equal(find('mark').previousSibling.textContent, line + '\n')
+  await click('challenge')
+  edit('question', 'Check this occurrence')
+  await tick()
+  await click('plan')
+  assert.equal(calls[1].claim_id, doc.claims[1].id)
+  assert.deepEqual(calls[1].parent, identity)
+  props.target = { ...identity, readerHint: { ...readerHint, digest: '0'.repeat(64) } }
+  await tick()
+  assert.equal(find('#review-challenge'), null)
+  assert.match(find('#review-document').textContent, /no matching claim/)
+})
+
+test('legacy adapter placeholders are unavailable while measured empty lists retain zero', async t => {
+  const doc = record()
+  Object.assign(doc, { tools: [], calculations: [], limitations: ['legacy_scope'] })
+  const { find, click } = await mount(t, () => structuredClone(doc))
+  assert.match(find('.review-tools').textContent, /Generation history unavailable/)
+  assert.match(find('.review-calculations').textContent, /Unavailable/)
+  doc.limitations = []
+  await click('reopen')
+  assert.match(find('.review-tools').textContent, /0 recorded tools/)
+  assert.match(find('.review-calculations').textContent, /0/)
+})
+
+test('opposing evidence stays bound to the marked claim and its prior assessment', async t => {
+  const doc = record()
+  doc.history.push({ claim_id: doc.claims[0].id, verdict: 'contradicted', intent_id: randomUUID(),
+    binding: { refs: ['S1'], ref_verdicts: { S1: 'contradicted' } } })
+  const { root, find } = await mount(t, () => doc)
+  assert.equal(find('.opposition blockquote').textContent, malicious)
+  assert.equal(find('img'), null)
+  root.querySelectorAll('.review-claim')[1].click()
+  await tick()
+  assert.equal(find('.opposition blockquote'), null)
+})

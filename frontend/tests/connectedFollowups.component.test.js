@@ -60,6 +60,30 @@ test('manual older-turn recovery is selection-free and never exposes Start', asy
   const known = planned(), m = mount({ methods: { status: async () => known, clear: () => {} } })
   try { await recover(m, known); assert.equal(m.root.querySelector('.followup-start'), null); assert.ok(m.root.textContent.includes(known.history.head_sha256)); assert.ok(m.root.textContent.includes(connectedFollowupsCopyFor('en').recovered)); for (const locale of ['en', 'zh', 'ms']) { m.props.locale = locale; await nextTick(); assert.ok(m.root.textContent.includes(connectedFollowupsCopyFor(locale).title)) } } finally { m.cleanup() }
 })
+test('direct answer save issues one current request per click group and refuses stale access', async () => {
+  const known = complete(), hooks = observeDownloads(), file = known.manifest.files[1]
+  let reads = 0
+  const m = mount({ methods: { status: async () => known, clear: () => {},
+    download: async () => {
+      if (++reads > 1) throw { code: 'unauthorized' }
+      return { schema_version: 1, turn_id: known.turn_id, plan_sha256: known.plan_sha256,
+        receipt_sha256: known.receipt_sha256, artifact: { ...file, mime: 'text/markdown', content_base64: Buffer.from(answer).toString('base64') } }
+    } } })
+  try {
+    await recover(m, known)
+    const save = m.root.querySelector('.followup-save-now')
+    save.click(); save.click()
+    await waitFor(() => hooks.revoked.length === 1)
+    assert.equal(reads, 1)
+    assert.equal(await hooks.created[0].text(), answer)
+    assert.equal(hooks.clicked[0].name, 'answer.md')
+    save.click()
+    await waitFor(() => !m.root.querySelector('.followup-save-now'))
+    assert.equal(reads, 2)
+    assert.equal(hooks.clicked.length, 1)
+    assert.ok(!m.root.textContent.includes(known.turn_id))
+  } finally { m.cleanup(); hooks.restore() }
+})
 test('completed answer stays inert and only an explicit Save with a current child read delivers it', async () => {
   const known = complete(), hooks = observeDownloads(), calls = []
   let withdrawn = false
@@ -81,7 +105,10 @@ test('completed answer stays inert and only an explicit Save with a current chil
     assert.equal(m.root.querySelector('.answer script,.answer img,.answer [onerror]'), null)
     const save = await prepare()
     assert.equal(calls.length, 1); assert.equal(hooks.created.length, 0)
-    save.click(); await waitFor(() => hooks.revoked.length === 1)
+    assert.match(m.root.querySelector('.file-receipt').textContent, /Ready for your save request/)
+    save.click(); save.click(); await waitFor(() => hooks.revoked.length === 1)
+    assert.match(m.root.querySelector('.file-receipt').textContent, /Request sent to browser/)
+    assert.ok(m.root.querySelector('.file-receipt').textContent.includes(file.sha256))
     assert.equal(calls.length, 2); assert.deepEqual(calls[1], calls[0])
     assert.deepEqual(hooks.clicked, [{ name: 'answer.md', href: 'blob:owned-1' }])
     assert.deepEqual(hooks.revoked, ['blob:owned-1']); assert.equal(await hooks.created[0].text(), answer)
@@ -93,6 +120,9 @@ test('completed answer stays inert and only an explicit Save with a current chil
     const stale = await prepare()
     withdrawn = true; stale.click()
     await waitFor(() => !m.root.querySelector('.followup-save'))
+    assert.match(m.root.querySelector('.file-receipt').textContent, /Access denied/)
+    assert.ok(!m.root.textContent.includes(known.turn_id))
+    assert.ok(!m.root.textContent.includes(file.sha256))
     assert.equal(calls.length, 5); assert.deepEqual(calls[4], calls[3])
     assert.equal(hooks.created.length, 1); assert.equal(hooks.clicked.length, 1)
     assert.deepEqual(hooks.revoked, ['blob:owned-1'])
