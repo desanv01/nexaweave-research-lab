@@ -68,7 +68,8 @@ def agent_with_boundaries(responses=(), knowledge=None):
     agent.simulation_requirement = "Assess the simulation"
     agent.llm = ScriptedLLM(responses)
     agent.zep_tools = knowledge or RecordingKnowledge()
-    agent.tools = agent._define_tools()
+    agent.connected_context = None
+    agent._configure_tools()
     agent.report_logger = None
     agent.console_logger = None
     return agent
@@ -139,7 +140,8 @@ def test_connected_flash_observations_leave_room_for_cited_writing():
     agent.neutral_mode = True
     agent.connected_context = {"source_context": {}}
     agent.simulation_requirement = "Two short sections. Omit quotations and translations."
-    agent.VALID_TOOL_NAMES = {"quick_search", "panorama_search", "recorded_native_events"}
+    agent._configure_tools()
+    assert "recorded_native_events" in agent.tools and "interview_agents" not in agent.VALID_TOOL_NAMES
     checked = []
     agent.authorize_tool = lambda: checked.append(True)
     observed = []
@@ -168,6 +170,8 @@ def test_paired_flash_reads_cross_check_source_without_a_third_model_tool_reques
     ])
     agent.neutral_mode = True
     agent.connected_context = {"source_context": {}}
+    agent._configure_tools()
+    assert "recorded_native_events" in agent.tools and "interview_agents" not in agent.VALID_TOOL_NAMES
     access = []
     def authorize():
         access.append(True)

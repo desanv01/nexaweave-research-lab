@@ -128,6 +128,27 @@ def _reply(connection, status, body=b'{}'):
     connection.shutdown(socket.SHUT_WR)
 
 
+def _reject(connection):
+    """Send one refusal even when headers and body arrive separately.
+
+    Closing a socket with unread input can reset a Windows loopback connection
+    before the peer receives the response. Discard a small bounded tail after
+    signalling EOF. The rejected bytes are never interpreted or forwarded.
+    """
+    _reply(connection, b'400 Bad Request')
+    deadline = time.monotonic() + 0.1
+    remaining = 64 * 1024
+    while remaining:
+        wait = deadline - time.monotonic()
+        if wait <= 0:
+            break
+        connection.settimeout(wait)
+        ignored = connection.recv(min(remaining, 8192))
+        if not ignored:
+            break
+        remaining -= len(ignored)
+
+
 def _serve(listener, worker, sender, checkpoint, stopped):
     # One reader and sender per operation. A failed dispatch permanently fences
     # the capability, including when the peer vanished before reading the reply.
@@ -146,7 +167,7 @@ def _serve(listener, worker, sender, checkpoint, stopped):
                     raise ValueError
             except (ValueError, OSError, TypeError, RecursionError, OverflowError):
                 try:
-                    _reply(connection, b'400 Bad Request')
+                    _reject(connection)
                 except OSError:
                     pass
                 continue

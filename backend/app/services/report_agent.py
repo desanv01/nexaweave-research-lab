@@ -933,7 +933,6 @@ class ReportAgent:
             self.connected_context = context
             self.connected_instruction = connected_instruction(context, output_language)
             self.recorded_native_events = RecordedNativeEvents(context)
-            self.VALID_TOOL_NAMES = (set(type(self).VALID_TOOL_NAMES) - {'interview_agents'}) | {'recorded_native_events'}
         if neutral_mode and (llm_client is None or zep_tools is None
                              or getattr(zep_tools, "graph_id", None) != graph_id
                              or getattr(zep_tools, "simulation_id", None) != simulation_id
@@ -943,12 +942,7 @@ class ReportAgent:
         self.zep_tools = zep_tools if zep_tools is not None else ZepToolsService()
         
         # 工具定义
-        self.tools = self._define_tools()
-        if self.connected_context is not None:
-            self.tools.pop('interview_agents', None)
-            self.tools['recorded_native_events'] = dict(name='recorded_native_events',
-                description='Read admitted simulation events with origin, exact raw JSON and references.',
-                parameters=dict(platform='twitter or reddit', offset='Exact zero-based admitted record index', limit='Integer 1–20 within admitted selection'))
+        self._configure_tools()
         
         # 日志记录器（在 generate_report 中初始化）
         self.report_logger: Optional[ReportLogger] = None
@@ -959,6 +953,16 @@ class ReportAgent:
         
         logger.info(t('report.agentInitDone', graphId=graph_id, simulationId=simulation_id))
     
+    def _configure_tools(self):
+        """Keep advertised schemas and accepted actions in the same mode."""
+        self.tools = self._define_tools()
+        if self.connected_context is not None:
+            self.tools.pop('interview_agents', None)
+            self.tools['recorded_native_events'] = dict(name='recorded_native_events',
+                description='Read admitted simulation events with origin, exact raw JSON and references.',
+                parameters=dict(platform='twitter or reddit', offset='Exact zero-based admitted record index', limit='Integer 1–20 within admitted selection'))
+        self.VALID_TOOL_NAMES = set(self.tools)
+
     def _define_tools(self) -> Dict[str, Dict[str, Any]]:
         """定义可用工具"""
         return {

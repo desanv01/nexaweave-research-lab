@@ -356,11 +356,29 @@ def test_partial_ready_frame_times_out_and_close_remains_bounded(tmp_path, monke
 def test_no_ready_timeout_is_bounded_on_message_and_stream_pipes(tmp_path, monkeypatch):
     monkeypatch.setattr(driver_module, "child_main", adversarial_child)
     marker = str(tmp_path / "silent")
+    # Time the silent handshake separately from cold Python imports on
+    # Windows. Keep the actual reader, process and cleanup path under test.
+    original_next = driver_module._FrameReader.next
+    waits = []
+    def after_spawn(reader, seconds):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if Path(marker).exists() and Path(marker).stat().st_size:
+                break
+            time.sleep(0.02)
+        assert Path(marker).is_file(), "silent child did not start"
+        started = time.monotonic()
+        result = original_next(reader, seconds)
+        waits.append((seconds, result, time.monotonic() - started))
+        return result
+    monkeypatch.setattr(driver_module._FrameReader, "next", after_spawn)
     driver = NativeProcessDriver(FileFactory(marker, "silent-ready"),
                                  handshake_seconds=2, join_seconds=0.2)
-    with pytest.raises(NativeRunUnavailable):
+    with pytest.raises(NativeRunUnavailable) as error:
         driver.launch(request(), uuid4())
     assert Path(marker).read_text(encoding="ascii") == "child-waiting"
+    assert "native_launch_stage=ready_timeout" in error.value.__notes__
+    assert len(waits) == 1 and waits[0][:2] == (2, None) and 1.8 <= waits[0][2] < 4.5
     assert driver.close() is True
 
 
