@@ -472,6 +472,7 @@ label{display:block;padding:.4rem 0}
 .buttons{flex-wrap:wrap;margin-block:.5rem}
 fieldset{border:0;padding:0;margin:1.25rem 0}
 legend,caption{font-weight:650;text-align:start}
+caption{line-height:1.5}
 textarea,input[type=search]{display:block;width:100%;resize:vertical;margin:.5rem 0}
 button,select,textarea,input[type=search]{background:var(--surface,#fff);color:inherit;font:inherit;border:1px solid #8295a5;border-radius:5px;padding:.6rem .8rem;min-height:44px}
 button,summary{cursor:pointer}
@@ -490,5 +491,5 @@ th,td{vertical-align:top;text-align:start;padding:.75rem .5rem}
 th{width:36%}
 code{font: .85rem/1.45 ui-monospace,monospace}
 .verbatim{white-space:pre-wrap;user-select:text}
-@container(max-width:540px){table,tbody,tr,th,td{display:block;width:100%}td:empty{display:none}th,td{padding:.45rem 0}}
+@container(max-width:540px){table,caption,tbody,tr,th,td{display:block;width:100%}td:empty{display:none}th,td{padding:.45rem 0}}
 </style>
