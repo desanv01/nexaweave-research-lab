@@ -110,14 +110,25 @@ def _check_two_hop_edge(edge, source, target):
             raise ValueError
 
 
+def _shared_predicate(name):
+    # Mirror the knowledge service without importing its provider runtime.
+    label = " ".join(re.findall(r"[^\W_]+", (name or "").casefold()))
+    if label in {"works for", "works at", "employed by", "employed at", "employee of", "staff of",
+                 "bekerja di", "bekerja untuk", "任职于", "受雇于"}:
+        return "employment"
+    return label
+
+
 def _check_two_hop_result(data, payload, scope):
     _exact_object(data, {"schema_version", "operation", "source_node_id", "target_node_id", "path",
         "path_status", "scope_coverage", "passage_coverage", "historical", "historical_semantics", "rank_basis"})
     source, target = payload["source_node_id"], payload["target_node_id"]
     coverage, passages = data["scope_coverage"], data["passage_coverage"]
     rank_basis = data["rank_basis"]
-    rank_valid = (rank_basis == "directed_path_edge_id_order"
-                  or (rank_basis == "directed_path_lexical_token_overlap"
+    shared = payload.get("path_mode") == "shared_neighbor"
+    prefix = "shared_neighbor" if shared else "directed_path"
+    rank_valid = (rank_basis == prefix + "_edge_id_order"
+                  or (rank_basis == prefix + "_lexical_token_overlap"
                       and payload.get("question") is not None and data["path_status"] == "found"))
     _exact_object(coverage, {"display_graph_id", "scope", "truncated"} | _COVERAGE_LIMITS.keys())
     if (not _integer(data["schema_version"], 2, 2) or data["operation"] != "two_hop"
@@ -143,11 +154,19 @@ def _check_two_hop_result(data, payload, scope):
     if type(middle) is not str or middle in (source, target) or type(hops) is not list or len(hops) != 2:
         raise ValueError
     _check_two_hop_edge(hops[0], source, middle)
-    _check_two_hop_edge(hops[1], middle, target)
+    _check_two_hop_edge(hops[1], target if shared else middle, middle if shared else target)
+    if shared:
+        family = _shared_predicate(hops[0]["name"])
+        if not family or family != _shared_predicate(hops[1]["name"]):
+            raise ValueError
+    if any(c["project_id"] != scope["project_id"] for hop in hops for c in hop["citations"]):
+        raise ValueError
     if hops[0]["provider_id"] == hops[1]["provider_id"]:
         raise ValueError
     for passage in passages:
         _check_passage_coverage(passage)
+        if passage["project_id"] != scope["project_id"]:
+            raise ValueError
 
 
 def _check_passage_result(data, payload, scope):
@@ -269,6 +288,14 @@ class KnowledgeEvidenceFacade:
             if data.get("schema_version") != 1 or type(data.get("schema_version")) is not int:
                 raise KnowledgeReadError("invalid_reply")
             if method == "research":
+                if "matching_source_indices" in data or "query" in data:
+                    matches = data.get("matching_source_indices")
+                    claims = data.get("source_claims")
+                    if (data.get("query") != payload["text"] or type(claims) is not list
+                            or type(matches) is not list or len(matches) > 100
+                            or any(type(i) is not int or not 0 <= i < len(claims) for i in matches)
+                            or matches != sorted(set(matches))):
+                        raise KnowledgeReadError("invalid_reply")
                 if (data.get("historical_semantics") != "retained_edges_not_bitemporal_reconstruction"
                         or data.get("rank_basis") != "lexical_token_overlap"
                         or [s.get("display_graph_id") for s in data.get("scopes", [])] != payload["display_graph_ids"]):

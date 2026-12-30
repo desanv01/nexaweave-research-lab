@@ -52,6 +52,7 @@ class ResearchRequest(StrictModel):
 class TwoHopRequest(StrictModel):
     schema_version: Literal[2]
     operation: Literal["two_hop"]
+    path_mode: Literal["directed", "shared_neighbor"] = "directed"
     display_graph_id: str
     source_node_id: str
     target_node_id: str
@@ -287,6 +288,12 @@ class ResearchResult(StrictModel):
     rank_basis: Literal["lexical_token_overlap"] = "lexical_token_overlap"
 
 
+class ScreenedResearchResult(ResearchResult):
+    """Additional information for standalone reads only, outside dossier digests."""
+    query: str = Field(min_length=1, max_length=2000)
+    matching_source_indices: tuple[int, ...] = Field(max_length=100)
+
+
 class TwoHopEdge(StrictModel):
     provider_id: str
     name: str | None = Field(default=None, max_length=256)
@@ -324,23 +331,34 @@ class TwoHopResult(StrictModel):
     passage_coverage: tuple[PassageCoverage, ...] = Field(max_length=200)
     historical: bool
     historical_semantics: Literal["retained_edges_not_bitemporal_reconstruction"] = "retained_edges_not_bitemporal_reconstruction"
-    rank_basis: Literal["directed_path_edge_id_order", "directed_path_lexical_token_overlap"] = "directed_path_edge_id_order"
+    rank_basis: Literal["directed_path_edge_id_order", "directed_path_lexical_token_overlap",
+                        "shared_neighbor_edge_id_order", "shared_neighbor_lexical_token_overlap"] = "directed_path_edge_id_order"
 
     @model_validator(mode="after")
-    def directed_path(self):
+    def oriented_path(self):
         if self.path is None:
             if (self.path_status == "found" or self.passage_coverage or self.scope_coverage.returned != 0
-                    or self.rank_basis != "directed_path_edge_id_order"):
+                    or not self.rank_basis.endswith("_edge_id_order")):
                 raise ValueError("invalid empty path coverage")
             return self
         first, second = self.path.hops
         middle = self.path.intermediate_node_id
+        shared = self.rank_basis.startswith("shared_neighbor_")
+        if shared:
+            from .investigation_rank import compatible_shared
+            if not compatible_shared(first.name, second.name):
+                raise ValueError("incompatible shared predicates")
+        project = self.scope_coverage.scope.project_id
+        if (any(c.project_id != project for hop in self.path.hops for c in hop.citations)
+                or any(p.project_id != project for p in self.passage_coverage)):
+            raise ValueError("foreign two-hop evidence")
+        expected = (self.target_node_id, middle) if shared else (middle, self.target_node_id)
         if (self.path_status != "found" or self.scope_coverage.returned != 2
                 or len({self.source_node_id, middle, self.target_node_id}) != 3
                 or (first.source_node_id, first.target_node_id) != (self.source_node_id, middle)
-                or (second.source_node_id, second.target_node_id) != (middle, self.target_node_id)
+                or (second.source_node_id, second.target_node_id) != expected
                 or first.provider_id == second.provider_id):
-            raise ValueError("invalid directed two-hop path")
+            raise ValueError("invalid two-hop orientation")
         return self
 
 

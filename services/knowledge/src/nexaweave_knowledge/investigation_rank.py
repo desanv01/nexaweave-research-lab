@@ -1,5 +1,6 @@
 """Rank only the caller's eligible snapshot. A match is never a claim verdict."""
 from collections import defaultdict
+from functools import lru_cache
 import math
 import re
 import sys
@@ -123,26 +124,164 @@ _MODIFIERS = {"a", "are", "do", "both", "their", "many", "much", "has", "have", 
               "available", "listed", "stated", "there", "now", "number", "total", "per", "each"}
 
 
+def shared_predicate(name, question):
+    """Group equivalent employee → employer labels, never the inverse or mixed predicates."""
+    label = " ".join(re.findall(r"[^\W_]+", (name or "").casefold()))
+    if label in {"works for", "works at", "employed by", "employed at", "employee of", "staff of",
+                 "bekerja di", "bekerja untuk", "任职于", "受雇于"}:
+        return "employment"
+    if "employment" in _relationship_terms(question or ""):
+        return None
+    return label or None
+
+
+def compatible_shared(left, right, question=None):
+    family = shared_predicate(left, question)
+    return family is not None and family == shared_predicate(right, question)
+
+
+# Keep measurements local to one clause. A day, page number or a different
+# site's value elsewhere in a long retained passage is not a measurement.
+_NUMBER = r"(?<![\d.,+\-])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?!\d|[.,]\d)"
+_SEATS = r"(?:\bseats?\b|\btempat\s+duduk\b|座位|席)"
+_MONEY = r"(?:\b(?:usd|myr|rm|eur|gbp|cny|rmb)(?![a-z])|[$€£¥])"
+_AMOUNT = re.compile(rf"({_MONEY})\s*({_NUMBER})")
+_BOUND = re.compile(r"(?:[<>≤≥±~≈+\-–—−/]|(?:\b(?:to|until|from|through|hingga|sampai|minimum|maximum)"
+                    r"|至|到))\s*$")
+_CAPACITY_BOUND = re.compile(
+    r"[<>≤≥±~≈]|\b(?:at most|less than|more than|fewer than|or more|or fewer|or less|minimum|maximum|"
+    r"min|max|around|below|above|sehingga|sekurang-kurangnya|maksimum)\b|至少|至多|最多|以上|以下|超过"
+    rf"|\d\s*(?:{_SEATS}\s*)?(?:[-–—−+/]|to|through|until|hingga|sampai|至|到)\s*\d"
+    rf"|\d\s*\+\s*{_SEATS}")
+_SCALE = re.compile(r"\b(?:hundreds?|thousands?|millions?|billions?|trillions?|ribu|juta|bilion)\b|万|亿")
+_EDITION = {"current", "currently", "original", "previous", "earlier", "revised", "old",
+            "latest", "new", "before", "after", "now"}
+_FILLER = (_MODIFIERS - _EDITION) | {"edition", "version", "duduk", "amount", "value", "pada",
+                                     "ialah", "berapa", "berapakah", "jumlah", "adalah"}
+_CLAUSES = re.compile(r"[\n;。；!?]|[.,](?!\d)|，|\b(?:and|but|while|whereas|dan|tetapi)\b", re.I)
+_UNCERTAIN = re.compile(r"\b(?:no|not|never|unknown|unconfirmed|unspecified|missing|unavailable|"
+                        r"about|approximately|roughly|between|at least|up to|over|under|"
+                        r"tiada|tidak|belum)\b|未知|尚未|不详|没有|约")
+_DATED = re.compile(
+    r"\b(effective|recorded|dated|issued|ingested|berkuat kuasa|direkodkan)\b"
+    r"(?:\s+(?:date|on|as of|from|is|was|pada))?\s*[:=]?\s*"
+    r"(\d{4}-\d{2}-\d{2}|\d{1,2}\s+[a-z]{3,9}\b|[a-z]{3,9}\s+\d{1,2}\b)")
+
+
+def _quantity_labels(text):
+    # Avoid accidental Han word pairs straddling question words or units.
+    clean = re.sub(r"是多少|多少|什么|请问|的|是|个|有|[吗呢]", " ", text.casefold())
+    clean = re.sub(r"(座位|容量|预算|价格|费用|席)", r" \1 ", clean)
+    clean = re.sub(r"\b(?:revised|revision|correction)\b", "corrected", clean)
+    labels = _relationship_terms(clean) - _FILLER - _QUANTITIES
+    # Keep the roles bound to their own dates, even when the same clause
+    # also supplies another clock. Never infer either from ingestion time.
+    labels.update((role, " ".join(date.split())) for role, date in _DATED.findall(clean))
+    return labels
+
+
+def _capacity_bound(text):
+    # A calendar date is separate from the count and may contain hyphens.
+    return _CAPACITY_BOUND.search(re.sub(r"\b\d{4}-\d{2}-\d{2}\b", " ", text))
+
+
+def _measurements(text, kind, *, seats=False, table=False):
+    if _UNCERTAIN.search(text):
+        return set()
+    if kind == "capacity":
+        if _capacity_bound(text):
+            return set()
+        values = {m[1] for m in re.finditer(rf"({_NUMBER})\s*(?:个\s*)?{_SEATS}", text)}
+        values.update(m[1] for m in re.finditer(
+            rf"{_SEATS}\s*(?:is|are|was|were|:|=|\|)?\s*({_NUMBER})(?=\s*$)", text))
+        if not seats:
+            values.update(m[1] for m in re.finditer(
+                rf"(?:\bcapacity\b|\bkapasiti\b|容量)\s*(?:is|was|of|:|=|为)?\s*({_NUMBER})\s*$", text))
+            if table and "|" in text:
+                # Infer a missing column heading only for a single numeric
+                # cell after row labels. Never pick the last of several values.
+                prefix, separator, cell = text.strip().strip("|").rpartition("|")
+                if (separator and not re.search(r"\d", prefix)
+                        and not _relationship_terms(prefix) & {"price", "budget"}
+                        and re.fullmatch(_NUMBER, cell.strip())):
+                    values.add(cell.strip())
+        return {("seat", n.replace(",", "")) for n in values}
+    # Accept only one unscaled monetary value. Do not silently discard a
+    # multiplier, range endpoint, percentage or rate following the number.
+    amount = _AMOUNT.search(text)
+    if not amount:
+        return set()
+    prefix, suffix = text[:amount.start()], text[amount.end():].strip(" .?!。？！")
+    if (_BOUND.search(prefix) or _SCALE.search(prefix)
+            or (suffix and not _DATED.fullmatch(suffix))):
+        return set()
+    return {(amount[1], amount[2].replace(",", ""))}
+
+
+def _quantity_screen(question, kind):
+    seats = bool(re.search(_SEATS, question, re.I))
+    labels = _quantity_labels(question)
+    normalized = question.casefold().strip(" ?？.")
+    requested = _measurements(normalized, kind, seats=seats)
+    # A requested amount we cannot parse must not become an open-ended query.
+    unsupported = (_capacity_bound(normalized) if kind == "capacity" else
+                   not requested and re.search(rf"{_MONEY}\s*[+\-−]?\d", normalized))
+
+    @lru_cache(maxsize=128)
+    def values(text, *, table=False):
+        if unsupported:
+            return frozenset()
+        result = set()
+        for clause in _CLAUSES.split(text.casefold()):
+            if not clause.strip():
+                continue
+            row = table and kind == "capacity" and labels and "|" in clause
+            if not row and kind not in _relationship_terms(clause):
+                continue
+            if not labels <= _quantity_labels(clause):
+                continue
+            numbers = _measurements(clause, kind, seats=seats, table=row)
+            if len(numbers) == 1 and (not requested or numbers == requested):
+                result.update(numbers)
+        return frozenset(result)
+    return values
+
+
 def relevance(question):
     """A retrieval score alone (especially an embedding) cannot establish support."""
-    terms = _relationship_terms(question) - _MODIFIERS
+    original = _relationship_terms(question)
+    terms = original - _MODIFIERS
     required = terms & _QUANTITIES
     anchors = terms - required
+    screens = [_quantity_screen(question, kind) for kind in required]
+    exact = (any(t.isdecimal() for t in terms) or terms & {"effective", "recorded", "edition", "corrected"}
+             or original & _EDITION)
+    labels = _quantity_labels(question) if exact else None
 
     def matches(text, *, table=False):
-        actual = _relationship_terms(text)
-        if required and required.isdisjoint(actual):
-            # A table row can omit its column header. Require all row labels,
-            # a number and a known capacity question. Never treat an arbitrary
-            # number in the same document as monetary evidence.
-            return bool(table and required == {"capacity"} and anchors and anchors <= actual
-                        and any(term.isdecimal() for term in actual))
+        if screens:
+            return all(screen(text, table=table) for screen in screens)
         if not anchors:
-            return bool(required)
-        # When a question specifies a quantity and a subject, the quantity
-        # alone cannot qualify an unrelated subject's figure.
+            return False
+        # Exact identifiers, dates and editions must stay in one clause even
+        # for a unit outside the small explicit measurement vocabulary.
+        if exact:
+            return bool(labels) and any(labels <= _quantity_labels(c) for c in _CLAUSES.split(text))
+        actual = _relationship_terms(text)
         return len(anchors & actual) >= min(len(anchors), 2)
     return matches
+
+
+def cited_relevance(question):
+    """Require the same amount on a graph claim and at least one linked original."""
+    screens = [_quantity_screen(question, kind) for kind in _relationship_terms(question) & _QUANTITIES]
+    matches = relevance(question)
+
+    def paired(fact, excerpt):
+        if screens:
+            return all(screen(fact) & screen(excerpt, table=True) for screen in screens)
+        return matches(fact) and matches(excerpt)
+    return paired
 
 
 def prefer_values(question, candidates):
@@ -364,9 +503,8 @@ def paths(question, edges, source_node_id, target_node_id, *, check):
             if common and index is not second:
                 # A common neighbour requires two comparable predicates.
                 # Endpoint names alone cannot turn an unrelated link into employment.
-                predicate = _relationship_terms(edge.get("name") or "")
-                family = "employment" if "employment" in predicate else tuple(sorted(predicate))
-                if not family or ("employment" in terms and family != "employment"):
+                family = shared_predicate(edge.get("name"), question)
+                if not family:
                     continue
                 side = shared_left if index is first else shared_right
                 side[(bridge, family)].append((score, key))

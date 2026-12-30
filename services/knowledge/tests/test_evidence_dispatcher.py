@@ -9,6 +9,7 @@ import pytest
 from nexaweave_knowledge.evidence_dispatcher import EvidenceCommandDispatcher, _encode
 from nexaweave_knowledge.evidence_bootstrap import serve_once
 from nexaweave_knowledge.evidence_dossier import EvidenceDossierService
+from nexaweave_knowledge.research_contracts import TwoHopResult
 from test_evidence_research import Harness
 
 
@@ -32,6 +33,72 @@ def envelope(dispatcher, method="research", **changes):
             "sections": [{"heading": "First", "query": "Alice"}, {"heading": "Second", "query": "猫"}]}
     request.update(changes)
     return json.dumps(request, ensure_ascii=False).encode()
+
+
+@pytest.mark.asyncio
+async def test_shared_employer_keeps_both_original_arrows_and_requires_citations(dispatcher):
+    command, h = dispatcher
+    # The harness requires a read guard for every fixture binding. A path
+    # request owns only one graph, so create a single-source fixture.
+    del h.records["simulation"]
+    left, right, employer = (str(uuid4()) for _ in range(3))
+    for person, predicate in [(left, "WORKS_FOR"), (right, "EMPLOYED_BY")]:
+        h.edge(subject=person, target=employer, name=predicate, evidence=(h.passage(),))
+    query = dict(schema_version=2, operation="two_hop", display_graph_id="source",
+                 source_node_id=left, target_node_id=right, question="Do they share an employer?")
+
+    async def lookup(**options):
+        raw = envelope(command, "two_hop", payload={**query, **options})
+        reply = json.loads(await command.dispatch(raw, principal="owner"))
+        assert reply["ok"], reply.get("error")
+        return reply["result"]
+
+    assert (await lookup())["path_status"] == "no_path_in_scan"
+    shared = await lookup(path_mode="shared_neighbor")
+    assert shared["rank_basis"].startswith("shared_neighbor_")
+    first, second = shared["path"]["hops"]
+    assert first["source_node_id"] == left and second["source_node_id"] == right
+    assert first["target_node_id"] == second["target_node_id"] == employer
+    assert first["citations"] and second["citations"]
+    h.evidence.clear()
+    assert (await lookup(path_mode="shared_neighbor"))["path_status"] == "selected_path_evidence_unavailable"
+    good = TwoHopResult.model_validate_json(json.dumps(shared))
+    a, b = good.path.hops
+    foreign = b.citations[0].model_copy(update={"project_id": uuid4()})
+    for patch in (dict(name="SUPPLIES"), dict(name=None), dict(citations=(foreign,))):
+        # A provider can hand back model_copy data without running validators.
+        path = good.path.model_copy(update={"hops": (a, b.model_copy(update=patch))})
+        modified = good.model_copy(update={"path": path})
+        with pytest.raises(ValueError):
+            TwoHopResult.model_validate_json(modified.model_dump_json())
+
+        async def forged(_request):
+            return modified
+
+        command.research = SimpleNamespace(two_hop=forged)
+        raw = envelope(command, "two_hop", payload={**query, "path_mode": "shared_neighbor"})
+        reply = json.loads(await command.dispatch(raw, principal="owner"))
+        assert reply["error"] == {"code": "invalid_reply"}
+
+
+@pytest.mark.asyncio
+async def test_standalone_screen_preserves_retrieval_without_budget_support(dispatcher):
+    command, h = dispatcher
+    h.text = "Corrected East Evening capacity is 32 seats."
+    h.edge(text=h.text, name="HAS_CAPACITY", evidence=(h.passage(0, len(h.text), revision=uuid4()),))
+
+    async def lookup(text):
+        raw = envelope(command, payload={"display_graph_ids": ["source", "simulation"], "text": text})
+        reply = json.loads(await command.dispatch(raw, principal="owner"))
+        assert reply["ok"], reply.get("error")
+        data = reply["result"]
+        assert data["query"] == text
+        assert data["resolved_citations"] == 2 and len(data["source_claims"]) == 2
+        return [data["source_claims"][i]["fact"] for i in data["matching_source_indices"]]
+
+    assert await lookup("What is the approved renovation budget?") == []
+    assert await lookup("Corrected East Evening 32 seats?") == [h.text]
+    assert await lookup("Original East Evening 32 seats?") == []
 
 
 @pytest.mark.asyncio

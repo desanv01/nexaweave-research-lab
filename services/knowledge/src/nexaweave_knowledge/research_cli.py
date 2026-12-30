@@ -5,7 +5,7 @@ import asyncio
 import json
 import sys
 
-from .evidence_research import EvidenceResearchService, ResearchFailure, MAX_RESPONSE_BYTES
+from .evidence_research import EvidenceResearchService, ResearchFailure, MAX_RESPONSE_BYTES, screen_read
 from .investigation_contract import Investigation
 from .read_runtime import ReadSettings
 from .research_contracts import PassageSearchRequest, ResearchError, ResearchRequest, TwoHopRequest
@@ -57,6 +57,8 @@ def main(*, stdin=None, stdout=None, settings_factory=None):
                                               trusted_scope=settings.scope)
             operation = service.two_hop if isinstance(request, TwoHopRequest) else service.research
             result = asyncio.run(operation(request))
+            if isinstance(request, ResearchRequest):
+                result = screen_read(request, result)
             payload = result.model_dump_json()
         if len(payload.encode("utf-8")) + 1 > MAX_RESPONSE_BYTES:
             raise ResearchFailure("result_too_large")

@@ -21,7 +21,7 @@ from .evidence_research import ResearchFailure, MAX_RESPONSE_BYTES
 from .investigation_contract import Investigation
 from .investigation_history import scan, source_passages
 from .investigation_models import LocalModels, options
-from .investigation_rank import rank, paths, relevance, prefer_values, _relationship_terms, _QUANTITIES
+from .investigation_rank import rank, paths, relevance, cited_relevance, prefer_values, _relationship_terms, _QUANTITIES
 from .operations import Ledger
 from .research_contracts import Citation
 
@@ -255,13 +255,30 @@ def _result(settings, project, req, stamp, effective, known, snapshot, deadline,
         routes = paths(req.text, usable,
                        str(req.source_node_id), str(req.target_node_id), check=check)
     path_ids = {key for path in routes["paths"] for key in path["edge_ids"]}
-    relevant = [e for e in usable if matches(e["fact"] + " " + (e["name"] or ""))]
+    quantities = _relationship_terms(req.text) & _QUANTITIES
+    paired = cited_relevance(req.text)
+    relevant = []
+    for edge in usable:
+        check()
+        if quantities:
+            keys = []
+            for key in edge["evidence_ids"]:
+                check()
+                if paired(edge["fact"], citations[key]["excerpt"]):
+                    keys.append(key)
+            if keys:
+                # These are ranking inputs only. A passage supporting a
+                # different value must not inherit this edge's graph vote.
+                # The display and history below retain the original edge.
+                relevant.append({**edge, "evidence_ids": keys})
+        elif matches(edge["fact"] + " " + (edge["name"] or "")):
+            relevant.append(edge)
     conflicts = _conflicts(relevant)
     # Graph ingestion may link every passage of a document, including its
     # title page, to the same edge. Rank only matching original excerpts.
     linked = {key for edge in relevant for key in edge["evidence_ids"]}
     candidates = {key: row for key, row in citations.items()
-                  if matches(row["excerpt"], table=key in linked)}
+                  if (key in linked if quantities else matches(row["excerpt"], table=key in linked))}
     candidates = prefer_values(req.text, candidates)
     votes = [{**e, "evidence_ids": [key for key in e["evidence_ids"] if key in candidates]}
              for e in relevant]
@@ -277,6 +294,9 @@ def _result(settings, project, req, stamp, effective, known, snapshot, deadline,
     if incomplete or routes["status"] == "incomplete_scan":
         state = "incomplete_scan"
     elif req.source_node_id and routes["status"] not in ("candidate", "alternatives"):
+        state = "insufficient_evidence"
+    elif quantities and not hits:
+        # Related topology or simulated activity cannot supply a missing amount.
         state = "insufficient_evidence"
     elif conflicts:
         state = "competing"

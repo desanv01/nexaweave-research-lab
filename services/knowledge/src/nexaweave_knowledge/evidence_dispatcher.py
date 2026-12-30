@@ -7,10 +7,11 @@ from .read_runtime import _scope_json
 from .research_cli import parse_request as parse_research
 from .dossier_cli import parse_request as parse_dossier
 from .research_contracts import (PassageSearchRequest, PassageSearchResult,
-                                 ResearchRequest, ResearchResult, TwoHopRequest, TwoHopResult)
+                                 ResearchRequest, ResearchResult, ScreenedResearchResult, TwoHopRequest, TwoHopResult)
 from .report_contracts import EvidenceDossier
 from .investigation_contract import Investigation
-from .evidence_research import EvidenceResearchService, ResearchFailure
+from .investigation_rank import compatible_shared
+from .evidence_research import EvidenceResearchService, ResearchFailure, screen_read
 from .evidence_dossier import EvidenceDossierService, DossierFailure
 
 REQUEST_LIMITS = {"research": 16384, "dossier": 32768, "two_hop": 16384}
@@ -98,6 +99,10 @@ class EvidenceCommandDispatcher:
             if method == "two_hop":
                 result = await self.research.two_hop(request)
                 if (type(result) is not TwoHopResult
+                        or result.rank_basis.startswith("shared_neighbor_") != (request.path_mode == "shared_neighbor")
+                        or (request.path_mode == "shared_neighbor" and result.path is not None
+                            and not compatible_shared(result.path.hops[0].name, result.path.hops[1].name,
+                                                      request.question))
                         or result.scope_coverage.display_graph_id != request.display_graph_id
                         or result.scope_coverage.scope != scope
                         or result.source_node_id != request.source_node_id
@@ -117,7 +122,8 @@ class EvidenceCommandDispatcher:
                     raise ValueError
                 if tuple(s.display_graph_id for s in result.scopes) != request.display_graph_ids:
                     raise ValueError
-                model = ResearchResult
+                result = screen_read(request, result)
+                model = ScreenedResearchResult
             else:
                 result = await self.dossier.build(request)
                 if type(result) is not EvidenceDossier:
