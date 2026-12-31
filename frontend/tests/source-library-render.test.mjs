@@ -201,6 +201,44 @@ test('prepared UUID is reviewed once; uncertain retention is never retried and e
     assert.ok(mounted.root.textContent.includes(cp.noPassages)); assert.equal(mounted.root.querySelector('.source-form fieldset').disabled, false)
   } finally { mounted.cleanup() }
 })
+for (const mode of ['matching', 'empty', 'denied', 'late', 'offline', 'foreign']) {
+  test('a confirmed write stays independent of the next source window: ' + mode, async () => {
+    let resolve, source, posts = 0, reads = 0
+    const catalogs = []
+    const methods = {
+      retain: async payload => {
+        posts++
+        source = { project_id: project, source_revision: payload.source_revision, source_name: payload.source_name,
+          text_sha256: payload.input_sha256, byte_length: 5, codepoint_length: 5, recorded_at: '2026-10-02T00:00:00Z' }
+        return { ...flags, source, offset_unit: 'unicode_codepoint', passages: [], extraction: { format: 'text', input_sha256: payload.input_sha256 } }
+      },
+      list: () => ++reads === 1 ? library() : new Promise((yes, no) => {
+        resolve = () => {
+          if (mode === 'offline' || mode === 'denied') return no({ code: mode === 'offline' ? 'source_unavailable' : 'source_denied' })
+          yes(library(mode === 'empty' ? [] : [mode === 'foreign' ? { ...source, project_id: revision } : source]))
+        }
+      })
+    }
+    const host = mount(sources.component, { connected: true, resetVersion: 0, locale: 'en', methods, onCatalog: rows => catalogs.push(rows) })
+    const root = host.root
+    try {
+      button(root, cp.load).click(); await settle()
+      assert.ok(root.textContent.includes(cp.empty))
+      input(root, '#source-name', 'Corrected'); input(root, '#source-text', 'exact'); await settle()
+      root.querySelector('.source-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })); await cryptoSettle()
+      button(root, cp.retain).click(); await settle()
+      assert.ok(root.querySelector('.saved-edition').textContent.includes('Corrected'))
+      assert.ok(!root.textContent.includes(cp.empty))
+      if (mode === 'late') { host.props.resetVersion++; await settle() }
+      resolve(); await settle()
+      assert.equal(posts, 1); assert.equal(reads, 2)
+      assert.equal(Boolean(root.querySelector('.receipt')), !['denied', 'late'].includes(mode))
+      assert.equal(Boolean(root.querySelector('.source-list [aria-current="true"]')), mode === 'matching')
+      assert.equal(catalogs.at(-1)?.length || 0, mode === 'matching' ? 1 : 0)
+      assert.ok(!root.textContent.includes(cp.empty))
+    } finally { host.cleanup() }
+  })
+}
 test('successful receipt is distinct from graph evidence and never starts any extra request', async () => {
   let posts = 0
   const methods = { retain: async p => { posts++; return { ...flags, source: { project_id: project, source_revision: p.source_revision, source_name: p.source_name, text_sha256: p.input_sha256, byte_length: 5, codepoint_length: 5, recorded_at: '2026-10-02T00:00:00Z' }, offset_unit: 'unicode_codepoint', passages: [], extraction: { format: 'text', input_sha256: p.input_sha256 } } } }
