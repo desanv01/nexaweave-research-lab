@@ -161,6 +161,27 @@ def _interview_twitter_backends(**kwargs):
     return {'twitter': scripted_native_backends(**kwargs)['twitter']}
 
 
+def _assert_same_actor_operation(first, duplicate):
+    """The receipt stays frozen while a live session's admission window shrinks."""
+    from datetime import datetime
+
+    if first['mode'] != 'live':
+        assert duplicate == first and first['timing'] is None
+        return
+    before, after = first['timing'], duplicate['timing']
+    assert duplicate == {**first, 'timing': after}
+    assert after == {**before, **{key: after[key] for key in
+                     ('server_time', 'remaining_ms', 'available', 'admissible', 'reason')}}
+    assert datetime.fromisoformat(after['server_time']) >= datetime.fromisoformat(before['server_time'])
+    assert 0 <= after['remaining_ms'] <= before['remaining_ms']
+    for clock in (before, after):
+        assert clock['session_id'] == first['context_sha256']
+        assert clock['available'] is (clock['remaining_ms'] > 0)
+        assert clock['admissible'] is (clock['remaining_ms'] >= clock['required_ms'])
+        assert clock['reason'] == ('session_closed' if not clock['available'] else
+                                   None if clock['admissible'] else 'short_window')
+
+
 async def _partial_cases(http, host, source, roster, slots):
     from threading import Event
 
@@ -217,7 +238,8 @@ async def _partial_cases(http, host, source, roster, slots):
         host.budget.start(*allowance.key, row.attempt_id)
         recovered = await http('actors/status', key)
         assert recovered['held_microusd'] == 0 and recovered['state'] == 'partial'
-        assert (await http('actors/start', key)) == recovered and len(calls) == 1
+        _assert_same_actor_operation(recovered, await http('actors/start', key))
+        assert len(calls) == 1
         assert host.budget.status(host.principal, host.account_id).remaining_microusd == balance
 
         # Content substitution and access loss cannot trigger a new request.
@@ -250,7 +272,7 @@ async def _question_actors(http, host, source, mode, calls):
         count = len(calls)
         status = await http('actors/start', key)
         assert status['state'] == 'completed' and status['answered'] == len(recipients), status['state']
-        assert (await http('actors/start', key)) == status
+        _assert_same_actor_operation(status, await http('actors/start', key))
         assert len(calls) == count + len(recipients)
         result = await http('actors/read', key)
         assert digest(result) == status['artifact_sha256']
