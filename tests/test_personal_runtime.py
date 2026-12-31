@@ -16,6 +16,21 @@ from tools.personal import provision, runtime
 
 
 class PersonalRuntimeTests(unittest.TestCase):
+    def test_parallel_reads_preserve_binding_and_wait_for_every_result(self):
+        from threading import Barrier
+        gate = Barrier(3, timeout=4)
+        observed = {}
+
+        def read(path, *, payload, revision):
+            gate.wait()
+            observed[path] = (payload, revision)
+            return {"success": path != "/api/graph/data/demo"}
+
+        with self.assertRaisesRegex(ValueError, "readiness"):
+            runtime._project_reads(read, "/library", "demo", "rev")
+        self.assertEqual(observed, {"/library": (None, "rev"), "/api/graph/data/demo": (None, "rev"),
+                                    "/api/transfer/catalog/demo": ({}, "rev")})
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -83,6 +98,21 @@ class PersonalRuntimeTests(unittest.TestCase):
         altered.write_text("GRANT ALL ON DATABASE nwmanaged TO nwruntime;", encoding="ascii")
         with self.assertRaises(ValueError):
             provision._grants(altered, False)
+
+    def test_transfer_artifacts_are_scoped_to_active_generation(self):
+        self.instance.provision()
+        for profile in ("confined", "hosted"):
+            if profile == "hosted":
+                self.hosted()
+            with patch.dict(os.environ, KNOWLEDGE_PREPARATION_ARTIFACT_ROOT="foreign"):
+                _, transfer, backend = self.settings()
+            for key, folder in (("KNOWLEDGE_PREPARATION_ARTIFACT_ROOT", "preparation"),
+                                ("NEXAWEAVE_MANAGED_REPORT_ARTIFACT_ROOT", "reports"),
+                                ("NEXAWEAVE_MANAGED_FOLLOWUP_ARTIFACT_ROOT", "followups")):
+                self.assertEqual(transfer[key], str(self.root / "data" / folder))
+                self.assertEqual(transfer[key], backend[key])
+            self.assertNotIn("NEXAWEAVE_DEEPSEEK_KEY_FILE", transfer)
+            self.assertNotIn("NEXAWEAVE_HOSTED_ALLOWED", transfer)
 
     def test_no_ambient_credentials_and_separate_broker_grants(self):
         self.instance.provision()

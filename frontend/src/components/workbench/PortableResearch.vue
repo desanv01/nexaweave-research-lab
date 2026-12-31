@@ -14,6 +14,23 @@ const file = shallowRef(null), expected = ref(''), confirmed = ref(false), downl
 const mode = ref('full'), selection = ref([]), reviewing = ref(false), receipts = ref([])
 const pending = ref(''), notice = ref(''), error = ref(''), unresolved = ref(false)
 const selected = computed(() => catalog.value?.sources.filter(s => mode.value === 'full' || selection.value.includes(s.source_revision)) || [])
+const omissionsPage = ref(0)
+const pageSize = 20
+watch(inspected, () => { omissionsPage.value = 0 }, { flush: 'sync' })
+const omittedCount = computed(() => inspected.value?.omission_groups?.reduce((n, group) => n + group.short_ids.length, 0))
+const omittedRows = computed(() => {
+  const rows = []
+  let skip = omissionsPage.value * pageSize
+  for (const group of inspected.value?.omission_groups || []) {
+    if (skip >= group.short_ids.length) { skip -= group.short_ids.length; continue }
+    for (const code of group.short_ids.slice(skip, skip + pageSize - rows.length)) {
+      rows.push({ ...group, id: code.slice(0, 8) + '…' + code.slice(8) })
+    }
+    if (rows.length === pageSize) break
+    skip = 0
+  }
+  return rows
+})
 const matching = computed(() => inspected.value && inspected.value.sha256 === expected.value)
 const allowed = computed(() => matching.value && confirmed.value && !unresolved.value && !pending.value)
 const number = n => n.toLocaleString(props.locale)
@@ -202,7 +219,24 @@ async function perform(action, input = {}) {
           </table>
           <strong>{{ c.omitted }}</strong>
           <ul v-if="inspected.omissions.length"><li v-for="(line,i) in inspected.omissions" :key="i"><bdi>{{ Object.hasOwn(c,line) ? c[line] : line }}</bdi></li></ul>
-          <p v-else>{{ c.none }}</p>
+          <div v-if="omittedCount !== undefined" class="omission-list">
+            <p role="status">
+              {{ c.omittedOutputs }} · {{ number(omittedCount) }}
+              <span v-if="omittedCount > pageSize"> · {{ number(omissionsPage * pageSize + 1) }}–{{ number(omissionsPage * pageSize + omittedRows.length) }}</span>
+            </p>
+            <ol v-if="omittedCount" :start="omissionsPage * pageSize + 1">
+              <li v-for="(row, index) in omittedRows" :key="omissionsPage * pageSize + index">
+                <strong>{{ c[row.table] }}</strong> · <bdi>{{ row.id }}</bdi>
+                <div>{{ c['omittedState_' + row.state] }} · {{ c[row.reason] }}</div>
+              </li>
+            </ol>
+            <div v-if="omittedCount > pageSize">
+              <button type="button" :disabled="!omissionsPage" @click="omissionsPage--">{{ c.previous }}</button>
+              <button type="button" :disabled="(omissionsPage + 1) * pageSize >= omittedCount" @click="omissionsPage++">{{ c.next }}</button>
+            </div>
+          </div>
+          <p v-else-if="inspected.scope === 'full'" class="missing-inventory">{{ c.absentInventory }}</p>
+          <p>{{ c.backupScope }}</p>
           <details><summary>{{ c.manifest }}</summary><pre>{{ JSON.stringify(inspected, null, 2) }}</pre></details>
           <p>{{ c.trust }}</p><code>{{ inspected.sha256 }}</code>
           <label>{{ c.digest }}<input v-model.trim="expected" id="transfer-sha256" autocomplete="off" spellcheck="false"
@@ -258,17 +292,29 @@ async function perform(action, input = {}) {
 </template>
 
 <style scoped>
-.portable { margin:0 0 24px; padding:clamp(14px,3vw,26px); background:var(--surface); color:var(--ink); border:1px solid var(--border); border-radius:8px; overflow-wrap:anywhere }
+.omission-list { min-width:0; margin-block:12px; }
+.omission-list ol { padding-inline-start:1.6rem; }
+.omission-list li { padding-block:8px; border-top:1px solid var(--border); overflow-wrap:anywhere; }
+.omission-list bdi { font: .9rem/1.4 ui-monospace,monospace; }
+.omission-list button { margin-inline-end:8px; }
+.missing-inventory { padding-inline-start:12px; border-inline-start:3px solid #ba731d; }
+
+.portable { margin:8px 0 24px; padding:var(--inset,clamp(14px,3vw,26px)); background:var(--surface); color:var(--ink); border:1px solid var(--border); border-radius:15px; overflow-wrap:anywhere; box-shadow:var(--elevation,none) }
 .portable :deep(*) { box-sizing:border-box; min-width:0 }
 header,.actions,.portable :deep(.controls) { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center }
 header { justify-content:space-between }
+header h2 { font:600 clamp(1.4rem,2.1vw,1.88rem)/1.22 var(--heading,system-ui,sans-serif); letter-spacing:-.023em }
+header p { font-size:.9rem; color:var(--muted) }
 h2,h3,p { margin:.5em 0 }
 .pair,.portable :deep(.comparison) { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr)); margin-block:16px }
-.pair section,.receipt,.review,.portable :deep(.panel) { border:1px solid var(--border); border-radius:6px; padding:clamp(12px,2vw,18px); background:var(--canvas); margin-block:10px }
+.pair section,.receipt,.review,.portable :deep(.panel) { border:1px solid var(--border); border-radius:11px; padding:clamp(12px,2vw,18px); background:var(--canvas); margin-block:10px }
 .review,.receipt,.portable :deep(.panel) { background:var(--surface) }
 .portable :deep(button),.portable :deep(input),.portable :deep(select) { font:inherit; color:inherit; background:var(--surface); border:1px solid var(--control-border); border-radius:5px; padding:9px 12px; max-width:100%; min-height:44px }
 .portable :deep(input:not([type=checkbox],[type=radio])),.portable :deep(select) { width:100% }
-.portable :deep(button) { color:var(--primary); cursor:pointer; font-weight:550; overflow-wrap:anywhere }
+.portable :deep(button) { color:var(--primary); cursor:pointer; font-weight:600; overflow-wrap:anywhere; border-radius:8px }
+.portable :deep(button:not(:disabled):not(.primary):hover) { border-color:var(--primary); background:var(--tint,var(--canvas)) }
+.portable :deep(button.primary:hover:not(:disabled)) { filter:brightness(.93) }
+.portable :deep(input[type=file]::file-selector-button) { border:0; border-radius:5px; padding:5px 9px; background:var(--tint,var(--canvas)); color:var(--primary); font:inherit; cursor:pointer; max-width:100% }
 .portable :deep(button.primary) { background:var(--primary); color:var(--surface); border-color:var(--primary) }
 .portable :deep(button:disabled) { cursor:default; opacity:.6 }
 .portable :deep(:focus-visible) { outline:3px solid var(--primary); outline-offset:3px }

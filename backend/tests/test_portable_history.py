@@ -142,6 +142,15 @@ def test_cancelled_and_held_operations_remain_inert(tmp_path):
                                     receipt=None, error_code='uncertain', created_at=STAMP, updated_at=STAMP)]
     data, blobs = history.export_history(store, PROJECT, 'owner')
     assert not blobs and data['omissions'][0]['state'] == 'cancelled'
+    from app.services.research_package import _omission_groups
+    assert _omission_groups(data) == [dict(table=rows.PREP, state='cancelled',
+                                           reason='no_completed_output', short_ids=['000000000003'])]
+    for key, value in [('owner_id', str(ACTOR)), ('state', 'failed'), ('reason', 'no_recording_seal')]:
+        forged = deepcopy(data)
+        forged['omissions'][0][key] = value
+        forged['inventory'] = history._inventory(forged)
+        with pytest.raises(ValueError):
+            history.validate_history(forged, {}, PROJECT, [source()])
     assert data[rows.RESERVE][0]['state'] == 'uncertain'
     assert data[rows.RESERVE][0]['receipt'] is None
     with pytest.raises(ValueError):

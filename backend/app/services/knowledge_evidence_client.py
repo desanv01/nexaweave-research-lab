@@ -26,7 +26,8 @@ def _text(value, maximum):
 
 def _validate_two_hop(value, anchor):
     required = {"schema_version", "operation", "display_graph_id", "source_node_id", "target_node_id"}
-    if (not required <= set(value) <= required | {"valid_at", "recorded_before", "question"}
+    if (not required <= set(value) <= required | {"valid_at", "recorded_before", "question", "path_mode"}
+            or value.get("path_mode", "directed") not in ("directed", "shared_neighbor")
             or type(value["schema_version"]) is not int or value["schema_version"] != 2
             or value["operation"] != "two_hop" or value["display_graph_id"] != anchor):
         raise ValueError

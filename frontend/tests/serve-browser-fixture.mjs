@@ -71,9 +71,30 @@ const close = (failed = false) => {
 }
 
 try {
+  // Only the two owned loopback fixtures run scripted models. Production and
+  // the unflagged browser tests always import the shipping allowance gate.
+  const plugins = [vue()]
+  const [mode, port, graph] = process.argv.slice(2)
+  if (mode) {
+    if (process.argv.length !== 5 || !['--scripted-research', '--scripted-followup'].includes(mode) ||
+        !/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535 || !/^[\w-]{1,128}$/.test(graph)) {
+      throw new Error('Invalid scripted fixture binding')
+    }
+    const binding = { origin: 'http://127.0.0.1:' + port, graph, followup: mode === '--scripted-followup' }
+    plugins.push({
+      name: 'owned-scripted-research', enforce: 'pre',
+      config: () => ({ define: { __NW_SCRIPTED_BINDING__: JSON.stringify(binding) } }),
+      resolveId(source, importer) {
+        if (source === '../components/workbench/AllowanceReview.js' &&
+            importer && path.resolve(importer.split('?')[0]) === path.resolve(root, 'src/views/ResearchWorkbench.vue')) {
+          return path.join(root, 'tests/connected-scripted-allowance.mjs')
+        }
+      },
+    })
+  }
   environmentDirectory = await mkdtemp(path.join(tmpdir(), 'nexaweave-browser-env-'))
   server = await createServer({
-    configFile: false, root, envDir: environmentDirectory, plugins: [vue()],
+    configFile: false, root, envDir: environmentDirectory, plugins,
     resolve: { alias: { '@': path.join(root, 'src'), '@locales': path.join(root, '../locales') } },
     optimizeDeps: { entries: ['tests/browser-rendering.html'] },
     server: { host: '127.0.0.1', port: 4317, strictPort: true, open: false },

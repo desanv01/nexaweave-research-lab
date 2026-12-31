@@ -172,6 +172,23 @@ def _assert_two_hop_boundary(token):
     assert frame == {"version": 1, "request_id": frame["request_id"], "method": "two_hop",
                      "scope": settings.scope, "payload": payload}
     correct = deepcopy(data)
+    shared = dict(payload, path_mode="shared_neighbor")
+    assert caller.post(route, json=shared, headers=headers).status_code == 502
+    data["rank_basis"] = "shared_neighbor_edge_id_order"
+    assert caller.post(route, json=shared, headers=headers).status_code == 502
+    data["path"]["hops"][1].update(source_node_id=target, target_node_id=middle)
+    assert caller.post(route, json=shared, headers=headers).status_code == 200
+    assert caller.post(route, json=payload, headers=headers).status_code == 502
+    first, second = data["path"]["hops"]
+    first["name"], second["name"] = "WORKS_FOR", "SUPPLIES"
+    assert caller.post(route, json=shared, headers=headers).status_code == 502
+    second["name"] = "EMPLOYED_BY"
+    assert caller.post(route, json=shared, headers=headers).status_code == 200
+    for row in [first["citations"][0], second["citations"][0], data["passage_coverage"][0]]:
+        row["project_id"] = str(uuid4())
+        assert caller.post(route, json=shared, headers=headers).status_code == 502
+        row["project_id"] = project_id
+    data.update(deepcopy(correct))
 
     def assert_bad_reply():
         before = len(wire_calls)

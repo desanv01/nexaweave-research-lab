@@ -116,14 +116,26 @@ def files(root, *, sqlite=False):
     return result
 
 
+class OperationsPending(ValueError):
+    """The full inventory succeeded but the stores are not quiescent."""
+
+    def __init__(self):
+        super().__init__("operations_pending")
+
+
 def inventory(app, settings):
     child = app / "env/knowledge/Scripts/python.exe"
     process = subprocess.run([child, "-IB", Path(__file__).with_name("inventory.py")],
                              input=json.dumps(settings).encode(), capture_output=True, timeout=300,
                              env={k: os.environ[k] for k in ("SystemRoot", "TEMP", "TMP", "PATH") if k in os.environ})
-    require(process.returncode != 3, "operations_pending")
+    if process.returncode == 3 and process.stdout.strip() == b"operations_pending":
+        raise OperationsPending()
     require(process.returncode == 0, "inventory_failed")
-    return json.loads(process.stdout)
+    receipt = json.loads(process.stdout)
+    require(isinstance(receipt, dict) and isinstance(receipt.get("tables"), dict) and receipt["tables"]
+            and isinstance(receipt.get("graph"), dict) and set(receipt["graph"]) == {"nodes", "edges"},
+            "inventory_failed")
+    return receipt
 
 
 def verify(folder, fingerprint):
@@ -159,7 +171,67 @@ def _portable_rows(text):
     return rows
 
 
-def runtime_record(generation, app, *, restored=None):
+_PR317_RECORD = "0b959e114888db9067e13e0cd4148fbfc01519ee899aee7484f89e43cfc8e6a2"
+_PRELAUNCH_RECORD = "808a8f5a85592b976de6e7d0328e8952eb4da2bbd38cb64bba9b824236f2dc09"
+_UPDATED_RECORD = "2e601adaa4d71dcc934798add7d559d92f7a5fae915f5fb390a250f1fe439a00"
+_HISTORY = ("mf_native_launch.plans", "mf_native_execution.runs", "mf_actor.operations",
+            "mf_actor.conversations", "mf_actor.slots", "mf_report.plans", "mf_followup.turns")
+
+# Only a document project may cross this wheel change. Credentials, payment
+# receipts and prior decisions never acquire the identity of a new runtime.
+_DOCUMENT_ONLY = (*_HISTORY, "mf_preparation.plans", "mf_execution.reservations",
+                  "mf_spending.operations", "mf_spending.calls", "mf_spending.events",
+                  "mf_spending.preparation_terms", "mf_spending.cap_increases")
+_DOCUMENT_TRANSITION = (
+    "4343f4b113f41eaf0272cc339ab0e77b75aeac5b",
+    "99aae9c80217f602be05ddb0e1852ff5b2e458e6a80a2b37b71b712cfd2f1e45",
+    "f21dc4f70817638b6309c8dbca248da55c6d4d81ce18cbe69484d6d0aa6033a4",
+)
+
+
+def _prelaunch_transition(body, before, after):
+    """Only accept the reviewed wheel transition before any native history exists."""
+    from .control import PR317, PRELAUNCH
+    source = body.get("revision")
+    expected = _PR317_RECORD if source in PR317 else _PRELAUNCH_RECORD if source == PRELAUNCH else None
+    tables = body.get("inventory", {}).get("tables", {})
+    empty = hashlib.sha256(b"").hexdigest()
+    if (source, before, after) == _DOCUMENT_TRANSITION:
+        return all(tables.get(name) == [0, empty] and type(tables[name][0]) is int
+                   for name in _DOCUMENT_ONLY)
+    if (source == "f11978c2924116983d6523c7b9305040fc83fd94" and before == _UPDATED_RECORD
+            and after == "0d06086b86f53257a9de0353c6a0b52eab7ccb1d62a905e142c5ed4681f701ab"):
+        # Only this exact verified distribution pair before any paid or native work.
+        return all(tables.get(name) == [0, empty] and type(tables[name][0]) is int
+                   for name in (*_HISTORY, "mf_execution.reservations", "mf_spending.operations",
+                                "mf_spending.calls"))
+    return (expected is not None and before == expected and after == _UPDATED_RECORD
+            and all(tables.get(name) == [0, empty] and type(tables[name][0]) is int
+                    for name in _HISTORY))
+
+
+class ReaderMismatch(ValueError):
+    """Only the normalized reader digests may cross the desktop boundary."""
+
+    def __init__(self, source, target):
+        super().__init__("runtime_changed")
+        self.source, self.target = source, target
+
+
+def reader_preflight(original, current, backup=None):
+    """Pure compatibility check. Return the permitted launch identity, without writing."""
+    previous, installed = _portable_rows(original), _portable_rows(current)
+    if previous == installed:
+        return original
+    before, after = (hashlib.sha256("".join(rows).encode()).hexdigest()
+                     for rows in (previous, installed))
+    if backup is None or not _prelaunch_transition(backup, before, after):
+        raise ReaderMismatch(before, after)
+    # Only an explicitly reviewed prelaunch pair may adopt a different identity.
+    return current
+
+
+def runtime_record(generation, app, *, restored=None, backup=None):
     """Keep a launch identity across a relocation of the same verified overlay.
 
     Verify the current installation separately, including its new RECORD.
@@ -173,8 +245,7 @@ def runtime_record(generation, app, *, restored=None):
             return current
         require(path.stat().st_size <= 8 << 20, "runtime_record")
         original = json.loads(path.read_bytes())
-    require(_portable_rows(current) == _portable_rows(original), "runtime_changed")
-    return original
+    return reader_preflight(original, current, backup if restored is not None else None)
 
 
 def snapshot(generation, app, revision, stores, folder):
@@ -214,8 +285,15 @@ def recover(generation, app, stores, folder, fingerprint):
     require(not target.exists(), "occupied_target")
     if "launch_record" in body:
         require(type(body["launch_record"]) is str, "runtime_record")
-        original = runtime_record(generation, app, restored=body["launch_record"])
+        original = runtime_record(generation, app, restored=body["launch_record"], backup=body)
         record(generation / "launch-record.json", original)
+    else:
+        # Older seals without a reader cannot prove native lineage. Preserve
+        # document recovery only when the full history exclusion is provable.
+        tables = body["inventory"]["tables"]
+        empty = hashlib.sha256(b"").hexdigest()
+        require(all(tables.get(name) == [0, empty] and type(tables[name][0]) is int
+                    for name in _DOCUMENT_ONLY), "runtime_record")
     require(shutil.disk_usage(generation).free > sum(v[0] for v in body["data"].values())
             + sum(v[0] for v in body["stores"].values()) + 128 * 1024**2, "restore_space")
     shutil.copytree(folder / "data", target, symlinks=True)

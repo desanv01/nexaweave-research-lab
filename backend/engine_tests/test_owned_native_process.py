@@ -64,25 +64,29 @@ def terminal(driver, request, attempt, child, deadline, *, phase=None, timing=No
 
 def test_owned_child_runs_real_both_platforms_and_preserves_prepared_inputs(tmp_path,
                                                                              monkeypatch, capsys):
-    from native_twitter_fresh_fixture import assert_fresh_twitter_continuation, record_owned_timing
+    from native_twitter_fresh_fixture import (
+        assert_fresh_twitter_continuation, child_diagnostics, record_owned_timing,
+    )
 
     monkeypatch.chdir(tmp_path)
     root, factory, request, originals = prepared_binding(tmp_path)
-    driver = NativeProcessDriver(factory, handshake_seconds=10,
-                                 go_timeout_seconds=30, join_seconds=3)
     attempt = uuid4()
     # Five fresh interpreters share this fixture budget. A Windows cold start
     # can take about 25 seconds per child before the existing round finishes.
     deadline = time.monotonic() + 180
+    driver = NativeProcessDriver(factory, handshake_seconds=10,
+                                 go_timeout_seconds=30, join_seconds=3, dispatch_deadline=deadline - 3)
     phase = "original"
     timing = partial(record_owned_timing, capture=capsys)
     observed_terminal = partial(terminal, timing=timing)
+    receipt = error = None
     try:
         timing(phase, "launch-entry", deadline)
         child = driver.launch(request, attempt)
         timing(phase, "ready", deadline)
         assert not (root / ".native_prepared_start_claim").exists()
         observed = observed_terminal(driver, request, attempt, child, deadline, phase=phase)
+        receipt = observed.receipt
         assert observed.status == "completed" and observed.receipt is not None
         assert observed.receipt.instance_id == child.instance_id
         for platform in ("twitter", "reddit"):
@@ -93,10 +97,15 @@ def test_owned_child_runs_real_both_platforms_and_preserves_prepared_inputs(tmp_
             assert (root / platform / "actions.jsonl").is_file()
         assert (root / ".native_prepared_start_claim").is_file()
         assert all((root / name).read_bytes() == data for name, data in originals.items())
+    except BaseException as caught:
+        error = caught
+        raise
     finally:
         timing(phase, "close-start", deadline)
         closed = driver.close()
         timing(phase, "close-returned", deadline, closed=closed is True)
+        child_diagnostics(driver, deadline, phase, closed, receipt, error, capture=capsys)
+    assert closed is True and time.monotonic() < deadline
     assert_fresh_twitter_continuation(
         tmp_path, request, child.instance_id, observed_terminal, deadline, timing,
     )

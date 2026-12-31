@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { randomUUID, webcrypto } from 'node:crypto'
+import { createHash, randomUUID, webcrypto } from 'node:crypto'
+import { activityOrigin, logOrigin, reviewDetails, reviewOrigin } from '../src/utils/nativeOrigin.js'
+import { nativeOriginCopy } from '../src/i18n/nativeOrigin.js'
 import { readFileSync } from 'node:fs'
 import { JSDOM } from 'jsdom'
 import { compileScript, parse } from '@vue/compiler-sfc'
@@ -72,6 +74,112 @@ async function mount(t, review, options = {}) {
   }
   return { root, find, field, props, calls, click, edit, change }
 }
+
+test('seed interpretation requires a successful setup action and preserves uncertain records', () => {
+  const post = { action_type: 'CREATE_POST', action_args: { content: 'Opening' }, success: true, round: 0 }
+  const origin = fields => {
+    const item = { ...post, ...fields }
+    return logOrigin(JSON.stringify(item), item)
+  }
+  assert.equal(origin({}), 'seed')
+  assert.equal(origin({ success: false }), 'unsuccessful')
+  assert.equal(origin({ event_type: 'round_start' }), '')
+  assert.equal(origin({ action_type: 'LIKE_POST' }), 'unknown')
+  assert.equal(origin({ action_type: 'FOLLOW' }), 'initial_follow')
+  assert.equal(origin({ action_type: 'DO_NOTHING', round: 2 }), 'abstained')
+  assert.equal(origin({ round: 2, action_args: { seed_transfer: {} } }), 'transfer')
+  assert.equal(origin({ round: 0, action_args: { propagation: {} } }), 'transfer')
+  assert.equal(origin({ round: 2 }), 'later')
+  assert.equal(logOrigin(JSON.stringify(post).replace('"round":0', '"round":1e-400'), post), 'unknown')
+  assert.equal(activityOrigin({ kind: 'selection', outcome: 'ineligible', round: 0 }), '')
+  assert.equal(activityOrigin({ kind: 'seed', outcome: 'committed', round: 2 }), 'seed')
+  assert.equal(activityOrigin({ kind: 'action', outcome: 'committed', action: 'REFRESH' }), 'exposure')
+})
+
+function native(index, item, platform = 'twitter') {
+  const raw_json = typeof item === 'string' ? item : JSON.stringify(item)
+  const record_sha256 = createHash('sha256').update(raw_json).digest('hex')
+  const id = `[[native:${platform}:${index}:${record_sha256}]]`
+  return { kind: 'simulation', id, label: id, reference: id, index, platform, text: raw_json, raw_json, record_sha256 }
+}
+
+const opening = {
+  round: 0, agent_id: 0, action_type: 'CREATE_POST', success: true,
+  action_args: { content: '{"post_id":77}' }, result: '{"success":true,"post_id":2}',
+}
+const repost = {
+  round: 1, agent_id: 1, action_type: 'REPOST', success: true,
+  action_args: { reposted_id: 2, new_post_id: 5, original_content: '{"post_id":77}' }, result: null,
+}
+
+test('native post IDs are displayed separately from offsets in both evidence views', async t => {
+  const doc = record()
+  doc.evidence.push(native(3, opening), native(9, repost), native(0, opening, 'reddit'),
+    { ...native(8, opening), kind: 'source' })
+  doc.claims[0].refs = doc.evidence.slice(1).map(item => item.id)
+  const before = structuredClone(doc)
+  const { root, props } = await mount(t, () => doc)
+  for (const locale of ['en', 'zh', 'ms']) {
+    props.locale = locale
+    await tick()
+    const copy = nativeOriginCopy(locale)
+    const expected = [
+      `Twitter · ${copy.offset} 3 · ${copy.created} 2`,
+      `Twitter · ${copy.offset} 9 · ${copy.reposted} 2 · ${copy.created} 5`,
+      `Reddit · ${copy.offset} 0 · ${copy.created} 2`,
+    ]
+    for (const selector of ['article.entry', 'details details']) {
+      assert.deepEqual([...root.querySelectorAll(selector + ' .native-facts')].map(e => e.textContent), expected)
+    }
+  }
+  assert.deepEqual(doc, before)
+})
+
+test('post facts reject mismatched citations, mixed origins and ambiguous native numbers', () => {
+  const ref = native(3, opening)
+  for (const item of [
+    { ...ref, kind: 'source' }, { ...ref, text: 'altered' }, { ...ref, index: 2 },
+    { ...ref, reference: 'wrong' }, { ...ref, record_sha256: '0'.repeat(64) },
+    native(-0, opening), native('3', opening), native(10000, opening), native(3, opening, 'example'),
+    native(3, { ...opening, platform: 'reddit' }), native(3, { ...opening, agent_id: true }),
+    native(3, { ...opening, success: false }), native(3, { ...opening, result: '{"success":false,"post_id":2}' }),
+    native(3, { ...opening, result: '{"success":true,"post_id":1,"post_id":2}' }),
+    native(3, { ...opening, action_args: { ...opening.action_args, seed_transfer: {} } }),
+    native(3, { ...opening, action_args: { ...opening.action_args, propagation: {} } }),
+    native(3, { ...opening, event_type: null }), native(3, { ...opening, dependencies: [] }),
+    native(9, { ...repost, result: 'failed' }), native(9, { ...repost, round: 0 }),
+    native(9, JSON.stringify(repost).replace('"round":1', '"round":1.00000000000000001')),
+    native(9, JSON.stringify(repost).replace('"new_post_id":5', '"new_post_id":5,"new_post_id":6')),
+  ]) assert.equal(reviewDetails(item)?.posts, undefined)
+  for (const value of ['0', '-1', 'true', '"2"', '2e0', '2.00000000000000001', '9007199254740992']) {
+    const seed = native(3, { ...opening, result: `{"success":true,"post_id":${value}}` })
+    assert.equal(reviewDetails(seed)?.posts, undefined)
+    for (const field of ['"reposted_id":2', '"new_post_id":5']) {
+      const raw = JSON.stringify(repost).replace(field, field.slice(0, -1) + value)
+      assert.equal(reviewDetails(native(9, raw))?.posts, undefined)
+    }
+  }
+})
+
+test('claim review labels the exact native occurrence and keeps literal evidence unchanged across languages', async t => {
+  const doc = record()
+  const seed = native(0, { round: 0, action_type: 'CREATE_POST', action_args: { content: malicious }, success: true })
+  const response = native(1, { event: { kind: 'action', outcome: 'committed', action: 'LIKE_POST', data: { origin: 'explicit' } },
+    dependencies: [{ kind: 'seed', outcome: 'committed' }] })
+  assert.equal(reviewOrigin({ ...seed, kind: 'source' }), '')
+  assert.equal(reviewOrigin({ ...seed, id: response.id }), '')
+  doc.evidence.push(seed, response)
+  doc.claims[0].refs = [seed.id, response.id]
+  const { root, props } = await mount(t, () => doc)
+  for (const locale of ['en', 'zh', 'ms']) {
+    props.locale = locale
+    await tick()
+    const copy = nativeOriginCopy(locale)
+    assert.deepEqual([...root.querySelectorAll('article.entry .native-origin')].map(e => e.textContent), [copy.seed, copy.explicit])
+    assert.equal(root.querySelector('article.entry blockquote').textContent, seed.raw_json)
+    assert.equal(root.querySelector('img'), null)
+  }
+})
 
 test('review messages cover all eight investigation locales', () => {
   const titles = new Set()
@@ -270,4 +378,56 @@ test('changing the project while comparing drops the late reply', async t => {
   await tick()
   assert.equal(field('document'), null)
   assert.ok(!root.textContent.includes(malicious))
+})
+
+test('a verified citation opens its exact repeated occurrence without leaking navigation hints into a challenge', async t => {
+  const marker = '[[source:' + randomUUID() + ']]'
+  const identity = { kind: 'report', report_id: randomUUID(), plan_sha256: 'a'.repeat(64) }
+  const doc = record(identity)
+  const line = statement + ' ' + marker
+  doc.markdown = line + '\n' + line
+  doc.digest = createHash('sha256').update(doc.markdown).digest('hex')
+  const start = Array.from(line).length + 1
+  doc.evidence[0].id = marker
+  doc.claims[0].refs = [marker]
+  Object.assign(doc.claims[1], { start, end: start + Array.from(statement).length, refs: [marker] })
+  const readerHint = { marker, digest: doc.digest, offset: doc.claims[1].end + 1 }
+  const { find, click, edit, calls, props } = await mount(t, payload => payload.operation === 'plan' ? plan : doc,
+    { target: { ...identity, readerHint } })
+  assert.deepEqual(calls[0].target, identity)
+  assert.equal(find('mark').previousSibling.textContent, line + '\n')
+  await click('challenge')
+  edit('question', 'Check this occurrence')
+  await tick()
+  await click('plan')
+  assert.equal(calls[1].claim_id, doc.claims[1].id)
+  assert.deepEqual(calls[1].parent, identity)
+  props.target = { ...identity, readerHint: { ...readerHint, digest: '0'.repeat(64) } }
+  await tick()
+  assert.equal(find('#review-challenge'), null)
+  assert.match(find('#review-document').textContent, /no matching claim/)
+})
+
+test('legacy adapter placeholders are unavailable while measured empty lists retain zero', async t => {
+  const doc = record()
+  Object.assign(doc, { tools: [], calculations: [], limitations: ['legacy_scope'] })
+  const { find, click } = await mount(t, () => structuredClone(doc))
+  assert.match(find('.review-tools').textContent, /Generation history unavailable/)
+  assert.match(find('.review-calculations').textContent, /Unavailable/)
+  doc.limitations = []
+  await click('reopen')
+  assert.match(find('.review-tools').textContent, /0 recorded tools/)
+  assert.match(find('.review-calculations').textContent, /0/)
+})
+
+test('opposing evidence stays bound to the marked claim and its prior assessment', async t => {
+  const doc = record()
+  doc.history.push({ claim_id: doc.claims[0].id, verdict: 'contradicted', intent_id: randomUUID(),
+    binding: { refs: ['S1'], ref_verdicts: { S1: 'contradicted' } } })
+  const { root, find } = await mount(t, () => doc)
+  assert.equal(find('.opposition blockquote').textContent, malicious)
+  assert.equal(find('img'), null)
+  root.querySelectorAll('.review-claim')[1].click()
+  await tick()
+  assert.equal(find('.opposition blockquote'), null)
 })

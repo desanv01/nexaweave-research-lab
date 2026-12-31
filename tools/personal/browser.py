@@ -5,11 +5,13 @@ import json
 import mimetypes
 from pathlib import Path
 import secrets
+import socket
 import threading
 import time
 from urllib.parse import urlsplit
 
 from .recovery import clean, require
+from . import progress
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -52,7 +54,9 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/research", "/original", "/index.html"):
             data = (self.server.dist / "index.html").read_bytes()
             data = data.replace(b"</head>", b'<meta name="nexaweave-personal" content="1"></head>', 1)
-            return self._reply(200, data, "text/html; charset=utf-8")
+            self._reply(200, data, "text/html; charset=utf-8")
+            self.server.page_sent()
+            return
         if not path.startswith("/") or any(c in path for c in ("%", "\\", ":")):
             return self._reply(404)
         try:
@@ -67,6 +71,8 @@ class Handler(BaseHTTPRequestHandler):
 
 class Browser(ThreadingHTTPServer):
     allow_reuse_address = False
+    daemon_threads = False
+    verify_pair = None
 
     def __init__(self):
         super().__init__(("127.0.0.1", 0), Handler)
@@ -74,6 +80,10 @@ class Browser(ThreadingHTTPServer):
         self.origin = "http://" + self.address
         self.lock = threading.Lock()
         self.worker = None
+        self.connections = set()
+        self.session = {}
+        self.trace = progress.current()
+        self.first_page = False
 
     def launch(self, dist, connection, notify):
         self.dist = clean(dist)
@@ -85,26 +95,77 @@ class Browser(ThreadingHTTPServer):
         return self.origin + "/research?entry=open"
 
     def _rotate(self):
-        self.pin = f"{secrets.randbelow(100_000_000):08}"
+        previous = getattr(self, "pin", None)
+        while True:
+            self.pin = f"{secrets.randbelow(100_000_000):08}"
+            if self.pin != previous:
+                break
         self.deadline = time.monotonic() + 600
         self.attempts = 0
         self.notify("pair", self.pin)
 
+    def page_sent(self):
+        with self.lock:
+            if not self.first_page and self.trace:
+                self.trace.emit("first_page", "ok")
+                self.first_page = True
+
+    def service_actions(self):
+        with self.lock:
+            if self.session and time.monotonic() >= self.deadline:
+                self._rotate()
+                if self.trace:
+                    self.trace.emit("pairing", "expired")
+
     def exchange(self, supplied):
         with self.lock:
+            if not self.session:
+                return None
             self.attempts += 1
             if time.monotonic() >= self.deadline or self.attempts > 5:
                 self._rotate()
                 return None
-            if not self.session or not hmac.compare_digest(supplied, self.pin.encode()):
+            if not hmac.compare_digest(supplied, self.pin.encode()):
                 return None
             self._rotate()
+            if self.verify_pair:
+                try:
+                    self.verify_pair()
+                except Exception:
+                    if self.trace:
+                        self.trace.emit("pairing", "failed", reason="access_denied_project")
+                    return None
+            if self.trace:
+                self.trace.emit("paired", "ok")
             return self.session.copy()
 
-    def __exit__(self, *args):
-        if self.worker:
+    def process_request(self, request, client_address):
+        with self.lock:
+            self.connections.add(request)
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request):
+        try:
+            super().shutdown_request(request)
+        finally:
+            with self.lock:
+                self.connections.discard(request)
+
+    def close(self):
+        if self.worker and self.worker.ident is not None:
             with self.lock:
                 self.session = {}
+                self.pin = None
             self.shutdown()
             self.worker.join()
+            self.worker = None
+            with self.lock:
+                for connection in self.connections:
+                    try:
+                        connection.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass  # Finished between shutdown and the handler's close.
         self.server_close()
+
+    def __exit__(self, *args):
+        self.close()

@@ -1,20 +1,34 @@
 <script setup>
-import AllowanceReview from './AllowanceReview.js'
+import AllowanceReview, { useAllowanceGate } from './AllowanceReview.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { filters, allowsVisit, validOperationId, sameOperation } from '../../api/recentOperations.js'
+import { workspaceCopyFor } from '../../i18n/workspace.js'
+import { theme, themes, saveTheme } from '../../store/workspaceTheme.js'
 import { observableNativeLaunch } from '../../api/nativeLaunch.js'
 import { operationsCopyFor } from '../../i18n/recentOperations.js'
 
 const props = defineProps({
+  active: { type: Boolean, default: true },
   graph: { type: String, required: true }, methods: { type: Object, required: true },
   locale: { type: String, default: 'en' }, busy: Boolean, resetVersion: Number, context: Object,
 })
-const emit = defineEmits(['close'])
+const emit = defineEmits(['close', 'preparation', 'run'])
+const ui = computed(() => workspaceCopyFor(props.locale))
+const refreshed = ref(null)
+const pagingSelections = new Map()
+function focusRecord() {
+  if (pending.value || needsRefresh) heading.value?.focus()
+  else if (detail.value && selected.value) inspector.value?.focus()
+  else (panel.value?.querySelector('.operation-row[aria-current=true]') || heading.value)?.focus()
+}
+defineExpose({ focusRecord })
 const copy = computed(() => operationsCopyFor(props.locale))
 const rows = shallowRef([]), chosen = shallowRef(null), proof = shallowRef(null)
 const filter = ref('all'), search = ref(''), order = ref('newest'), manual = ref(false), lookup = ref(''), exactId = ref('')
 const cursors = ref([null]), next = ref(null), pending = ref(false), error = ref(''), message = ref(''), stale = ref(false)
-const detail = ref(false), returned = ref(false), theme = ref('system'), width = ref(40)
+const slowRead = ref(false)
+const progress = computed(() => slowRead.value ? copy.value.slow : copy.value.loading)
+const detail = ref(false), returned = ref(false), width = ref(40)
 const panel = ref(null), heading = ref(null), inspector = ref(null), idField = ref(null), feedback = ref(null)
 const dialog = ref(null), confirmTarget = shallowRef(null)
 const nativeDialog = ref(null), nativeTarget = shallowRef(null)
@@ -43,23 +57,25 @@ const selected = computed(() => visible.value.find(row => sameOperation(row, cho
 const tone = state => ['completed', 'verified', 'closed', 'settled', 'released', 'ready'].includes(state) ? 'ok'
   : state === 'failed' ? 'bad' : ['unknown', 'reply_missing', 'held', 'pending', 'cancel_requested', 'stopping'].includes(state) ? 'warn' : 'normal'
 function reason(row) {
+  if (['failed', 'cancelled'].includes(row.work)) return row.work
   if (row.delivery === 'reply_missing') return 'lost'
   if (row.work === 'cancel_requested') return 'cancelling'
   if (row.charge === 'held') return 'held'
   if (['pending', 'stopping'].includes(row.cleanup)) return 'cleanup'
   if (fields.some(key => row[key] === 'unknown')) return 'unknown'
-  if (['failed', 'cancelled'].includes(row.work)) return row.work
   return ['running', 'queued', 'starting'].includes(row.work) ? 'active' : 'done'
 }
 const actions = computed(() => selected.value ? Object.keys(copy.value.actions).filter(action =>
   selected.value.actions.includes(action) && (action === 'check' || (!stale.value && allowsVisit(selected.value, action)))) : [])
-const themeKey = 'nexaweave.operations.appearance'
-const themes = ['system', 'light', 'dark']
-function saveTheme() {
-  try { localStorage.setItem(themeKey, theme.value) } catch { /* storage optional */ }
-}
 let owner = null
+let readingList = false, slowTimer
+function finishRead() {
+  readingList = false
+  clearTimeout(slowTimer)
+  slowRead.value = false
+}
 function retire() {
+  finishRead()
   owner?.abort()
   reviewingNative = false
   dismissNative()
@@ -70,16 +86,38 @@ function retire() {
   proof.value = null
   returned.value = false
 }
+let needsRefresh = true
 function reset() {
+  needsRefresh = true
   retire()
   rows.value = []
+  refreshed.value = null
+  pagingSelections.clear()
   chosen.value = next.value = null
   cursors.value = [null]
   filter.value = 'all'
   lookup.value = exactId.value = search.value = message.value = error.value = ''
   stale.value = manual.value = detail.value = false
 }
-watch([() => props.graph, () => props.context, () => props.resetVersion], reset, { flush: 'sync' })
+function refreshIfNeeded() {
+  if (!needsRefresh || !props.active || locked.value || document.visibilityState === 'hidden') return
+  needsRefresh = false
+  void load(cursors.value, filter.value, exactId.value, true)
+}
+// History stays mounted between stages. Only a list request may be
+// resumed. An Open action can itself hide this panel to deliver a record.
+watch(() => props.active, active => {
+  if (active || !readingList) return
+  needsRefresh = true
+  retire()
+  stale.value = true
+  message.value = 'interrupted'
+}, { flush: 'sync' })
+watch([() => props.graph, () => props.context, () => props.resetVersion], () => {
+  reset()
+  nextTick(refreshIfNeeded)
+}, { flush: 'sync' })
+watch([() => props.active, locked], refreshIfNeeded, { flush: 'post' })
 watch(() => props.busy, busy => {
   if (busy && reviewingNative) {
     retire()
@@ -92,20 +130,17 @@ function hidePrivateHistory() {
   if (document.visibilityState === 'hidden') {
     reset()
     message.value = 'stale'
-  }
+  } else refreshIfNeeded()
 }
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', hidePrivateHistory)
   reset()
+  needsRefresh = false
 })
 onMounted(() => {
   document.addEventListener('visibilitychange', hidePrivateHistory)
-  try {
-    const saved = localStorage.getItem(themeKey)
-    if (themes.includes(saved)) theme.value = saved
-  } catch { /* default to system */ }
-  heading.value?.focus()
-  void load()
+  if (props.active) heading.value?.focus()
+  refreshIfNeeded()
 })
 function select(row, expanded = true) {
   if (pending.value) return
@@ -129,13 +164,16 @@ function failure(code) {
   if (code === 'cancel_unconfirmed') return 'cancelUnconfirmed'
   if (['unauthorized', 'origin_denied', 'disconnected'].includes(code)) return 'denied'
   if (['conflict', 'tombstoned'].includes(code)) return 'conflict'
-  if (['deadline', 'timeout', 'transport_failure', 'cancelled'].includes(code)) return 'offline'
+  if (code === 'cancelled') return 'interrupted'
+  if (['deadline', 'timeout'].includes(code)) return 'timedOut'
+  if (code === 'transport_failure') return 'offline'
   if (code === 'not_found') return 'missing'
   if (code === 'unsupported') return code
   if (['busy', 'invalid_request', 'unavailable'].includes(code)) return 'unavailable'
   return 'invalidReply'
 }
-async function run(task) {
+const spending = useAllowanceGate('native')
+async function run(task, { refreshCosts = false, list = false } = {}) {
   if (locked.value) return
   retire()
   const controller = new AbortController()
@@ -143,6 +181,10 @@ async function run(task) {
   const current = () => owner === controller && !controller.signal.aborted
   error.value = message.value = ''
   pending.value = true
+  if (list) {
+    readingList = true
+    slowTimer = setTimeout(() => { if (current()) slowRead.value = true }, 3000)
+  }
   try {
     await task(controller.signal, current)
   } catch (e) {
@@ -150,20 +192,27 @@ async function run(task) {
     error.value = failure(e?.code)
     proof.value = null
     stale.value = true
-    if (!['offline', 'unavailable', 'unconfirmed', 'cancelUnconfirmed'].includes(error.value)) {
+    if (!['offline', 'timedOut', 'interrupted', 'unavailable', 'unconfirmed', 'cancelUnconfirmed'].includes(error.value)) {
       rows.value = []; next.value = chosen.value = null; detail.value = false
+      refreshed.value = null
+      pagingSelections.clear()
     }
   } finally {
     if (current()) {
+      finishRead()
       pending.value = false
+      if (refreshCosts) spending.refresh()
       await nextTick()
-      if (current() && (error.value || document.activeElement === document.body)) feedback.value?.focus()
+      if (current() && props.active && (error.value || document.activeElement === document.body)) feedback.value?.focus()
     }
   }
 }
 function load(stack = [null], scope = filter.value, id = '', preserve = false) {
-  const prior = preserve && selected.value
+  if (!props.active || locked.value || document.visibilityState === 'hidden') return
   const cursor = stack.at(-1)
+  const paging = !id && !exactId.value && scope === filter.value
+  if (paging && selected.value) pagingSelections.set(cursors.value.at(-1), selected.value)
+  const prior = preserve ? selected.value : paging && pagingSelections.get(cursor)
   const query = id ? { operation_id: id } : { filter: scope, limit: 20, ...(cursor ? { cursor } : {}) }
   return run(async (signal, current) => {
     const data = await props.methods.recent(query, { signal })
@@ -174,17 +223,19 @@ function load(stack = [null], scope = filter.value, id = '', preserve = false) {
     exactId.value = id
     next.value = data.next_cursor
     rows.value = data.items
-    if (!preserve) search.value = ''
+    refreshed.value = new Date()
+    if (!paging) pagingSelections.clear()
+    if (!preserve && !paging) search.value = ''
     const match = prior && visible.value.find(item => sameOperation(item, prior))
-    chosen.value = prior ? match || null : visible.value[0] || null
+    chosen.value = match || (preserve && prior ? null : visible.value[0] || null)
     detail.value = !!(match && detail.value || id && chosen.value && data.items.length === 1)
     stale.value = false
-    message.value = prior && !match ? 'missing' : id && !data.items.length ? 'missing' : 'loaded'
+    message.value = preserve && prior && !match ? 'missing' : id && !data.items.length ? 'missing' : 'loaded'
     if (id && detail.value) {
       await nextTick()
       if (current()) inspector.value?.focus()
     }
-  })
+  }, { list: true })
 }
 function find() {
   const id = lookup.value.trim()
@@ -254,6 +305,8 @@ function perform(action, target = selected.value) {
       if (action === 'open') {
         proof.value = value
         message.value = 'opened'
+        if (row.kind === 'preparation') emit('preparation', value.preparation)
+        else emit('run')
         return
       }
     } else {
@@ -267,7 +320,7 @@ function perform(action, target = selected.value) {
       const updated = await props.methods.verify(row, 'check', signal)
       if (current()) replace(updated)
     }
-  })
+  }, { refreshCosts: target.kind !== 'source' && ['check', 'cancel', 'reconcile', 'verify_graph'].includes(action) })
 }
 function inspect() {
   const row = selected.value, selection = proof.value
@@ -369,10 +422,12 @@ function escape(event) {
       </button>
     </div>
     <button v-if="exactId" class="link" type="button" :disabled="locked" @click="load([null], 'all')">← {{ copy.list }}</button>
-    <p id="operation-feedback" ref="feedback" tabindex="-1" role="status" aria-live="polite" aria-atomic="true" :class="{ problem: error }">
-      {{ pending ? copy.loading : error ? copy[error] : message ? copy[message] : '' }}
+    <p id="operation-feedback" ref="feedback" tabindex="-1" role="status" aria-live="polite" aria-atomic="true"
+      :class="{ problem: error, waiting: pending, delayed: slowRead }">
+      {{ pending ? progress : error ? copy[error] : message ? copy[message] : '' }}
       <span v-if="!pending && stale && rows.length">{{ copy.stale }}</span>
     </p>
+    <p class="sub refresh-time">{{ ui.counts }} <span v-if="refreshed">{{ ui.recent }} · <time :datetime="refreshed.toISOString()">{{ refreshed.toLocaleString(locale) }}</time></span></p>
     <div class="op-panes" :aria-busy="pending">
       <section class="op-history" aria-labelledby="operation-list-title">
         <header><h3 id="operation-list-title">{{ copy.history }}</h3><span class="count">{{ visible.length }} / {{ rows.length }}</span></header>
@@ -386,7 +441,7 @@ function escape(event) {
             </button>
           </li>
         </ul>
-        <p v-else class="empty">{{ pending ? copy.loading : error || message === 'stale' ? '—' : rows.length || next ? copy.noMatch : copy.empty }}</p>
+        <p v-else-if="!pending && !error && message !== 'stale'" class="empty">{{ rows.length || next ? copy.noMatch : copy.empty }}</p>
         <nav v-if="next || cursors.length > 1" :aria-label="copy.history">
           <button class="prev" type="button" :disabled="locked || cursors.length === 1" @click="load(cursors.slice(0, -1))">{{ copy.previous }}</button>
           <span>{{ copy.page }} {{ cursors.length }}</span>
@@ -414,8 +469,8 @@ function escape(event) {
             <template v-for="action in actions" :key="action">
               <button v-if="action === 'retry_cleanup'" type="button" data-action="retry_cleanup"
                 :disabled="locked" @click="confirmCleanup">{{ copy.actions.retry_cleanup }}</button>
-              <button v-else type="button" :class="{ primary: action === 'check' }" :data-action="action" :disabled="locked"
-                @click="perform(action)">{{ copy.actions[action] }}</button>
+              <button v-else type="button" :class="{ primary: action === (actions.includes('open') ? 'open' : 'check') }" :data-action="action" :disabled="locked"
+                @click="perform(action)">{{ selected.kind === 'preparation' && action === 'open' ? ui.view : copy.actions[action] }}</button>
             </template>
             <p v-if="!actions.length" class="sub">{{ copy.noAction }}</p>
           </div>
@@ -467,34 +522,43 @@ function escape(event) {
   </section>
 </template>
 <style scoped>
+.refresh-time { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin-bottom: 12px; font-variant-numeric: tabular-nums }
 .recent-operations {
-  --paper:#f6f6f2; --card:#fff; --text:#151d23; --sub:#52616b; --rule:#d6deda; --line:#79898e;
-  --blue:#2459ae; --selected:#e9f0fc; --green:#076959; --good-bg:#dff4eb; --on-green:#fff;
+  --paper:#f5f9fa; --card:#fff; --text:#142b39; --sub:#506474; --rule:#d5e0e4; --line:#748993;
+  --blue:#086960; --selected:#d8f4ee; --green:#146342; --good-bg:#def5e8; --on-green:#fff;
   --amber:#834702; --warn-bg:#fff0d4; --red:#a12b32; --bad-bg:#ffe8e9;
-  color-scheme:light; color:var(--text); background:var(--paper); border:1px solid var(--rule); border-radius:14px;
-  padding:clamp(14px,2.5vw,32px); font:1rem/1.5 system-ui,sans-serif; overflow-wrap:anywhere;
-  container:operations / inline-size; --pad:clamp(14px,2vw,24px); scroll-margin:16px;
+  color-scheme:light; color:var(--text); background:var(--card); border:1px solid var(--rule); border-radius:15px;
+  padding:clamp(14px,1.7vw,28px); font:1rem/1.5 "Segoe UI Variable Text","Segoe UI","Microsoft YaHei",system-ui,sans-serif; overflow-wrap:anywhere;
+  container:operations / inline-size; --pad:clamp(14px,1.55vw,22px); scroll-margin:16px;
+  accent-color:var(--blue);
+  font-variant-numeric:tabular-nums;
 }
 .recent-operations[data-theme=dark] {
-  color-scheme:dark; --paper:#12191d; --card:#1a2328; --text:#eef4f5; --sub:#adbec3; --rule:#39494e; --line:#83969c;
-  --blue:#9abdfb; --selected:#233b5e; --green:#8be0cd; --on-green:#102f28; --good-bg:#163d36;
+  color-scheme:dark; --paper:#10212c; --card:#152633; --text:#f0f7fa; --sub:#b1c5cf; --rule:#344e5d; --line:#869faa;
+  --blue:#80e3cf; --selected:#174440; --green:#98e6bd; --on-green:#102f28; --good-bg:#163d36;
   --amber:#fac677; --warn-bg:#3f2e15; --red:#ffaaa7; --bad-bg:#492129;
 }
 @media(prefers-color-scheme:dark) {
   .recent-operations[data-theme=system] {
-    color-scheme:dark; --paper:#12191d; --card:#1a2328; --text:#eef4f5; --sub:#adbec3; --rule:#39494e; --line:#83969c;
-    --blue:#9abdfb; --selected:#233b5e; --green:#8be0cd; --on-green:#102f28; --good-bg:#163d36;
+    color-scheme:dark; --paper:#10212c; --card:#152633; --text:#f0f7fa; --sub:#b1c5cf; --rule:#344e5d; --line:#869faa;
+    --blue:#80e3cf; --selected:#174440; --green:#98e6bd; --on-green:#102f28; --good-bg:#163d36;
     --amber:#fac677; --warn-bg:#3f2e15; --red:#ffaaa7; --bad-bg:#492129;
   }
 }
 *{box-sizing:border-box;min-width:0}
 h2,h3,h4,p,ul,li,dl,dd{margin:0;padding:0}
-h2{font:650 clamp(1.45rem,2.6vw,2rem)/1.25 system-ui,sans-serif;letter-spacing:-.025em}
+h2{font:600 clamp(1.42rem,2.12vw,1.88rem)/1.2 var(--heading,system-ui,sans-serif);letter-spacing:-.025em}
+#operations-title{width:fit-content;max-width:100%;border-radius:4px}
+.op-header bdi{font: .83rem/1.6 var(--identifier,Consolas,monospace);user-select:all}
+.op-header .sub{margin-top:7px}
 h3{font-size:1rem;font-weight:650}h4{font-size:1.22rem;line-height:1.3;font-weight:650}
 button,input,select,summary{font:inherit;min-height:44px;max-width:100%;color:var(--text)}
 button,input:not([type=range]),select,.appearance summary{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:9px 13px}
 button,select,summary,input[type=range]{cursor:pointer}
-button{display:inline-flex;align-items:center;justify-content:center;gap:8px;font-weight:550;text-align:center;line-height:1.35}
+button{display:inline-flex;align-items:center;justify-content:center;gap:8px;font-weight:600;text-align:center;line-height:1.35;overflow-wrap:anywhere}
+.find-toggle,.history-refresh,.appearance summary{font-size:.93rem;font-weight:600;color:var(--blue)}
+.find-toggle[aria-expanded=true],.appearance[open] summary{background:var(--selected);border-color:var(--blue)}
+.history-refresh{background:var(--blue);color:var(--card);border-color:var(--blue)}
 button.primary{background:var(--green);border-color:var(--green);color:var(--on-green)}
 button.link{color:var(--blue);padding-inline:4px;background:transparent;border:0}
 button:disabled,select:disabled{opacity:.6;cursor:default}
@@ -508,16 +572,33 @@ input,select{width:100%;font-size:1rem;font-weight:400;accent-color:var(--blue)}
 .sub,small,.empty,.count,.pin,dt,#operation-feedback,nav{color:var(--sub)}
 .sub,small,.pin{display:block;margin-top:5px;font-size:.875rem}
 .pin,dt,.count{font-family:ui-monospace,monospace;font-variant-numeric:tabular-nums}
-.appearance{position:relative}.appearance summary{display:list-item}
-.display-controls{min-width:min(16rem,68vw);position:absolute;inset-inline-end:0;top:calc(100% + 5px);padding:16px;border-radius:10px;background:var(--card);border:1px solid var(--rule);box-shadow:0 9px 24px #0002;z-index:1}
+.appearance summary{display:list-item}
+.op-header .tools:has(.appearance[open]){flex-basis:100%;align-items:start}
+.appearance[open]{flex:1 1 20rem}
+.display-controls{padding:14px;border-radius:8px;background:var(--paper);border:1px solid var(--rule);margin-top:8px}
 .resize{margin-top:10px}
 form{margin-top:16px;align-items:end}form label{flex:1 1 20rem}
-.op-toolbar{margin-top:20px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) minmax(0,1fr) auto;gap:12px;align-items:end}
+.op-toolbar{margin-top:18px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) minmax(0,1fr) minmax(0,max-content);gap:12px;align-items:end}
+.op-toolbar label{font-weight:600}
+.op-toolbar input::placeholder{color:var(--sub);opacity:1}
 #operation-feedback{font-size:.9rem;min-height:1.5em;margin:10px 0}
-#operation-feedback.problem{color:var(--red)}
+#operation-feedback.problem,#operation-feedback.waiting {
+  padding:10px 14px;
+  color:var(--red);
+  border-inline-start:3px solid currentColor;
+  background:var(--bad-bg);
+  border-radius:0 6px 6px 0;
+}
+#operation-feedback.waiting { color:var(--blue); background:var(--paper) }
+#operation-feedback.delayed { color:var(--amber); background:var(--warn-bg) }
 .op-panes{display:grid;grid-template-columns:var(--history-width) minmax(0,1fr);align-items:start;gap:18px}
 .op-panes>section,dialog{background:var(--card);border-radius:12px;border:1px solid var(--rule);color:var(--text)}
-.op-panes header{padding:16px var(--pad);border-bottom:1px solid var(--rule)}
+.op-panes header{padding:14px var(--pad);border-bottom:1px solid var(--rule);background:var(--paper);border-radius:11px 11px 0 0}
+.op-panes h3{font:600 1.1rem/1.4 var(--heading,system-ui,sans-serif)}
+.op-panes .count{color:var(--blue);font-weight:600}
+.op-history ul{scrollbar-color:var(--line) var(--paper)}
+.op-history .operation-row:hover:not(:disabled){background:var(--paper)}
+.op-history .operation-row[aria-current=true]:hover{background:var(--selected)}
 .op-history{overflow:hidden}.op-history ul{max-height:34rem;overflow:auto;list-style:none}
 .operation-row{border:0;border-radius:0;border-inline-start:4px solid transparent;display:flex;gap:12px;text-align:start;justify-content:flex-start;width:100%;padding:16px;min-height:80px}
 .operation-row:focus-visible{outline-offset:-4px}
@@ -544,19 +625,21 @@ dd span{display:inline-grid;place-items:center;width:1.25rem;height:1.25rem;bord
 .identifiers summary{font-size:.92rem;color:var(--blue);padding-block:10px}
 .proof p,.proof ul,.proof button{margin-top:8px}.proof ul{padding-inline-start:18px}
 dialog{max-width:min(92vw,30rem);padding:24px}dialog::backdrop{background:#0e1d2d85}dialog p,dialog .tools{margin-top:16px}
-.op-back{display:none}.return{position:fixed;inset-inline-end:14px;bottom:14px;z-index:5;max-width:calc(100vw - 28px);box-shadow:0 3px 12px #0003}
+.op-back{display:none}.return{margin-top:16px}
 @container operations (max-width:900px) {
-  .op-toolbar{grid-template-columns:1fr 1fr}.operation-row{flex-wrap:wrap}.symbol{display:none}
+  .op-toolbar{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.operation-row{flex-wrap:wrap}.symbol{display:none}
 }
 @container operations (max-width:700px) {
   .op-panes{display:block}.resize,.op-inspector,.show-detail .op-history,.show-detail .op-toolbar{display:none}
   .show-detail .op-inspector{display:block}button.op-back{display:inline-flex;margin-inline-start:12px}
-  .op-history ul{max-height:60vh}.appearance[open]{flex-basis:100%}.display-controls{position:static;box-shadow:none}
+  .op-history ul{max-height:60vh}.appearance[open]{flex-basis:100%}
 }
 @container operations (max-width:440px) {
+  .op-header .tools{width:100%}.tools .find-toggle,.tools .appearance:not([open]){flex:1 1 auto}
+  .tools .appearance summary{text-align:center}
   .op-toolbar,.facts{grid-template-columns:1fr}.tools{gap:6px}.op-panes header{padding:12px}
   .operation-row{padding:12px;gap:8px}.op-body{padding:14px}.badge{max-width:44%}
-  .appearance[open]{flex-basis:100%}.display-controls{position:static;min-width:0;box-shadow:none}
 }
+@media(max-height:36rem){.op-history ul{max-height:none}}
 @media(forced-colors:active){.operation-row[aria-current=true]{outline:2px solid Highlight;outline-offset:-3px}}
 </style>

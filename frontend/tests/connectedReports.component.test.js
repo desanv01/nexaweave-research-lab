@@ -12,6 +12,8 @@ globalThis.crypto ||= webcrypto
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:5173/research' })
 for (const name of ['window', 'document', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Document', 'ShadowRoot']) globalThis[name] = name === 'window' ? dom.window : dom.window[name]
 const { createApp, h, nextTick, reactive } = await import('vue')
+const { allowanceGate } = await import('../src/components/workbench/AllowanceReview.js')
+const { mockSpendingGate } = await import('./allowance-render-fixture.mjs')
 const file = new URL('../src/components/workbench/ConnectedReports.vue', import.meta.url)
 const { descriptor } = parse(readFileSync(file, 'utf8'), { filename: file.pathname })
 const compiled = compileScript(descriptor, { id: 'connected-reports', inlineTemplate: true, genDefaultAs: '__component' })
@@ -58,7 +60,7 @@ function done(v = report()) {
 function downloadReply(known, payload) { const name = { report: 'full_report.md', native_evidence: 'native_evidence.json' }[payload.kind], f = known.manifest.files.find(v => v.name === name); return { schema_version: 1, report_id: known.report_id, plan_sha256: known.plan_sha256, receipt_sha256: known.receipt_sha256, artifact: { ...f, mime: name.endsWith('.md') ? 'text/markdown' : 'application/json', content_base64: Buffer.from(name.endsWith('.md') ? prose : '{}').toString('base64') } } }
 function mount(initial = {}) {
   const props = reactive({ methods: { plan: async p => report(p), status: async () => done(), clear: () => {} }, selection: null, connected: true, busy: false, displayGraphId: 'graph_1', resetVersion: 0, locale: 'en', ...initial })
-  const root = document.createElement('div'); document.body.append(root); const app = createApp({ setup: () => () => h(component, props) }); app.mount(root); let mounted = true
+  const root = document.createElement('div'); document.body.append(root); const app = createApp({ setup: () => () => h(component, props) }); app.provide(allowanceGate, mockSpendingGate); app.mount(root); let mounted = true
   return { props, root, cleanup() { if (mounted) { mounted = false; app.unmount(); root.remove() } } }
 }
 async function waitFor(predicate) { const end = Date.now() + 2000; do { await nextTick(); if (predicate()) return; await new Promise(r => setImmediate(r)) } while (Date.now() < end); assert.ok(predicate(), 'bounded component condition did not complete') }
@@ -232,6 +234,25 @@ test('all nine interface and output pairs preserve the exact report plan across 
     } finally { m.cleanup() }
   }
 })
+test('failed second section reopens with a localized boundary and no generation or publication controls', async () => {
+  for (const locale of ['en', 'zh', 'ms']) {
+    const known = { ...report(), state: 'failed', error_code: 'report_provider_timeout',
+      progress: { stage: 'failed', percent: 44, completed_sections: 1, total_sections: 4 } }
+    let reads = 0
+    const m = mount({ locale, methods: { status: async () => { reads++; return clone(known) }, clear: () => {} } })
+    try {
+      await recover(m, known)
+      const reason = m.root.querySelector('.report-failure').textContent
+      assert.ok(reason.includes('2 / 4'))
+      assert.ok(reason.includes(connectedReportsCopy[locale].failureReasons.report_provider_timeout))
+      assert.ok(reason.includes(connectedReportsCopy[locale].failedRecovery))
+      assert.equal(m.root.querySelector('.report-start, .report-followup, .report-read, .report-download, .report-cancel'), null)
+      m.root.querySelector('.report-refresh').click()
+      await waitFor(() => reads === 2)
+    } finally { m.cleanup() }
+  }
+})
+
 test('lost Start retains original identity across option changes and permits only same-ID Refresh', async () => {
   let starts = 0, known; const m = mount({ selection: selection(), methods: { plan: async p => known = report(p), start: async () => { starts++; throw { code: 'transport_failure' } }, status: async () => ({ ...clone(known), state: 'uncertain', error_code: 'report_uncertain', progress: { stage: 'uncertain', percent: 0, completed_sections: 0, total_sections: 0 } }), clear: () => {} } })
   try {
@@ -251,6 +272,29 @@ test('mounted manual recovery displays the exact signed-64 ceiling without JSON 
   known.plan_sha256 = createHash('sha256').update(wideAscii(identity), 'ascii').digest('hex')
   const m = mount({ methods: { status: async () => known, clear: () => {} } })
   try { await recover(m, known); assert.ok(m.root.textContent.includes('9223372036854775807')); m.root.querySelector('.report-refresh').click(); await waitFor(() => m.root.querySelector('section').getAttribute('aria-busy') === 'false'); assert.ok(m.root.querySelector('.report-record')); assert.equal(m.root.querySelector('.report-start'), null) } finally { m.cleanup() }
+})
+test('direct report save reads once, coalesces clicks and respects loss of access', async () => {
+  const known = done(), hooks = observeDownloads()
+  let reads = 0
+  const m = mount({ methods: { status: async () => known, clear: () => {},
+    download: async payload => {
+      if (++reads > 1) throw { code: 'unauthorized' }
+      return downloadReply(known, payload)
+    } } })
+  try {
+    await recover(m)
+    const save = m.root.querySelector('.report-save-now')
+    save.click(); save.click()
+    await waitFor(() => hooks.revoked.length === 1)
+    assert.equal(reads, 1)
+    assert.equal(await hooks.created[0].text(), prose)
+    assert.equal(hooks.clicked[0].name, 'full_report.md')
+    save.click()
+    await waitFor(() => !m.root.querySelector('.report-save-now'))
+    assert.equal(reads, 2)
+    assert.equal(hooks.clicked.length, 1)
+    assert.ok(!m.root.textContent.includes(known.report_id))
+  } finally { m.cleanup(); hooks.restore() }
 })
 test('Markdown stays inert and Save verifies the same report before issuing a transient URL', async () => {
   const hooks = observeDownloads(), calls = []

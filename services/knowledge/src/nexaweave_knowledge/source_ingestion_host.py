@@ -14,6 +14,7 @@ from .source_bridge import SourceIngestionBridge, BridgeError
 from .ingestion import KnowledgeIngestionCoordinator
 from .operations import Ledger, NotFound, Tombstoned, Conflict, Busy, InvalidTransition, _receipt
 from .stdio import _object
+from nexaweave_execution.budget import same_ingestion_window
 from nexaweave_execution.budget import (BudgetLedger, BudgetError, _transaction,
     _money, ReservationState)
 from nexaweave_execution.budgeted_ingestion import BudgetedIngestion
@@ -286,7 +287,10 @@ class SourceIngestionHost:
             "operation_id": str(operation), "episode_id": str(scope.episode_uuid(operation)),
             "fingerprint": fingerprint, "evidence_ids": [str(v) for v in evidence],
             "state": state, "budget_state": reservation.state.value if reservation else "not_reserved",
-            "ceiling_microusd": reservation.ceiling_microusd if reservation else None,
+            "ceiling_microusd": (self.settings.ceiling_microusd if reservation and self.settings.ceiling_microusd and
+                same_ingestion_window(self.settings.account_id, reservation.ceiling_microusd,
+                                      self.settings.ceiling_microusd) else
+                reservation.ceiling_microusd if reservation else None),
             "receipt": receipt.json_value() if receipt else None,
             "graph_ingestion_executed": state == "completed", "model_calls_made": None,
             "actual_usage_microusd": None}
@@ -423,7 +427,7 @@ class SourceIngestionHost:
         _money(account.cap_microusd)
         prior = self._reservation(scope, operation)
         if prior is not None:
-            if (prior.fingerprint != plan.request_fingerprint or prior.ceiling_microusd != self.settings.ceiling_microusd
+            if (prior.fingerprint != plan.request_fingerprint or not same_ingestion_window(account.account_id, prior.ceiling_microusd, self.settings.ceiling_microusd)
                     or prior.evidence_ids != plan.source.evidence_ids):
                 raise SourceError("conflict")
             if prior.state == ReservationState.uncertain:

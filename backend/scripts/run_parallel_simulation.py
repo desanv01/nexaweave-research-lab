@@ -127,7 +127,7 @@ def init_logging_for_simulation(simulation_dir: str):
         shutil.rmtree(old_log_dir, ignore_errors=True)
 
 
-from action_logger import SimulationLogManager, PlatformActionLogger
+from action_logger import SimulationLogManager, PlatformActionLogger, planned_rounds
 
 def _load_native_engine():
     if globals().get("_native_loaded", False):
@@ -592,7 +592,13 @@ def get_active_agents_for_round(
         multiplier = 1.0
     
     base_draw = random.uniform(base_min, base_max)
-    target_count = int(base_draw * multiplier)
+    weighted = base_draw * multiplier
+    target_count = int(weighted)
+    # The opt-in changes only the quota. Eligibility and probability still apply.
+    controls = config.get("execution_controls")
+    if (0 < weighted < 1 and isinstance(controls, dict)
+            and controls.get("positive_quota_floor") is True):
+        target_count = 1
     observations = []
     
     candidates = []
@@ -661,10 +667,17 @@ def _validate_seed_delay(config, max_rounds):
     if INFORMATION_BRIDGE in config:
         validate_information_bridge_clock(config, max_rounds)
     if SEED_BRIDGE_DELAY in config or INFORMATION_BRIDGE in config:
-        timing = config.get("time_config", {})
-        rounds = (timing.get("total_simulation_hours", 72) * 60) // timing.get("minutes_per_round", 30)
-        effective = min(rounds, max_rounds) if max_rounds is not None and max_rounds > 0 else rounds
-        validate_seed_bridge_horizon(config, effective)
+        validate_seed_bridge_horizon(config, planned_rounds(config, max_rounds))
+
+
+def _begin_simulation(config, max_rounds, native_dependencies, action_logger):
+    # A paired capture's execution limit can be a checkpoint cut. Its prefix
+    # is also the restored run's prefix, so it records the full session plan.
+    if action_logger:
+        limit = getattr(native_dependencies, "planned_round_limit", max_rounds)
+        action_logger.log_simulation_start(config, max_rounds=limit)
+    return (config.get("time_config", {}).get("minutes_per_round", 30),
+            planned_rounds(config), planned_rounds(config, max_rounds))
 
 
 async def step_native_round(platform, result, config, db_path, action_logger,
@@ -857,8 +870,8 @@ async def run_twitter_simulation(
     await result.env.reset()
     log_info("环境已启动")
     
-    if action_logger:
-        action_logger.log_simulation_start(config)
+    minutes_per_round, logical_rounds, total_rounds = _begin_simulation(
+        config, max_rounds, native_dependencies, action_logger)
     
     total_actions = 0
     last_rowid = 0  # 跟踪数据库中最后处理的行号（使用 rowid 避免 created_at 格式差异）
@@ -896,18 +909,8 @@ async def run_twitter_simulation(
     setup.finish()
     
     # 主模拟循环
-    time_config = config.get("time_config", {})
-    total_hours = time_config.get("total_simulation_hours", 72)
-    minutes_per_round = time_config.get("minutes_per_round", 30)
-    logical_rounds = (total_hours * 60) // minutes_per_round
-    total_rounds = logical_rounds
-    
-    # 如果指定了最大轮数，则截断
-    if max_rounds is not None and max_rounds > 0:
-        original_rounds = total_rounds
-        total_rounds = min(total_rounds, max_rounds)
-        if total_rounds < original_rounds:
-            log_info(f"轮数已截断: {original_rounds} -> {total_rounds} (max_rounds={max_rounds})")
+    if total_rounds < logical_rounds:
+        log_info(f"轮数已截断: {logical_rounds} -> {total_rounds} (max_rounds={max_rounds})")
     
     start_time = datetime.now()
     paired_rounds = getattr(native_dependencies, "paired_rounds", None)
@@ -917,6 +920,7 @@ async def run_twitter_simulation(
             total_actions, logical_rounds, minutes_per_round, total_rounds,
         )
 
+    completed_rounds = 0
     for round_num in range(total_rounds):
         # 检查是否收到退出信号
         if _shutdown_event and _shutdown_event.is_set():
@@ -932,7 +936,8 @@ async def run_twitter_simulation(
         if paired_rounds is not None:
             await paired_rounds.after_round("twitter", round_num + 1, last_rowid, total_actions)
 
-        if active and (round_num + 1) % 20 == 0:
+        completed_rounds = round_num + 1
+        if active and completed_rounds % 20 == 0:
             simulated_minutes = round_num * minutes_per_round
             simulated_hour = (simulated_minutes // 60) % 24
             simulated_day = simulated_minutes // (60 * 24) + 1
@@ -944,7 +949,7 @@ async def run_twitter_simulation(
     if action_logger:
         if hasattr(native_dependencies, "startup_stage"):
             native_dependencies.startup_stage = "twitter_complete"
-        action_logger.log_simulation_end(total_rounds, total_actions)
+        action_logger.log_simulation_end(completed_rounds, total_actions)
     
     result.total_actions = total_actions
     elapsed = (datetime.now() - start_time).total_seconds()
@@ -1038,8 +1043,8 @@ async def run_reddit_simulation(
     await result.env.reset()
     log_info("环境已启动")
     
-    if action_logger:
-        action_logger.log_simulation_start(config)
+    minutes_per_round, logical_rounds, total_rounds = _begin_simulation(
+        config, max_rounds, native_dependencies, action_logger)
     
     total_actions = 0
     last_rowid = 0  # 跟踪数据库中最后处理的行号（使用 rowid 避免 created_at 格式差异）
@@ -1077,18 +1082,8 @@ async def run_reddit_simulation(
     setup.finish()
     
     # 主模拟循环
-    time_config = config.get("time_config", {})
-    total_hours = time_config.get("total_simulation_hours", 72)
-    minutes_per_round = time_config.get("minutes_per_round", 30)
-    logical_rounds = (total_hours * 60) // minutes_per_round
-    total_rounds = logical_rounds
-    
-    # 如果指定了最大轮数，则截断
-    if max_rounds is not None and max_rounds > 0:
-        original_rounds = total_rounds
-        total_rounds = min(total_rounds, max_rounds)
-        if total_rounds < original_rounds:
-            log_info(f"轮数已截断: {original_rounds} -> {total_rounds} (max_rounds={max_rounds})")
+    if total_rounds < logical_rounds:
+        log_info(f"轮数已截断: {logical_rounds} -> {total_rounds} (max_rounds={max_rounds})")
     
     start_time = datetime.now()
     paired_rounds = getattr(native_dependencies, "paired_rounds", None)
@@ -1098,6 +1093,7 @@ async def run_reddit_simulation(
             total_actions, logical_rounds, minutes_per_round, total_rounds,
         )
 
+    completed_rounds = 0
     for round_num in range(total_rounds):
         # 检查是否收到退出信号
         if _shutdown_event and _shutdown_event.is_set():
@@ -1113,7 +1109,8 @@ async def run_reddit_simulation(
         if paired_rounds is not None:
             await paired_rounds.after_round("reddit", round_num + 1, last_rowid, total_actions)
 
-        if active and (round_num + 1) % 20 == 0:
+        completed_rounds = round_num + 1
+        if active and completed_rounds % 20 == 0:
             simulated_minutes = round_num * minutes_per_round
             simulated_hour = (simulated_minutes // 60) % 24
             simulated_day = simulated_minutes // (60 * 24) + 1
@@ -1125,7 +1122,7 @@ async def run_reddit_simulation(
     if action_logger:
         if hasattr(native_dependencies, "startup_stage"):
             native_dependencies.startup_stage = "reddit_complete"
-        action_logger.log_simulation_end(total_rounds, total_actions)
+        action_logger.log_simulation_end(completed_rounds, total_actions)
     
     result.total_actions = total_actions
     elapsed = (datetime.now() - start_time).total_seconds()

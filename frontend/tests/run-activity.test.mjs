@@ -133,10 +133,14 @@ test('mounted monitor preserves selection through locale and reconnect, gates re
     .replace(/from (['"])(\.{1,2}\/[^'"]+)\1/g, (_m, _q, relative) => 'from ' + JSON.stringify(new URL(relative, file).href))
   const component = (await import('data:text/javascript;base64,' + Buffer.from(code + '\nexport default __component').toString('base64'))).default
   const locale = ref('en'), selections = []
-  let problem = null
+  const delayed = page()
+  delayed.events[1].graph_state = 'pending'
+  Object.assign(delayed.coverage, { through: 1, pending: 1, verified: 2, oldest_pending_at: recorded_at })
+  const initial = await admit(delayed), caughtUp = await admit(page())
+  let problem = null, lag = true
   const read = async () => {
     if (problem) throw { code: problem }
-    return page()
+    return lag ? initial : caughtUp
   }
   const app = createApp({ render: () => h(component, { launch, locale: locale.value, reportable: true, read, onReport: value => selections.push(value) }) })
   const settle = async () => { await new Promise(resolve => setImmediate(resolve)); await nextTick() }
@@ -145,6 +149,16 @@ test('mounted monitor preserves selection through locale and reconnect, gates re
     app.mount('#app')
     await settle()
     assert.equal(document.querySelectorAll('[data-activity-seq]').length, 3)
+    assert.ok(find('.graph-cursor').textContent.includes('#2'))
+    const strip = [...document.querySelectorAll('.run-strip dd')].map(node => node.textContent.trim())
+    assert.equal(strip[0], activityCopyFor('en').current)
+    assert.deepEqual(strip.slice(2), ['3 / 3', '1 / 3'])
+    const roundPicker = find('.round-picker select')
+    roundPicker.selectedIndex = 1
+    roundPicker.dispatchEvent(new window.Event('change', { bubbles: true }))
+    await nextTick()
+    assert.equal(document.querySelectorAll('.feeds caption').length, 2)
+    assert.ok([...document.querySelectorAll('.feeds caption')].every(node => node.textContent.includes('Round 1')))
     assert.equal(find('img'), null)
     find('[data-activity-seq="2"]').click()
     await settle()
@@ -153,6 +167,8 @@ test('mounted monitor preserves selection through locale and reconnect, gates re
       await nextTick()
       assert.ok(find('dialog[open]').textContent.includes(activityCopyFor(key).CREATE_COMMENT))
       assert.ok(find('dialog').textContent.includes('Sam #0'))
+      assert.ok(find('dialog').textContent.includes(activityCopyFor(key).limited))
+      assert.ok(find('.activity-report').disabled)
     }
     problem = 'transport_failure'
     find('.activity-refresh').click()
@@ -160,8 +176,11 @@ test('mounted monitor preserves selection through locale and reconnect, gates re
     assert.ok(find('.activity-report').disabled)
     assert.ok(find('dialog').textContent.includes(activityCopyFor('en').stale))
     problem = null
+    lag = false
     find('.activity-refresh').click()
     await settle()
+    assert.equal(document.querySelectorAll('[data-activity-seq]').length, 3)
+    assert.ok(find('.graph-cursor').textContent.includes(activityCopyFor('en').caughtUp))
     find('.activity-report').click()
     await nextTick()
     const { seq, event_id, sha256, platform, platform_index, round } = event(2)

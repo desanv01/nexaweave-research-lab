@@ -109,21 +109,32 @@ p,code { font-size: .9rem; margin-block: 8px; color: var(--muted) }
 ul { padding-left: 18px }
 li + li { margin-top: 10px }
 nav,.choices { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block: 12px }
-.entities { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(120px,100%),1fr)); gap: 5px; margin-top: 10px }
-.entities button { font-size: .875rem; text-align: start }
+.entities { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(130px,100%),1fr)); gap: 8px; margin-top: 12px }
+.entities button { font-size: .9rem; text-align: start; border-radius: 8px }
 button:hover:not(:disabled),button[aria-pressed=true] { color: var(--primary); border-color: currentColor; background: var(--tint) }
 button[aria-pressed=true] { font-weight: bold }
 button:disabled { opacity: .6; cursor: default }
-.selection { padding: 16px; background: var(--canvas); border-inline-start: 3px solid var(--primary); margin-top: 16px }
-.map { width: 100%; display: block; max-height: 50vh; background: radial-gradient(var(--border) 1px, transparent 1px) 0 0/16px 16px }
+.selection { padding: 16px; background: var(--canvas); border-inline-start: 3px solid var(--primary); margin-top: 16px; border-radius: 0 10px 10px 0 }
+.selection h3 { font: 600 1.18rem/1.35 var(--heading,system-ui,sans-serif); margin-bottom: 6px }
+.selection code { font: .85rem/1.55 var(--identifier,Consolas,monospace); overflow-wrap: anywhere }
+.map {
+  width: 100%;
+  display: block;
+  max-height: 50vh;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: radial-gradient(var(--border) 1px, transparent 1.2px) center/18px 18px, var(--canvas);
+}
 line { stroke: var(--control-border); stroke-width: 1; opacity: .65 }
 line.active { stroke: var(--primary); stroke-width: 2.5; opacity: 1 }
 g { cursor: pointer }
-circle { fill: #85dbd3; stroke: #137f78 }
+circle { fill: var(--tint); stroke: var(--primary); stroke-width: 1.6 }
 circle.hit { fill: transparent; stroke: transparent }
 g:hover circle,g.selected circle { stroke: var(--primary); stroke-width: 2 }
-g.selected circle:not(.hit),g.endpoint circle:not(.hit) { fill: #9bc3ff; stroke: #2354bd }
-text { font-size: 14px; font-weight: 650; fill: var(--ink); stroke: var(--surface); stroke-width: 5px; paint-order: stroke }
+g.endpoint circle:not(.hit) { fill: var(--ink); stroke: var(--surface); stroke-width: 2 }
+g.selected circle:not(.hit) { fill: var(--primary); stroke: var(--surface); stroke-width: 2 }
+g.selected circle.hit { stroke: var(--primary); stroke-width: 1.5 }
+text { font-size: 14px; font-weight: 650; fill: var(--ink); stroke: var(--canvas); stroke-width: 5px; paint-order: stroke }
 @media (forced-colors: active) {
   circle,line { stroke: CanvasText }
   circle:not(.hit) { fill: Canvas }

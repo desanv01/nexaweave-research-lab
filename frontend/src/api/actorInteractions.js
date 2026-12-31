@@ -45,18 +45,34 @@ export function validQuestions(kind, count, questions) {
       questions.length === 1 || kind === 'batch' && questions.length === count) &&
     questions.every(q => text(q, 400))
 }
+function validateClock(data, count) {
+  if (data.mode !== 'live') return
+  const clock = data.timing
+  check(clock && clock.session_id === data.context_sha256 && digest(clock.session_id))
+  awareTimestamp(clock.server_time)
+  if (clock.expires_at !== null) awareTimestamp(clock.expires_at)
+  check(number(clock.remaining_ms) && number(clock.slot_ms) && clock.slot_ms > 0 &&
+    number(clock.finalize_ms) && clock.finalize_ms > 0 &&
+    clock.required_ms === clock.slot_ms * count + clock.finalize_ms &&
+    clock.available === (clock.remaining_ms > 0) && clock.admissible === (clock.remaining_ms >= clock.required_ms))
+}
 export function validateRoster(data, request) {
   source(data.source, data.mode)
   check(data.mode === request.mode && sameSource(data.source, request.source) && number(data.round))
   check(typeof data.available === 'boolean')
   recipients(data.roster)
+  validateClock(data, 1)
   if (data.expires_at != null) awareTimestamp(data.expires_at)
   if (data.available) {
     check(data.roster.length && digest(data.context_sha256) && text(data.model, 128))
-    check(number(data.remaining_microusd) && number(data.slot_ceiling_microusd))
+    check((data.remaining_microusd === null || number(data.remaining_microusd)) && number(data.slot_ceiling_microusd))
     if (data.mode === 'restored') check(digest(data.checkpoint_sha256))
   }
   return data
+}
+function assignedQuestions(plan) {
+  return plan.kind === 'batch' && plan.questions.length === 1
+    ? plan.recipients.map(() => plan.questions[0]) : plan.questions
 }
 function reviewed(data, known, named = true) {
   source(data.source, data.mode)
@@ -67,7 +83,9 @@ function reviewed(data, known, named = true) {
   check(validQuestions(data.kind, data.recipients.length, data.questions))
   if (!known) return
   check(['operation_id', 'context_sha256', 'mode', 'kind', 'language', 'predecessor_sha256'].every(key => known[key] === data[key]))
-  check(sameSource(known.source, data.source) && equal(known.questions, data.questions))
+  check(sameSource(known.source, data.source))
+  check(known.plan_sha256 ? equal(known.questions, data.questions) :
+    equal(assignedQuestions(known), assignedQuestions(data)))
   check(equal(known.recipients.map(slotKey), data.recipients.map(slotKey)))
   check(known.recipients.every((row, i) => !row.name || row.name === data.recipients[i].name))
   if (known.plan_sha256) check(known.plan_sha256 === data.plan_sha256)
@@ -80,6 +98,24 @@ export function validateSummary(data, known) {
     number(data.answered) && data.answered <= data.requested)
   check(number(data.ceiling_microusd) && number(data.held_microusd))
   check(data.artifact_sha256 === null || digest(data.artifact_sha256))
+  validateClock(data, data.requested)
+  if (data.outcomes) {
+    check(Array.isArray(data.outcomes) && data.outcomes.length === data.requested &&
+      data.outcomes.every(state => actorStates.includes(state) || state === null && ['planned', 'queued', 'running'].includes(data.state)) &&
+      data.outcomes.filter(state => state === 'answered').length === data.answered)
+    check(Array.isArray(data.stages) && data.stages.length === data.requested)
+    for (const step of data.stages) if (step !== null) {
+      check(['claimed', 'context_verified', 'request_admitted', 'reply_received', 'trace_verified'].includes(step.stage))
+      awareTimestamp(step.at)
+    }
+  }
+  if (data.response_evidence) {
+    check(Array.isArray(data.response_evidence) && data.response_evidence.length === data.requested)
+    for (const receipt of data.response_evidence) if (receipt !== null) {
+      check(uuid(receipt.request_reference) && typeof receipt.after_close === 'boolean')
+      awareTimestamp(receipt.at)
+    }
+  }
   awareTimestamp(data.created_at)
   if (known?.plan_sha256) {
     check(known.round === data.round && known.model === data.model && known.ceiling_microusd === data.ceiling_microusd)
@@ -101,6 +137,8 @@ export function validateResult(data, known) {
   check(data.slots.filter(row => row.state === 'answered').length === known.answered)
   for (const [i, row] of data.slots.entries()) {
     check(row.name === known.recipients[i].name && actorStates.includes(row.state))
+    if (known.outcomes) check(row.state === known.outcomes[i])
+    if (known.response_evidence?.[i]) check(row.request_reference === known.response_evidence[i].request_reference)
     if (row.at !== null) awareTimestamp(row.at)
     check(row.trace_sha256 === null || digest(row.trace_sha256))
     if (row.state === 'answered') check(row.at && row.trace_sha256 && text(row.answer, 4096))
@@ -137,7 +175,9 @@ function requestBody(action, value) {
     if (action === 'plan') {
       reviewed(value, null, false)
       const { operation_id, source, mode, context_sha256, kind, language, questions, predecessor_sha256 } = value
+      if (value.repeat_of) check(uuid(value.repeat_of.operation_id) && digest(value.repeat_of.plan_sha256))
       return JSON.stringify({ operation_id, source, mode, context_sha256, kind, language, questions,
+        repeat_of: value.repeat_of && operationRef(value.repeat_of),
         recipients: value.recipients.map(actorIdentity), predecessor_sha256 })
     }
     check(['start', 'status', 'cancel', 'read', 'download'].includes(action) && uuid(value.operation_id) && digest(value.plan_sha256))
@@ -147,7 +187,8 @@ function requestBody(action, value) {
   } catch { fail('invalid_request') }
 }
 const safeCodes = new Set(['invalid_request', 'busy', 'conflict', 'budget_denied', 'model_calls_disabled',
-  'not_found', 'unavailable', 'stale', 'unsupported', 'tombstoned', 'result_too_large', 'reconciliation_required'])
+  'not_found', 'unavailable', 'stale', 'unsupported', 'tombstoned', 'result_too_large', 'reconciliation_required',
+  'native_launch_unavailable', 'native_launch_uncertain'])
 const limit = 8 * 1024 * 1024 + 1024
 async function readBytes(response, guard) {
   check(!response.redirected && response.type !== 'opaqueredirect' && /^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || ''))
@@ -177,8 +218,23 @@ async function readBytes(response, guard) {
 // A connection is held only in this closure. Every action rechecks server access.
 // On transport loss the caller can look up the saved operation, never retry a send.
 export function createActorChannel({ fetchImpl = globalThis.fetch, denied } = {}) {
-  let session, active
-  function cancel() { active?.abort(); active = null }
+  let session
+  const pending = new Map()
+  function cancel() {
+    for (const controller of pending.values()) controller.abort()
+    pending.clear()
+  }
+  // Only opaque references. Access and the exact frozen digest are checked by
+  // the server on every reconnect. The durable plan also remains in history.
+  const key = () => 'actor.pending.' + session.origin + '/' + session.graph
+  function recovery() {
+    if (!session) return null
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(key()))
+      if (uuid(saved?.operation_id) && digest(saved?.plan_sha256)) return operationRef(saved)
+    } catch { /* storage may be disabled */ }
+    return null
+  }
   function clear() { cancel(); session = null }
   function bind({ graph, token, origin }, admittedGraph) {
     clear()
@@ -190,14 +246,18 @@ export function createActorChannel({ fetchImpl = globalThis.fetch, denied } = {}
     const value = JSON.parse(JSON.stringify(input))
     const body = requestBody(action, value)
     if (enc.encode(body).length > 128 * 1024) fail('invalid_request')
-    cancel()
+    const lane = ['status', 'cancel'].includes(action) ? action : 'main'
+    if (pending.has(lane)) fail('busy')
     const current = session, controller = new AbortController()
-    active = controller
+    pending.set(lane, controller)
+    if (action === 'start') {
+      try { sessionStorage.setItem(key(), body) } catch { /* use authenticated history */ }
+    }
     let expired = false, response
     const timer = setTimeout(() => { expired = true; controller.abort() }, ['history', 'sources'].includes(action) ? 30000 : 125000)
     const guard = guardWorkbenchPromise(controller, () => expired)
     const owned = () => {
-      if (current !== session || active !== controller || controller.signal.aborted) fail(expired ? 'deadline' : 'cancelled')
+      if (current !== session || pending.get(lane) !== controller || controller.signal.aborted) fail(expired ? 'deadline' : 'cancelled')
     }
     try {
       response = await guard(fetchImpl(current.origin + '/api/native-launch/actors/' + action + '/' + current.graph, {
@@ -232,17 +292,28 @@ export function createActorChannel({ fetchImpl = globalThis.fetch, denied } = {}
       if (action === 'roster') return validateRoster(data, value)
       if (action === 'read') return validateResult(data, value)
       if (action === 'finish') { check(data.closed === true); return data }
-      return validateSummary(data, value)
+      if (action === 'status' && !value.source) {
+        check(value.operation_id === data.operation_id && value.plan_sha256 === data.plan_sha256)
+        validateSummary(data)
+      } else {
+        // A matching review in another tab may already own the intent. Only a
+        // plan response may substitute the ID, never a status or Start reply.
+        validateSummary(data, action === 'plan' ? { ...value, operation_id: data.operation_id } : value)
+      }
+      if (recovery()?.operation_id === data.operation_id && !['planned', 'queued', 'running'].includes(data.state)) {
+        try { sessionStorage.removeItem(key()) } catch { /* optional */ }
+      }
+      return data
     } catch (error) {
       if (error instanceof WorkbenchError) throw error
       owned()
       fail(response ? 'invalid_reply' : 'transport_failure')
     } finally {
       clearTimeout(timer)
-      if (active === controller) active = null
+      if (pending.get(lane) === controller) pending.delete(lane)
       controller.abort()
       try { void response?.body?.cancel().catch(() => {}) } catch { /* closed */ }
     }
   }
-  return Object.freeze({ request, cancel, bind, clear })
+  return Object.freeze({ request, cancel, bind, clear, recovery })
 }

@@ -8,12 +8,13 @@ from queue import Empty, SimpleQueue
 import re
 import stat
 from threading import Event, Thread
+import time
 
-from .recovery import clean
+from .recovery import clean, ReaderMismatch
 
 
 LANGUAGES = ("English", "简体中文", "Bahasa Melayu")
-ACTIONS = ("open", "check", "install", "backup", "verify", "restore", "upgrade", "rollback", "resume", "abandon")
+ACTIONS = ("open", "reconcile", "check", "install", "backup", "verify", "restore", "upgrade", "rollback", "resume", "abandon")
 BUILD = {"install", "upgrade", "restore"}
 TOOLS = ("temporal", "embedding", "weights", "tessdata")
 FLASH = ("flash_file", "flash_policy")
@@ -21,6 +22,10 @@ TEXT = {
     "language": ("Language", "语言", "Bahasa"),
     "task": ("What would you like to do?", "你想执行哪项操作？", "Apakah yang ingin anda lakukan?"),
     "open": ("Open Workbench", "打开工作台", "Buka ruang kerja"),
+    "reconcile": ("Confirm interrupted shutdown", "确认中断的关闭操作", "Sahkan penutupan yang terganggu"),
+    "reconcile_help": ("Use the same installation after an interrupted stop. Keep other sessions closed. This checks ownership, stops owned services and verifies saved data.",
+                       "关闭其他会话后，选择上次关闭中断的原安装。系统将检查所有权、停止本安装的服务并验证已保存的数据。",
+                       "Gunakan pemasangan yang sama selepas penutupan terganggu. Tutup sesi lain. Pemilikan dan data tersimpan akan disemak dan perkhidmatan milik pemasangan akan dihentikan."),
     "check": ("Check setup", "检查设置", "Semak persediaan"),
     "install": ("Install", "安装", "Pasang"),
     "backup": ("Back up", "备份", "Sandarkan"),
@@ -103,12 +108,23 @@ TEXT = {
     "activating": ("Activating the verified copy…", "正在启用已验证的副本…", "Mengaktifkan salinan yang disahkan…"),
     "closing": ("Closing safely… Wait for confirmation.", "正在安全关闭…请等待确认。", "Menutup dengan selamat… Tunggu pengesahan."),
     "ready": ("Workbench is running. Keep this window open.", "工作台运行中。请勿关闭此窗口。", "Ruang kerja aktif. Biarkan tetingkap ini terbuka."),
-    "pair": ("Enter this PIN only in the local Workbench. Each pairing uses a new PIN. If refused, check here for a new code.",
-             "仅在本地工作台输入此配对码。每次配对使用新码。若被拒绝，请在此查看新码。",
-             "Masukkan PIN ini dalam ruang kerja setempat sahaja. Setiap pasangan menggunakan PIN baharu. Jika ditolak, semak kod baharu di sini."),
+    "pair": ("Enter this PIN only in the local Workbench. It changes after use or 10 minutes. Use the current PIN to reconnect.",
+             "仅在本地工作台输入此配对码。配对后或 10 分钟后将换码。请用当前配对码重新连接。",
+             "Masukkan PIN ini dalam ruang kerja setempat sahaja. PIN berubah selepas digunakan atau selepas 10 minit. Sambung semula dengan PIN semasa."),
+    "reading_only": ("Spending information is unavailable. Flash is off. You can read saved work.",
+                     "暂时无法获取费用信息。Flash 已关闭。可阅读已保存的研究。",
+                     "Maklumat perbelanjaan tidak tersedia. Flash dimatikan. Anda boleh membaca kerja tersimpan."),
     "local_only": ("Local only · Flash is off. You can read saved work.", "仅限本地 · Flash 已关闭。可阅读已保存的研究。",
                    "Setempat sahaja · Flash dimatikan. Anda boleh membaca kerja tersimpan."),
+    "recovery_only": ("Unfinished work remains. Flash and backups are off. In Workbench, check status using the original operation ID. Do not start again. Stop Workbench to recheck.",
+                      "仍有未完成的操作。Flash 和备份已停用。请在工作台使用原操作 ID 查询状态，切勿重新启动操作。停止工作台后将再次检查。",
+                      "Masih ada operasi belum selesai. Flash dan sandaran dimatikan. Dalam ruang kerja, semak status dengan ID operasi asal. Jangan mulakan semula operasi. Hentikan ruang kerja untuk menyemak semula."),
     "revision": ("Revision", "版本", "Semakan"),
+    "backup_origin": ("Verified backup revision", "已验证的备份版本", "Semakan sandaran disahkan"),
+    "native_slot": ("Active Windows installation", "当前 Windows 安装槽", "Pemasangan Windows aktif"),
+    "reader_digest": ("Verified application manifest · SHA-256", "已验证的应用清单 · SHA-256", "Manifes aplikasi disahkan · SHA-256"),
+    "source_reader": ("Original reader · SHA-256", "原读取版本 · SHA-256", "Pembaca asal · SHA-256"),
+    "target_reader": ("Destination reader · SHA-256", "目标读取版本 · SHA-256", "Pembaca destinasi · SHA-256"),
     "address": ("Local Workbench address", "本地工作台地址", "Alamat ruang kerja setempat"),
     "previous": ("Last step", "上一步", "Langkah terakhir"),
     "backup_pin": ("Save this SHA-256 fingerprint separately. You need it to restore.",
@@ -138,6 +154,14 @@ REPAIRS = {
               "Gunakan folder peribadi setempat tanpa pautan. Semak folder induk dan keizinan."),
              "unsafe_path local_path_required unsafe_store_path redirected_store_path install_location "
              "destination_inside_source access_denied file_missing"),
+    "reader": (("The backup and installed runtime differ. Keep the original project and its verified reader. Do not start another writer.",
+                "备份与安装的运行环境不匹配。请保留原项目及其已验证的读取版本，不要启动另一个写入进程。",
+                "Sandaran dan persekitaran dipasang berbeza. Kekalkan projek asal dan pembacanya yang disahkan. Jangan mulakan proses penulisan lain."),
+               "runtime_changed runtime_record"),
+    "languages": (("Language files are missing or damaged. Rebuild from the same verified revision before opening Population.",
+                   "语言文件缺失或已损坏。请使用同一已验证版本重新构建后再预览角色。",
+                   "Fail bahasa tiada atau rosak. Bina semula daripada semakan sah yang sama sebelum membuka Populasi."),
+                  "language_assets"),
     "new": (("Choose a new folder outside the source, installation and backup folders.",
              "请在源码、安装和备份目录之外选择新文件夹。", "Pilih folder baharu di luar folder sumber, pemasangan dan sandaran."),
             "occupied_target folder_exists backup_location new_backup_required external_backup_required unknown_installation"),
@@ -146,15 +170,21 @@ REPAIRS = {
     "integrity": (("Preserve the files. Verify the last trusted backup before recovery.",
                    "请保留文件，并在恢复前验证最近的可信备份。", "Kekalkan fail. Sahkan sandaran dipercayai terakhir sebelum pemulihan."),
                   "damaged_installation installation_changed installation_version post_install_mismatch unsupported_upgrade "
+                  "directory_identity_changed directory_changed entry_changed changed_during_read unsafe_entry installation_mismatch "
                   "backup_identity incomplete_backup incomplete_store_backup store_backup_mismatch backup_changed restore_changed "
                   "restore_mismatch migration_changed_history migration_changed_graph sqlite_invalid source_changed missing_data"),
+    "recovery": (TEXT["recovery_only"], "recovery_required"),
     "busy": (("Close the other session and wait for all operations to finish.", "请关闭其他会话，等待所有操作完成。",
               "Tutup sesi lain dan tunggu semua operasi selesai."),
              "already_running operations_pending active_postgres_clients sqlite_busy temporal_busy store_volume_in_use runtime_active"),
-    "shutdown": (("Shutdown is unconfirmed. Check owned services before restarting. Leave other processes alone.",
-                  "尚未确认关闭。请在重启前检查本安装的服务，勿终止其他进程。",
-                  "Penutupan belum disahkan. Semak perkhidmatan milik pemasangan sebelum memulakan semula. Biarkan proses lain."),
-                 "shutdown_unconfirmed postgres_unclean_shutdown neo4j_unclean_shutdown graph_still_running"),
+    "shutdown": (("A second writer is blocked until shutdown is verified. Wait for the other window to close. If it was interrupted, choose Confirm interrupted shutdown for this installation.",
+                  "关闭未确认，已阻止第二个写入进程。请等待其他窗口关闭。若关闭中断，请选择本安装的“确认中断的关闭操作”。",
+                  "Penulis kedua disekat sehingga penutupan disahkan. Tunggu tetingkap lain ditutup. Jika terganggu, pilih Sahkan penutupan yang terganggu bagi pemasangan ini."),
+                 "shutdown_unconfirmed postgres_unclean_shutdown neo4j_unclean_shutdown graph_still_running listener_busy child_running process_inventory"),
+    "access": (("Could not verify project access. Check the installation and project permissions before reopening.",
+                "无法验证项目访问权限。请先检查安装及项目权限，然后再打开。",
+                "Akses projek tidak dapat disahkan. Semak pemasangan dan keizinan projek sebelum membukanya semula."),
+               "access_denied_project evidence_unavailable binding_changed allowance_invalid"),
     "tools": (("Check Temporal 1.11.0, llama-server and the Qwen3 embedding GGUF under Local tools.",
                "请在本地工具中检查 Temporal 1.11.0、llama-server 和 Qwen3 嵌入 GGUF。",
                "Semak Temporal 1.11.0, llama-server dan GGUF pembenaman Qwen3 dalam Alat setempat."),
@@ -188,16 +218,61 @@ REPAIRS = {
     "service": (("Verify local service ownership and ports. Close Workbench before pairing again.",
                  "请检查本地服务归属和端口。重新配对前请关闭工作台。",
                  "Sahkan pemilikan dan port perkhidmatan setempat. Tutup ruang kerja sebelum memasangkan semula."),
-                "listener_owner listener_inventory managed_health incomplete_runtime readiness pair_failed"),
+                "listener_owner listener_inventory managed_health incomplete_runtime readiness pair_failed transport_timeout transport_unavailable"),
     "unknown": (("Keep your data and backups. Check setup and consult the recovery guide before retrying.",
                  "请保留数据和备份。重试前请检查设置并查阅恢复指南。",
                  "Simpan data dan sandaran. Semak persediaan dan rujuk panduan pemulihan sebelum mencuba semula."),
                 "operation_failed"),
 }
 ERRORS = {code: key for key, (_, codes) in REPAIRS.items() for code in codes.split()}
+STAGES = {
+    "source": ("Source", "源码", "Sumber"),
+    "bundle": ("Browser files", "浏览器文件", "Fail pelayar"),
+    "lock": ("Installation lock", "安装锁", "Kunci pemasangan"),
+    "assets": ("Local tools", "本地工具", "Alat setempat"),
+    "writer": ("Project lock", "项目锁", "Kunci projek"),
+    "inventory": ("Installed files", "已安装的文件", "Fail terpasang"),
+    "enumerating": ("Listing installed files", "列出安装文件", "Menyenaraikan fail terpasang"),
+    "hashing": ("Verifying file contents", "验证文件内容", "Mengesahkan kandungan fail"),
+    "rechecking": ("Checking for file changes", "复查文件变动", "Menyemak perubahan fail"),
+    "start_postgres": ("Starting PostgreSQL", "启动 PostgreSQL", "Memulakan PostgreSQL"),
+    "start_neo4j": ("Starting Neo4j", "启动 Neo4j", "Memulakan Neo4j"),
+    "children": ("Checking for remaining processes", "检查残留进程", "Menyemak baki proses"),
+    "postgres": ("PostgreSQL",) * 3,
+    "neo4j": ("Neo4j",) * 3,
+    "project": ("Project access", "项目访问权限", "Akses projek"),
+    "temporal": ("Temporal",) * 3,
+    "embedding": ("Local embeddings", "本地嵌入", "Pembenaman setempat"),
+    "graph": ("Graph service", "图谱服务", "Perkhidmatan graf"),
+    "transfer": ("Transfer service", "传输服务", "Perkhidmatan pemindahan"),
+    "backend": ("Flask",) * 3,
+    "health": ("Service health", "服务状态", "Status perkhidmatan"),
+    "binding": ("Project identity", "项目身份", "Identiti projek"),
+    "authorized_reads": ("Project data", "项目数据", "Data projek"),
+    "allowance": ("Spending information", "费用信息", "Maklumat perbelanjaan"),
+    "confine": ("Disabling Flash", "关闭 Flash", "Mematikan Flash"),
+    "browser": ("Browser pairing", "浏览器配对", "Pemasangan pelayar"),
+    "reconcile": ("Checking saved data", "检查已保存的数据", "Menyemak data tersimpan"),
+    "listeners": ("Checking local ports", "检查本地端口", "Menyemak port setempat"),
+    "checkpoint": ("Saving scheduler state", "保存调度器状态", "Menyimpan keadaan penjadual"),
+    "stop_admissions": ("Stopping new requests", "停止接收新请求", "Menghentikan permintaan baharu"),
+    "stop_browser": ("Closing browser connections", "关闭浏览器连接", "Menutup sambungan pelayar"),
+    "stop_services": ("Stopping local services", "停止本地服务", "Menghentikan perkhidmatan setempat"),
+    "stop_stores": ("Stopping databases", "停止数据库", "Menghentikan pangkalan data"),
+}
+for service in ("backend", "graph", "transfer", "embedding", "temporal", "postgres", "neo4j"):
+    for prefix, labels in (("drain_", ("Finishing work", "完成任务", "Menyiapkan tugas")),
+                           ("stop_", ("Stopping", "正在停止", "Menghentikan"))):
+        STAGES[prefix + service] = tuple(f"{label} · {name}" for label, name in zip(labels, STAGES[service]))
+TEXT.update({"stage_" + key: label for key, label in STAGES.items()})
+TEXT["interrupted_phase"] = ("Last recorded shutdown step", "上次记录的关闭步骤", "Langkah penutupan terakhir direkodkan")
+TEXT["retrying"] = ("Retrying", "重试中", "Mencuba semula")
+TEXT["seconds"] = ("s", "秒", "s")
 PHASES = {"install": "installing", "backup": "backing_up", "restore": "restoring",
           "verify": "verifying", "starting": "starting", "provision": "provision", "closing": "closing"}
 VALUES = {"revision": r"[0-9a-f]{40}", "backup_pin": r"[0-9a-f]{64}", "pair": r"[0-9]{8}",
+          "source_reader": r"[0-9a-f]{64}", "target_reader": r"[0-9a-f]{64}",
+          "native_slot": r"[0-9a-f]{16}", "reader_digest": r"[0-9a-f]{64}", "backup_origin": r"[0-9a-f]{40}",
           "ready": r"http://127\.0\.0\.1:[1-9][0-9]{3,4}/research\?entry=open"}
 CONSENT = ("owner", "current", "isolated")
 
@@ -285,9 +360,21 @@ def _failure(exc):
 
 def _worker(action, fields, events, stop):
     def notify(code, value=""):
-        if code == "ready" and action != "open":
+        if code == "progress":
+            try:
+                row = json.loads(value)
+                key, state, elapsed = row["stage"], row["state"], row["elapsed_ms"]
+                if key == "inventory" and state in ("enumerating", "hashing", "rechecking"):
+                    key, state = state, "begin"
+                if key in STAGES and state in ("begin", "retry", "failed") and type(elapsed) is int and elapsed >= 0:
+                    events.put(("progress", ("stage_" + key, state, elapsed // 1000)))
+            except (TypeError, ValueError, KeyError):
+                pass
+        elif code == "interrupted_phase" and isinstance(value, str) and value in STAGES:
+            events.put((code, "stage_" + value))
+        elif code == "ready" and action != "open":
             events.put(("activating", ""))
-        elif code in PHASES or code == "local_only":
+        elif code in PHASES or code in {"local_only", "reading_only", "recovery_only"}:
             events.put((PHASES.get(code, code), ""))
         elif code in VALUES and isinstance(value, str) and re.fullmatch(VALUES[code], value):
             events.put((code, value))
@@ -298,9 +385,12 @@ def _worker(action, fields, events, stop):
         notify("revision", result.get("revision"))
         notify("backup_pin", result.get("fingerprint"))
     except Exception as exc:
+        if isinstance(exc, ReaderMismatch):
+            notify("source_reader", exc.source)
+            notify("target_reader", exc.target)
         events.put(("failed", _failure(exc)))
     else:
-        events.put(("done", ""))
+        events.put(("done", "recovery_only" if result.get("recovery_only") is True else ""))
 
 
 class _Desktop:
@@ -532,7 +622,7 @@ class _Desktop:
             messagebox.showerror(self._t(self.action), self._t(reason), parent=self.window)
             self.controls[key].focus_set()
             return
-        if self.action in BUILD | {"rollback", "abandon", "resume"} or fields["hosted"]:
+        if self.action in BUILD | {"rollback", "abandon", "resume", "reconcile"} or fields["hosted"]:
             detail = [self._t(self.action + "_help"), fields["root"], fields["backup"], self._t("confirm")]
             if fields["hosted"]:
                 detail.insert(0, self._t("privacy"))
@@ -550,6 +640,8 @@ class _Desktop:
         self.status.configure(takefocus=True)
         self.status.focus_set()
         self.last_phase = ""
+        self.failed_phase = ""
+        self.timer = None
         self.progress = self.ttk.Progressbar(self.page, mode="indeterminate")
         self.progress.pack(fill="x", pady=12)
         self.progress.start()
@@ -571,14 +663,16 @@ class _Desktop:
         if not self.running:
             return
         self.quit_after_stop = quit_after
-        self.stop.set()
         self._closing()
 
     def _closing(self):
+        self.stop.set()
+        self.shutdown_offset = None
+        self.timer = None
         self.status.configure(text=self._t("closing"))
         self.progress.start()
         self.stop_button.state(["disabled"])
-        for key in ("pair", "ready", "local_only"):
+        for key in ("pair", "ready", "local_only", "reading_only", "recovery_only"):
             for widget in self.details.pop(key, ()):
                 if widget in self.wrapped:
                     self.wrapped.remove(widget)
@@ -620,22 +714,60 @@ class _Desktop:
             try:
                 code, value = self.events.get_nowait()
             except Empty:
+                if self.timer:
+                    label, started, previous = self.timer
+                    elapsed = int(time.monotonic() - started)
+                    if elapsed > previous:
+                        self.status.configure(text=f"{label} · {elapsed} {self._t('seconds')}")
+                        self.timer = label, started, elapsed
                 self.window.after(80, self._poll)
                 return
             if code in {"failed", "done"}:
                 self._finish(code, value)
                 return
+            if code == "progress":
+                stage, state, elapsed = value
+                cleanup = (stage.startswith(("stage_stop_", "stage_drain_"))
+                           or stage in {"stage_checkpoint", "stage_listeners", "stage_reconcile", "stage_children"})
+                if "ready" in self.details:
+                    if stage == "stage_binding":
+                        # Re-pairing checks must not displace the live status.
+                        continue
+                    if cleanup:
+                        # A failed launch or health check can start teardown
+                        # without the user selecting Stop or a closing event.
+                        self._closing()
+                if self.stop.is_set():
+                    if not cleanup:
+                        continue
+                    # The trace starts at launch, possibly hours before Stop.
+                    if self.shutdown_offset is None:
+                        self.shutdown_offset = elapsed
+                    elapsed = max(0, elapsed - self.shutdown_offset)
+                if state == "failed":
+                    self.failed_phase = self.failed_phase or stage
+                    continue
+                self.last_phase = stage
+                prefix = self._t("retrying") + " · " if state == "retry" else ""
+                self.timer = prefix + self._t(stage), time.monotonic() - elapsed, elapsed
+                self.status.configure(text=f"{prefix}{self._t(stage)} · {elapsed} {self._t('seconds')}")
+                self._layout()
+                continue
             if self.stop.is_set():
                 continue
-            if code == "closing":
+            if code == "interrupted_phase":
+                self._detail(code, self._t(value))
+            elif code == "closing":
                 self.last_phase = code
                 self._closing()
-            elif code in VALUES or code == "local_only":
+            elif code in VALUES or code in {"local_only", "reading_only", "recovery_only"}:
                 if code == "ready":
+                    self.timer = None
                     self.progress.stop()
                     self.status.configure(text=self._t("ready"))
                 self._detail(code, value)
             else:
+                self.timer = None
                 self.last_phase = code
                 self.status.configure(text=self._t(code))
             self._layout()
@@ -649,14 +781,17 @@ class _Desktop:
         self.progress.destroy()
         if code == "failed":
             self.status.configure(text=f"{self._t('failed')} · {value}")
-            if self.last_phase:
-                self._label(f"{self._t('previous')} · {self._t(self.last_phase)}")
+            phase = self.failed_phase or self.last_phase
+            if phase:
+                self._label(f"{self._t('previous')} · {self._t(phase)}")
             self._label(REPAIRS[ERRORS[value]][0][self.lang])
         elif self.quit_after_stop:
             self.window.destroy()
             return
         else:
             self.status.configure(text=self._t("closed" if self.action == "open" else "done"))
+            if value == "recovery_only":
+                self._label(self._t(value))
             self.action = {"check": "install", "backup": "verify"}.get(self.action, "open")
         self.quit_after_stop = False
         self._button("return", lambda: self._form("task"))

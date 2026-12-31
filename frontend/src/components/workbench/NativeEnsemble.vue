@@ -1,5 +1,5 @@
 <script setup>
-import AllowanceReview from './AllowanceReview.js'
+import AllowanceReview, { useAllowanceGate } from './AllowanceReview.js'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { preparationInteger } from '../../api/simulationPreparation.js'
 import { ensembleCanStart, ensembleReviewedToStart } from '../../api/nativeEnsemble.js'
@@ -67,9 +67,13 @@ function messageFor(error, action) {
   if (action === 'declare') return error?.code === 'conflict' ? 'conflictingDeclaration' : 'retryDeclaration'
   return 'failedRequest'
 }
+const gates = [0, 1].map(index => useAllowanceGate('native', () => members.value[index]?.launch?.model_label))
 async function act(action, event, index) {
   if (locked.value || (action === 'declare' ? !validPair.value || ensemble.value :
       !members.value[index] || action === 'start' && !ensembleCanStart(members.value, index))) return
+  const member = members.value[index]
+  if (action === 'start' && (!await gates[index].verify() || member !== members.value[index] ||
+      locked.value || !ensembleCanStart(members.value, index))) return
   const owner = { scope: scopeKey.value }
   const trigger = event.currentTarget
   const stillOwned = () => active.value === owner && scopeKey.value === owner.scope && eligible.value
@@ -94,6 +98,7 @@ async function act(action, event, index) {
     update.value = { notice: messageFor(error, action) }
   } finally {
     if (stillOwned()) {
+      if (action !== 'declare') gates[index].refresh()
       retained.value = !!props.methods.pendingSeeds(props.ready)
       await nextTick()
       if (stillOwned()) {
@@ -152,7 +157,7 @@ const statusText = computed(() => {
           </p>
           <div class="actions">
             <button v-if="!member.launch" type="button" class="ensemble-native-review" :disabled="locked" @click="act('plan', $event, index)">{{ copy.reviewNative }}</button>
-            <button v-if="member.launch?.state === 'planned' && !member.attempted" type="button" class="ensemble-native-start primary" :disabled="locked || !ensembleCanStart(members, index)" @click="act('start', $event, index)">{{ copy.startNative }}</button>
+            <button v-if="member.launch?.state === 'planned' && !member.attempted" type="button" class="ensemble-native-start primary" :disabled="locked || !gates[index].ready.value || !ensembleCanStart(members, index)" @click="act('start', $event, index)">{{ copy.startNative }}</button>
             <button v-if="member.launch" type="button" class="ensemble-native-status" :disabled="locked" @click="act('status', $event, index)">{{ copy.refreshNative }}</button>
           </div>
         </template>

@@ -19,8 +19,9 @@ from .contracts import GraphPageRequest, KnowledgeScope
 from .operations import Ledger
 from .graph_page_provider import _native
 from .read_runtime import _DirectPageProvider
+from .investigation_rank import shared_predicate, cited_relevance, requires_direct_link, shared_links, shared_workers
 from .research_contracts import (Citation, ClaimCandidate, PassageCoverage, PassageSearchRequest, ResearchFact,
-                                 ResearchRequest, ResearchResult, ScopeCoverage,
+                                 ResearchRequest, ResearchResult, ScopeCoverage, ScreenedResearchResult,
                                  TwoHopEdge, TwoHopPath, TwoHopRequest, TwoHopResult)
 
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -122,20 +123,52 @@ def claim_candidates(facts):
     return tuple(result)
 
 
-def _directed_two_hop(facts, request, is_cited):
+def screen_read(request, result):
+    """Screen the bounded returned set without changing its order or discarding evidence."""
+    matches = cited_relevance(request.text)
+    shared = None
+    if shared_workers(request.text):
+        rows = [dict(provider_id=i, source_node_id=f.source_node_id, target_node_id=f.target_node_id,
+                     layer=f.claim_class, group_id=f.scope.group_id, name=f.name, fact=f.fact,
+                     episode_ids=f.episode_ids, evidence_ids=[str(c.evidence_id) for c in f.citations],
+                     unavailable_evidence_ids=f.unavailable_evidence_ids)
+                for i, f in enumerate(result.source_claims)]
+        citations = {str(c.evidence_id): dict(excerpt=c.excerpt) for f in result.source_claims for c in f.citations}
+        shared = shared_links(request.text, rows, citations)
+    indices = tuple(i for i, fact in enumerate(result.source_claims)
+                    if fact.episode_ids and not fact.unavailable_evidence_ids
+                    and (i in shared if shared is not None else any(matches(fact.fact, c.excerpt) for c in fact.citations)))
+    return ScreenedResearchResult(**result.model_dump(), query=request.text, matching_source_indices=indices)
+
+
+def _two_hop(facts, request, is_cited):
     """Prefer question overlap across both cited hops, then provider ID order."""
+    if requires_direct_link(request.question):
+        return (), False
     source, target = request.source_node_id, request.target_node_id
+    shared = request.path_mode == "shared_neighbor"
+
+    def bridge(edge, middle):
+        if not shared:
+            return middle
+        predicate = shared_predicate(edge.name, request.question)
+        return (middle, predicate) if predicate else None
+
     ordered = sorted(facts, key=lambda fact: fact.provider_id)
     rank_by_question = any(fact.overlap_tokens for fact in ordered)
     second_edges = {}
     for edge in ordered:
-        if edge.target_node_id == target and edge.source_node_id not in (source, target):
-            second_edges.setdefault(edge.source_node_id, []).append(edge)
+        endpoint, middle = ((edge.source_node_id, edge.target_node_id) if shared
+                            else (edge.target_node_id, edge.source_node_id))
+        if endpoint == target and middle not in (source, target):
+            key = bridge(edge, middle)
+            if key is not None:
+                second_edges.setdefault(key, []).append(edge)
     best_second = {}
     selected, best_rank = (), None
     has_topology = False
     for edge in ordered:
-        middle = edge.target_node_id
+        middle = bridge(edge, edge.target_node_id)
         if edge.source_node_id != source or middle not in second_edges:
             continue
         has_topology = True
@@ -431,7 +464,7 @@ class EvidenceResearchService:
                             return False
                     return True
 
-                selected, has_topology = _directed_two_hop(collected, request, is_cited)
+                selected, has_topology = _two_hop(collected, request, is_cited)
             else:
                 selected = sorted(collected, key=lambda fact: (-fact.overlap_tokens, fact.scope.group_id,
                                                               fact.kind, fact.provider_id))[:request.top_k]
@@ -479,11 +512,12 @@ class EvidenceResearchService:
                         status = "found"
                     else:
                         resolved = []
+                prefix = "shared_neighbor" if request.path_mode == "shared_neighbor" else "directed_path"
                 result = TwoHopResult(
                     source_node_id=request.source_node_id, target_node_id=request.target_node_id,
                     path=path, path_status=status,
-                    rank_basis=("directed_path_lexical_token_overlap" if any(fact.overlap_tokens for fact in resolved)
-                                else "directed_path_edge_id_order"),
+                    rank_basis=prefix + ("_lexical_token_overlap" if any(fact.overlap_tokens for fact in resolved)
+                                         else "_edge_id_order"),
                     scope_coverage=coverage[0].model_copy(update={"returned": len(resolved)}),
                     passage_coverage=passage_coverage(resolved), historical=historical,
                 )

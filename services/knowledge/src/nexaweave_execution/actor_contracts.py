@@ -14,6 +14,7 @@ class ActorError(RuntimeError):
 ACTIVE = ('queued', 'running')
 TERMINAL = ('completed', 'partial', 'cancelled', 'uncertain', 'failed')
 SPEAKER = ('platform', 'agent_id', 'entity_id', 'name')
+STAGES = ('claimed', 'context_verified', 'request_admitted', 'reply_received', 'trace_verified')
 
 
 def require(condition, code='conflict'):
@@ -61,6 +62,13 @@ def owner(principal, scope):
 def validate_plan(plan):
     bounded_object(plan, 512 * 1024)
     uuid_string(plan.get('operation_id'))
+    if 'grant_revision' in plan:
+        checksum(plan['grant_revision'])
+    if 'repeat_of' in plan:
+        previous = plan['repeat_of']
+        require(type(previous) is dict and set(previous) == {'operation_id', 'plan_sha256'})
+        require(str(uuid_string(previous['operation_id'])) != plan['operation_id'])
+        checksum(previous['plan_sha256'])
     require(plan.get('mode') in ('live', 'restored'))
     source = plan.get('source')
     require(type(source) is dict and type(source.get('schema_version')) is int
@@ -123,6 +131,20 @@ def validate_outcome(plan, index, command, outcome):
     if outcome.get('call_id') is not None:
         uuid_string(outcome['call_id'])
     state = outcome.get('state')
+    if 'progress' in outcome:
+        progress = outcome['progress']
+        require(command is not None and type(progress) is list and 0 < len(progress) <= len(STAGES))
+        for expected, entry in zip(STAGES, progress):
+            require(type(entry) is dict and set(entry) == {'stage', 'at'} and entry['stage'] == expected)
+            text(entry['at'], 64)
+            require(datetime.fromisoformat(entry['at']).utcoffset() is not None)
+    if 'provisional' in outcome:
+        require(outcome['provisional'] is True and state == 'uncertain' and 'progress' in outcome)
+    if 'predispatch' in outcome:
+        require(outcome['predispatch'] is True and command is not None and 'progress' in outcome
+                and outcome['progress'][-1]['stage'] in ('claimed', 'context_verified')
+                and outcome.get('call_id') is None and (state, outcome.get('reason')) in {
+                    ('unavailable', 'not_dispatched'), ('cancelled', 'cancelled_before_send')})
     require(state in ('answered', 'declined', 'missing', 'uncertain', 'cancelled', 'unavailable'))
     if command is None:
         require(state in ('cancelled', 'unavailable') and outcome.get('call_id') is None)

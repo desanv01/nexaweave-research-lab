@@ -14,7 +14,21 @@ from uuid import uuid4
 from .native_launch_client import NativeLaunchError
 
 WINDOW = 120
+SLOT_MS = 15000
+FINALIZE_MS = 5000
 MAX_FRAME = 2**20
+
+
+def session_clock(endpoint, session_id, count):
+    """Observe only. Never poll the pipe or wait for the sender lock from status."""
+    available = endpoint is not None and not endpoint.closed and endpoint.info is not None
+    remaining = max(0, int((endpoint.deadline - time.monotonic()) * 1000)) if available else 0
+    required = SLOT_MS * count + FINALIZE_MS
+    return dict(server_time=datetime.now(timezone.utc).isoformat(), session_id=session_id,
+                expires_at=endpoint.expires if available else None, remaining_ms=remaining,
+                slot_ms=SLOT_MS, finalize_ms=FINALIZE_MS, required_ms=required,
+                available=remaining > 0, admissible=remaining >= required,
+                reason='session_closed' if not remaining else 'short_window' if remaining < required else None)
 
 
 def _write(pipe, value):
@@ -64,14 +78,32 @@ def serve_live(pipe, control, session, owner):
     _serve(pipe, live_boundary(session, owner=owner), owner, lambda: control.poll(0))
 
 
-def _restore(pipe, factory, request, owner):
+def _review(pipe, boundary, owner, recipients):
+    """Return only the selected actors, without opening a command loop."""
+    try:
+        description = boundary.describe()
+        roster = {(item['platform'], item['agent_id'], item['entity_id']) for item in description['roster']}
+        if not all(slot in roster for slot in recipients):
+            _write(pipe, dict(owner=owner, refused=True))
+            return
+        contexts = [boundary.snapshot(platform, actor) for platform, actor, _ in recipients]
+    finally:
+        boundary.close()
+    _write(pipe, dict(owner=owner, description=description, contexts=contexts))
+
+
+def _restore(pipe, factory, request, owner, recipients):
     from nexaweave_execution.native_isolation import restrict_engine
     from nexaweave_execution.native_process_worker import scrub_child_environment
     try:
         scrub_child_environment()
         restrict_engine()
         from .native_actor_boundary import restored_boundary
-        _serve(pipe, restored_boundary(factory, request, owner=owner), owner, lambda: False)
+        boundary = restored_boundary(factory, request, owner=owner)
+        if recipients is None:
+            _serve(pipe, boundary, owner, lambda: False)
+        else:
+            _review(pipe, boundary, owner, recipients)
     except Exception as error:
         report_failure(pipe, None, 'restore', error)
     finally:
@@ -93,6 +125,27 @@ class Endpoint:
 
     def spawned(self):
         self.child.close()
+
+    def read_review(self, recipients):
+        try:
+            # Restoring both native engines includes cold imports and closing
+            # their scratch databases. Leave room for teardown and the final
+            # authorization check within the 125 s Workbench review deadline.
+            if not self.pipe.poll(90):
+                raise TimeoutError
+            reply = _read(self.pipe)
+            if reply['owner'] != self.owner:
+                raise ValueError
+            if reply.get('refused'):
+                raise NativeLaunchError('conflict')
+            contexts = reply['contexts']
+            if type(contexts) is not list or len(contexts) != len(recipients):
+                raise ValueError
+            self.info, self.contexts = reply['description'], contexts
+        except (OSError, EOFError, ValueError, TypeError, KeyError):
+            raise NativeLaunchError('native_launch_unavailable') from None
+        finally:
+            self.close()
 
     def ready(self, wait=0):
         with self.lock:
@@ -189,8 +242,32 @@ def _scratch_child():
         yield root / 'child'
 
 
+def _finish_restored(endpoint, process, *, review):
+    """Reap only the disposable reader. It cannot send model requests."""
+    try:
+        if not review and endpoint.ready():
+            endpoint.call('finish')
+    finally:
+        endpoint.close()
+        if process.pid:
+            # Windows can spend several seconds unloading the native engine
+            # after the trace and all scratch files have already closed.
+            process.join(15)
+            if process.is_alive():
+                process.terminate()
+                process.join(5)
+                if process.is_alive():
+                    raise NativeLaunchError('native_launch_uncertain')
+                process.close()
+                raise NativeLaunchError('native_launch_unavailable' if review else 'native_launch_uncertain')
+            failed = process.exitcode != 0
+            process.close()
+            if failed and endpoint.info is not None:
+                raise NativeLaunchError('native_launch_unavailable' if review else 'native_launch_uncertain')
+
+
 @contextmanager
-def restored_owner(host, row):
+def restored_owner(host, row, *, recipients=None):
     # Bind a fresh read-only child. Never call queue_checkpoint or materialize
     # the intended continuation's output path.
     prep, ref = host._current(row)
@@ -212,25 +289,18 @@ def restored_owner(host, row):
         key = 'child_dir' if req.schema_version == 2 else 'output_dir'
         factory = replace(factory, **{key: str(child)})
         pipe = endpoint.open(ctx, uuid4(), uuid4())
-        process = ctx.Process(target=_restore, args=(pipe, factory, req, endpoint.owner))
+        process = ctx.Process(target=_restore, args=(pipe, factory, req, endpoint.owner, recipients))
         try:
             process.start()
             endpoint.spawned()
-            if not endpoint.ready(45):
+            if recipients is not None:
+                endpoint.read_review(recipients)
+            # Restored Start pays the same cold OASIS load as review. Keep both
+            # inside the 125 s client deadline. A timeout never retries a send.
+            elif not endpoint.ready(90):
                 error = NativeLaunchError('native_launch_unavailable')
                 error.add_note('restored owner refused' if endpoint.failure else 'restored owner not ready')
                 raise error
             yield endpoint
         finally:
-            try:
-                if endpoint.ready():
-                    endpoint.call('finish')
-            finally:
-                endpoint.close()
-                if process.pid:
-                    process.join(5)
-                    if process.is_alive():
-                        process.terminate()
-                        process.join(5)
-                        raise NativeLaunchError('native_launch_uncertain')
-                    process.close()
+            _finish_restored(endpoint, process, review=recipients is not None)

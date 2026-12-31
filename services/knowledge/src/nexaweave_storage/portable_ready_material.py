@@ -144,7 +144,12 @@ def portable_execution_controls(config, platforms, count):
             raise BundleError()
         return None
     value = copy.deepcopy(config["execution_controls"])
-    _fields(value, "schema_version recommendation_presets initial_follows agent_activity")
+    fields = "schema_version recommendation_presets initial_follows agent_activity"
+    if type(value) is dict and "positive_quota_floor" in value:
+        if value["positive_quota_floor"] is not True:
+            raise BundleError()
+        fields += " positive_quota_floor"
+    _fields(value, fields)
     _int(value["schema_version"], 1, 1)
     if PAIRED_CHECKPOINT_ROUND in config:
         raise BundleError()

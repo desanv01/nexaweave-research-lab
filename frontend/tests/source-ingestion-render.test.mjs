@@ -18,6 +18,8 @@ webcrypto.subtle.digest = (...args) => {
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:5173/research' })
 for (const name of ['window', 'document', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Document', 'ShadowRoot']) globalThis[name] = name === 'window' ? dom.window : dom.window[name]
 const { createApp, nextTick, h, reactive } = await import('vue')
+const { allowanceGate } = await import('../src/components/workbench/AllowanceReview.js')
+const { mockSpendingGate } = await import('./allowance-render-fixture.mjs')
 async function compile(path, replacements = {}) {
   const file = new URL(path, import.meta.url), { descriptor } = parse(readFileSync(file, 'utf8'), { filename: file.pathname })
   const compiled = compileScript(descriptor, { id: path, inlineTemplate: true, genDefaultAs: '__component' })
@@ -29,7 +31,8 @@ async function compile(path, replacements = {}) {
 const ingestion = await compile('../src/components/workbench/SourceIngestion.vue')
 function mount(initial) {
   const props = reactive({ connected: true, busy: false, resetVersion: 0, locale: 'en', ...initial }), root = document.createElement('div'); document.body.append(root)
-  const app = createApp({ setup: () => () => h(ingestion.component, props) }); app.mount(root)
+  const app = createApp({ setup: () => () => h(ingestion.component, props) }); app.provide(allowanceGate, mockSpendingGate)
+  app.mount(root)
   return { root, props, cleanup() { app.unmount(); root.remove() } }
 }
 async function settle() { for (let i = 0; i < 18; i++) { await Promise.resolve(); await nextTick() } }

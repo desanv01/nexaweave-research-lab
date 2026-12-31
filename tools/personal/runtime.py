@@ -1,6 +1,7 @@
 """One verified Windows installation, one bound project and one owned process tree."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import http.client
 import json
@@ -21,6 +22,7 @@ import time
 from uuid import uuid4
 
 if __package__:
+    from . import progress
     from .recovery import clean, record, require, sha
 
 _HOST = "127.0.0.1"
@@ -66,6 +68,30 @@ def _credential(path):
     if len(values) != 1:
         raise ValueError("invalid_credential")
     return values[0][1]
+
+
+def personal_windows(account, price):
+    """Private build, scoped to the reviewed trial. No client-selected limits."""
+    from hashlib import sha256
+    if sha256(account.encode("ascii")).hexdigest() != "fba30d1a7c7b35efbb068b40d0c668f99d3ea6a034230e9b455be8725c62e5f5":
+        return {}
+
+    def reserve(count, wire, output, factor):
+        # Include maximum serialization overhead per message and tool entry,
+        # output tokens and per-request rounding. Keep protocol guards intact.
+        input_cost = (wire * factor + 256) * price["input_per_million"]
+        output_cost = output * price["output_per_million"]
+        return str(count * ((input_cost + output_cost + 999999) // 1000000 + price.get("per_item", 0)))
+
+    # Ingestion reserves an initial request and grows atomically as needed.
+    # All fixed-shape jobs cover their full server-side transport bounds.
+    return {
+        "KNOWLEDGE_INGESTION_CEILING_MICROUSD": reserve(1, 65536, 4096, 1),
+        "NEXAWEAVE_MANAGED_PREPARATION_CEILING_MICROUSD": reserve(304, 262144 + 4096, 4096, 2),
+        "NEXAWEAVE_MANAGED_NATIVE_CEILING_MICROUSD": reserve(32, 65536, 1024, 3),
+        "NEXAWEAVE_MANAGED_REPORT_CEILING_MICROUSD": reserve(64, 262144, 4096, 2),
+        "NEXAWEAVE_MANAGED_FOLLOWUP_CEILING_MICROUSD": reserve(8, 1048576, 4096, 2),
+    }
 
 
 def _hosted(assets):
@@ -130,43 +156,182 @@ def _ports(count):
             sock.close()
 
 
-def _listener(owner, port):
-    # Distinguish a Windows venv launcher's interpreter from an unrelated
-    # process racing for the same port. Check before sending any bearer.
+def _listeners():
     count = ctypes.c_uint32()
     table = ctypes.WinDLL("iphlpapi").GetExtendedTcpTable
     args = (ctypes.byref(count), False, socket.AF_INET, 3, 0)  # TCP_TABLE_OWNER_PID_LISTENER
     require(table(None, *args) == 122 and count.value <= 16 * 1024**2, "listener_inventory")
-    buffer = ctypes.create_string_buffer(count.value)
-    code = table(buffer, *args)
-    if code == 122:
-        return False
+    for _ in range(3):
+        require(4 <= count.value <= 16 * 1024**2, "listener_inventory")
+        buffer = ctypes.create_string_buffer(count.value)
+        code = table(buffer, *args)
+        if code != 122:
+            break
     require(code == 0, "listener_inventory")
+    rows = []
     for i in range(struct.unpack_from("<I", buffer)[0]):
         _, address, local_port, _, _, pid = struct.unpack_from("<6I", buffer, 4 + i * 24)
-        if socket.ntohs(local_port & 0xffff) == port and address in (0, 0x0100007f):
-            require(address == 0x0100007f and pid in owner.job._process_ids(time.monotonic() + 3),
-                    "listener_owner")
-            return True
-    return False
+        if address in (0, 0x0100007f):
+            rows.append((socket.ntohs(local_port & 0xffff), address, pid))
+    return rows
 
 
-def _http(port, path, *, token=None, payload=None, status=200):
+def _listener(owner, port):
+    # Reject ambiguous listeners before handing a bearer to a venv child.
+    found = [(address, pid) for number, address, pid in _listeners() if number == port]
+    if not found:
+        return False
+    require(len(found) == 1 and found[0][0] == 0x0100007f
+            and found[0][1] in owner.job._process_ids(time.monotonic() + 3), "listener_owner")
+    return True
+
+
+def _process_birth(pid, *, job=None):
+    """Pin one process for both job membership and birth time. Never signal it."""
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
+    kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.OpenProcess(0x1000 | 0x100000, False, pid)  # query limited + synchronize
+    if not handle:
+        require(ctypes.get_last_error() == 87, "process_inventory")  # invalid PID
+        if job is not None:
+            require(pid not in job._process_ids(time.monotonic() + 3), "process_inventory")
+        return None
+    try:
+        if job is not None:
+            require(job.handle, "process_inventory")
+            member = wintypes.BOOL()
+            require(kernel.IsProcessInJob(handle, job.handle, ctypes.byref(member)), "process_inventory")
+            if not member.value:
+                # The job's snapshot can race an exit and PID reuse. Keep
+                # this handle pinned until the job confirms the PID is gone.
+                require(pid not in job._process_ids(time.monotonic() + 3), "process_inventory")
+                return None
+        times = [wintypes.FILETIME() for _ in range(4)]
+        require(kernel.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)), "process_inventory")
+        status = kernel.WaitForSingleObject(handle, 0)
+        require(status in (0, 258), "process_inventory")
+        if status == 0:
+            return None
+        return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def confirm_children(rows):
+    """A recycled PID is unrelated. A matching process may outlive its listener."""
+    require(type(rows) is list and len(rows) <= 256, "process_inventory")
+    for row in rows:
+        require(type(row) is list and len(row) == 2
+                and type(row[0]) is int and 0 < row[0] <= 0xffffffff
+                and type(row[1]) is int and 0 < row[1] < 2**64, "process_inventory")
+        require(_process_birth(row[0]) != row[1], "child_running")
+
+
+def confirm_released(ports):
+    # A replacement listener can delay reconciliation. Never signal its PID.
+    if not ports:
+        return
+    deadline = time.monotonic() + 5
+    while any(port in ports for port, _, _ in _listeners()):
+        require(time.monotonic() < deadline, "listener_busy")
+        time.sleep(.2)
+
+
+def _http(port, path, *, token=None, payload=None, status=200, revision=None, timeout=40, owner=None):
     headers = {"Authorization": "Bearer " + token} if token else {}
     if payload is not None:
         headers["Content-Type"] = "application/json"
-    connection = http.client.HTTPConnection(_HOST, port, timeout=40)
+    if revision:
+        headers["X-Project-Revision"] = revision
+    connection = http.client.HTTPConnection(_HOST, port, timeout=timeout)
     try:
+        if owner is not None:
+            connection.connect()
+            require(owner.process.poll() is None and _listener(owner, port), "listener_owner")
+            # Do not reconnect implicitly to another process with these headers.
+            connection.auto_open = False
         connection.request("GET" if payload is None else "POST", path,
                            None if payload is None else json.dumps(payload), headers)
         reply = connection.getresponse()
-        require(reply.status == status, "readiness_" + path.split("/")[2 if path.startswith("/api/") else 1]
+        require(status is None or reply.status == status, "readiness_" + path.split("/")[2 if path.startswith("/api/") else 1]
                 + "_" + str(reply.status))
         body = reply.read(8 * 1024**2 + 1)
         require(len(body) <= 8 * 1024**2, "oversized_readiness")
+        if status is None:
+            return reply.status, reply.getheader("X-Project-Revision"), json.loads(body)
         return json.loads(body)
     finally:
         connection.close()
+
+
+def _project_reads(read, library, display, revision):
+    """Independent read-only checks after binding. Join every listener before teardown."""
+    checks = (("library", library, None), ("graph", "/api/graph/data/" + display, None),
+              ("catalog", "/api/transfer/catalog/" + display, {}))
+    trace = progress.current()
+
+    def check(kind, path, payload):
+        require(read(path, payload=payload, revision=revision)["success"] is True, "readiness")
+        if trace:
+            trace.emit("authorized_reads", kind)
+
+    with ThreadPoolExecutor(max_workers=len(checks), thread_name_prefix="readiness") as pool:
+        futures = [pool.submit(check, *options) for options in checks]
+        for future in futures:
+            future.result()
+
+
+def _allowance(read, display, revision, revalidate):
+    """One bounded retry of an authorized read. Never retry admissions or sends."""
+    path = "/api/operations/" + display + "/allowance"
+    deadline = time.monotonic() + 30
+    for attempt in range(2):
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, "transport_timeout")
+        try:
+            status, delivered, body = read(path, payload={}, revision=revision, status=None,
+                                           timeout=min(12, remaining))
+        except (OSError, http.client.HTTPException) as exc:
+            reason = "transport_timeout" if isinstance(exc, TimeoutError) else "transport_unavailable"
+        else:
+            require(isinstance(body, dict), "allowance_invalid")
+            code = body.get("error", {}).get("code") if isinstance(body.get("error"), dict) else None
+            require(status not in (401, 403, 404, 410), "access_denied_project")
+            if (status, code, delivered) == (503, "evidence_unavailable", None):
+                reason = "evidence_unavailable"
+            else:
+                require(delivered == revision, "binding_changed")
+                if status == 200:
+                    data = body.get("data")
+                    require(body.get("success") is True and isinstance(data, dict)
+                            and data.get("currency") == "USD" and isinstance(data.get("operations"), list)
+                            and all(isinstance(data.get(k), str) and re.fullmatch("[0-9]+", data[k])
+                                    for k in ("accounted", "reserved", "uncertain")), "allowance_invalid")
+                    return True
+                require(body.get("success") is False, "allowance_invalid")
+                # A disputed charge blocks dispatch. An independently authenticated
+                # project can still be opened with generation disabled.
+                if (status, code) in ((503, "unavailable"), (409, "conflict")):
+                    progress.event("allowance", "limited", reason="ledger_unavailable")
+                    return False
+                require((status, code) == (409, "busy"), "allowance_invalid")
+                reason = "busy"
+        if attempt:
+            if reason == "busy":
+                progress.event("allowance", "limited", reason=reason)
+                return False
+            raise ValueError(reason)
+        progress.event("allowance", "retry", reason=reason)
+        time.sleep(.5)
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, "transport_timeout")
+        revalidate(timeout=min(10, remaining))
 
 
 def _wait_parent():
@@ -181,6 +346,66 @@ def _wait_parent():
     size = ctypes.c_uint32()
     while peek(pipe, None, 0, None, ctypes.byref(size), None) and not size.value:
         time.sleep(.15)
+
+
+def _with_census(service):
+    """Extend the personal graph service with a read-only playback check."""
+    def handle(role, operation, raw):
+        if operation != "activity_census":
+            return service(role, operation, raw)
+        if role != "observe":
+            raise ValueError("operation denied")
+        # The existing authenticated read verifies the launch, owner, scope,
+        # terminal receipt and every expected node and incident relationship.
+        reply = json.loads(service(role, "activity_verify_complete", raw))
+        nodes, edges = _group_counts(service.settings, reply)
+        service.authorize()
+        return json.dumps(dict(reply, nodes=nodes, edges=edges), sort_keys=True,
+                          separators=(",", ":")).encode("ascii")
+    return handle
+
+
+def _group_counts(settings, reply):
+    # A separate census also detects disconnected extras. The client cannot
+    # choose a graph ID, query, connection or principal.
+    from uuid import UUID
+    from neo4j import GraphDatabase
+    from nexaweave_execution import activity_journal as journal
+    from nexaweave_execution.native_launch_store import NativeLaunchStore
+    row = NativeLaunchStore(settings.connection).get(
+        settings.principal, UUID(reply["run_id"]), reply["launch_sha256"])
+    with journal._transaction(settings.connection, snapshot=True) as conn:
+        origin = journal._authority(conn, row.request, settings.scope.model_dump(mode="json"))
+        group = origin.scope.group_id
+    with GraphDatabase.driver(settings.neo4j_uri, auth=(settings.neo4j_user, settings.neo4j_password),
+                              connection_timeout=3, connection_acquisition_timeout=5,
+                              max_transaction_retry_time=0) as driver:
+        with driver.session(default_access_mode="READ") as session:
+            with session.begin_transaction(timeout=15) as tx:
+                nodes = tx.run("MATCH (n {group_id:$group}) RETURN count(n) AS n",
+                               group=group).single(strict=True)["n"]
+                edges = tx.run("MATCH (a)-[r]->(b) WHERE a.group_id=$group OR b.group_id=$group "
+                               "OR r.group_id=$group RETURN count(r) AS n",
+                               group=group).single(strict=True)["n"]
+                return nodes, edges
+
+
+def _bind_checkpoint_readers(backend):
+    """Load the same inert checkpoint readers used by the launch host.
+
+    The isolated graph interpreter only has the knowledge wheel. A child
+    census also verifies its producer's files in ActivityJournal._prefix.
+    Use the installed source directory, never a project or request path.
+    """
+    root = Path(backend).resolve(strict=True)
+    sys.path.insert(0, str(root))
+    try:
+        from app.services import native_paired_checkpoint_bundle, native_twitter_restore
+        for module in (native_paired_checkpoint_bundle, native_twitter_restore):
+            if Path(module.__file__).resolve(strict=True).parent != root / "app" / "services":
+                raise ValueError("unexpected_checkpoint_reader")
+    finally:
+        sys.path.pop(0)
 
 
 def _child(role, backend, port):
@@ -201,10 +426,11 @@ def _child(role, backend, port):
         sys.argv = [str(Path(backend) / "run.py"), "--managed-research-local"]
         runpy.run_path(sys.argv[0], run_name="__main__")
         return
-    from functools import partial
     from nexaweave_knowledge import graph_channel
-    graph_channel.serve = partial(graph_channel.serve, stop=stop)
     if role == "graph":
+        _bind_checkpoint_readers(backend)
+        serve = graph_channel.serve
+        graph_channel.serve = lambda port, keys, handler: serve(port, keys, _with_census(handler), stop=stop)
         if "NEXAWEAVE_GRAPH_INGEST_KEY" in os.environ:
             os.environ["KNOWLEDGE_LLM_API_KEY"] = _credential(os.environ["NEXAWEAVE_DEEPSEEK_KEY_FILE"])
         sys.argv = ["graph_service", "research_local", port]
@@ -212,6 +438,8 @@ def _child(role, backend, port):
         raise SystemExit(graph_service.main())
     if role != "transfer":
         raise ValueError("unexpected_service")
+    from functools import partial
+    graph_channel.serve = partial(graph_channel.serve, stop=stop)
     sys.argv = ["transfer_service"]
     sys.path.insert(0, backend)
     from app.services import transfer_service
@@ -232,6 +460,8 @@ class Runtime:
         self.knowledge = app / "env/knowledge/Scripts/python.exe"
         self.children = []
         self.cleanup_failures = []
+        self.reserve_ports = lambda ports: None
+        self.track_children = None
         self.env = _private_env(self.scratch)
 
     def _pg(self, *, privileged=False):
@@ -285,13 +515,23 @@ class Runtime:
             startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             startup.wShowWindow = subprocess.SW_HIDE
             options.update(creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=startup)
-        proc = owner.start(subprocess.Popen, args, env={**self.env, **env}, cwd=self.scratch,
-                           stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options)
+        try:
+            proc = owner.start(subprocess.Popen, args, env={**self.env, **env}, cwd=self.scratch,
+                               stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options)
+        except BaseException as error:
+            if getattr(error, "outcome_unknown", False) or getattr(error, "cleanup_stage", None):
+                self.cleanup_failures.append(role)
+            raise
         self.children.append((role, owner, port))
+        if self.track_children:
+            self.track_children(owner.job, [proc.pid])
+        progress.event(role, "owned", pid=proc.pid, port=port)
         end = time.monotonic() + 120
         while time.monotonic() < end:
             require(proc.poll() is None, role + "_exited")
             if _listener(owner, port):
+                if self.track_children:
+                    self.track_children(owner.job, owner.job._process_ids(time.monotonic() + 3))
                 return
             time.sleep(.2)
         raise RuntimeError(role + "_not_listening")
@@ -378,7 +618,12 @@ class Runtime:
                        NEXAWEAVE_MANAGED_PROJECT_REVISION=str(state["revision"]),
                        NEXAWEAVE_MANAGED_BUDGET_ACCOUNT_ID=identity["account"])
         transfer_grant = dict(NEXAWEAVE_TRANSFER_ENDPOINT=f"bolt://{_HOST}:{transfer}", NEXAWEAVE_TRANSFER_KEY=_key())
-        transfer_env = {**common, **managed, **bolt, **transfer_grant, "KNOWLEDGE_READ_TOKEN": _key()}
+        # Full archives include only manifest-pinned artifacts from this generation.
+        # Transfer runs in a separate, sanitized process and never inherits backend paths.
+        artifacts = dict(KNOWLEDGE_PREPARATION_ARTIFACT_ROOT=str(preparation),
+                         NEXAWEAVE_MANAGED_REPORT_ARTIFACT_ROOT=str(reports),
+                         NEXAWEAVE_MANAGED_FOLLOWUP_ARTIFACT_ROOT=str(turns))
+        transfer_env = {**common, **managed, **bolt, **transfer_grant, **artifacts, "KNOWLEDGE_READ_TOKEN": _key()}
         observed = dict(NEXAWEAVE_OBSERVATION_ARTIFACT_ROOT=str(preparation),
                         NEXAWEAVE_OBSERVATION_RUNTIME_SHA256=runtime_sha,
                         KNOWLEDGE_RESEARCH_NATIVE_ROOT=str(preparation),
@@ -387,6 +632,8 @@ class Runtime:
                         KNOWLEDGE_RESEARCH_EMBEDDING_BASE_URL=embedding,
                         KNOWLEDGE_RESEARCH_EMBEDDING_DIMENSION="1024")
         dispatch = _hosted(self.assets)
+        if dispatch:
+            dispatch.update(personal_windows(identity["account"], self.assets["flash_policy"]["price"]))
         keys = dict(NEXAWEAVE_GRAPH_READ_KEY=_key(), NEXAWEAVE_GRAPH_OBSERVE_KEY=_key(),
                     NEXAWEAVE_GRAPH_VERIFY_KEY=_key())
         if dispatch:
@@ -407,9 +654,7 @@ class Runtime:
             NEXAWEAVE_OBSERVATION_CHILD_SHA256=sha(bootstrap.with_name("native_observation_event_bootstrap.py")),
             NEXAWEAVE_MANAGED_TEMPORAL_ADDRESS=address, NEXAWEAVE_MANAGED_TEMPORAL_NAMESPACE="default",
             NEXAWEAVE_MANAGED_QUEUE_PREFIX="nw-" + state["scope"]["project_id"],
-            KNOWLEDGE_PREPARATION_ARTIFACT_ROOT=str(preparation),
-            NEXAWEAVE_MANAGED_REPORT_ARTIFACT_ROOT=str(reports),
-            NEXAWEAVE_MANAGED_FOLLOWUP_ARTIFACT_ROOT=str(turns),
+            **artifacts,
             NEXAWEAVE_MANAGED_RUNTIME_SHA256=runtime_sha,
             NEXAWEAVE_MANAGED_OVERLAY_RECORD_SHA256=overlay_sha,
             NEXAWEAVE_MANAGED_KNOWLEDGE_PYTHON_SHA256=sha(self.knowledge),
@@ -420,32 +665,58 @@ class Runtime:
 
     def start(self):
         require(os.name == "nt" and not self.children and not self.cleanup_failures, "windows_idle_required")
-        identity = _load(self.binding)
-        state = self._helper("inspect", identity)
+        with progress.stage("project"):
+            identity = _load(self.binding)
+            state = self._helper("inspect", identity)
         self.owner_type = runpy.run_path(str(self.app / "backend/app/utils/owned_process.py"))["OwnedProcess"]
         temporal, http, metrics, embed, graph, transfer, backend = _ports(7)
+        self.reserve_ports([temporal, http, metrics, embed, graph, transfer, backend])
         try:
-            address = self._temporal(temporal, http, metrics)
-            embedding = self._embed(embed)
+            with progress.stage("temporal"):
+                address = self._temporal(temporal, http, metrics)
+            with progress.stage("embedding"):
+                embedding = self._embed(embed)
             graph_env, transfer_env, backend_env = self._settings(
                 identity, state, backend=backend, graph=graph, transfer=transfer, address=address, embedding=embedding)
-            self._service("graph", graph, graph_env)
-            self._service("transfer", transfer, transfer_env)
-            self._service("backend", backend, backend_env)
+            for role, port, env in (("graph", graph, graph_env), ("transfer", transfer, transfer_env),
+                                    ("backend", backend, backend_env)):
+                with progress.stage(role):
+                    self._service(role, port, env)
             token, display = backend_env["KNOWLEDGE_READ_TOKEN"], state["display_graph"]
-            health = _http(backend, "/health")
-            require(health["status"] == "ok" and health["mode"] == "research_local", "managed_health")
             library = "/api/source/library/" + display
-            _http(backend, library, status=401)
-            receipt = _http(backend, "/api/projects/binding", token=token)["data"]
-            require(receipt["project_id"] == identity["project"] and receipt["graph_id"] == display
-                    and receipt["revision"] == identity["grant_revision"] and not receipt["can_initialize"],
-                    "binding_changed")
-            for path, body in ((library, None), ("/api/graph/data/" + display, None),
-                               ("/api/transfer/catalog/" + display, {})):
-                require(_http(backend, path, payload=body, token=token)["success"] is True, "readiness")
+            owner = self.children[-1][1]
+            with progress.stage("health"):
+                health = _http(backend, "/health", owner=owner)
+                require(health["status"] == "ok" and health["mode"] == "research_local", "managed_health")
+                _http(backend, library, status=401, owner=owner)
+
+            def read(path, **options):
+                return _http(backend, path, token=token, owner=owner, **options)
+
+            def binding(**options):
+                with progress.stage("binding"):
+                    status, delivered, body = read("/api/projects/binding", status=None, **options)
+                    require(status == 200 and body.get("success") is True, "access_denied_project")
+                    receipt = body["data"]
+                    require(receipt["project_id"] == identity["project"] and receipt["graph_id"] == display
+                            and receipt["revision"] == delivered == identity["grant_revision"]
+                            and receipt["mode"] == "research_local" and receipt["can_initialize"] is False,
+                            "binding_changed")
+
+            binding()
+            self.verify_pair = lambda: binding(timeout=8)
+            with progress.stage("authorized_reads"):
+                _project_reads(read, library, display, identity["grant_revision"])
+            progress.event("allowance", "begin")
+            try:
+                available = _allowance(read, display, identity["grant_revision"], binding)
+            except Exception as exc:
+                progress.event("allowance", "failed", reason=str(exc))
+                raise
+            if available:
+                progress.event("allowance", "ok")
             self.check()
-            return dict(port=backend, token=token, graph=display, project=state["display_project"],
+            return dict(port=backend, token=token, graph=display, project=state["display_project"], allowance_ready=available,
                         generation_enabled="NEXAWEAVE_HOSTED_ALLOWED" in backend_env)
         except BaseException:
             self.stop()
@@ -456,18 +727,28 @@ class Runtime:
         for role, owner, port in self.children:
             require(owner.process.poll() is None and _listener(owner, port), role + "_lost")
 
+    def close_admissions(self):
+        # The managed backend maps private pipe EOF to recovery.begin(), which
+        # fences new admissions before draining admitted work and late replies.
+        for role, owner, _ in self.children:
+            if role == "backend":
+                owner.process.stdin.close()
+
     def stop(self):
         while self.children:
             role, owner, _ = self.children.pop()
             try:
                 try:
-                    owner.process.stdin.close()
-                    if role != "embedding":
-                        require(owner.wait_for_exit(185) == 0, role + "_drain")
+                    with progress.stage("drain_" + role):
+                        owner.process.stdin.close()
+                        if role != "embedding":
+                            require(owner.wait_for_exit(185) == 0, role + "_drain")
                 finally:
-                    owner.stop([], timeout=10)
+                    with progress.stage("stop_" + role):
+                        owner.stop([], timeout=10)
                 if role == "temporal":
-                    _checkpoint(self.data / "temporal.db")
+                    with progress.stage("checkpoint"):
+                        _checkpoint(self.data / "temporal.db")
             except Exception:
                 self.cleanup_failures.append(role)
         if self.cleanup_failures:

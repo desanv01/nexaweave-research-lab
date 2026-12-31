@@ -238,8 +238,9 @@ class Dispatch:
                 coverage.append(" · ".join([item["operation_id"], item["effective"], item["known"]]))
                 coverage.extend(c["source_name"] + " · " + c["evidence_id"] for c in item["citations"])
                 coverage.extend(e["platform"] + " · " + str(e["round"]) + " · " + e["id"] for e in item["events"])
+            available = self.ledger.summary(self.account[0], self.project.project_id)["available"]
             return dict(plan_sha256=self.plan, model=transport.FLASH, ceiling_microusd=self.ceiling,
-                        available_microusd=int(self.ledger.summary(self.account[0], self.project.project_id)["available"]),
+                        available_microusd=None if available is None else int(available),
                         description="2 × DeepSeek Flash · 4096 tokens",
                         coverage=coverage)
         _require(self.plan == expected)

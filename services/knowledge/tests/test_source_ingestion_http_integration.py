@@ -672,7 +672,7 @@ def test_real_protected_http_selected_retained_passage(factory, tmp_path):
 
 
 def test_real_protected_http_source_claim_supersession(factory, tmp_path):
-    from nexaweave_knowledge.research_contracts import ResearchResult
+    from nexaweave_knowledge.research_contracts import ScreenedResearchResult
 
     facts = ('Mira Vale works for Harbor Labs', 'Mira Vale no longer works for Harbor Labs')
     times = tuple(datetime.fromisoformat(value) for value in
@@ -829,7 +829,9 @@ def test_real_protected_http_source_claim_supersession(factory, tmp_path):
                     selector.update(valid_at=valid_at.isoformat(), recorded_before=recorded_before.isoformat())
                 status, _, response = _exchange(port, 'POST', research_url, selector, token=token)
                 assert status == 200, response
-                result = ResearchResult.model_validate_json(json.dumps(response['data']))
+                result = ScreenedResearchResult.model_validate_json(json.dumps(response['data']))
+                assert result.query == query['text']
+                assert result.matching_source_indices == (0,)
                 claim, = result.source_claims
                 coverage, = result.scopes
                 _, source, _, executed = admissions[index]

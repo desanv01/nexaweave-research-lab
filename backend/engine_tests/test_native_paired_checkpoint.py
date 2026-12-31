@@ -209,6 +209,7 @@ def _compare_checkpoint(tmp_path, monkeypatch, rounds, *, live=False, cut=None, 
     deadline = monotonic() + (150 if cut is None else 255)
     _, control_evidence = _run_child(
         _PairedFixtureFactory(prepared), request, terminal, deadline, instances, require_closed=True,
+        phase="control",
     )
     assert control_evidence == prepared.evidence(request)
 
@@ -246,6 +247,7 @@ def _compare_checkpoint(tmp_path, monkeypatch, rounds, *, live=False, cut=None, 
     producer_child, digest = _run_child(
         NativePairedCheckpointFactory(prepared, capture_request, str(checkpoint), str(producer), scope),
         capture_request, observe_capture, deadline, instances, require_closed=True,
+        phase="capture",
     )
     assert captured is not None
     now = datetime.now(timezone.utc)
@@ -280,6 +282,7 @@ def _compare_checkpoint(tmp_path, monkeypatch, rounds, *, live=False, cut=None, 
     _, restore_evidence = _run_child(
         NativePairedCheckpointFactory(prepared, restore_request, str(checkpoint), str(restored), scope, parent),
         restore_request, terminal, deadline, instances, require_closed=True,
+        phase="restore",
     )
     assert len(instances) == 3 and restore_evidence == restore_binding.evidence(restore_request)
     assert _read_bundle(checkpoint) == bundle
@@ -309,6 +312,7 @@ def _compare_checkpoint(tmp_path, monkeypatch, rounds, *, live=False, cut=None, 
 
         prefix = bundle[f"{platform}.jsonl"]
         cut_events = _events(prefix)
+        assert cut_events[0]["event_type"] == "simulation_start" and cut_events[0]["total_rounds"] == rounds
         assert cut_events[-1]["event_type"] == "round_end" and cut_events[-1]["round"] == completed
         assert producer_outputs[log_name].startswith(prefix)
         final, = _events(producer_outputs[log_name][len(prefix):])
@@ -317,6 +321,7 @@ def _compare_checkpoint(tmp_path, monkeypatch, rounds, *, live=False, cut=None, 
         restored_log = _regular_bound_file(restored, log_name, 8 * _MIB)
         assert restored_log.startswith(prefix)
         reference_events = _events(_regular_bound_file(control, log_name, 8 * _MIB))
+        assert reference_events[0]["total_rounds"] == reference_events[-1]["total_rounds"] == rounds
         assert reference_events[:len(cut_events)] == cut_events
         restored_events = _events(restored_log[len(prefix):])
         assert restored_events == reference_events[len(cut_events):]

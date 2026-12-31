@@ -180,3 +180,43 @@ def test_wrong_anchor_bad_pins_and_forged_actions_never_dispatch(monkeypatch):
         response = client.post(prefix + path, data=b"zip", content_type="application/zip")
         assert response.status_code in (400, 404)
     assert not calls
+
+
+def test_inspection_projects_only_abbreviated_history_exclusions_without_store(components, monkeypatch):
+    # V1 bytes are unchanged. This transport fixture isolates the response
+    # contract from the history recomputation exercised in test_portable_history.
+    omitted = [
+        dict(table="mf_report.plans", owner_id="12345678-1234-1234-1234-12345678abcd",
+             state="failed", reason="no_completed_output"),
+        dict(table="mf_native_execution.runs", owner_id="23456789-1234-1234-1234-12345678bcde",
+             state="completed", reason="no_recording_seal"),
+        dict(table="mf_report.plans", owner_id="12345678-4321-1234-1234-12345678abcd",
+             state="failed", reason="no_completed_output"),
+    ]
+    raw = _container(extra={
+        "project.json": _canonical({"scope": "full", "omissions": ["incomplete_history"]}),
+        "history.json": _canonical({"omissions": omitted}),
+    })
+    app = Flask(__name__)
+    transfer_api.register_transfer_routes(app, SimpleNamespace(display_graph_id="owned"))
+    monkeypatch.setattr(transfer_api, "service", lambda *a, **k: pytest.fail("unexpected store"))
+    response = app.test_client().post("/api/transfer/inspect/owned", data=raw, content_type="application/zip")
+    assert response.status_code == 200
+    result = response.json["data"]
+    assert result["sha256"] == _sha(raw) and result["version"] == 1
+    assert result["omission_groups"] == [
+        dict(table="mf_report.plans", state="failed", reason="no_completed_output",
+             short_ids=["12345678abcd", "12345678abcd"]),
+        dict(table="mf_native_execution.runs", state="completed", reason="no_recording_seal",
+             short_ids=["23456789bcde"]),
+    ]
+    assert all(row["owner_id"].encode() not in response.data for row in omitted)
+    assert components[0][0]["history"]["omissions"] == omitted
+    assert "omission_groups" not in package.unpack(_container())[2]
+    measured = _container(extra={"history.json": _canonical({"omissions": [], "origin": [{}]})})
+    assert package.unpack(measured)[2]["omission_groups"] == []
+    broader = _container(extra={
+        "project.json": _canonical({"scope": "full", "omissions": ["incomplete_history"]}),
+        "history.json": _canonical({"omissions": [], "origin": [{}]}),
+    })
+    assert "omission_groups" not in package.unpack(broader)[2]

@@ -3,6 +3,14 @@
   "note": "Explicit baseline differences. Entries are unverified candidates until main reviews and accepts the exact revision.",
   "entries": [
     {
+      "imported_path": "backend/scripts/action_logger.py",
+      "original_sha256": "2f446d46d95b334fc2fa07f3cf1b69c11dbd33b625d8c4a0cd6b9d9b076d7632",
+      "current_sha256": "535ee0f729431ac3bdb6bce9c27f1fb4497441bf51f7983d83e271fab6bd6909",
+      "reason": "Use the scheduled clock interval and effective round cap in both opening log records.",
+      "phase": "R12",
+      "review_status": "Local clock and log checks passed for 15, 30 and 60 minutes."
+    },
+    {
       "imported_path": ".dockerignore",
       "original_sha256": "39736c39991fe06532be721143afdd06d002fd43a3adb23f94775619abbd4d36",
       "current_sha256": "bc34a0898cc7f489dcb10f9020589132ecc80a0dde044aafb8b0ea00e40477af",
@@ -104,10 +112,10 @@
     {
       "imported_path": "backend/app/services/report_agent.py",
       "original_sha256": "b1211efa900e2fe73875b6acbf690550ee21a40b76c5170eee4e6ec404a4be47",
-      "current_sha256": "dcb6bdc9c13bc829b0a4e020d19af6049bd19c3fc754ba67ec5484192a2a7c06",
-      "reason": "U02a safe paths and U01c forced-final sanitization retained. U03l adds trusted neutral report/chat mode, strict failures, bounded evidence sidecar and scope-bound pinned follow-up context while preserving legacy behavior. U07g explicit connected inherited report operation/native evidence and protected app integration; legacy defaults/loops/notices retained. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. Connected report follow-up preserves original evidence and adds isolated one-shot shared-budget history; owned PDF retains original bytes with protected revision-bound reads. W5.4/W5.5 Reopen the matching report or conversation and preserve the saved result across missing replies and competing requests. W7.2/W2.2 Preserve document evidence and prevent omitted PDF pages or out-of-scope citations. W8.1/W8.2 Recognize individual Flash tool requests in installed connected reports and reserve time for cited writing. Check paired native observations against the authorized local source graph before synthesis.",
-      "phase": "W8.1/W8.2",
-      "review_status": "Group 17 installed report compatibility review."
+      "current_sha256": "6fd88f30523204e58bbe72370321d45e183e6cdfd740fdc6847beac0f5e4a503",
+      "reason": "U02a safe paths and U01c forced-final sanitization retained. U03l adds trusted neutral report/chat mode, strict failures, bounded evidence sidecar and scope-bound pinned follow-up context while preserving legacy behavior. U07g explicit connected inherited report operation/native evidence and protected app integration; legacy defaults/loops/notices retained. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. Connected report follow-up preserves original evidence and adds isolated one-shot shared-budget history; owned PDF retains original bytes with protected revision-bound reads. W5.4/W5.5 Reopen the matching report or conversation and preserve the saved result across missing replies and competing requests. W7.2/W2.2 Preserve document evidence and prevent omitted PDF pages or out-of-scope citations. W8.1/W8.2 Recognize individual Flash tool requests in installed connected reports and reserve time for cited writing. Check paired native observations against the authorized local source graph before synthesis. W8.5 carries selected occurrence origins into report instructions and checks new claims about reactions. Connected research outlines omit uninspected facts and use separate writing instructions to respect requested lengths and quotation limits. Connected follow-ups retrieve explicitly requested native records under fresh access checks before synthesis. W8.5 separates full briefs from bounded graph searches, scopes sections and reconciles inspection claims against actual lookups. Round 1 preserves report failure stages and verifies tool boundaries and inspected citations before publication. Explicit follow-up lookups preserve complete bounded native records and their citation markers. Round 3 keeps the connected report tool registry consistent with the evidence and research contracts.",
+      "phase": "W8.5",
+      "review_status": "Group 18 personal testing. Retain historical reports and source attribution."
     },
     {
       "imported_path": "backend/app/services/simulation_config_generator.py",
@@ -173,10 +181,10 @@
     {
       "imported_path": "backend/app/utils/file_parser.py",
       "original_sha256": "f1adfdda1a6674ad7af76dc95a9b76f388470098e4cf514be908440c4167c398",
-      "current_sha256": "53b968c535f1390ff87c1f2108612972d86adbc996ea2e89ac2bc3e88a3eea9f",
-      "reason": "Bound source bytes/PDF pages/extracted text/multifile results; safe classified errors, BOM decoding and progress-guaranteed bounded chunking. Native parser isolation remains separate. U13a adds bounded DOCX extraction through a fixed standard-library sibling while retaining the five-field saved parser contract and existing formats. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W7.2 enables one optional owned Windows OCR recovery for eligible scanned PDF uploads with bounded recognition and verified original bytes. W7.2/W2.2 Preserve document evidence and prevent omitted PDF pages or out-of-scope citations.",
-      "phase": "W7.2/W2.2",
-      "review_status": "Group 08 document evidence review."
+      "current_sha256": "68c4aef43bfc808d5e0d045931827771fa6bfc20833aa767c98b1ef0e79fadb4",
+      "reason": "Bound source bytes/PDF pages/extracted text/multifile results; safe classified errors, BOM decoding and progress-guaranteed bounded chunking. Native parser isolation remains separate. U13a adds bounded DOCX extraction through a fixed standard-library sibling while retaining the five-field saved parser contract and existing formats. NexaWeave canonical package/configuration and ordinary display names; reviewed derived source change preserving legal/provenance and persisted v1 identities. W7.2 enables one optional owned Windows OCR recovery for eligible scanned PDF uploads with bounded recognition and verified original bytes. W7.2/W2.2 Preserve document evidence and prevent omitted PDF pages or out-of-scope citations. W8.5 preserves Latin spacing and recovers a single omitted line in clean mixed scans.",
+      "phase": "W8.5",
+      "review_status": "Group 18 mixed-language scan review."
     },
     {
       "imported_path": "backend/app/utils/llm_client.py",
@@ -262,10 +270,10 @@
     {
       "imported_path": "backend/scripts/run_parallel_simulation.py",
       "original_sha256": "e1ee10de9a4599a8b18d01f0678f9f9caf4e0846c2355f302aaf0d56ed95e942",
-      "current_sha256": "b994caa05dcc46fc2fd8217c92efef2ba8ee5531dfb8fbde04bd68a89b6c42d5",
-      "reason": "Delegate file IPC to shared bounded transport, preserving parallel platform selection, interview dispatch and availability status flags. U03m defers native/CLI setup to execution, closes owned environments, and supplies a trusted injected native session without changing inherited action algorithms. U03n uses an explicit trusted neutral Reddit graph seam for honestly partial native profiles; legacy loader remains unchanged. U07a trusted opt-in initial native follows, full-minute local eligibility/probability and initial-event trace cursor; missing controls/direct CLI defaults preserved. U07f shared whole-batch seed admission, sequential native response/post/trace-proven execution, exact repeated/interleaved seed preservation and initial trace cursor; autonomous loops/catalogs unchanged; installed execution preferred with trusted legacy fallback. W4.2 adds trusted opt-in first-round capture hooks and deadline-bound trace projection; ordinary action algorithms and CLI defaults are retained. Capture-only runner position is forwarded through the existing owned W4.2 boundary when explicitly enabled. W4.3 extracts existing platform action trace reads. Issue #106 shares the native round step among both legacy loops and the opt-in paired checkpoint scheduler. W4.6 optionally delivers the selected native Twitter seed before Reddit decisions after the reviewed completed-round delay, retaining the existing round-zero transfer and bridge-off behavior. W5.1/W5.2/W3.1 Prevent an inherited standalone simulation from silently launching an unbound hosted client. W3.4/W3.3 Correlate each guided reply with its own actor, platform, prompt and new event. W1.6/W1.5/W2.1 Record verified native action outcomes and scheduled exposures with protected run identity. W4.1/W4.4 Apply one reviewed paired turn exclusion after the natural draw, leaving transfer delivery and round boundaries intact.",
-      "phase": "W4.1/W4.4",
-      "review_status": "Group 11 paired intervention review and native sibling qualification."
+      "current_sha256": "fb4836d0c48b8ddef1647733f27fc9028eb021aafe3b78e4e94465ed63e8a97a",
+      "reason": "Delegate file IPC to shared bounded transport, preserving parallel platform selection, interview dispatch and availability status flags. U03m defers native/CLI setup to execution, closes owned environments, and supplies a trusted injected native session without changing inherited action algorithms. U03n uses an explicit trusted neutral Reddit graph seam for honestly partial native profiles; legacy loader remains unchanged. U07a trusted opt-in initial native follows, full-minute local eligibility/probability and initial-event trace cursor; missing controls/direct CLI defaults preserved. U07f shared whole-batch seed admission, sequential native response/post/trace-proven execution, exact repeated/interleaved seed preservation and initial trace cursor; autonomous loops/catalogs unchanged; installed execution preferred with trusted legacy fallback. W4.2 adds trusted opt-in first-round capture hooks and deadline-bound trace projection; ordinary action algorithms and CLI defaults are retained. Capture-only runner position is forwarded through the existing owned W4.2 boundary when explicitly enabled. W4.3 extracts existing platform action trace reads. Issue #106 shares the native round step among both legacy loops and the opt-in paired checkpoint scheduler. W4.6 optionally delivers the selected native Twitter seed before Reddit decisions after the reviewed completed-round delay, retaining the existing round-zero transfer and bridge-off behavior. W5.1/W5.2/W3.1 Prevent an inherited standalone simulation from silently launching an unbound hosted client. W3.4/W3.3 Correlate each guided reply with its own actor, platform, prompt and new event. W1.6/W1.5/W2.1 Record verified native action outcomes and scheduled exposures with protected run identity. W4.1/W4.4 Apply one reviewed paired turn exclusion after the natural draw, leaving transfer delivery and round boundaries intact. W8.5 optionally keep one sampling slot for a positive fractional quota. Preserve old plans and actor eligibility. R12 uses the admitted clock for the opening record and retains the planned horizon across checkpoint cuts.",
+      "phase": "W8.5",
+      "review_status": "R12 local candidate. Opening horizon and checkpoint verification."
     },
     {
       "imported_path": "backend/scripts/run_reddit_simulation.py",
@@ -369,8 +377,8 @@
     {
       "imported_path": "frontend/src/App.vue",
       "original_sha256": "f183bcfb3900c3624490cacda0959b9f1106c7df00f4f51039177f1253766fc1",
-      "current_sha256": "e418156d2ce494ca5dfe15692c25fad93062c6ba5fe371ffe7ef537dda2695c4",
-      "reason": "W8.3 Add offline legal and third-party notices to the shared application shell on 23 December 2026.",
+      "current_sha256": "adebb1e47d94044704db7e5684c96568420f540b0d16e9e16e59f4f2766be21d",
+      "reason": "W8.3 Add offline legal and third-party notices to the shared application shell on 23 December 2026. Round 3 aligns the application shell with Workbench theme and workspace navigation.",
       "phase": "W8.3",
       "review_status": "Distribution candidate pending verification."
     },

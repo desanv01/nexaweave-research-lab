@@ -23,6 +23,8 @@ localeSource = localeSource.replace(/import languages from [^\n]+/, `const langu
 localeSource = localeSource.replace(/import\.meta\.glob\([^\n]+\)/, JSON.stringify(localeFiles)).replace(/from (['"])(vue|vue-i18n)\1/g, (_m, _q, name) => `from ${JSON.stringify(import.meta.resolve(name))}`)
 const localeUrl = `data:text/javascript;base64,${Buffer.from(localeSource).toString('base64')}`, sharedLocale = await import(localeUrl)
 async function compile(path, replacements = {}) {
+  if (path.endsWith('/ResearchWorkbench.vue')) replacements['../components/workbench/AllowanceReview.js'] =
+    new URL('./allowance-render-fixture.mjs', import.meta.url).href
   const file = new URL(path, import.meta.url)
   const { descriptor } = parse(readFileSync(file, 'utf8'), { filename: file.pathname })
   const compiled = compileScript(descriptor, { id: path, inlineTemplate: true, genDefaultAs: '__component' })
@@ -101,6 +103,59 @@ test('real request-derived result is text; keyboard-operable citation selection 
     inspector.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await settle()
     assert.equal(document.activeElement, button); assert.equal(button.getAttribute('aria-expanded'), 'false')
   } finally { mounted.cleanup(); client.disconnect() }
+})
+test('switching from directed to common clears the old result and shows both original arrows', async () => {
+  const graphData = { graph_id: 'graph_1', nodes: [
+    { uuid: 'first', name: 'Mira' }, { uuid: 'other', name: 'Yan' }, { uuid: 'middle', name: 'Riverside' },
+  ] }
+  const calls = []
+  async function readPath(query) {
+    calls.push(query)
+    const scope_coverage = { scanned: 2, truncated: false }
+    if (!query.path_mode) return { path_status: 'no_path_in_scan', path: null, scope_coverage }
+    const hops = ['first', 'other'].map(id => ({
+      provider_id: id, source_node_id: id, target_node_id: 'middle', name: 'WORKS_FOR',
+      fact: id, citations: [{ evidence_id: id, source_name: 'Staff list', excerpt: id, declared_page: 1 }],
+    }))
+    return { path_status: 'found', scope_coverage, rank_basis: 'shared_neighbor_edge_id_order',
+      path: { intermediate_node_id: 'middle', hops } }
+  }
+  const mounted = mount({ render: () => h(twoHop.component, { graphData, readPath, resetVersion: 0, locale: 'en' }, {
+    nodes: ({ choose }) => h('button', { id: 'pick', onClick() { choose('source', 'first'); choose('target', 'other') } }),
+  }) })
+  const find = selector => mounted.root.querySelector(selector)
+  try {
+    find('#pick').click(); await settle()
+    find('button[type=submit]').click(); await settle()
+    assert.match(find('.feedback').textContent, /No two-hop path/)
+    find('input[value=shared_neighbor]').click(); await settle()
+    assert.equal(find('.feedback').textContent.trim(), '')
+    find('button[type=submit]').click(); await settle()
+    assert.equal(calls[0].path_mode, undefined)
+    assert.equal(calls[1].path_mode, 'shared_neighbor')
+    assert.deepEqual([...mounted.root.querySelectorAll('.hops h4')].map(el => el.textContent),
+      ['Mira → Riverside', 'Yan → Riverside'])
+    assert.equal(mounted.root.querySelectorAll('.hops .citations blockquote').length, 2)
+    assert.match(find('.feedback').textContent, /does not establish a directed path/)
+  } finally { mounted.cleanup() }
+})
+test('an unsupported question has a visible decision and collapsed, inspectable candidates', async () => {
+  for (const locale of ['en', 'ms', 'zh']) {
+    const result = { ...researchResult(), query: 'Renovation budget?', matching_source_indices: [] }
+    const mounted = mount(evidence.component, { result, locale })
+    try {
+      const decision = mounted.root.querySelector('.relevance')
+      assert.ok(decision.textContent.includes(result.query))
+      if (locale === 'en') assert.match(decision.textContent, /Insufficient support/)
+      const details = mounted.root.querySelector('.claim').closest('details')
+      assert.equal(details.open, false)
+      details.querySelector('summary').click()
+      assert.equal(details.open, true)
+      details.querySelector('.references button').click()
+      await settle()
+      assert.equal(mounted.root.querySelector('.excerpt').textContent, malicious)
+    } finally { mounted.cleanup() }
+  }
 })
 test('localized unavailable passage has no fabricated excerpt', async () => {
   const result = researchResult(); result.source_claims[0].citations = []; result.source_claims[0].unavailable_evidence_ids = [uuid]; result.resolved_citations = 0; result.unavailable_citations = 1
@@ -685,7 +740,7 @@ test('actual route checks reader access before each dossier export and cleans UR
       assert.equal(calls.length, 2); assert.ok(calls[1].url.endsWith('/api/graph/dossier/graph_1'))
       assert.equal(blobs.length, 0); assert.equal(clicks.length, 0)
       const exports = mounted.root.querySelector('.dossier-export'); assert.ok(exports)
-      exports.querySelector('button').click(); await settle()
+      exports.querySelector('button').click(); await waitForRoute(() => clicks.length === 1)
       assert.equal(clicks[0].filename, 'nexaweave-evidence-dossier.md'); assert.equal(calls.length, 2)
       assert.deepEqual(checks, [0])
       const mdBytes = new Uint8Array(await blobs[0].arrayBuffer())
@@ -693,6 +748,16 @@ test('actual route checks reader access before each dossier export and cleans UR
       assert.equal(exports.querySelector('button').textContent, copyFor('zh').exports.markdown)
       assert.equal(clicks.length, 1); assert.equal(calls.length, 2); assert.deepEqual(checks, [0])
       exports.querySelectorAll('button')[1].click(); await settle()
+      assert.equal(clicks.length, 1)
+      assert.deepEqual(checks, [0])
+      assert.equal(exports.querySelector('.queue-send').disabled, true)
+      await new Promise(resolve => setTimeout(resolve, 1050))
+      await settle()
+      assert.equal(clicks.length, 1)
+      assert.deepEqual(checks, [0])
+      assert.deepEqual(revoked, ['blob:route-1'])
+      exports.querySelector('.queue-send').click()
+      await waitForRoute(() => clicks.length === 2)
       assert.equal(clicks[1].filename, 'nexaweave-evidence-dossier.json'); assert.equal(calls.length, 2)
       assert.deepEqual(checks, [0, 1])
       const dto = JSON.parse(await blobs[1].text()); assert.deepEqual(mdBytes, new TextEncoder().encode(dto.markdown))

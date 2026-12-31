@@ -19,6 +19,13 @@ from datetime import datetime
 from typing import Dict, Any, Optional
 
 
+def planned_rounds(config: Dict[str, Any], max_rounds: Optional[int] = None) -> int:
+    """Count complete decision rounds. Setup is logged separately as round zero."""
+    timing = config.get("time_config", {})
+    rounds = timing.get("total_simulation_hours", 72) * 60 // timing.get("minutes_per_round", 30)
+    return min(rounds, max_rounds) if max_rounds is not None and max_rounds > 0 else rounds
+
+
 class PlatformActionLogger:
     """单平台动作日志记录器"""
     
@@ -89,13 +96,13 @@ class PlatformActionLogger:
         with open(self.log_path, 'a', encoding='utf-8') as f:
             f.write(json.dumps(entry, ensure_ascii=False) + '\n')
     
-    def log_simulation_start(self, config: Dict[str, Any]):
+    def log_simulation_start(self, config: Dict[str, Any], *, max_rounds: Optional[int] = None):
         """记录模拟开始"""
         entry = {
             "timestamp": datetime.now().isoformat(),
             "event_type": "simulation_start",
             "platform": self.platform,
-            "total_rounds": config.get("time_config", {}).get("total_simulation_hours", 72) * 2,
+            "total_rounds": planned_rounds(config, max_rounds),
             "agents_count": len(config.get("agent_configs", [])),
         }
         
@@ -263,12 +270,12 @@ class ActionLogger:
         with open(self.log_path, 'a', encoding='utf-8') as f:
             f.write(json.dumps(entry, ensure_ascii=False) + '\n')
     
-    def log_simulation_start(self, platform: str, config: Dict[str, Any]):
+    def log_simulation_start(self, platform: str, config: Dict[str, Any], *, max_rounds: Optional[int] = None):
         entry = {
             "timestamp": datetime.now().isoformat(),
             "platform": platform,
             "event_type": "simulation_start",
-            "total_rounds": config.get("time_config", {}).get("total_simulation_hours", 72) * 2,
+            "total_rounds": planned_rounds(config, max_rounds),
             "agents_count": len(config.get("agent_configs", [])),
         }
         

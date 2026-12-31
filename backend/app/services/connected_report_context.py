@@ -329,9 +329,12 @@ def freeze_context(observations, read_facade, payload, *, deadline=None, tick=No
         if (type(payload) is dict and payload.get('schema_version') == 2
                 and type(read_facade) is KnowledgeReadFacade and read_facade._client_factory is None
                 and not read_facade.has_parent_verification_session()):
-            limit = time.monotonic() + 15
+            # A cold managed interpreter can take longer than the 15 s
+            # in-memory validation budget. Retain the earlier caller deadline.
+            limit = time.monotonic() + 45
             deadline = limit if deadline is None else min(deadline, limit)
-            stack.enter_context(read_facade.parent_verification_session(deadline=deadline, tick=tick))
+            stack.enter_context(read_facade.parent_verification_session(
+                deadline=deadline, tick=tick, page_seconds=40))
         try:
             with _snapshot_context(observations, read_facade, payload, deadline=deadline, tick=tick,
                                    completed_event=completed_event) as context:
@@ -351,7 +354,10 @@ def _snapshot_context(observations, read_facade, payload, *, deadline=None, tick
     selected_event = type(payload) is dict and 'native_event' in payload
     activity = type(payload) is dict and 'activity' in payload
     if multiple or selected_event or activity:
-        refusal_deadline = time.monotonic() + 15
+        from .knowledge_read_facade import KnowledgeReadFacade
+        installed = (multiple and type(read_facade) is KnowledgeReadFacade
+                     and read_facade._client_factory is None and read_facade.has_parent_verification_session())
+        refusal_deadline = time.monotonic() + (45 if installed else 15)
         deadline = refusal_deadline if deadline is None else min(deadline, refusal_deadline)
         caller_tick = tick
         # Checking each in-memory record must not open a new database

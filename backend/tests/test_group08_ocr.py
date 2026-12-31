@@ -90,6 +90,32 @@ def test_chinese_margin_crop_and_fragment_reconstruction():
     assert file_parser._scanned_chinese_lines(page, "图\n雪\n") == "图\n雪\n"
 
 
+def test_mixed_scan_recovers_only_one_unambiguous_gap():
+    words = [(0, 2, 32, 16, "Book", 0, 0, 0), (34, 2, 60, 16, "desk", 0, 0, 1),
+             (0, 83, 40, 96, "Buku", 1, 0, 0)]
+    page = SimpleNamespace(rect=SimpleNamespace(width=100, height=100), get_text=lambda _: words)
+    text = file_parser._scanned_chinese_lines(page, "Book desk\nBuku\n")
+    assert text == "Book desk\nBuku\n"
+    bands = [(0, 20), (40, 60), (80, 100)]
+    data = bytearray(b"\xff" * 10000)
+    for y in range(40, 60):
+        data[y * 100 + 30] = 0
+
+    def read(strip, width, height):
+        assert (width, height) == (41, 60)
+        assert strip.count(0) == 20
+        return "还书处\n"
+
+    args = (page, text, bytes(data), 100, 100, bands)
+    assert file_parser._recover_scan_line(*args, read) == "Book desk\n还书处\nBuku\n"
+    for invalid in ("", "A\nB"):
+        with pytest.raises(file_parser.UnreadableScanError):
+            file_parser._recover_scan_line(*args, lambda *_: invalid)
+    words.pop()
+    with pytest.raises(file_parser.UnreadableScanError):
+        file_parser._recover_scan_line(*args, read)
+
+
 def test_mixed_render_only_recognizes_uncovered_pixels(monkeypatch, tmp_path):
     with pymupdf.open() as doc:
         page = doc.new_page(width=216, height=216)

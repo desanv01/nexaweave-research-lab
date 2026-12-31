@@ -67,7 +67,7 @@ PG_REGRESSIONS = (
     ROOT / 'services/knowledge/tests/test_preparation_store.py',
 )
 HOSTED_COUNTS = {
-    'test_actor_store.py': 8,
+    'test_actor_store.py': 9,
     'test_native_launch_store.py': 9,
     'test_native_launch_budget.py': 2,
     'test_temporal_connected_launch.py': 2,

@@ -318,7 +318,11 @@ def test_generation_reuses_verified_tuple_keeps_fresh_fences_and_checks_final_le
     content=dict(zip((file['name'] for file in dto['manifest']['files']),raws))
     content['turn.json']=encoded(dict(identity=identity,publication_proof_scope='external_current_receipt_and_head'))
     content['retrieval_evidence.json']=bundle['retrieval_evidence.json']
-    content['tool_trace.json']=encoded(dict(schema_version=1,executed=[]))
+    from app.services.connected_report_tools import RecordedNativeEvents, stable_native_observation
+    params = dict(platform='twitter', offset=0, limit=1)
+    observation = RecordedNativeEvents(row.frozen['context'])(params)
+    content['tool_trace.json']=encoded(dict(schema_version=1,executed=[
+        dict(tool='recorded_native_events', parameters=params, observation=stable_native_observation(observation))]))
     leases=[]
     @contextmanager
     def files(*args):

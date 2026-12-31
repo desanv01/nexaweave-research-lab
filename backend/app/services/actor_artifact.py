@@ -17,7 +17,8 @@ def result(record):
         item = dict(outcome)
         if command:
             item['command_id'] = command
-            item['request_reference'] = str(uuid5(UUID(record['attempt_id']), f'request-v1:actor:{command}:1'))
+            if not outcome.get('predispatch'):
+                item['request_reference'] = str(uuid5(UUID(record['attempt_id']), f'request-v1:actor:{command}:1'))
         slots.append(item)
     roster = plan['recipients']
     counts = {state: sum(slot['state'] == state for slot in slots)

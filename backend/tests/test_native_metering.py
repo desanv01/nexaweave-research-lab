@@ -368,6 +368,28 @@ def test_flash_preparation_requires_newly_reviewed_terms_and_original_owner(tmp_
         (host.principal, host.account_id, row.operation_id, row.budget_attempt_id)}
 
 
+def test_hosted_output_has_independent_token_and_byte_checks():
+    from app.services.native_launch_models import SharedCallBoundary
+    boundary = SharedCallBoundary(dict(max_calls=32, max_input_bytes=65536,
+                                      max_output_tokens=1024, max_run_seconds=600))
+    message = SimpleNamespace(model_dump=lambda **kw: {"content": "图书馆" * 180})
+    choice = SimpleNamespace(message=message, finish_reason="stop")
+    reply = SimpleNamespace(choices=[choice], model_dump_json=lambda: "{}")
+    for count in [None, False, -1, 0, 1025, "100"]:
+        reply.usage = SimpleNamespace(completion_tokens=count)
+        with pytest.raises(NativeModelBoundExceeded):
+            boundary.accept(reply, None, hosted=True)
+    reply.usage.completion_tokens = 1024
+    assert boundary.accept(reply, None, hosted=True) is reply
+    choice.finish_reason = "length"
+    with pytest.raises(NativeModelBoundExceeded):
+        boundary.accept(reply, None, hosted=True)
+    choice.finish_reason = "stop"
+    message.model_dump = lambda **kw: {"content": "a" * 21000}
+    with pytest.raises(NativeModelBoundExceeded):
+        boundary.accept(reply, None, hosted=True)
+
+
 def test_hosted_never_falls_back_to_direct_backend_or_loopback(flash):
     backend = ManagedHostedNativeBackend(research_transport.FLASH, flash.terms)
     assert backend.configured()

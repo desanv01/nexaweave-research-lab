@@ -149,6 +149,38 @@ test('immutable plan, signed64 canonical ceiling, completed receipt and external
   const done = finished().turn; assert.equal((await validateConnectedFollowupResult(done, context(planned))).receipt.semantic_support_status, 'not_reviewed')
   for (const mutate of [v => v.options.question = 'changed', v => v.history.head_sha256 = hash, v => v.receipt.manifest_sha256 = hash, v => v.published_history_head_sha256 = hash, v => v.manifest.files[1].size++]) { const bad = json(done); mutate(bad); await assert.rejects(validateConnectedFollowupResult(bad, context(planned)), error('invalid_reply')) }
 })
+test('reopen a hosted answer with generation disabled without granting a new start', async () => {
+  const completed = finished().turn
+  const offline = json(completed)
+  offline.authorization = { model_calls_enabled: false, budget_configured: false }
+  assert.ok(offline.ceiling_microusd > 0)
+  const id = followupIdentity(offline)
+  const calls = []
+  const client = channel(async url => {
+    calls.push(url)
+    return envelope(url.includes('/read/') ? { schema_version: 1, turn: offline, content: answer } : offline)
+  })
+  const saved = await client.status(id)
+  assert.deepEqual(saved.authorization, offline.authorization)
+  assert.equal(saved.receipt_sha256, completed.receipt_sha256)
+  assert.equal((await client.read(id, saved)).content, answer)
+  assert.equal((await validateConnectedFollowupResult(offline, context(completed))).ceiling_microusd, completed.ceiling_microusd)
+  const disabled = turn()
+  disabled.authorization = offline.authorization
+  await assert.rejects(channel(async url => { calls.push(url); return envelope(disabled) }).start(followupIdentity(disabled), disabled),
+    e => e.code === 'turn_conflict' && e.requestSent === false)
+  assert.equal(calls.length, 2)
+  for (const bad of [
+    { ...offline, authorization: { model_calls_enabled: true, budget_configured: false } },
+    { ...offline, receipt_sha256: hash },
+    { ...offline, ceiling_microusd: offline.ceiling_microusd + 1 }
+  ]) await assert.rejects(validateConnectedFollowupResult(bad, context(completed)), error('invalid_reply'))
+  const noCeiling = turn()
+  noCeiling.ceiling_microusd = null
+  rehashTurn(noCeiling)
+  noCeiling.authorization = { model_calls_enabled: false, budget_configured: true }
+  await assert.rejects(validateConnectedFollowupResult(noCeiling, context(noCeiling)), error('invalid_reply'))
+})
 test('answer and complete conversation export validate bytes, current-null proof and admitted references', async () => {
   const { turn: done, files } = finished()
   assert.equal((await validateConnectedFollowupRead({ schema_version: 1, turn: done, content: answer }, context(done))).content, answer)

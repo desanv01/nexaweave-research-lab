@@ -11,6 +11,8 @@ globalThis.crypto ||= webcrypto
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:5173/research' })
 for (const name of ['window', 'document', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Document', 'ShadowRoot']) globalThis[name] = name === 'window' ? dom.window : dom.window[name]
 const { createApp, h, nextTick, reactive } = await import('vue')
+const { allowanceGate } = await import('../src/components/workbench/AllowanceReview.js')
+const { mockSpendingGate } = await import('./allowance-render-fixture.mjs')
 const file = new URL('../src/components/workbench/ConnectedFollowup.vue', import.meta.url)
 const { descriptor } = parse(readFileSync(file, 'utf8'), { filename: file.pathname })
 const compiled = compileScript(descriptor, { id: 'connected-followup', inlineTemplate: true, genDefaultAs: '__component' })
@@ -47,7 +49,7 @@ function complete(turnId = uid(40), parent = null) {
 }
 function mount(initial = {}) {
   const props = reactive({ methods: { status: async () => planned(), clear: () => {} }, selection: null, connected: true, busy: false, displayGraphId: 'graph_1', resetVersion: 0, locale: 'en', ...initial })
-  const root = document.createElement('div'); document.body.append(root); const app = createApp({ setup: () => () => h(component, props) }); app.mount(root); let mounted = true
+  const root = document.createElement('div'); document.body.append(root); const app = createApp({ setup: () => () => h(component, props) }); app.provide(allowanceGate, mockSpendingGate); app.mount(root); let mounted = true
   return { props, root, cleanup() { if (mounted) { mounted = false; app.unmount(); root.remove() } } }
 }
 async function waitFor(predicate) { const end = Date.now() + 2000; do { await nextTick(); if (predicate()) return; await new Promise(r => setImmediate(r)) } while (Date.now() < end); assert.ok(predicate(), 'bounded mounted condition did not complete') }
@@ -57,6 +59,30 @@ async function recover(m, value) { input(m, '#followup-recovery-id', value.turn_
 test('manual older-turn recovery is selection-free and never exposes Start', async () => {
   const known = planned(), m = mount({ methods: { status: async () => known, clear: () => {} } })
   try { await recover(m, known); assert.equal(m.root.querySelector('.followup-start'), null); assert.ok(m.root.textContent.includes(known.history.head_sha256)); assert.ok(m.root.textContent.includes(connectedFollowupsCopyFor('en').recovered)); for (const locale of ['en', 'zh', 'ms']) { m.props.locale = locale; await nextTick(); assert.ok(m.root.textContent.includes(connectedFollowupsCopyFor(locale).title)) } } finally { m.cleanup() }
+})
+test('direct answer save issues one current request per click group and refuses stale access', async () => {
+  const known = complete(), hooks = observeDownloads(), file = known.manifest.files[1]
+  let reads = 0
+  const m = mount({ methods: { status: async () => known, clear: () => {},
+    download: async () => {
+      if (++reads > 1) throw { code: 'unauthorized' }
+      return { schema_version: 1, turn_id: known.turn_id, plan_sha256: known.plan_sha256,
+        receipt_sha256: known.receipt_sha256, artifact: { ...file, mime: 'text/markdown', content_base64: Buffer.from(answer).toString('base64') } }
+    } } })
+  try {
+    await recover(m, known)
+    const save = m.root.querySelector('.followup-save-now')
+    save.click(); save.click()
+    await waitFor(() => hooks.revoked.length === 1)
+    assert.equal(reads, 1)
+    assert.equal(await hooks.created[0].text(), answer)
+    assert.equal(hooks.clicked[0].name, 'answer.md')
+    save.click()
+    await waitFor(() => !m.root.querySelector('.followup-save-now'))
+    assert.equal(reads, 2)
+    assert.equal(hooks.clicked.length, 1)
+    assert.ok(!m.root.textContent.includes(known.turn_id))
+  } finally { m.cleanup(); hooks.restore() }
 })
 test('completed answer stays inert and only an explicit Save with a current child read delivers it', async () => {
   const known = complete(), hooks = observeDownloads(), calls = []
@@ -79,7 +105,10 @@ test('completed answer stays inert and only an explicit Save with a current chil
     assert.equal(m.root.querySelector('.answer script,.answer img,.answer [onerror]'), null)
     const save = await prepare()
     assert.equal(calls.length, 1); assert.equal(hooks.created.length, 0)
-    save.click(); await waitFor(() => hooks.revoked.length === 1)
+    assert.match(m.root.querySelector('.file-receipt').textContent, /Ready for your save request/)
+    save.click(); save.click(); await waitFor(() => hooks.revoked.length === 1)
+    assert.match(m.root.querySelector('.file-receipt').textContent, /Request sent to browser/)
+    assert.ok(m.root.querySelector('.file-receipt').textContent.includes(file.sha256))
     assert.equal(calls.length, 2); assert.deepEqual(calls[1], calls[0])
     assert.deepEqual(hooks.clicked, [{ name: 'answer.md', href: 'blob:owned-1' }])
     assert.deepEqual(hooks.revoked, ['blob:owned-1']); assert.equal(await hooks.created[0].text(), answer)
@@ -91,6 +120,9 @@ test('completed answer stays inert and only an explicit Save with a current chil
     const stale = await prepare()
     withdrawn = true; stale.click()
     await waitFor(() => !m.root.querySelector('.followup-save'))
+    assert.match(m.root.querySelector('.file-receipt').textContent, /Access denied/)
+    assert.ok(!m.root.textContent.includes(known.turn_id))
+    assert.ok(!m.root.textContent.includes(file.sha256))
     assert.equal(calls.length, 5); assert.deepEqual(calls[4], calls[3])
     assert.equal(hooks.created.length, 1); assert.equal(hooks.clicked.length, 1)
     assert.deepEqual(hooks.revoked, ['blob:owned-1'])

@@ -7,6 +7,8 @@ An inventory stored next to the files cannot on its own authenticate them.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import io
 import os
 from pathlib import Path
@@ -15,9 +17,13 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+from threading import Event
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import zipfile
+
+from . import progress
 
 if __package__ == "personal":
     from release import runtime_bundle as runtime
@@ -193,6 +199,24 @@ def _build(source, revision, scratch, env, tools):
     return data, files[GRANTS][1], summary
 
 
+def verify_languages(app):
+    """The rule-based actor generator loads sibling locales on first use.
+
+    Check the same layout during assembly and on reopen. No language files
+    may be resolved relative to the operator's working directory.
+    """
+    try:
+        root = _directory(app / "locales")
+        registry = src.parse_json(_read(root / "languages.json"))
+        for tag in ("en", "ms", "zh"):
+            name = registry[tag]["label"]
+            text = src.parse_json(_read(root / (tag + ".json")))["common"]["language"]
+            if not all(isinstance(value, str) and value.strip() for value in (name, text)):
+                raise ValueError
+    except (KeyError, TypeError, ValueError, OSError, native.InventoryError):
+        raise ValueError("language_assets") from None
+
+
 def _stage(app, data, grants, ocr):
     expected = {}
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -203,6 +227,7 @@ def _stage(app, data, grants, ocr):
     for path, raw in {GRANTS: grants, **ocr}.items():
         _write(app, path, raw)
         expected[path] = src.digest(raw)
+    verify_languages(app)
     return expected
 
 
@@ -254,31 +279,93 @@ def _environment_files(app, uv, env, label):
 def _inventory(app):
     # Directory metadata can settle after a Windows process exits. Discard
     # the entire unstable traversal, never relax the final two-pass equality.
+    boundary = native.boundary(app)
+    baseline = None
     for attempt in range(2):
         try:
-            return _consistent_inventory(app)
+            result = _consistent_inventory(app, baseline)
+            _require(native.boundary(app) == boundary, "installation_changed")
+            return result
         except native.InventoryError as error:
             if attempt or str(error) != "directory_changed":
                 raise
+            baseline = getattr(error, "baseline", None)
+            progress.event("inventory", "retry", reason="directory_changed", fields=error.fields)
+            time.sleep(.35)
+            _require(native.boundary(app) == boundary, "installation_changed")
 
 
-def _consistent_inventory(app):
+def _compare_observations(dirs, entries, after_dirs, after_entries, unstable):
+    if dirs.keys() != after_dirs.keys() or entries.keys() != after_entries.keys():
+        raise native.InventoryError("installation_changed", fields={"paths"})
+    for name, old in entries.items():
+        if old != after_entries[name]:
+            raise native.InventoryError("installation_changed", fields=native.changed_fields(old, after_entries[name]))
+    for name, old in dirs.items():
+        if old != after_dirs[name]:
+            # Identify the changed relative directory without exposing its name.
+            ref = hashlib.sha256(name.encode("utf-8")).hexdigest()[:16]
+            progress.event("inventory", "changed", directory_ref=ref,
+                           fields=native.changed_fields(old, after_dirs[name]))
+        native.check_directory(old, after_dirs[name], unstable)
+
+
+def _hash_inventory(app, entries):
+    """Overlap Windows file opens without relaxing either snapshot or the handle checks."""
+    names = [name for name in entries if name != MANIFEST]
+    stopped = Event()
+
+    def read_batch(batch):
+        result = {}
+        try:
+            for name in batch:
+                if stopped.is_set():
+                    break
+                result[name] = native.read_stable(
+                    app / name, native.MAX_BYTES, lambda: None, expected=entries[name])[0]
+        except BaseException:
+            stopped.set()
+            raise
+        return result
+
+    if len(names) < 256:
+        return read_batch(names)
+    # Only four tasks, even for a full Python installation. Wait for all open
+    # handles to close before returning or allowing the caller to handle an error.
+    workers = 4
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="inventory") as pool:
+        groups = pool.map(read_batch, (names[i::workers] for i in range(workers)))
+        values = {name: digest for group in groups for name, digest in group.items()}
+    return {name: values[name] for name in names}
+
+
+def _consistent_inventory(app, baseline=None):
     # Enumerate independently. Manifest paths never determine what we open.
     root = native.boundary(app)
-    dirs, entries = native.snapshot(app, lambda: None)
-    hashes = {}
-    for name, identity in entries.items():
-        if name != MANIFEST:
-            hashes[name] = native.read_stable(app / name, native.MAX_BYTES,
-                                              lambda: None, expected=identity)[0]
-    _require(root == native.boundary(app) and native.snapshot(app, lambda: None) == (dirs, entries),
-             "installation_changed")
+    unstable = set()
+    progress.event("inventory", "enumerating")
+    dirs, entries = native.snapshot(app, lambda: None, unstable=unstable)
+    if baseline:
+        # Time may have settled between attempts. A path, identity, mode,
+        # link-count or file change during the wait is never retryable.
+        _compare_observations(*baseline, dirs, entries, set())
+    progress.event("inventory", "hashing")
+    hashes = _hash_inventory(app, entries)
+    progress.event("inventory", "rechecking")
+    _require(root == native.boundary(app), "installation_changed")
+    after_dirs, after_entries = native.snapshot(app, lambda: None, unstable=unstable)
+    _compare_observations(dirs, entries, after_dirs, after_entries, unstable)
+    if unstable:
+        error = native.InventoryError("directory_changed", fields=unstable)
+        error.baseline = (dirs, entries)
+        raise error
     return hashes, sorted(dirs)
 
 
 def verify(app: Path) -> dict:
     """Read-only. Does not require build tools or run any installed code."""
     _directory(app)
+    verify_languages(app)
     _directory(app / ".mirofish-release")
     raw = _read(app / MANIFEST)
     document = src.parse_json(raw)

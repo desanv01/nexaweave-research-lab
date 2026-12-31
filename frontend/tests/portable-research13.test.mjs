@@ -210,3 +210,95 @@ test('a lost resume reply reconciles through the catalog without a second write'
     assert.equal(m.find('.open-recovered'),null)
   } finally { m.cleanup() }
 })
+
+const projected = {
+  ...summary, history: 15, omissions: ['incomplete_history'],
+  omission_groups: [
+    { table: 'mf_report.plans', state: 'failed', reason: 'no_completed_output',
+      short_ids: ['123456780001', '123456780002', '123456780003'] },
+    { table: 'mf_preparation.plans', state: 'cancelled', reason: 'no_completed_output',
+      short_ids: ['123456780004'] },
+    { table: 'mf_native_execution.runs', state: 'completed', reason: 'no_recording_seal',
+      short_ids: ['123456780005'] },
+    { table: 'mf_app.investigation_turns', state: 'unresolved', reason: 'no_completed_output',
+      short_ids: ['123456780006'] },
+  ],
+}
+
+test('inspection accepts old summaries but rejects unsupported or contradictory detail before restore', async () => {
+  let value
+  const channel = createTransferChannel({ fetchImpl: async (url) => {
+    assert.ok(url.endsWith('/inspect/graph_a'))
+    return ok(value)
+  } })
+  channel.bind(credentials)
+  for (value of [summary, projected, { ...summary, omission_groups: [] }]) {
+    assert.deepEqual(await channel.request('inspect', { file }), value)
+  }
+  for (const change of [
+    s => { s.scope = 'limited' },
+    s => { s.history = 2 },
+    s => { s.omission_groups = [] },
+    s => { s.omission_groups.push(s.omission_groups[1]) },
+    s => { s.omission_groups[0].table = '__proto__' },
+    s => { s.omission_groups[0].reason = 'no_recording_seal' },
+    s => { s.omission_groups[0].state = 'completed' },
+    s => { s.omission_groups[0].short_ids = ['<script>'] },
+    s => { s.omission_groups[0].action = 'restore' },
+  ]) {
+    value = structuredClone(projected)
+    change(value)
+    await assert.rejects(channel.request('inspect', { file }), { code: 'invalid_reply' })
+  }
+  channel.clear()
+})
+
+test('reopen checks the omission summary against the retained history', async () => {
+  const row = { table:'mf_report.plans', state:'failed', reason:'no_completed_output', owner_id:id(3) }
+  const value = { ...project, history:{ omissions:[row] }, summary: { ...summary, omissions:['incomplete_history'],
+    omission_groups:[{ ...projected.omission_groups[0], short_ids:['000000000003'] }] } }
+  const channel = createTransferChannel({ fetchImpl: async () => ok(value) })
+  channel.bind(credentials)
+  assert.deepEqual(await channel.request('open', {known}), value)
+  value.history.omissions[0].owner_id = id(4)
+  await assert.rejects(channel.request('open', {known}), { code: 'invalid_reply' })
+  channel.clear()
+})
+
+for (const locale of ['en', 'zh', 'ms']) {
+  test(locale + ' lists six inert exclusions, distinguishes missing detail and explicit zero', async () => {
+    let result = projected
+    const calls = []
+    const m = mount(locale, async action => { calls.push(action); return result }, false)
+    const c = transferCopy(locale)
+    try {
+      const field = m.find('#transfer-package')
+      Object.defineProperty(field, 'files', {value: [file]})
+      field.dispatchEvent(new dom.window.Event('change', {bubbles:true}))
+      await settle()
+      m.find('.inspect-zip').click()
+      await settle()
+      const rows = m.root.querySelectorAll('.omission-list li')
+      assert.equal(rows.length, 6)
+      assert.ok(rows[0].textContent.includes(c['mf_report.plans']))
+      assert.ok(rows[0].textContent.includes(c.omittedState_failed))
+      assert.ok(rows[4].textContent.includes(c.no_recording_seal))
+      assert.ok(rows[5].textContent.includes(c.omittedState_unresolved))
+      assert.equal(rows[5].querySelector('bdi').textContent, '12345678…0006')
+      assert.equal(m.find('.omission-list button'), null)
+      assert.equal(m.find('.restore-package').disabled, true)
+      assert.equal(m.find('#transfer-consent').checked, false)
+      result = { ...summary, omissions:['incomplete_history'] }
+      m.find('.inspect-zip').click()
+      await settle()
+      assert.equal(m.find('.omission-list'), null)
+      assert.equal(m.find('.missing-inventory').textContent, c.absentInventory)
+      result = { ...summary, omission_groups:[] }
+      m.find('.inspect-zip').click()
+      await settle()
+      assert.equal(m.find('.missing-inventory'), null)
+      assert.match(m.find('.omission-list').textContent, /0/)
+      assert.deepEqual(calls, ['inspect', 'inspect', 'inspect'])
+    } finally { m.cleanup() }
+  })
+}

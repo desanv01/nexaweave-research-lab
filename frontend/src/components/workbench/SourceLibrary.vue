@@ -1,4 +1,7 @@
 <script setup>
+import { FileReceipt, useDelivery } from './fileDelivery.js'
+import { PassagePositions, highlightedParts, passagePositions } from './passageDetails.js'
+import { readerCopy } from '../../i18n/evidenceReader.js'
 import { mayDeliver } from '../../api/access14.js'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { documentCopy } from '../../i18n/documentEvidence.js'
@@ -8,9 +11,21 @@ import { copyFor } from '../../i18n/workbench.js'
 import { sourceRevisionRecoveryCopyFor } from '../../i18n/sourceRevisionRecovery.js'
 const props = defineProps({ methods: { type: Object, required: true }, connected: Boolean, busy: Boolean, resetVersion: Number, locale: { type: String, default: 'en' } })
 const emit = defineEmits(['inspected', 'catalog'])
+const reader = computed(() => readerCopy(props.locale))
+const fileJob = useDelivery()
 const copy = computed(() => copyFor(props.locale).sources)
 const recoveryCopy = computed(() => sourceRevisionRecoveryCopyFor(props.locale))
+const catalogStatus = ref('')
+const savedInWindow = computed(() => windowData.value?.sources.some(item =>
+  item.source_revision === receipt.value?.source.source_revision))
 const windowData = ref(null), loadedAt = ref(''), inspected = ref(null), receipt = ref(null)
+const dateFormat = computed(() => new Intl.DateTimeFormat(props.locale, {
+  day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
+}))
+function localTime(value) {
+  const date = Date.parse(value)
+  return Number.isFinite(date) ? dateFormat.value.format(date) : value
+}
 const name = ref(''), draft = ref(''), inputMode = ref('paste'), selectedFile = ref(null), fileInput = ref(null)
 const prepared = ref(null), attempt = ref(null), preparing = ref(false), pending = ref(false), message = ref(''), error = ref('')
 const inspector = ref(null), excerptPanel = ref(null), activePassage = ref(null)
@@ -40,6 +55,13 @@ function inspectPages(page = null) {
 }
 const pageAnalysis = computed(() => originalInfo.value?.analysis || originalInfo.value?.extraction)
 const originalRevision = ref(''), originalInfo = ref(null)
+const originalField = ref(null)
+async function useEdition() {
+  if (disabled.value || !inspected.value) return
+  originalRevision.value = inspected.value.source.source_revision
+  await nextTick()
+  originalField.value?.focus()
+}
 let originalUrl = null, originalAbort = null, originalOperation = null
 let generation = 0, inspectorReturnFocus = null, passageReturnFocus = null
 const disabled = computed(() => !props.connected || props.busy || preparing.value || pending.value)
@@ -66,6 +88,8 @@ function errorText() {
 }
 function clearDraft() { name.value = ''; draft.value = ''; selectedFile.value = null; prepared.value = null; if (fileInput.value) fileInput.value.value = '' }
 function clearAll() {
+  catalogStatus.value = ''
+  fileJob.reset()
   emit('catalog', null)
   originalAbort?.abort(); originalAbort = null
   originalOperation = null
@@ -78,6 +102,7 @@ function clearAll() {
 watch(() => [props.connected, props.resetVersion], clearAll, { flush: 'sync' })
 watch([name, draft, inputMode, selectedFile], () => { prepared.value = null; if (preparing.value) { generation++; preparing.value = false } })
 watch(originalRevision, value => {
+  fileJob.reset()
   originalInfo.value = null
   if (originalOperation && value.trim() !== originalOperation.revision) {
     originalOperation.controller.abort()
@@ -115,16 +140,49 @@ async function read(action, apply, notFoundCode = 'not_found') {
   } catch (e) { if (epoch === generation && props.connected) error.value = e?.code === 'not_found' ? notFoundCode : e?.code || 'invalid_reply' }
   finally { if (epoch === generation) pending.value = false }
 }
+async function publishWindow(data, current) {
+  await validateSourceResult('sourceList', data)
+  if (!current()) return
+  const project = data.sources[0]?.project_id
+  const saved = receipt.value?.source
+  if (project && (inspected.value && inspected.value.source.project_id !== project ||
+      saved && saved.project_id !== project || windowData.value?.sources.some(row => row.project_id !== project))) {
+    throw { code: 'invalid_reply' }
+  }
+  const sources = data.sources.map(source => ({ ...source }))
+  const row = sources.find(item => item.source_revision === saved?.source_revision)
+  if (row && (row.text_sha256 !== saved.text_sha256 || row.source_name !== saved.source_name)) throw { code: 'invalid_reply' }
+  windowData.value = { ...data, sources }
+  loadedAt.value = new Date().toISOString()
+  catalogStatus.value = saved && !row ? 'outside' : ''
+  emit('catalog', sources.map(source => ({ ...source })))
+}
 function load() {
   return read(() => props.methods.list(), async (data, current) => {
-    await validateSourceResult('sourceList', data)
-    if (!current()) return
-    const project = data.sources[0]?.project_id
-    if (project && (inspected.value && inspected.value.source.project_id !== project || receipt.value && receipt.value.source.project_id !== project)) throw { code: 'invalid_reply' }
-    const sources = data.sources.map(source => ({ ...source }))
-    windowData.value = { ...data, sources }; loadedAt.value = new Date().toISOString(); message.value = 'loaded'
-    emit('catalog', sources.map(source => ({ ...source })))
+    await publishWindow(data, current)
+    if (current()) message.value = 'loaded'
   })
+}
+// A receipt proves a write, not membership of the latest 20. Never turn
+// a failed GET into an uncertain write or add an unlisted preparation input.
+async function refreshSaved(epoch) {
+  windowData.value = null
+  emit('catalog', null)
+  if (!props.methods.list) return
+  catalogStatus.value = 'refreshing'
+  const current = () => epoch === generation && props.connected
+  try {
+    const data = await props.methods.list()
+    if (current()) await publishWindow(data, current)
+  } catch (failure) {
+    if (!current()) return
+    if (['unauthorized', 'origin_denied', 'source_denied', 'tombstoned'].includes(failure?.code)) {
+      clearAll()
+      error.value = 'source_denied'
+    } else {
+      catalogStatus.value = 'refreshFailed'
+    }
+  }
 }
 async function visitRecent(row, current) {
   if (disabled.value || !current() || row.kind !== 'source' || row.schema_version !== 1 || !row.fingerprint ||
@@ -189,6 +247,7 @@ async function retain() {
     const project = windowData.value?.sources[0]?.project_id
     if (project && data.source.project_id !== project) throw { code: 'invalid_reply' }
     receipt.value = data; attempt.value = { ...attempt.value, uncertain: false, project_id: data.source.project_id, text_sha256: data.source.text_sha256 }; message.value = 'saved'
+    await refreshSaved(epoch)
   } catch (e) {
     if (epoch !== generation || !props.connected) return
     error.value = e.code || 'invalid_reply'
@@ -216,6 +275,7 @@ async function retainOriginal() {
     receipt.value = data; originalRevision.value = payload.source_revision; originalInfo.value = data
     attempt.value = { ...attempt.value, uncertain: false, project_id: data.source.project_id }
     message.value = 'saved'
+    await refreshSaved(epoch)
   } catch (e) {
     if (epoch === generation && props.connected) {
       error.value = e.code || 'invalid_reply'
@@ -258,11 +318,20 @@ function originalRead() {
   const expectedBinary = { ...originalInfo.value.binary }
   originalAbort?.abort(); originalAbort = new AbortController()
   const controller = originalAbort, signal = controller.signal
+  const job = fileJob.begin('fetching', expectedSource.source_name)
   originalOperation = { controller, revision }
-  return read(() => props.methods.originalRead({ source_revision: revision }, { signal }), async (data, current) => {
+  return read(async () => {
+    try {
+      return await props.methods.originalRead({ source_revision: revision }, { signal })
+    } catch (error) { job.fail(error); throw error }
+  }, async (data, current) => {
+    job.step('checking')
     await validateSourceOriginalResult('sourceOriginalRead', data, { source_revision: revision, project_id: expectedSource.project_id })
     if (!current() || signal.aborted || originalOperation?.controller !== controller || originalRevision.value.trim() !== revision) return
-    if (!await mayDeliver() || !current() || signal.aborted || originalOperation?.controller !== controller || originalRevision.value.trim() !== revision) return
+    job.step('authorizing')
+    const allowed = await mayDeliver()
+    if (!current() || signal.aborted || originalOperation?.controller !== controller || originalRevision.value.trim() !== revision) return
+    if (!allowed) { job.finish('denied'); originalInfo.value = null; return }
     if (!originalInfo.value || originalInfo.value.source.source_revision !== revision
       || Object.keys(expectedSource).some(key => data.source[key] !== expectedSource[key] || originalInfo.value.source[key] !== expectedSource[key])
       || data.binary.media_type !== expectedBinary.media_type || data.binary.sha256 !== expectedBinary.sha256 || data.binary.byte_length !== expectedBinary.byte_length
@@ -271,15 +340,21 @@ function originalRead() {
     if (originalUrl) URL.revokeObjectURL(originalUrl)
     originalUrl = URL.createObjectURL(new Blob([bytes], { type: expectedBinary.media_type }))
     const url = originalUrl
+    let handedOff = false
     try {
       const link = document.createElement('a')
-      link.href = url; link.download = `${revision}.${originalExtension(expectedBinary.media_type)}`; link.click()
+      link.href = url; link.download = revision + '.' + originalExtension(expectedBinary.media_type); link.click()
+      handedOff = true
+      job.finish('requested', { name: link.download, size: bytes.byteLength, sha256: expectedBinary.sha256 })
     } finally {
       if (originalUrl === url) originalUrl = null
-      URL.revokeObjectURL(url)
+      if (handedOff) setTimeout(() => URL.revokeObjectURL(url), 0)
+      else URL.revokeObjectURL(url)
     }
-    message.value = 'saved'
-  }).finally(() => { if (originalOperation?.controller === controller) originalOperation = null })
+  }).finally(() => {
+    if (job.current()) job.finish('interrupted')
+    if (originalOperation?.controller === controller) originalOperation = null
+  })
 }
 function discard() { if (disabled.value) return; generation++; clearDraft(); message.value = ''; error.value = '' }
 const search = ref(''), selectedOnly = ref(false), chosen = ref([]), matches = ref(null)
@@ -310,23 +385,105 @@ function findPassages() {
     matches.value = { rows, scan }
   })
 }
+const excerpts = computed(() => highlightedParts(excerpt.value, search.value))
+const positions = computed(() => passagePositions(inspected.value?.source, activePassage.value, excerpt.value, originalInfo.value))
+function viewPositions() {
+  if (disabled.value || !inspected.value) return
+  originalRevision.value = inspected.value.source.source_revision
+  return originalMetadata()
+}
 async function selectPassage(p, event) { passageReturnFocus = event.currentTarget; activePassage.value = p; await nextTick(); excerptPanel.value?.focus() }
 async function closePassage() { activePassage.value = null; await nextTick(); passageReturnFocus?.focus() }
-async function closeInspection() { inspected.value = null; activePassage.value = null; await nextTick(); inspectorReturnFocus?.focus() }
+async function closeInspection() {
+  inspected.value = null
+  activePassage.value = null
+  await nextTick()
+  const trigger = inspectorReturnFocus?.isConnected && !inspectorReturnFocus.disabled ? inspectorReturnFocus : recoveryButton.value
+  trigger?.focus()
+}
 </script>
 <template>
   <section class="source-library" aria-labelledby="sources-title">
     <header><h2 id="sources-title">{{ copy.title }}</h2><p class="help">{{ copy.intro }}</p></header>
     <p v-if="!connected" class="help">{{ copy.disconnected }}</p>
     <div class="source-actions"><button type="button" :disabled="disabled" @click="load">{{ copy.load }}</button></div>
-    <p id="source-feedback" class="source-feedback" aria-live="polite" aria-atomic="true">{{ feedback }}</p>
-    <div v-if="windowData" class="source-window">
-      <h3>{{ copy.window }}</h3><p>{{ copy.current }} <time>{{ loadedAt }}</time></p><p class="help">{{ copy.stale }}</p>
-      <p v-if="windowData.has_more" class="notice">{{ copy.more }}</p><p v-if="!windowData.sources.length">{{ copy.empty }}</p>
-      <ul class="source-list"><li v-for="source in windowData.sources" :key="source.source_revision">
-        <button type="button" :disabled="disabled" @click="inspect(source, $event)">{{ copy.select }}: {{ source.source_name }}</button>
-        <dl><dt>{{ copy.revision }}</dt><dd class="mono">{{ source.source_revision }}</dd><dt>{{ copy.digest }}</dt><dd class="mono">{{ source.text_sha256 }}</dd><dt>{{ copy.bytes }}</dt><dd>{{ source.byte_length }}</dd><dt>{{ copy.codepoints }}</dt><dd>{{ source.codepoint_length }}</dd><dt>{{ copy.recorded }}</dt><dd><time>{{ source.recorded_at }}</time></dd></dl>
-      </li></ul>
+    <p id="source-feedback" class="source-feedback" :class="{ problem: error || attempt?.uncertain }" aria-live="polite" aria-atomic="true">{{ feedback }}</p>
+    <div v-if="receipt && (!savedInWindow || catalogStatus)" class="saved-edition" role="status">
+      <strong><bdi>{{ receipt.source.source_name }}</bdi></strong>
+      <span>{{ recoveryCopy[catalogStatus] || copy.saved }}</span>
+      <button v-if="!pending" type="button" :disabled="disabled" @click="inspect(receipt.source, $event)">{{ copy.select }}</button>
+    </div>
+    <div v-if="windowData || inspected" class="source-reader">
+      <div v-if="windowData" class="source-window">
+        <h3>{{ copy.window }}</h3>
+        <p>{{ copy.current }} <time :datetime="loadedAt" :title="loadedAt">{{ localTime(loadedAt) }}</time></p>
+        <p class="help">{{ copy.stale }}</p>
+        <p v-if="windowData.has_more" class="notice">{{ copy.more }}</p><p v-if="!windowData.sources.length && !receipt">{{ copy.empty }}</p>
+        <ul class="source-list"><li v-for="source in windowData.sources" :key="source.source_revision">
+          <button type="button" :disabled="disabled"
+            :aria-current="(inspected || receipt)?.source.source_revision === source.source_revision ? 'true' : undefined"
+            @click="inspect(source, $event)">{{ copy.select }}: <bdi>{{ source.source_name }}</bdi></button>
+          <details><summary>{{ reader.edition }} · <bdi>{{ source.source_revision.slice(0, 8) }}</bdi> ·
+            <time :datetime="source.recorded_at" :title="source.recorded_at">{{ localTime(source.recorded_at) }}</time>
+          </summary>
+          <dl><dt>{{ copy.revision }}</dt><dd class="mono">{{ source.source_revision }}</dd><dt>{{ copy.digest }}</dt><dd class="mono">{{ source.text_sha256 }}</dd><dt>{{ copy.bytes }}</dt><dd>{{ source.byte_length }}</dd><dt>{{ copy.codepoints }}</dt><dd>{{ source.codepoint_length }}</dd><dt>{{ copy.recorded }}</dt><dd><time>{{ source.recorded_at }}</time></dd></dl></details>
+        </li></ul>
+      </div>
+      <article v-if="inspected" id="source-inspector" ref="inspector" class="source-inspector" tabindex="-1" aria-labelledby="source-inspector-title" @keydown.esc.stop.prevent="closeInspection">
+        <h3 id="source-inspector-title"><bdi>{{ inspected.source.source_name }}</bdi></h3>
+        <p class="edition-line">{{ reader.edition }} · <time :datetime="inspected.source.recorded_at">{{ localTime(inspected.source.recorded_at) }}</time></p>
+        <details class="edition-details"><summary>{{ copy.revision }} · {{ inspected.source.source_revision.slice(0, 8) }}</summary>
+          <p class="mono">{{ inspected.source.source_revision }}</p><p class="notice">{{ copy.v1ViewNotice }}</p><p>{{ copy.noGraph }}</p>
+        </details>
+        <div v-if="methods.originalMetadata" class="edition-actions">
+          <button type="button" :disabled="disabled" aria-controls="source-original-revision" @click="useEdition">{{ reader.useEdition }}</button>
+        </div>
+        <form v-if="methods.find && inspected.passages.length" @submit.prevent="findPassages" class="passage-search">
+          <fieldset :disabled="disabled">
+            <legend>{{ docs.search }}</legend>
+            <p class="search-boundary">{{ recoveryCopy.editionScope }}</p>
+            <label>{{ docs.query }}<input v-model="search" required maxlength="2000" autocomplete="off"></label>
+            <label>{{ docs.scope }}
+              <select v-model="selectedOnly"><option :value="false">{{ docs.whole }}</option><option :value="true">{{ docs.chosen }}</option></select>
+            </label>
+            <div v-if="selectedOnly" class="scope-list">
+              <label v-for="(p, i) in inspected.passages" :key="p.evidence_id">
+                <input v-model="chosen" type="checkbox" :value="p.evidence_id">
+                {{ p.page ? copy.page + ' ' + p.page : '#' + (i + 1) }} · {{ p.start }}–{{ p.end }}
+              </label>
+            </div>
+            <button type="submit" :disabled="!search.trim() || (selectedOnly && !chosen.length)">{{ docs.run }}</button>
+          </fieldset>
+          <div role="status" aria-live="polite">
+            <p v-if="matches">{{ docs.results }} {{ docs.count }} {{ matches.scan.admitted_passages }} / {{ matches.scan.retained_passages }} ·
+              {{ docs.missing }} {{ matches.scan.retained_passages - matches.scan.admitted_passages }}
+              <strong v-if="matches.scan.uncovered_codepoints">{{ docs.partial }}</strong>
+              <span v-if="!matches.rows.length" class="no-match">{{ docs.empty }}</span>
+            </p>
+          </div>
+          <ol v-if="matches">
+            <li v-for="row in matches.rows" :key="row.passage.evidence_id">
+              <button type="button" :disabled="disabled" @click="selectPassage(row.passage, $event)">
+                {{ docs.open }} <span v-if="row.passage.page">· {{ copy.page }} {{ row.passage.page }}</span>
+                · {{ row.passage.start }}–{{ row.passage.end }}
+              </button>
+              <p>{{ row.preview }}</p>
+            </li>
+          </ol>
+        </form>
+        <details><summary>{{ copy.exact }} </summary><pre class="exact-text">{{ inspected.text }}</pre></details>
+        <h4>{{ copy.passages }}</h4><p v-if="!inspected.passages.length">{{ copy.noPassages }}</p><ol><li v-for="p in inspected.passages" :key="p.evidence_id"><button type="button" :aria-expanded="activePassage?.evidence_id === p.evidence_id" aria-controls="source-excerpt" @click="selectPassage(p, $event)"><span v-if="p.page !== null">{{ copy.page }} {{ p.page }} · </span>{{ p.start }}–{{ p.end }} · <span class="passage-id">{{ p.evidence_id }}</span></button></li></ol>
+        <div v-if="activePassage" id="source-excerpt" ref="excerptPanel" class="source-excerpt" tabindex="-1" @keydown.esc.stop.prevent="closePassage">
+          <h4>{{ inspected.source.source_name }} · {{ reader.edition }} {{ inspected.source.source_revision.slice(0, 8) }}
+            <span v-if="activePassage.page"> · {{ copy.page }} {{ activePassage.page }}</span>
+          </h4>
+          <pre class="excerpt-text"><template v-for="(part, i) in excerpts" :key="i"><mark v-if="i % 2">{{ part }}</mark><template v-else>{{ part }}</template></template></pre>
+          <PassagePositions :positions="positions" :locale="locale" />
+          <button v-if="methods.originalMetadata && originalInfo?.source.source_revision !== inspected.source.source_revision"
+            type="button" :disabled="disabled" @click="viewPositions">{{ reader.positions }}</button>
+          <details open><summary>{{ reader.exact }}</summary><dl><dt>{{ copy.evidence }}</dt><dd class="mono">{{ activePassage.evidence_id }}</dd><dt>{{ copy.offsets }}</dt><dd>{{ activePassage.start }}–{{ activePassage.end }}</dd><dt>{{ copy.page }}</dt><dd>{{ activePassage.page ?? copy.unknownLayout }}</dd><dt>{{ copy.excerptDigest }}</dt><dd class="mono">{{ activePassage.excerpt_sha256 }}</dd></dl></details><button type="button" @click="closePassage">{{ copy.close }}</button></div>
+        <button type="button" @click="closeInspection">{{ copy.close }}</button>
+      </article>
     </div>
     <form class="source-form" @submit.prevent="prepare">
       <fieldset aria-describedby="source-feedback source-file-help" :disabled="disabled || !!attempt?.uncertain"><legend>{{ copy.input }}</legend>
@@ -384,55 +541,39 @@ async function closeInspection() { inspected.value = null; activePassage.value =
         <span v-if="b.kind === 'table_cell'">{{ docs.cells }} · {{ b.table + 1 }} / {{ b.row + 1 }} / {{ b.cell + 1 }}</span>
       </li></ol>
     </details>
-    <div class="source-form"><h3>{{ copy.originalTitle }}</h3><p id="source-original-help" class="help">{{ copy.originalNotice }}</p><label for="source-original-revision">{{ copy.revision }}<input id="source-original-revision" v-model="originalRevision" autocomplete="off" spellcheck="false" aria-describedby="source-original-help source-feedback"></label><div class="source-actions"><button type="button" :disabled="disabled || !methods.originalMetadata" @click="originalMetadata">{{ copy.originalLookup }}</button><button v-if="originalInfo" type="button" :disabled="disabled || !methods.originalRead" @click="originalRead">{{ copy.originalDownload }}</button></div><dl v-if="originalInfo"><dt>{{ copy.inputDigest }}</dt><dd class="mono">{{ originalInfo.binary.sha256 }}</dd><dt>{{ copy.bytes }}</dt><dd>{{ originalInfo.binary.byte_length }}</dd></dl></div>
+    <div class="source-form original-file" role="group" aria-labelledby="source-original-title">
+      <h3 id="source-original-title">{{ copy.originalTitle }}</h3>
+      <p id="source-original-help" class="help">{{ copy.originalNotice }}</p>
+      <label for="source-original-revision">{{ copy.revision }}
+        <input id="source-original-revision" ref="originalField" v-model="originalRevision"
+          autocomplete="off" spellcheck="false" aria-describedby="source-original-help source-feedback">
+      </label>
+      <div class="source-actions">
+        <button type="button" :disabled="disabled || !methods.originalMetadata" @click="originalMetadata">{{ copy.originalLookup }}</button>
+        <button v-if="originalInfo" class="primary" type="button" :disabled="disabled || !methods.originalRead"
+          @click="originalRead">{{ copy.originalDownload }}</button>
+      </div>
+      <dl v-if="originalInfo" aria-live="polite">
+        <dt>{{ copy.name }}</dt><dd><bdi>{{ originalInfo.source.source_name }}</bdi></dd>
+        <dt>{{ copy.inputDigest }}</dt><dd class="mono">{{ originalInfo.binary.sha256 }}</dd>
+        <dt>{{ copy.bytes }}</dt><dd>{{ originalInfo.binary.byte_length }}</dd>
+      </dl>
+    </div>
+    <FileReceipt :row="fileJob.receipt.value" :locale="locale" />
     <div class="source-actions"><button type="button" :disabled="disabled" @click="discard">{{ copy.discard }}</button></div>
     <div v-if="attempt" class="attempt"><h3>{{ attempt.uncertain ? copy.uncertain : copy.revision }}</h3><p>{{ attempt.source_name }}</p><dl><dt>{{ copy.revision }}</dt><dd class="mono">{{ attempt.source_revision }}</dd><dt>{{ copy.inputDigest }}</dt><dd class="mono">{{ attempt.input_sha256 }}</dd></dl><button type="button" :disabled="disabled" @click="inspect(attempt, $event)">{{ copy.inspectAttempt }}</button></div>
     <article v-if="receipt" class="receipt"><h3>{{ copy.receipt }}</h3><p>{{ receipt.source.source_name }}</p><dl><dt>{{ copy.revision }}</dt><dd class="mono">{{ receipt.source.source_revision }}</dd><dt>{{ copy.digest }}</dt><dd class="mono">{{ receipt.source.text_sha256 }}</dd><dt>{{ copy.bytes }}</dt><dd>{{ receipt.source.byte_length }}</dd><dt>{{ copy.codepoints }}</dt><dd>{{ receipt.source.codepoint_length }}</dd><dt>{{ copy.recorded }}</dt><dd><time>{{ receipt.source.recorded_at }}</time></dd></dl><p class="notice">{{ receipt.binary_retained ? docs.saved : copy.flags }}</p><p>{{ copy.noGraph }}</p><h4>{{ copy.extraction }}</h4><p>{{ receipt.binary_retained && receipt.extraction.format === 'pdf' ? (receipt.extraction.ocr_performed ? copy.originalOcrExtraction : copy.originalExtraction) : receipt.extraction.format === 'pdf' ? copy.pdfExtraction : receipt.extraction.format === 'docx' ? copy.docxExtraction : copy.textExtraction }}</p><dl><dt>{{ copy.format }}</dt><dd>{{ receipt.extraction.format }}</dd><dt>{{ copy.inputDigest }}</dt><dd class="mono">{{ receipt.extraction.input_sha256 }}</dd></dl>
       <details v-if="receipt.extraction.blocks"><summary>{{ copy.blocks }} ({{ receipt.extraction.blocks.length }})</summary><ol><li v-for="block in receipt.extraction.blocks" :key="block.ordinal">{{ block.ordinal }} · {{ block.kind }} · {{ block.start }}–{{ block.end }}</li></ol></details>
       <div v-if="receipt.extraction.format === 'pdf'" class="pdf-summary"><dl><dt>{{ copy.pages }}</dt><dd>{{ receipt.extraction.page_count }}</dd><dt>{{ copy.emptyPages }}</dt><dd>{{ receipt.extraction.empty_page_count }}</dd><dt>{{ copy.pagePassages }}</dt><dd>{{ receipt.extraction.declared_passage_count }}</dd></dl><p>{{ copy.pdfEligibility }}</p><details><summary>{{ copy.pageDeclarations }}</summary><ol><li v-for="page in receipt.extraction.pages" :key="page.page">{{ copy.page }} {{ page.page }} · {{ page.start }}–{{ page.end }} · {{ page.empty ? copy.emptyPage : copy.textPage }}</li></ol></details></div><h4>{{ copy.passages }}</h4><ol><li v-for="p in receipt.passages" :key="p.evidence_id"><span v-if="p.page !== null">{{ copy.page }} {{ p.page }} · </span><span class="mono">{{ p.evidence_id }}</span> · {{ p.start }}–{{ p.end }}<p class="mono">{{ p.excerpt_sha256 }}</p></li></ol>
     </article>
-    <article v-if="inspected" id="source-inspector" ref="inspector" class="source-inspector" tabindex="-1" aria-labelledby="source-inspector-title" @keydown.esc.stop.prevent="closeInspection">
-      <h3 id="source-inspector-title">{{ inspected.source.source_name }}</h3><p class="notice">{{ copy.v1ViewNotice }}</p><p>{{ copy.noGraph }}</p><p class="mono">{{ inspected.source.source_revision }}</p>
-      <form v-if="methods.find && inspected.passages.length" @submit.prevent="findPassages" class="passage-search">
-        <fieldset :disabled="disabled">
-          <legend>{{ docs.search }}</legend>
-          <label>{{ docs.query }}<input v-model="search" required maxlength="2000" autocomplete="off"></label>
-          <label>{{ docs.scope }}
-            <select v-model="selectedOnly"><option :value="false">{{ docs.whole }}</option><option :value="true">{{ docs.chosen }}</option></select>
-          </label>
-          <div v-if="selectedOnly" class="scope-list">
-            <label v-for="(p, i) in inspected.passages" :key="p.evidence_id">
-              <input v-model="chosen" type="checkbox" :value="p.evidence_id">
-              {{ p.page ? copy.page + ' ' + p.page : '#' + (i + 1) }} · {{ p.start }}–{{ p.end }}
-            </label>
-          </div>
-          <button type="submit" :disabled="!search.trim() || (selectedOnly && !chosen.length)">{{ docs.run }}</button>
-        </fieldset>
-        <div role="status" aria-live="polite">
-          <p v-if="matches">{{ docs.results }} {{ docs.count }} {{ matches.scan.admitted_passages }} / {{ matches.scan.retained_passages }} ·
-            {{ docs.missing }} {{ matches.scan.retained_passages - matches.scan.admitted_passages }}
-            <strong v-if="matches.scan.uncovered_codepoints">{{ docs.partial }}</strong>
-            <span v-if="!matches.rows.length" class="no-match">{{ docs.empty }}</span>
-          </p>
-        </div>
-        <ol v-if="matches">
-          <li v-for="row in matches.rows" :key="row.passage.evidence_id">
-            <button type="button" :disabled="disabled" @click="selectPassage(row.passage, $event)">
-              {{ docs.open }} <span v-if="row.passage.page">· {{ copy.page }} {{ row.passage.page }}</span>
-              · {{ row.passage.start }}–{{ row.passage.end }}
-            </button>
-            <p>{{ row.preview }}</p>
-          </li>
-        </ol>
-      </form>
-      <details><summary>{{ copy.exact }} </summary><pre class="exact-text">{{ inspected.text }}</pre></details>
-      <h4>{{ copy.passages }}</h4><p v-if="!inspected.passages.length">{{ copy.noPassages }}</p><ol><li v-for="p in inspected.passages" :key="p.evidence_id"><button type="button" :aria-expanded="activePassage?.evidence_id === p.evidence_id" aria-controls="source-excerpt" @click="selectPassage(p, $event)"><span v-if="p.page !== null">{{ copy.page }} {{ p.page }} · </span>{{ p.start }}–{{ p.end }} · {{ p.evidence_id }}</button></li></ol>
-      <div v-if="activePassage" id="source-excerpt" ref="excerptPanel" class="source-excerpt" tabindex="-1" @keydown.esc.stop.prevent="closePassage"><dl><dt>{{ copy.evidence }}</dt><dd class="mono">{{ activePassage.evidence_id }}</dd><dt>{{ copy.offsets }}</dt><dd>{{ activePassage.start }}–{{ activePassage.end }}</dd><dt>{{ copy.page }}</dt><dd>{{ activePassage.page ?? copy.unknownLayout }}</dd><dt>{{ copy.excerptDigest }}</dt><dd class="mono">{{ activePassage.excerpt_sha256 }}</dd></dl><pre class="excerpt-text">{{ excerpt }}</pre><button type="button" @click="closePassage">{{ copy.close }}</button></div>
-      <button type="button" @click="closeInspection">{{ copy.close }}</button>
-    </article>
   </section>
 </template>
 <style scoped>
+.excerpt-text mark { color:#302307; background:#fce7a5; font-weight:650; }
+.source-excerpt { overflow-wrap:anywhere; }
+.passage-id { display:inline-block; vertical-align:bottom; max-width:10ch; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.source-excerpt .excerpt-text { font:1.075rem/1.65 system-ui,sans-serif; max-width:70ch; }
+
 .passage-search fieldset{display:grid;gap:.75rem;min-width:0;padding:1rem;border:1px solid var(--border)}
 .passage-search label{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem}
 .passage-search input,.passage-search select{min-width:0;max-width:100%;padding:.5rem;background:var(--surface);color:inherit;font:inherit}
@@ -447,4 +588,15 @@ async function closeInspection() { inspected.value = null; activePassage.value =
 .analysis summary{cursor:pointer;font-weight:600}
 #source-language{padding:.5rem;max-width:100%;font:inherit;color:inherit;background:var(--surface)}
 .source-library{background:var(--surface);color:var(--ink);padding:24px;border:1px solid var(--border);border-radius:8px;margin-bottom:24px;min-width:0;overflow-wrap:anywhere}.source-library *{box-sizing:border-box}h2{font-size:1.25rem;margin:0 0 12px}h3{font-size:1.1rem;margin:16px 0 8px}h4{font-size:1rem}p{margin:8px 0}.help{color:var(--muted);font-size:.875rem}.source-actions{display:flex;flex-wrap:wrap;gap:12px;margin:16px 0}.source-feedback{min-height:24px}.source-form,.prepared,.attempt,.receipt,.source-inspector{margin-top:20px;padding-top:20px;border-top:1px solid var(--border)}fieldset{padding:0;margin:0;border:0;min-width:0}legend{color:var(--muted)}label{display:flex;flex-direction:column;gap:6px;font-weight:550;min-width:0}input,textarea{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--control-border);border-radius:5px;padding:10px 12px;min-height:44px;width:100%;min-width:0}textarea{resize:vertical}button{font:inherit;font-weight:550;min-height:44px;max-width:100%;padding:10px 16px;border:1px solid var(--control-border);border-radius:5px;color:var(--primary);background:var(--surface);cursor:pointer;overflow-wrap:anywhere;touch-action:manipulation}.primary{background:var(--primary);color:var(--surface)}button:disabled{opacity:.65;cursor:default}button:hover:not(:disabled),button:active:not(:disabled){filter:brightness(.92)}button:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible,.source-inspector:focus,.source-excerpt:focus{outline:3px solid var(--primary);outline-offset:3px}.choices{display:flex;flex-wrap:wrap;gap:16px;margin:16px 0}.choices label{flex-direction:row;align-items:center;min-height:44px}.choices input{width:20px;min-height:20px}.source-list{list-style:none;padding:0;display:grid;gap:16px}.source-list li{padding:16px;border:1px solid var(--border);border-radius:5px;min-width:0}dl{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;margin:12px 0}dt{font-weight:600;color:var(--muted)}dd{margin:0 0 8px;min-width:0}.mono{font:.875rem/1.6 ui-monospace,Consolas,monospace}.notice{border-left:3px solid var(--accent);padding:8px 12px}.exact-text,.excerpt-text{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;max-width:100%;font:inherit;line-height:1.6}.source-excerpt{padding:16px;background:var(--canvas);margin:16px 0}summary{cursor:pointer;min-height:44px;padding:10px 0}ol{padding-left:24px}li{margin-bottom:8px}@media(min-width:768px){dl{grid-template-columns:minmax(120px,1fr) minmax(0,3fr);gap:8px 16px}.source-list{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:480px){.source-library{padding:16px}}@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+.saved-edition {display:flex;align-items:center;flex-wrap:wrap;gap:.5rem 1rem;padding:1rem;color:var(--text);background:var(--canvas);border-inline-start:3px solid var(--primary);border-radius:8px;overflow-wrap:anywhere}
+.saved-edition button {margin-inline-start:auto}
+.source-inspector .edition-line,.search-boundary {font-size:.925rem;line-height:1.5;color:var(--muted);margin:.25rem 0 .65rem}
+.source-inspector .edition-details summary {font-size:.9rem;color:var(--primary)}
+.source-window .source-list {gap:.5rem;grid-template-columns:minmax(0,1fr)}
+.source-window .source-list li {margin:0;padding:.4rem .6rem;border-radius:10px}
+.source-window .source-list li:has([aria-current="true"]) {border-color:var(--primary);box-shadow:inset 3px 0 var(--primary)}
+.source-window .source-list button {text-align:start;width:100%;border-color:transparent;background:transparent;line-height:1.45;padding:.5rem;font-weight:600}
+.source-window .source-list summary {font-size:.85rem;padding:.5rem;color:var(--muted)}
+.source-window .source-list .mono {overflow-wrap:anywhere}
+.source-window .source-list dl {grid-template-columns:minmax(0,1fr)}
 </style>

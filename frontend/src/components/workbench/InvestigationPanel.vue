@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { investigationCopy } from '../../i18n/investigation.js'
+import { researchDecisionCopy } from '../../i18n/researchDecision.js'
 import { mayDeliver } from '../../api/access14.js'
 import { investigationMethods, investigationPayload, investigationReply, investigationAnswer, verifyInvestigationCitations } from '../../api/investigation.js'
 import { originalExtension } from '../../api/sourceLibrary.js'
@@ -13,6 +14,20 @@ const props = defineProps({
   original: Function, disabled: Boolean, locale: { type: String, required: true },
 })
 const t = computed(() => investigationCopy(props.locale))
+const decision = computed(() => researchDecisionCopy(props.locale))
+const editionLabels = {
+  en: ['Use this edition only', 'Effective on', 'Known by', 'These are ranked passages. Check the edition, date and opposing evidence before citing a claim.'],
+  zh: ['仅使用此版本', '生效时间', '获知时间上限', '以下片段按相关度排列。引用前请核实版本、日期和相反证据。'],
+  ms: ['Gunakan edisi ini sahaja', 'Berkuat kuasa', 'Diketahui sehingga', 'Petikan disusun mengikut kerelevanan. Semak edisi, tarikh dan bukti yang bercanggah sebelum memetik dakwaan.']
+}
+const edition = computed(() => editionLabels[props.locale] || editionLabels.en)
+function useInspectedEdition() {
+  const rows = inspected.value?.passages
+  if (!sourceOnly.value || busy.value || !rows?.length || rows.length > 100) return
+  form.restrict = true
+  form.selected = rows.map(row => row.evidence_id)
+}
+const reopened = ref(false)
 const defaults = () => ({
   text: '', method: 'lexical', displays: [], limit: 10, effective: '', known: '',
   round: '', platform: '', start: '', end: '', restrict: false, selected: [],
@@ -28,6 +43,7 @@ const sourceOnly = computed(() => selectedLayers.value.length > 0 && selectedLay
 const hasSimulation = computed(() => selectedLayers.value.some(item => item.layer === 'simulation'))
 const inspected = computed(() => props.inspected?.source?.project_id === catalogue.value?.project_id ? props.inspected : null)
 const canAsk = computed(() => result.value?.status === 'evidence' && result.value.citations.length &&
+  result.value.routes.status !== 'alternatives' &&
   result.value.coverage.every(item => item.layer === 'source'))
 const panes = computed(() => [result.value, comparison.value].filter(Boolean))
 const anchorCount = computed(() => Math.max(0, ...panes.value.map(item => item.citations.length)))
@@ -51,6 +67,7 @@ function cancel() {
 }
 function clearResult() {
   cancel()
+  reopened.value = false
   result.value = comparison.value = null
   turns.value = []
   answer.value = requestId.value = turnId.value = ''
@@ -186,6 +203,7 @@ function reopen(compare) {
       anchor.value = 0
       view.value = 'history'
     } else {
+      reopened.value = true
       result.value = data
     }
   })
@@ -289,7 +307,8 @@ function original(c) {
 }
 function scope(item) {
   const q = item.request, copy = t.value
-  return [q.text, copy[item.status], copy[q.method], item.model, copy.effective + ' ' + item.effective,
+  return [q.text, decision.value.searched + ' ' + item.created_at, copy.method + ' · ' + copy[q.method],
+    item.model, decision.value.recorded + ' · ' + copy[item.status], copy.effective + ' ' + item.effective,
     copy.known + ' ' + item.known, ...item.coverage.map(row => copy[row.layer] + ' ' + row.display_graph_id),
     q.platform, q.round_number != null && copy.round + ' ' + q.round_number, q.source_node_id, q.target_node_id,
     q.evidence_ids && copy.selected + ' × ' + q.evidence_ids.length].filter(Boolean).join(' · ')
@@ -299,13 +318,18 @@ function plain(item, answers) {
   return [copy.report, scope(item), item.operation_id, item.digest, copy.coverage,
     ...item.coverage.map(c => [c.display_graph_id, ...['scanned', 'eligible', 'excluded', 'unknown', 'pending'].map(k => copy[k] + ' ' + c[k]),
       c.truncated ? copy.incomplete_scan : ''].join(' · ')),
-    copy[item.routes.status], ...item.routes.paths.map(p => p.edge_ids.join(' → ') + ' · ' + copy[p.reason]),
+    copy[item.routes.status], ...item.routes.paths.map(p => [copy[p.reason], item.request.source_node_id,
+      '→', p.middle, p.reason === 'shared_neighbor' ? '←' : '→', item.request.target_node_id,
+      ...p.edge_ids].join(' ')),
     ...item.edges.map(e => [e.provider_id, copy[e.layer], e.display_graph_id, e.source_node_id, e.name, e.target_node_id, e.fact,
       e.valid_at, e.invalid_at, e.expired_at, e.evidence_ids.join(' ')].join(' · ')),
     ...item.events.map(e => [copy.simulation, e.platform, e.round, e.actor, e.id, e.run_id, e.branch_id, e.recorded_at, e.content].join(' · ')),
     ...answers.flatMap(a => [a.question, a.references.length ? a.answer : copy.insufficient_evidence, a.references.join(' ')]),
     copy.evidence, ...item.citations.flatMap(c => [c.evidence_id, [c.source_name, c.source_revision,
       c.declared_page && copy.page + ' ' + c.declared_page, c.start + '–' + c.end].filter(Boolean).join(' · '), c.excerpt]),
+    ...(item.source_history?.length ? [copy.sourceHistory, ...item.source_history.flatMap(c =>
+      [c.evidence_id, [c.source_name, c.source_revision, c.source_recorded_at,
+        c.declared_page && copy.page + ' ' + c.declared_page, c.start + '–' + c.end].filter(Boolean).join(' · '), c.excerpt])] : []),
   ].join('\n\n')
 }
 function exportRecord(json) {
@@ -357,6 +381,9 @@ function exportRecord(json) {
           <label><input type="checkbox" v-model="form.restrict" :disabled="!sourceOnly && !form.restrict">
             {{ t.selected }} · {{ inspected?.source.source_name }}
           </label>
+          <button v-if="inspected?.passages?.length" type="button" id="investigation-edition"
+            :disabled="!sourceOnly || busy || inspected.passages.length > 100"
+            @click="useInspectedEdition">{{ edition[0] }} · {{ inspected.source.source_revision.slice(0, 8) }}</button>
           <div class="list" v-if="form.restrict">
             <label v-for="p in inspected?.passages" :key="p.evidence_id">
               <input type="checkbox" v-model="form.selected" :value="p.evidence_id"
@@ -422,12 +449,22 @@ function exportRecord(json) {
       <button v-if="result" type="button" id="investigation-compare" :disabled="busy || !saved || saved === result.operation_id" @click="reopen(true)">{{ t.compare }}</button>
     </div>
     <p id="investigation-status" role="status" aria-live="polite" aria-atomic="true">
-      {{ pending ? t.loading : notice ? t[notice] : result ? t[result.status] : '' }}
+      {{ pending ? t.loading : notice ? t[notice] : result ? (reopened ? decision.previous + ' · ' + decision.recorded + ' · ' : '') + t[result.status] : '' }}
     </p>
     <article v-if="result" id="investigation-result" ref="report">
-      <h3>{{ t.current }}</h3>
-      <p class="scope">{{ scope(result) }}</p>
-      <small>{{ result.operation_id }} · {{ t.revision }} {{ result.project_revision }}</small>
+      <h3>{{ reopened ? decision.previous : t.current }}</h3>
+      <p v-if="reopened" class="archive-notice">{{ decision.warning }}</p>
+      <p class="scope">{{ result.request.text }}</p>
+      <dl class="scope-clock">
+        <div><dt>{{ edition[1] }}</dt><dd><time :datetime="result.effective">{{ result.effective }}</time></dd></div>
+        <div><dt>{{ edition[2] }}</dt><dd><time :datetime="result.known">{{ result.known }}</time></dd></div>
+      </dl>
+      <strong role="status">{{ decision.recorded }} · {{ t[result.status] }}</strong>
+      <details>
+        <summary>{{ t.scope }} · {{ t[result.request.method] }}</summary>
+        <p>{{ scope(result) }}</p>
+        <small>{{ result.operation_id }} · {{ t.revision }} {{ result.project_revision }}</small>
+      </details>
       <details>
         <summary>{{ t.coverage }} · {{ result.hits.length }} / {{ result.request.top_k }}</summary>
         <p v-for="row in result.coverage" :key="row.display_graph_id">
@@ -440,7 +477,7 @@ function exportRecord(json) {
         <small>SHA-256 · {{ result.digest }}</small>
       </details>
       <div v-if="result.conflicts.length" class="scope">
-        <strong>{{ t.competing }}</strong>
+        <strong>{{ reopened ? decision.recorded + ' · ' : '' }}{{ t.competing }}</strong>
         <ul v-for="(group,i) in result.conflicts" :key="i">
           <li v-for="id in group" :key="id">{{ t[edgeIndex.get(id).layer] }} · {{ edgeIndex.get(id).fact }}
             <small>{{ id }}</small>
@@ -454,13 +491,19 @@ function exportRecord(json) {
       </div>
       <section v-show="view === 'evidence'">
         <p class="hint">{{ t.review }}</p>
+        <p v-if="result.hits.length" class="hint">{{ edition[3] }}</p>
         <p v-if="!result.hits.length && !result.events.length">{{ t[result.routes.paths.length ? 'paths' : result.status] }}</p>
         <article v-for="hit in result.hits" :key="hit.evidence_id" class="entry">
-          <strong>#{{ hit.rank }} · {{ hit.citation.source_name }}</strong>
-          <small>{{ t.revision }} {{ hit.citation.source_revision }} · {{ t.recorded }} {{ hit.citation.source_recorded_at }}</small>
-          <small><template v-if="hit.citation.declared_page">{{ t.page }} {{ hit.citation.declared_page }} · </template>
-            Unicode [{{ hit.citation.start }}, {{ hit.citation.end }}) · {{ hit.evidence_id }}</small>
+          <strong>#{{ hit.rank }} · <bdi>{{ hit.citation.source_name }}</bdi>
+            <span v-if="hit.citation.declared_page"> · {{ t.page }} {{ hit.citation.declared_page }}</span>
+          </strong>
+          <small>{{ t.recorded }} {{ hit.citation.source_recorded_at }}</small>
           <blockquote>{{ hit.citation.excerpt }}</blockquote>
+          <details>
+            <summary>{{ t.revision }} · {{ hit.citation.source_revision.slice(0, 8) }}</summary>
+            <small>{{ t.revision }} {{ hit.citation.source_revision }}</small>
+            <small>Unicode [{{ hit.citation.start }}, {{ hit.citation.end }}) · {{ hit.evidence_id }}</small>
+          </details>
           <details>
             <summary>{{ t.method }} · {{ t.score }} {{ hit.score }}</summary>
             <p v-for="(rank,m) in hit.ranks" :key="m">{{ t[m] }} · {{ t.rank }} {{ rank }} · {{ t.score }} {{ hit.scores[m] }}</p>
@@ -470,6 +513,16 @@ function exportRecord(json) {
             <template v-if="b.kind === 'table_cell'"> · {{ t.cell }} {{ b.table }} / {{ b.row }} / {{ b.cell }}</template>
           </small>
         </article>
+        <template v-if="result.source_history?.length">
+          <h4>{{ t.sourceHistory }}</h4>
+          <article v-for="c in result.source_history" :key="c.evidence_id" class="entry">
+            <strong>{{ c.source_name }}</strong>
+            <small>{{ t.revision }} {{ c.source_revision }} · {{ t.recorded }} {{ c.source_recorded_at }}</small>
+            <small>{{ c.evidence_id }} · {{ t.page }} {{ c.declared_page || '—' }} · {{ c.start }}–{{ c.end }}</small>
+            <blockquote>{{ c.excerpt }}</blockquote>
+            <button v-if="props.original" type="button" :disabled="busy" @click="original(c)">{{ t.original }}</button>
+          </article>
+        </template>
         <article v-for="event in result.events" :key="event.id" class="entry">
           <strong>{{ t.simulation }} · {{ event.platform }} · {{ t.round }} {{ event.round }}</strong>
           <p>{{ event.actor || t.unknown }} · {{ event.actor_id }} · {{ event.action || event.kind }} · {{ event.outcome }}</p>
@@ -491,7 +544,8 @@ function exportRecord(json) {
         </div>
         <template v-if="selectedPath">
           <div class="route" :aria-label="t.paths" role="group">
-            <span>{{ result.request.source_node_id }}</span> → <mark>{{ selectedPath.middle }}</mark> → <span>{{ result.request.target_node_id }}</span>
+            <span>{{ result.request.source_node_id }}</span> → <mark>{{ selectedPath.middle }}</mark>
+            {{ selectedPath.reason === 'shared_neighbor' ? '←' : '→' }} <span>{{ result.request.target_node_id }}</span>
           </div>
           <ol>
             <li v-for="e in selectedPath.edge_ids.map(id => edgeIndex.get(id))" :key="e.provider_id">
@@ -523,8 +577,9 @@ function exportRecord(json) {
           <button type="button" @click="close">{{ t.close }} · {{ t.other }}</button>
         </div>
         <div class="panes">
-          <article v-for="(item,i) in panes" :key="item.operation_id" tabindex="0" :aria-label="i ? t.other : t.current" class="pane">
-            <strong>{{ i ? t.other : t.current }}</strong>
+          <article v-for="(item,i) in panes" :key="item.operation_id" tabindex="0" :aria-label="i || reopened ? decision.previous : t.current" class="pane">
+            <strong>{{ i || reopened ? decision.previous : t.current }}</strong>
+            <p v-if="i || reopened" class="archive-notice">{{ decision.warning }}</p>
             <p>{{ scope(item) }}</p>
             <small>{{ item.operation_id }}</small>
             <div v-for="h in item.history" :key="h.provider_id" class="entry">
@@ -533,6 +588,14 @@ function exportRecord(json) {
               <small v-if="h.invalid_at">{{ t.until }} {{ h.invalid_at }} · {{ t.expired }} {{ h.expired_at }}</small>
               <small>{{ h.evidence_ids.join(' · ') }}</small>
             </div>
+            <h4 v-if="item.source_history?.length">{{ t.sourceHistory }}</h4>
+            <div v-for="c in item.source_history" :key="c.evidence_id" class="entry">
+              <strong>{{ c.source_name }}</strong>
+              <small>{{ t.revision }} {{ c.source_revision }} · {{ t.recorded }} {{ c.source_recorded_at }}</small>
+              <small>{{ c.evidence_id }} · {{ t.page }} {{ c.declared_page || '—' }} · {{ c.start }}–{{ c.end }}</small>
+              <blockquote>{{ c.excerpt }}</blockquote>
+            </div>
+            <h4 v-if="item.source_history?.length && item.citations.length">{{ t.evidence }}</h4>
             <div v-for="(c,n) in item.citations" :key="c.evidence_id" class="entry" :data-anchor="!!comparison && n === anchor">
               <button v-if="comparison" type="button" :aria-pressed="anchor === n" @click="link(n)">#{{ n+1 }} · {{ t.anchor }}</button>
               <strong>{{ c.source_name }}</strong>
@@ -581,6 +644,7 @@ function exportRecord(json) {
   border-radius: 8px; overflow-wrap: anywhere; line-height: 1.5;
 }
 .investigation * { box-sizing: border-box; min-width: 0; max-width: 100%; }
+.archive-notice { padding: 12px; border-inline-start: 4px solid var(--accent); background: var(--canvas); }
 h2 { margin: 0; font-size: 1.25rem; }
 h3, h4, p { margin: 8px 0; }
 fieldset, form { padding: 0; border: 0; margin: 12px 0 0; }
@@ -617,4 +681,8 @@ mark { border-color: var(--primary); color: var(--primary); font-weight: bold; }
 .pane { flex: 1 1 17rem; max-height: 60vh; overflow: auto; padding: 10px; border: 1px solid var(--border); }
 [data-anchor=true] { border-top: 3px solid var(--primary); }
 @media (max-width: 480px) { .route { display: flex; flex-wrap: wrap; } }
+.scope-clock { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:1rem;padding:1rem;background:var(--canvas);border-radius:.65rem }
+.scope-clock dt { font-weight:600;color:var(--muted) }
+.scope-clock dd { margin:.2rem 0 0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums }
+#investigation-result .entry blockquote { line-height:1.7;max-inline-size:68ch;margin:1rem 0;border-inline-start:3px solid var(--primary);padding-inline-start:1rem }
 </style>

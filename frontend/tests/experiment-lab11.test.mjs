@@ -160,5 +160,27 @@ test('Lab displays round zero, keyboard steps between identical rows and never r
       assert.equal(root.querySelector('img'), null)
     } finally { app.unmount() }
   }
+  for (const [failed, label] of [[1, 'shared'], [2, 'control'], [3, 'fork']]) {
+    const root = document.querySelector('main')
+    const reads = []
+    const methods = {
+      recording: async payload => {
+        reads.push(payload.launch_id)
+        if (payload.launch_id === uid(failed)) throw { code: 'observations_unavailable' }
+        return { ...recording, launch_id: payload.launch_id }
+      },
+      compare: async () => { reads.push('unexpected comparison') }
+    }
+    const app = createApp({ render: () => h(Lab, {
+      record, control: { value: control }, fork: { value: fork }, methods
+    }) })
+    app.mount(root)
+    try {
+      root.querySelector('.compare').click()
+      await new Promise(resolve => setImmediate(resolve))
+      assert.deepEqual(reads, [uid(1), uid(2), uid(3)].slice(0, failed))
+      assert.ok(root.textContent.includes(labCopy('en')[label] + ' · ' + labCopy('en').error))
+    } finally { app.unmount() }
+  }
   dom.window.close()
 })

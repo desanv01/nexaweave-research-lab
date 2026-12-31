@@ -2,10 +2,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { webcrypto } from 'node:crypto'
 import { JSDOM } from 'jsdom'
 import { authorizedComponentImport } from './workbench-reader-fixture.mjs'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import { copyFor } from '../src/i18n/workbench.js'
+globalThis.crypto ||= webcrypto
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:5173/research' })
 for (const name of ['window', 'document', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Document', 'ShadowRoot']) globalThis[name] = name === 'window' ? dom.window : dom.window[name]
 const { createApp, nextTick, h, reactive } = await import('vue')
@@ -44,7 +46,14 @@ function harness(initial = {}) {
   let closed = false
   return { root, props, blobs, revoked, clicks, timers, get fetches() { return fetches }, failCreate() { failCreate = true }, failClick() { failClick = true }, runCleanup() { for (const callback of [...timers.values()]) callback() }, unmount() { if (!closed) { app.unmount(); root.remove(); closed = true } }, cleanup() { this.unmount(); URL.createObjectURL = prior.create; URL.revokeObjectURL = prior.revoke; dom.window.HTMLAnchorElement.prototype.click = prior.click; globalThis.setTimeout = prior.set; globalThis.clearTimeout = prior.clear; globalThis.fetch = prior.fetch } }
 }
-async function settle() { await nextTick(); await nextTick() }
+async function settle() {
+  await nextTick()
+  const end = Date.now() + 3000
+  while (document.querySelector('.file-receipt progress') && Date.now() < end) {
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  await nextTick()
+}
 test('explicit native buttons download literal bytes only; locale changes preserve bytes and create no calls', async () => {
   const m = harness()
   try {
@@ -65,9 +74,18 @@ test('explicit native buttons download literal bytes only; locale changes preser
       assert.equal(m.blobs.length, 1); assert.equal(m.fetches, 0)
     }
     m.root.querySelector('button').click(); await settle()
+    assert.equal(m.clicks.length, 1)
+    assert.equal(m.revoked.length, 0)
+    m.runCleanup(); await settle()
+    m.root.querySelector('button').click(); await settle()
     assert.deepEqual(m.revoked, ['blob:owned-1']); assert.equal(m.timers.size, 1)
     assert.deepEqual(new Uint8Array(await m.blobs[1].arrayBuffer()), new Uint8Array(await m.blobs[0].arrayBuffer()))
     m.root.querySelectorAll('button')[1].click(); await settle()
+    assert.equal(m.clicks.length, 2)
+    assert.equal(m.root.querySelector('.queue-send').disabled, true)
+    m.runCleanup(); await settle()
+    assert.equal(m.clicks.length, 2, 'cleanup cannot request a queued format')
+    m.root.querySelector('.queue-send').click(); await settle()
     assert.equal(m.blobs[2].type, 'application/json;charset=utf-8'); assert.equal(m.clicks[2].filename, 'nexaweave-evidence-dossier.json')
     assert.deepEqual(JSON.parse(await m.blobs[2].text()), JSON.parse(JSON.stringify(m.props.result)))
     m.runCleanup(); assert.equal(m.timers.size, 0); assert.deepEqual(m.revoked, ['blob:owned-1', 'blob:owned-2', 'blob:owned-3'])
@@ -114,4 +132,22 @@ test('invalid or oversized dossier produces no blob; research-only state has no 
 })
 test('localized export keys are complete', () => {
   for (const locale of ['zh', 'ms']) assert.deepEqual(Object.keys(copyFor(locale).exports).sort(), Object.keys(copyFor('en').exports).sort())
+})
+
+test('rapid two-format intent is isolated and a superseded digest cannot authorize a download', async () => {
+  const m = harness()
+  try {
+    const [markdown, json] = m.root.querySelectorAll('button')
+    markdown.click(); json.click(); json.click()
+    await settle()
+    assert.deepEqual(m.clicks.map(c => c.filename), ['nexaweave-evidence-dossier.md'])
+    assert.equal(m.root.querySelectorAll('.queue-send').length, 1)
+    m.runCleanup()
+    await settle()
+    m.root.querySelector('.queue-send').click()
+    m.props.result = dossier('New record')
+    await settle()
+    assert.equal(m.clicks.length, 1)
+    assert.equal(m.root.querySelector('.file-receipt'), null)
+  } finally { m.cleanup() }
 })

@@ -24,6 +24,8 @@ localeSource = localeSource.replace(/import languages from [^\n]+/, `const langu
 localeSource = localeSource.replace(/import\.meta\.glob\([^\n]+\)/, JSON.stringify(localeFiles)).replace(/from (['"])(vue|vue-i18n)\1/g, (_m, _q, name) => `from ${JSON.stringify(import.meta.resolve(name))}`)
 const localeUrl = `data:text/javascript;base64,${Buffer.from(localeSource).toString('base64')}`, sharedLocale = await import(localeUrl)
 async function compile(path, replacements = {}) {
+  if (path.endsWith('/ResearchWorkbench.vue')) replacements['../components/workbench/AllowanceReview.js'] =
+    new URL('./allowance-render-fixture.mjs', import.meta.url).href
   const file = new URL(path, import.meta.url), { descriptor } = parse(readFileSync(file, 'utf8'), { filename: file.pathname })
   const compiled = compileScript(descriptor, { id: path, inlineTemplate: true, genDefaultAs: '__component' })
   let code = compiled.content.replace(/from (['"])vue\1/g, `from ${JSON.stringify(import.meta.resolve('vue'))}`)
@@ -118,6 +120,44 @@ test('original-PDF controls are explicit and localized without replacing V1 reta
     assert.ok(mounted.root.querySelector('.source-form button[type="submit"]'))
   } finally { mounted.cleanup() }
 })
+test('edition selection stays in the reader and moves to the original field without dispatching a request', async () => {
+  const data = await item()
+  const calls = []
+  const mounted = mount(sources.component, { connected: true, resetVersion: 0, locale: 'en', methods: {
+    list: async () => library([data.source]), get: async () => data,
+    originalMetadata: request => calls.push(request),
+  } })
+  const find = selector => mounted.root.querySelector(selector)
+  try {
+    button(mounted.root, cp.load).click(); await settle()
+    const trigger = find('.source-list button')
+    trigger.click(); await settle()
+    const reader = find('.source-reader')
+    assert.equal(reader.querySelector('.source-window + #source-inspector'), find('#source-inspector'))
+    assert.ok(reader.contains(trigger))
+    assert.equal(trigger.getAttribute('aria-current'), 'true')
+    assert.equal(reader.querySelector('.source-form,.prepared'), null)
+    const original = find('#source-original-revision')
+    assert.equal(original.closest('.source-form').parentElement, reader.parentElement)
+    for (const locale of ['en', 'zh', 'ms']) {
+      mounted.props.locale = locale
+      await settle()
+      const shortcut = find('.edition-actions button')
+      assert.ok(shortcut.textContent.trim())
+      shortcut.click()
+      await settle()
+      assert.equal(document.activeElement, original)
+      assert.equal(original.value, revision)
+      assert.equal(find('.original-file button').disabled, false)
+    }
+    assert.deepEqual(calls, [])
+    find('#source-inspector > button').click(); await settle()
+    assert.equal(document.activeElement, trigger)
+    assert.equal(trigger.getAttribute('aria-current'), null)
+    assert.equal(original.value, revision)
+  } finally { mounted.cleanup() }
+})
+
 test('actual source inspection uses literal text, stored declaration order and codepoint excerpts with focus return', async () => {
   const data = await item(); let requests = []
   const mounted = mount(sources.component, { connected: true, resetVersion: 0, locale: 'en', methods: { list: async () => library([data.source]), get: async p => { requests.push(p); return data } } })
@@ -161,6 +201,44 @@ test('prepared UUID is reviewed once; uncertain retention is never retried and e
     assert.ok(mounted.root.textContent.includes(cp.noPassages)); assert.equal(mounted.root.querySelector('.source-form fieldset').disabled, false)
   } finally { mounted.cleanup() }
 })
+for (const mode of ['matching', 'empty', 'denied', 'late', 'offline', 'foreign']) {
+  test('a confirmed write stays independent of the next source window: ' + mode, async () => {
+    let resolve, source, posts = 0, reads = 0
+    const catalogs = []
+    const methods = {
+      retain: async payload => {
+        posts++
+        source = { project_id: project, source_revision: payload.source_revision, source_name: payload.source_name,
+          text_sha256: payload.input_sha256, byte_length: 5, codepoint_length: 5, recorded_at: '2026-10-02T00:00:00Z' }
+        return { ...flags, source, offset_unit: 'unicode_codepoint', passages: [], extraction: { format: 'text', input_sha256: payload.input_sha256 } }
+      },
+      list: () => ++reads === 1 ? library() : new Promise((yes, no) => {
+        resolve = () => {
+          if (mode === 'offline' || mode === 'denied') return no({ code: mode === 'offline' ? 'source_unavailable' : 'source_denied' })
+          yes(library(mode === 'empty' ? [] : [mode === 'foreign' ? { ...source, project_id: revision } : source]))
+        }
+      })
+    }
+    const host = mount(sources.component, { connected: true, resetVersion: 0, locale: 'en', methods, onCatalog: rows => catalogs.push(rows) })
+    const root = host.root
+    try {
+      button(root, cp.load).click(); await settle()
+      assert.ok(root.textContent.includes(cp.empty))
+      input(root, '#source-name', 'Corrected'); input(root, '#source-text', 'exact'); await settle()
+      root.querySelector('.source-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })); await cryptoSettle()
+      button(root, cp.retain).click(); await settle()
+      assert.ok(root.querySelector('.saved-edition').textContent.includes('Corrected'))
+      assert.ok(!root.textContent.includes(cp.empty))
+      if (mode === 'late') { host.props.resetVersion++; await settle() }
+      resolve(); await settle()
+      assert.equal(posts, 1); assert.equal(reads, 2)
+      assert.equal(Boolean(root.querySelector('.receipt')), !['denied', 'late'].includes(mode))
+      assert.equal(Boolean(root.querySelector('.source-list [aria-current="true"]')), mode === 'matching')
+      assert.equal(catalogs.at(-1)?.length || 0, mode === 'matching' ? 1 : 0)
+      assert.ok(!root.textContent.includes(cp.empty))
+    } finally { host.cleanup() }
+  })
+}
 test('successful receipt is distinct from graph evidence and never starts any extra request', async () => {
   let posts = 0
   const methods = { retain: async p => { posts++; return { ...flags, source: { project_id: project, source_revision: p.source_revision, source_name: p.source_name, text_sha256: p.input_sha256, byte_length: 5, codepoint_length: 5, recorded_at: '2026-10-02T00:00:00Z' }, offset_unit: 'unicode_codepoint', passages: [], extraction: { format: 'text', input_sha256: p.input_sha256 } } } }

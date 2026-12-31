@@ -220,6 +220,9 @@ def _connected_preparation(tmp_path):
 
 def test_connected_preparation_native_rounds_and_report_tool(tmp_path, monkeypatch):
     import io
+    from time import monotonic
+
+    deadline = monotonic() + 90
 
     from app.services.oasis_profile_generator import OasisProfileGenerator
     from native_reddit_checkpoint_fixture import assert_fresh_reddit_continuation
@@ -331,7 +334,8 @@ def test_connected_preparation_native_rounds_and_report_tool(tmp_path, monkeypat
                    for item in result.interviews)
     assert all((root / name).read_bytes() == content
                for name, content in original_bytes.items())
-    assert_fresh_reddit_continuation(tmp_path)
+    assert_fresh_reddit_continuation(tmp_path, outer_deadline=deadline)
+    assert monotonic() < deadline
 
 
 def test_prepared_profiles_execute_native_rounds_and_interview(tmp_path, monkeypatch, caplog, capsys):

@@ -87,10 +87,14 @@ def _evidence(settings, key, data):
         path, = route["paths"]
         edges = {e["provider_id"]: e for e in data["edges"]}
         first, second = (edges[i] for i in path["edge_ids"])
-        _require(path["reason"] == "both_hops_match"
+        shared = path["reason"] == "shared_neighbor"
+        _require(path["reason"] in ("both_hops_match", "shared_neighbor")
+                 and path["middle"] not in (req["source_node_id"], req["target_node_id"])
                  and first["source_node_id"] == req["source_node_id"]
-                 and first["target_node_id"] == path["middle"] == second["source_node_id"]
-                 and second["target_node_id"] == req["target_node_id"]
+                 and first["target_node_id"] == path["middle"]
+                 and (second["source_node_id"], second["target_node_id"]) == (
+                     (req["target_node_id"], path["middle"]) if shared
+                     else (path["middle"], req["target_node_id"]))
                  and first["display_graph_id"] == second["display_graph_id"])
         links = [first["evidence_ids"], second["evidence_ids"]]
         _require(all(links))
@@ -123,6 +127,8 @@ def _request(data, question, ancestors, passages, links):
                                  references=t["references"]) for t in ancestors])
     prompt = _PROMPT
     if links:
+        if data["routes"]["paths"][0]["reason"] == "shared_neighbor":
+            prompt += "\nBoth endpoints point to a common target. Do not infer a directed chain."
         prompt += ("\nThis is a two-link question. The references array MUST contain one exact "
                    "ID from route_links[0] and one from route_links[1], in that order. "
                    "A reference only for the final answer is invalid. For a supported answer use "

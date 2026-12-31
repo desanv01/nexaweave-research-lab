@@ -9,6 +9,7 @@ import time
 import unicodedata
 
 from .evidence_research import EvidenceResearchService, ResearchFailure, passage_coverage
+from .investigation_rank import cited_relevance, direct_employment
 from .report_contracts import (DossierClaim, DossierReference, DossierRequest,
     DossierSection, DossierSummary, EvidenceDossier, ResearchTrace)
 from .research_contracts import ResearchRequest, ResearchResult
@@ -78,6 +79,10 @@ def render_markdown(request, sections, claims, references, summary, traces):
                       "Response digest: " + trace.response_sha256,
                       "Valid at: " + plain_markdown(trace.valid_at.isoformat() if trace.valid_at else "current"),
                       "Recorded before: " + plain_markdown(trace.recorded_before.isoformat() if trace.recorded_before else "current"), ""])
+        direct_match = cited_relevance(trace.query) if direct_employment(trace.query) else None
+        if direct_match:
+            lines.extend(["A shared employer alone cannot establish direct employment between two people. "
+                          "Endpoint searches show two-hop routes. For a direct citation, search without endpoints.", ""])
         for label, keys in (("Source claims", section.source_claim_keys),
                             ("Simulation observations", section.simulation_observation_keys),
                             ("Other layer claims", section.other_claim_keys)):
@@ -95,6 +100,11 @@ def render_markdown(request, sections, claims, references, summary, traces):
                         lines.append("Reference " + plain_markdown(ref.key) + ": unavailable.")
                     else:
                         citation = ref.citation
+                        if direct_match and claim.claim_class == "source":
+                            matched = (claim.episode_ids and claim.reference_integrity == "resolved"
+                                       and direct_match(claim.text, citation.excerpt))
+                            lines.append("Direct employment wording matches the requested direction."
+                                         if matched else "Context only. Direct employment wording did not match.")
                         lines.append("Reference " + plain_markdown(ref.key) + ": " + plain_markdown(citation.source_name)
                             + "; revision " + plain_markdown(str(citation.source_revision))
                             + "; SHA256 " + citation.source_sha256

@@ -122,7 +122,7 @@ test('cold native cancellation requires exact permission, launch, READY and fres
 
 test('mounted cold review confirms the exact native run, survives dismissal and invalidates on context reset', async () => {
   const { fixture: f, channel } = coldNative()
-  const props = reactive({ graph: account.graph, locale: 'en', resetVersion: 0,
+  const props = reactive({ graph: account.graph, locale: 'en', resetVersion: 0, active: true,
     methods: { ...channel, visit: () => assert.fail('cold cancellation must not visit cached launches') } })
   const root = document.createElement('div')
   document.body.append(root)
@@ -295,6 +295,10 @@ test('mounted recent operations checks one identity, pages empty scans and confi
     assert.deepEqual(calls.at(-1).body, { operation_id: row.operation_id, fingerprint: pin })
     assert.equal(calls.filter(call => call.url.endsWith('/retry-cleanup')).length, 1)
     assert.equal(find('[data-action=retry_cleanup]'), null)
+    const afterCleanup = calls.length
+    props.active = false; await settle()
+    props.active = true; await settle()
+    assert.equal(calls.length, afterCleanup, 'returning to a completed action never replays it')
     assert.ok(find('[data-field=charge]').textContent.includes(operationsCopy.en.states.held))
     await click('.op-back')
     await input('#operation-filter', 'attention'); await settle()
@@ -313,10 +317,23 @@ test('mounted recent operations checks one identity, pages empty scans and confi
       init.credentials === 'omit' && init.redirect === 'error' && init.referrerPolicy === 'no-referrer'))
     delayed = true
     find('[data-action=check]').click(); await nextTick()
+    const priorReply = resolve, beforeReturn = calls.length
+    props.active = false
     props.resetVersion++; await nextTick()
-    resolve(response(page([source]))); await settle()
+    priorReply(response(page([source]))); await settle()
     assert.equal(find('.operation-row'), null)
     assert.ok(!root.textContent.includes(source.operation_id))
     assert.ok(!root.innerHTML.includes(account.token))
+    assert.equal(calls.length, beforeReturn)
+    delayed = false
+    props.active = true; await settle()
+    assert.equal(calls.length, beforeReturn + 1)
+    assert.equal(root.querySelectorAll('.operation-row').length, 2)
+    props.active = false; await settle()
+    props.active = true; await settle()
+    assert.equal(calls.length, beforeReturn + 1)
+    props.resetVersion++; await settle()
+    assert.equal(calls.length, beforeReturn + 2)
+    assert.equal(root.querySelectorAll('.operation-row').length, 2)
   } finally { app.unmount(); root.remove(); channel.clear() }
 })

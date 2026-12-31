@@ -544,6 +544,37 @@ def test_complete_document_policy_is_opt_in_and_legacy_context_truncation_is_unc
     with pytest.raises(ValueError): strict._build_context('requirement', content, [])
 
 
+def test_three_documents_keep_their_order_after_a_slow_graph_read(tmp_path, monkeypatch):
+    from app.services import durable_preparation_host as module
+    host, chat, _, _, records, payload = multisource_host(tmp_path, contents=('PDF 40', 'Memo', 'Correction 32'))
+    clock = [100.0]
+    monkeypatch.setattr(module.time, 'monotonic', lambda: clock[0])
+    read = host.reader.graph_data
+    def cold_read(graph_id):
+        clock[0] += 19
+        return read(graph_id)
+    host.reader.graph_data = cold_read
+    result = host.plan(payload)
+    assert [s['source_revision'] for s in result['sources']] == list(records)
+    assert result == host.plan(payload)
+    assert len(host.store.rows) == 1 and not host.budget.rows and not chat.calls
+
+
+def test_v2_plan_late_graph_cannot_persist(tmp_path, monkeypatch):
+    from app.services import durable_preparation_host as module
+    host, chat, _, _, _, payload = multisource_host(tmp_path)
+    clock = [100.0]
+    monkeypatch.setattr(module.time, 'monotonic', lambda: clock[0])
+    read = host.reader.graph_data
+    def expired(graph_id):
+        clock[0] += 106
+        return read(graph_id)
+    host.reader.graph_data = expired
+    with pytest.raises(PreparationError) as caught:
+        host.plan(payload)
+    assert caught.value.code == 'timeout' and not host.store.rows and not chat.calls
+
+
 def test_v2_plan_source_clock_is_shared_and_refuses_late_additional_access(tmp_path, monkeypatch):
     from app.services import durable_preparation_host as module
     host, chat, _, _, records, payload = multisource_host(tmp_path)

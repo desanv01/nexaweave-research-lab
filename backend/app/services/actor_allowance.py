@@ -1,5 +1,5 @@
 """An independently reviewed question reserves on the same project account."""
-from uuid import UUID
+from uuid import UUID, uuid5
 import json
 
 from nexaweave_execution.metering import RequestMeter, free_policy, configured_policy
@@ -84,7 +84,7 @@ class Allowance:
         if row and row.state.value == 'reserved':
             self.host.budget.release_undispatched(*self.key, row.attempt_id)
 
-    def answer(self, attempt, command, raw, guard):
+    def answer(self, attempt, command, raw, guard, stage):
         policy, limits = terms(self.host)
         if any(self.plan[k] != value for k, value in limits.items()):
             raise NativeLaunchError('conflict')
@@ -94,6 +94,7 @@ class Allowance:
         admission = meter.begin(raw, policy=policy, output_tokens=limits['output_tokens'],
                                 input_tokens=len(raw) + 1024)
         try:
+            stage('request_admitted')
             if not guard():
                 raise NativeLaunchError('conflict')
             if policy.free:
@@ -107,6 +108,7 @@ class Allowance:
                 if len(reply['choices']) != 1 or reply['choices'][0]['finish_reason'] != 'stop':
                     raise NativeLaunchError('invalid_reply')
                 answer = reply['choices'][0]['message']['content']
+            stage('reply_received')
             return answer, str(admission.call_id)
         except BaseException:
             meter.failure(admission)
@@ -157,3 +159,27 @@ class Allowance:
                 'WHERE o.account_id=%s AND o.operation_id=%s GROUP BY o.closed_at',
                 (self.account, self.operation)).fetchone() or (None, 0)
         return int(risk or 0) if closed else row.ceiling_microusd
+
+    def response_evidence(self, record):
+        """Usage can arrive after closure. Never add it to a sealed recording."""
+        attempt = UUID(record['attempt_id'])
+        with self.host.connect() as conn:
+            receipts = conn.execute(
+                """SELECT c.call_id,c.input_sha256,c.response_at,o.closed_at
+                   FROM mf_spending.calls c JOIN mf_spending.operations o USING(account_id,operation_id)
+                   WHERE o.account_id=%s AND o.operation_id=%s AND o.attempt_id=%s
+                     AND o.fingerprint=%s AND c.response_at IS NOT NULL""",
+                (self.account, self.operation, attempt, self.fingerprint)).fetchall()
+        by_id = {key: (inputs, stamp, closed) for key, inputs, stamp, closed in receipts}
+        evidence = []
+        for index, command in enumerate(record['command_ids']):
+            call = uuid5(attempt, f'request-v1:actor:{command}:1') if command else None
+            if call not in by_id:
+                evidence.append(None)
+                continue
+            inputs, stamp, closed = by_id[call]
+            if inputs != self.plan['bindings'][index][1]:
+                raise NativeLaunchError('conflict')
+            evidence.append(dict(request_reference=str(call), at=stamp.isoformat(),
+                                 after_close=closed is not None and stamp > closed))
+        return evidence

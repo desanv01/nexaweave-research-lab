@@ -1,5 +1,7 @@
 <script setup>
 import { mayDeliver } from '../../api/access14.js'
+import { logOrigin } from '../../utils/nativeOrigin.js'
+import { nativeOriginCopy } from '../../i18n/nativeOrigin.js'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { CHECKPOINT_EVIDENCE_BYTES, checkpointReport, includeCheckpointPage, openCheckpointEvidence,
   phaseOf } from '../../api/checkpointEvidence.js'
@@ -209,15 +211,17 @@ function isExactCommentId(raw, value) {
 }
 
 function recordView(record, isReddit) {
-  const { action_type: action, event_type: event, action_args: args } = parseObservationRecord(record.raw_json)
+  const parsed = parseObservationRecord(record.raw_json)
+  const { action_type: action, event_type: event, action_args: args } = parsed
+  const origin = logOrigin(record.raw_json, parsed)
   const label = typeof action === 'string' ? action : typeof event === 'string' ? event : null
-  if (!isReddit || typeof action !== 'string' || !Object.hasOwn(redditTargetFields, action)) return { record, label }
+  if (!isReddit || typeof action !== 'string' || !Object.hasOwn(redditTargetFields, action)) return { record, label, origin }
 
   const field = redditTargetFields[action]
   const value = args && Object.getPrototypeOf(args) === Object.prototype && Object.hasOwn(args, field) ? args[field] : undefined
   const isQuery = field === 'query'
   const valid = isQuery ? typeof value === 'string' : isExactCommentId(record.raw_json, value)
-  return { record, label, redditAction: action, target: valid ? { key: isQuery ? 'searchQuery' : 'commentId', value } : null }
+  return { record, label, origin, redditAction: action, target: valid ? { key: isQuery ? 'searchQuery' : 'commentId', value } : null }
 }
 const recordViews = computed(() => {
   const admitted = page.value
@@ -502,8 +506,9 @@ async function readEventStatus(record, version = 3) {
       <p v-if="!page.total_records" class="empty">{{ copy.empty }}</p>
       <p v-else-if="page.records.length" class="range">{{ copy.range }}: {{ page.offset }}–{{ page.offset + page.records.length - 1 }}</p>
       <p v-if="page.records.length < page.total_records">{{ redditTrace ? copy.redditTrace.partial : copy.partial }}</p>
+      <p v-if="page.records.length">{{ nativeOriginCopy(locale).guide }}</p>
       <ol ref="recordList" class="records" :start="page.offset + 1">
-        <li v-for="{ record, label, redditAction, target } in recordViews" :key="record.index" :data-index="record.index" tabindex="-1">
+        <li v-for="{ record, label, origin, redditAction, target } in recordViews" :key="record.index" :data-index="record.index" tabindex="-1">
           <span v-if="currentLane" class="record-phase">{{ checkpointCopy[phaseOf(currentLane, record.index)] }} · {{ platform }} #{{ record.index }}</span>
           <template v-if="redditTrace">
             <p class="event-label">{{ copy.redditTrace.actions[record.action] }}</p>
@@ -521,6 +526,7 @@ async function readEventStatus(record, version = 3) {
           </template>
           <template v-else>
             <p class="event-label">{{ redditAction ? copy.redditActions[redditAction] : (label ?? copy.unknown) }}</p>
+            <strong v-if="origin" class="native-origin">{{ nativeOriginCopy(locale)[origin] }}</strong>
             <dl v-if="target" class="event-target">
               <dt>{{ copy[target.key] }}</dt><dd><pre>{{ target.value }}</pre></dd>
             </dl>

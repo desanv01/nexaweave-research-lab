@@ -51,6 +51,77 @@ test('live retention is explicit and restricted to ordinary launches', () => {
   assert.throws(() => nativeLaunchPayload({ ...launch, retain_actors: true, schema_version: 5, checkpoint: { mode: 'capture' } }, true))
 })
 
+const creds = { graph: 'demo', origin: 'http://127.0.0.1:5001', token: 'private' }
+const response = data => new Response(JSON.stringify({ success: true, data }), {
+  headers: { 'content-type': 'application/json' },
+})
+const livePlan = { ...summary, kind: 'batch', questions, recipients: recipients.slice(0, 2), requested: 2,
+  source: { ...source, schema_version: 1 }, state: 'planned', mode: 'live', artifact_sha256: null, answered: 0,
+  timing: { server_time: at, expires_at: at, session_id: sha, slot_ms: 15000, finalize_ms: 5000,
+    required_ms: 35000, remaining_ms: 5810, admissible: false, available: true } }
+
+test('a stale, malformed or foreign live clock cannot enable Start', () => {
+  assert.equal(validateSummary(livePlan).timing.admissible, false)
+  for (const change of [{ session_id: 'b'.repeat(64) }, { required_ms: 20000 }, { admissible: true }, { remaining_ms: -1 }]) {
+    assert.throws(() => validateSummary({ ...livePlan, timing: { ...livePlan.timing, ...change } }))
+  }
+  assert.throws(() => validateSummary({ ...livePlan, timing: null }))
+})
+
+test('another tab may recover the same review, never a changed question or a different Start ID', async () => {
+  const channel = createActorChannel({ fetchImpl: async () => response(livePlan) })
+  channel.bind(creds, 'demo')
+  const draft = { ...livePlan, operation_id: uuid(99), plan_sha256: undefined }
+  assert.equal((await channel.request('plan', draft)).operation_id, livePlan.operation_id)
+  await assert.rejects(channel.request('plan', { ...draft, questions: [...questions].reverse() }))
+  await assert.rejects(channel.request('status', { ...livePlan, operation_id: uuid(99) }))
+})
+
+test('identical per-account batch wording can match a shared draft without rewriting frozen receipts', () => {
+  const shared = { ...livePlan, questions: ['Q'] }
+  const expanded = { ...livePlan, questions: ['Q', 'Q'] }
+  for (const [receipt, draft] of [[shared, expanded], [expanded, shared]]) {
+    assert.equal(validateSummary(receipt, { ...draft, plan_sha256: undefined }), receipt)
+    assert.throws(() => validateSummary(receipt, draft))
+    assert.throws(() => validateSummary(receipt, { ...draft, plan_sha256: undefined, questions: ['Q', 'R'] }))
+  }
+})
+
+test('concurrent status and cancel preserve Start and recover with opaque references only', async t => {
+  const storage = new Map()
+  const saved = globalThis.sessionStorage
+  globalThis.sessionStorage = {
+    getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value),
+    removeItem: key => storage.delete(key),
+  }
+  t.after(() => { globalThis.sessionStorage = saved })
+  const planned = { ...summary, state: 'planned', answered: 0, artifact_sha256: null }
+  const ref = { operation_id: planned.operation_id, plan_sha256: sha }
+  const actions = []
+  let complete, signal
+  const channel = createActorChannel({ fetchImpl: async (url, init) => {
+    const action = url.split('/').at(-2)
+    actions.push(action)
+    assert.deepEqual(JSON.parse(init.body), ref)
+    if (action === 'start') {
+      signal = init.signal
+      assert.deepEqual(JSON.parse([...storage.values()][0]), ref)
+      return new Promise(resolve => { complete = resolve })
+    }
+    return response({ ...planned, state: 'running', cancel_requested: action === 'cancel' })
+  } })
+  channel.bind(creds, 'demo')
+  const start = channel.request('start', planned)
+  await assert.rejects(channel.request('start', planned))
+  assert.equal((await channel.request('status', channel.recovery())).state, 'running')
+  assert.equal((await channel.request('cancel', planned)).cancel_requested, true)
+  assert.equal(signal.aborted, false)
+  complete(response({ ...summary, state: 'cancelled', cancel_requested: true }))
+  assert.equal((await start).state, 'cancelled')
+  assert.equal(channel.recovery(), null)
+  assert.deepEqual(actions, ['start', 'status', 'cancel'])
+})
+
 test('authenticated client sends identities only on reads and rejects altered downloads', async () => {
   const seen = []
   const channel = createActorChannel({ fetchImpl: async (url, init) => {
@@ -90,7 +161,8 @@ test('mounted actor panel recovers a saved survey without generation and renders
   } }
   const app = createApp({ render: () => h(component, { channel, selection: { history: true }, locale: 'ms' }) })
   app.mount('#app')
-  t.after(() => app.unmount())
+  let mounted = true
+  t.after(() => { if (mounted) app.unmount() })
   await setImmediate()
   document.querySelector('.actor-reopen').click()
   await setImmediate()
@@ -102,4 +174,21 @@ test('mounted actor panel recovers a saved survey without generation and renders
   assert.ok(rows[2].textContent.includes('<b>答</b>'))
   assert.equal(document.querySelector('tbody b'), null)
   assert.deepEqual(calls, ['history', 'status', 'read'])
+  app.unmount()
+  mounted = false
+  const seen = []
+  const actor = { cancel() {}, async request(action) {
+    seen.push(action)
+    return action === 'history' ? { items: [livePlan], more: false } : livePlan
+  } }
+  const live = createApp({ render: () => h(component, { channel: actor, selection: { history: true } }) })
+  live.mount('#app')
+  t.after(() => live.unmount())
+  await setImmediate()
+  document.querySelector('.actor-reopen').click()
+  await setImmediate()
+  assert.equal(document.querySelector('.actor-start').disabled, true)
+  assert.match(document.querySelector('[role="timer"]').textContent, /35 s/)
+  assert.ok(document.body.textContent.includes(actorCopyFor('en').short_window))
+  assert.deepEqual(seen, ['history', 'status'])
 })

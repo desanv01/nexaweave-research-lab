@@ -14,6 +14,7 @@ from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
+from .budget import personal_flash
 from .budget import (MAX_MONEY, BudgetBusy, BudgetConflict, BudgetDenied, BudgetLedger,
                      BudgetUncertain, InvalidBudget, ReservationState, _fingerprint,
                      _money, _principal, _transaction, _uuid)
@@ -172,7 +173,7 @@ def account_totals(conn, account_id):
 
 def _spendable(conn, account):
     accounted, reserved, uncertain, _, _ = account_totals(conn, account[0])
-    if accounted + reserved + uncertain > account[3]:
+    if not personal_flash(account[0]) and accounted + reserved + uncertain > account[3]:
         raise BudgetUncertain()
 
 
@@ -286,7 +287,7 @@ class SpendingLedger:
             conn.execute("UPDATE mf_execution.accounts SET cap_microusd=%s WHERE account_id=%s", (new_cap, account_id))
 
     def reserve(self, principal, account_id, operation_id, attempt_id, call_id, *,
-                policy, input_sha256, input_tokens, output_tokens, items=1, number=1, logical_id=None):
+                policy, input_sha256, input_tokens, output_tokens, items=1, number=1, logical_id=None, ingestion=False):
         if type(policy) is not PricePolicy:
             raise InvalidBudget()
         auth = Authorization(_principal(principal), _uuid(account_id), _uuid(operation_id), _uuid(attempt_id),
@@ -314,12 +315,31 @@ class SpendingLedger:
                 "SELECT coalesce(sum(maximum),0) FROM mf_spending.calls "
                 "WHERE account_id=%s AND operation_id=%s AND state <> 'released'",
                 (account_id, operation_id)).fetchone()[0]
-            if int(allocated) + maximum > parent.ceiling_microusd:
-                raise BudgetDenied()
+            # An ingestion can discover more passages while it runs. Grow its
+            # hold before dispatch, under the same account lock and transaction
+            # as the new call. Previous receipts and released calls stay intact.
+            hold = parent.ceiling_microusd
+            needed = int(allocated) + maximum
+            if needed > hold:
+                if not (ingestion is True and personal_flash(account_id)
+                        and parent.state == ReservationState.started
+                        and policy.provider == "deepseek" and policy.model == "deepseek-flash"):
+                    raise BudgetDenied()
+                hold = _money(needed)
+                if conn.execute(
+                    "UPDATE mf_execution.reservations SET ceiling_microusd=%s "
+                    "WHERE account_id=%s AND operation_id=%s AND attempt_id=%s "
+                    "AND state='started' AND ceiling_microusd=%s",
+                    (hold, account_id, operation_id, attempt_id, parent.ceiling_microusd)
+                ).rowcount != 1:
+                    raise BudgetConflict()
+                conn.execute("UPDATE mf_spending.operations SET ceiling=%s "
+                             "WHERE account_id=%s AND operation_id=%s AND attempt_id=%s",
+                             (hold, account_id, operation_id, attempt_id))
             conn.execute(
                 "INSERT INTO mf_spending.operations(account_id,operation_id,attempt_id,fingerprint,ceiling) "
                 "VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
-                (account_id, operation_id, attempt_id, parent.fingerprint, parent.ceiling_microusd))
+                (account_id, operation_id, attempt_id, parent.fingerprint, hold))
             conn.execute(
                 "INSERT INTO mf_spending.calls(account_id,operation_id,call_id,logical_id,number,input_sha256,"
                 "policy,input_tokens,output_tokens,items,maximum,state) "
@@ -486,7 +506,8 @@ class SpendingLedger:
             account_id, cap = account
             accounted, reserved, uncertain, confirmed, calculated = account_totals(conn, account_id)
             available = cap - accounted - reserved - uncertain
-            if available < 0:
+            uncapped = personal_flash(account_id)
+            if not uncapped and available < 0:
                 raise BudgetUncertain()
             operations = []
             rows = conn.execute(
@@ -516,7 +537,8 @@ class SpendingLedger:
             for operation, ceiling, state, charged, usage in rows:
                 operations.append(dict(operation_id=str(operation), ceiling=str(ceiling), state=state,
                                        confirmed=_amount(charged), calculated=_amount(usage), requests=requests[operation]))
-            return dict(schema_version=1, currency="USD", cap=str(cap), available=str(available),
+            return dict(schema_version=1, currency="USD", cap=None if uncapped else str(cap),
+                        available=None if uncapped else str(available),
                         accounted=str(accounted), reserved=str(reserved), uncertain=str(uncertain),
                         confirmed=_amount(confirmed), calculated=_amount(calculated), operations=operations)
 

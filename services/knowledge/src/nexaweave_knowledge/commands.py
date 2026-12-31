@@ -241,10 +241,14 @@ class KnowledgeCommandDispatcher:
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     raise asyncio.TimeoutError
-                result = await asyncio.wait_for(start(), remaining)
+                # A policy or transport may swallow CancelledError. Windows can
+                # also fire a timer within one clock tick of its deadline.
+                # Once the timeout fired, no late grant or result is usable.
+                async with asyncio.timeout_at(deadline) as timer:
+                    result = await start()
                 if asyncio.current_task().cancelling():
                     raise asyncio.CancelledError
-                if loop.time() >= deadline:
+                if timer.expired() or loop.time() >= deadline:
                     raise asyncio.TimeoutError
                 return result
 
@@ -291,7 +295,10 @@ class KnowledgeCommandDispatcher:
                     if valid.evidence_ids != source.evidence_ids:
                         raise ValueError
                     payload = valid.json_value()
-                return _success(command.request_id, payload)
+                response = _success(command.request_id, payload)
+                if command.method != "ingest" and loop.time() >= deadline:
+                    return _error(command.request_id, "timeout")
+                return response
             except asyncio.CancelledError:
                 raise
             except asyncio.TimeoutError:

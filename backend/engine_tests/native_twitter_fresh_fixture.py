@@ -462,8 +462,28 @@ def record_owned_timing(phase, event, deadline, *, capture, status=None, closed=
         pass
 
 
+def child_diagnostics(driver, deadline, phase, closed, receipt, error=None, *, capture=None):
+    """Expose no identities, request data, paths, or arbitrary exception text."""
+    from contextlib import nullcontext
+
+    try:
+        fields = dict(driver.diagnostics, phase=phase, closed=closed is True,
+                      remaining_seconds=round(deadline - monotonic(), 3),
+                      receipt_present=receipt is not None)
+        if receipt is not None:
+            fields["receipt_outcome"] = receipt.outcome
+        note = "NEXAWEAVE_NATIVE_CHILD " + json.dumps(fields, allow_nan=False)
+        if error is not None:
+            BaseException.add_note(error, note)
+        else:
+            with capture.disabled() if capture is not None else nullcontext():
+                print(note, flush=True)
+    except Exception:
+        pass
+
+
 def _run_child(factory, request, terminal, deadline, prior_instances, *,
-               phase=None, timing=None, require_closed=False):
+               phase=None, timing=None, require_closed=True):
     from nexaweave_execution.native_process_driver import NativeProcessDriver
 
     def record(event, **details):
@@ -478,8 +498,9 @@ def _run_child(factory, request, terminal, deadline, prior_instances, *,
     remaining = deadline - monotonic()
     assert remaining > 0
     driver = NativeProcessDriver(factory, handshake_seconds=min(10, remaining),
-                                 go_timeout_seconds=30, join_seconds=3)
+                                 go_timeout_seconds=30, join_seconds=3, dispatch_deadline=deadline - 3)
     attempt = uuid4()
+    receipt = error = None
     try:
         child = driver.launch(request, attempt)
         record("ready")
@@ -490,15 +511,20 @@ def _run_child(factory, request, terminal, deadline, prior_instances, *,
             observed = terminal(driver, request, attempt, child, deadline)
         else:
             observed = terminal(driver, request, attempt, child, deadline, phase=phase)
-        assert observed.status == "completed" and observed.receipt is not None
         receipt = observed.receipt
+        assert observed.status == "completed" and receipt is not None
         assert receipt.outcome == "completed" and receipt.run_id == request.run_id
         assert receipt.attempt_id == attempt and receipt.instance_id == child.instance_id
         assert receipt.request_fingerprint == request.fingerprint
+    except BaseException as caught:
+        error = caught
+        raise
     finally:
         record("close-start")
         closed = driver.close()
         record("close-returned", closed=closed is True)
+        child_diagnostics(driver, deadline, phase or getattr(factory, "role", None), closed, receipt,
+                          error, capture=getattr(timing, "keywords", {}).get("capture"))
     if require_closed:
         assert closed is True
     assert monotonic() < deadline
@@ -733,6 +759,8 @@ def assert_fresh_twitter_continuation(tmp_path, request, original_instance_id, t
     original_log = _read_bounded(producer_log, _LOG_LIMIT)
     assert original_log.startswith(prefix)
     prefix_events = _events(prefix)
+    assert prefix_events[0]["event_type"] == "simulation_start"
+    assert prefix_events[0]["total_rounds"] == 2
     assert prefix_events[-1]["event_type"] == "round_end" and prefix_events[-1]["round"] == 1
     end, = _events(original_log[len(prefix):])
     assert end == {"event_type": "simulation_end", "platform": "twitter", "total_rounds": 1,

@@ -1,6 +1,8 @@
 <script setup>
-import AllowanceReview from './AllowanceReview.js'
+import AllowanceReview, { useAllowanceGate } from './AllowanceReview.js'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { displayUSD } from '../../api/allowance.js'
+import { allowanceCopy } from '../../i18n/allowance.js'
 import { documentCopy } from '../../i18n/documentEvidence.js'
 import { batchOntology, freshId, ingestionPassages, operationId, validateOntology, ontologyNameIssue, ontologyDescriptionIssue } from '../../api/sourceIngestion.js'
 import { copyFor } from '../../i18n/workbench.js'
@@ -100,7 +102,8 @@ const savedEligible = computed(() => editingReviewed.value && !selectedEvidence.
 const savedReviewCurrent = computed(() => savedEligible.value &&
   snapshot.value?.source_revision === props.inspected?.source.source_revision &&
   snapshot.value?.project_revision === loadedOntology.value?.project_revision)
-const executeDisabled = computed(() => locked.value || !reviewed.value ||
+const gate = useAllowanceGate('ingestion')
+const executeDisabled = computed(() => !gate.ready.value || locked.value || !reviewed.value ||
   (snapshot.value?.schema_version === 4 ? !savedReviewCurrent.value : editingReviewed.value))
 const errorText = computed(() => {
   if (!error.value) return ''
@@ -265,7 +268,7 @@ async function request(action, apply, projectRevision = null) {
       phase.value = attempt.value ? 'unknown' : ''
     }
   }
-  finally { if (epoch === generation) pending.value = false }
+  finally { if (epoch === generation) { pending.value = false; if (attempt.value) gate.refresh() } }
 }
 async function makePlan() {
   if (editingReviewed.value || locked.value || !eligible.value) return
@@ -346,6 +349,8 @@ function executeBatch() {
       } catch (e) {
         current()
         if (e.code !== 'not_found') throw e
+        if (!await gate.verify()) throw { code: 'budget_denied' }
+        current()
         result = await props.methods.execute(command, known)
       }
       current()
@@ -362,9 +367,11 @@ function reviewRemaining() {
   clearUnsentReview()
   return makePlan()
 }
-function execute() {
+async function execute() {
   if (batch.value) return executeBatch()
   if (!plan.value || !snapshot.value || executeDisabled.value) return
+  const selected = plan.value
+  if (!await gate.verify() || selected !== plan.value || executeDisabled.value) return
   const savedRequest = snapshot.value.schema_version === 4
   const payload = savedRequest ? { ...snapshot.value, fingerprint: plan.value.fingerprint,
     execution_fingerprint: plan.value.execution_fingerprint } : snapshot.value
@@ -504,7 +511,7 @@ async function dismissPlan() {
     <article v-if="plan && editingReviewed === (plan.schema_version === 4)" ref="reviewPanel" class="plan-review" tabindex="-1" @keydown.esc.stop.prevent="dismissPlan"><h3>{{ copy.review }}</h3><p>{{ copy.planFlags }}</p><dl><dt>{{ copy.operation }}</dt><dd class="operation-id">{{ plan.operation_id }}</dd><dt>{{ copy.episode }}</dt><dd>{{ plan.episode_id }}</dd><dt>{{ plan.schema_version === 4 ? ontologyCopy.reviewFingerprint : copy.fingerprint }}</dt><dd>{{ plan.fingerprint }}</dd><template v-if="plan.schema_version === 4"><dt>{{ ontologyCopy.executionFingerprint }}</dt><dd>{{ plan.execution_fingerprint }}</dd><dt>{{ ontologyCopy.projectRevision }}</dt><dd>{{ plan.project_revision }}</dd></template><dt>{{ copy.evidence }}</dt><dd>{{ plan.evidence_ids.length }}</dd><dt>{{ copy.ontologyRevision }}</dt><dd>{{ plan.ontology_revision }}</dd></dl><ul><li v-for="id in plan.evidence_ids" :key="id">{{ id }}</li></ul>
       <AllowanceReview kind="ingestion" :ceiling="totalCeiling" />
       <details v-if="batch">
-        <summary>{{ docs.window }} · {{ batch.entries.length }} · {{ docs.cost }} {{ (Number(totalCeiling) / 1000000).toFixed(6) }}</summary>
+        <summary>{{ docs.window }} · {{ batch.entries.length }} · {{ allowanceCopy(locale).initial }} · {{ displayUSD(totalCeiling, locale) ?? copy.unknown }}</summary>
         <ol><li v-for="p in passages" :key="p.evidence_id">{{ p.ordinal }} · {{ p.page || '—' }} · {{ p.start }}–{{ p.end }} · {{ p.evidence_id }}</li></ol>
       </details>
       <dl v-if="plan.window" class="passage-review">
@@ -524,7 +531,7 @@ async function dismissPlan() {
       </template>
     </section>
     <div v-if="attempt" class="attempt"><h3>{{ copy.submitted }}</h3><p class="operation-id">{{ attempt.known.operation_id }}</p><p>{{ copy.noRetry }}</p><button type="button" :disabled="unavailable" @click="statusKnown">{{ copy.checkStatus }}</button></div>
-    <article v-if="outcome" ref="recentOutcome" tabindex="-1" class="outcome"><h3>{{ copy.outcome }}</h3><p class="operation-id">{{ outcome.operation_id }}</p><dl><dt>{{ copy.graphState }}</dt><dd>{{ copy.graphStates[outcome.state] }}</dd><dt>{{ copy.budgetState }}</dt><dd>{{ copy.budgetStates[outcome.budget_state] }}</dd><dt>{{ copy.ceiling }}</dt><dd>{{ outcome.ceiling_microusd ?? copy.unknown }}</dd><dt>{{ copy.actualCharge }}</dt><dd>{{ copy.unknown }}</dd><dt>{{ copy.modelCalls }}</dt><dd>{{ copy.unknown }}</dd></dl><p>{{ copy.separate }}</p>
+    <article v-if="outcome" ref="recentOutcome" tabindex="-1" class="outcome"><h3>{{ copy.outcome }}</h3><p class="operation-id">{{ outcome.operation_id }}</p><dl><dt>{{ copy.graphState }}</dt><dd>{{ copy.graphStates[outcome.state] }}</dd><dt>{{ copy.budgetState }}</dt><dd>{{ copy.budgetStates[outcome.budget_state] }}</dd><dt>{{ allowanceCopy(locale).receiptCeiling }}</dt><dd>{{ displayUSD(outcome.ceiling_microusd, locale) ?? copy.unknown }}</dd><dt>{{ copy.actualCharge }}</dt><dd>{{ copy.unknown }}</dd><dt>{{ copy.modelCalls }}</dt><dd>{{ copy.unknown }}</dd></dl><p>{{ copy.separate }}</p>
       <AllowanceReview :operation-id="outcome.operation_id" />
       <details v-if="outcome.receipt?.evidence_ids?.length">
         <summary>{{ copy.evidence }} · {{ outcome.receipt.evidence_ids.length }}</summary>

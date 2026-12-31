@@ -207,13 +207,15 @@ def _view(host, store, conn, body):
                             admitted=row.dispatch_claimed, started=started,
                             cleanup_pending=cleanup in ('pending', 'running'), graph=graph, progress=progress))
     from nexaweave_execution.spending import account_totals
+    from nexaweave_execution.budget import personal_flash
     cap = BudgetLedger._account(conn, host.principal, account)[3]
+    uncapped = personal_flash(account)
     accounted, reserved, held, confirmed, _ = account_totals(conn, account)
-    _require(accounted + reserved + held <= cap, 'budget_denied')
+    _require(uncapped or accounted + reserved + held <= cap, 'budget_denied')
     reports = store.reports(conn, body['experiment_id'])
     return dict({k: v for k, v in body.items() if k not in ('account_id', 'request_sha256')},
                 members=members, reports=reports[:100], more_reports=len(reports) > 100,
-                available_microusd=str(cap - accounted - reserved - held), reserved_microusd=str(reserved),
+                available_microusd=None if uncapped else str(cap - accounted - reserved - held), reserved_microusd=str(reserved),
                 confirmed_microusd=str(confirmed) if confirmed is not None else None, held_microusd=str(held))
 
 

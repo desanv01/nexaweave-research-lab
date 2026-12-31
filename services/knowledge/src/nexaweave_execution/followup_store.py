@@ -395,7 +395,7 @@ class FollowupStore:
 
     def queue(self, principal, turn_id, plan_sha256, scope, account_id):
         """Replay resolves first; new dispatch and shared allowance lock commit together."""
-        from .budget import BudgetLedger
+        from .budget import covers, BudgetLedger
         with transaction(self.connect) as conn:
             row = self._get(conn, principal, turn_id, True)
             if row.plan_sha256 != plan_sha256:
@@ -417,7 +417,7 @@ class FollowupStore:
             if ceiling is None or BudgetLedger._row(conn, account_id, row.turn_id) is not None:
                 raise FollowupError('budget_denied')
             accounted, reserved, _ = BudgetLedger._totals(conn, account_id)
-            if ceiling > account[3] - accounted - reserved:
+            if not covers(account, accounted, reserved, ceiling):
                 raise FollowupError('budget_denied')
             attempt = uuid4()
             conn.execute("INSERT INTO mf_execution.reservations(account_id,operation_id,fingerprint,ceiling_microusd,state,attempt_id,scope_group_id,episode_id,evidence_ids) VALUES(%s,%s,%s,%s,'started',%s,%s,%s,%s)",
@@ -533,7 +533,7 @@ class FollowupStore:
 
     def finish(self, principal, wire, *, state, cleanup, error_code=None, receipt=None,
                manifest=None, answer=None, verify_output=None, dispatch_lost=False, _conn=None, price_refused=False):
-        from .budget import BudgetLedger, ReservationState
+        from .budget import covers, BudgetLedger, ReservationState
         from nexaweave_knowledge.contracts import KnowledgeScope
         dispatch(wire)
         with (transaction(self.connect) if _conn is None else nullcontext(_conn)) as conn:

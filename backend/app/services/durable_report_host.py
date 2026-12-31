@@ -260,8 +260,12 @@ class DurableReportHost:
                     return self.store.finish(self.principal, wire, state='failed',
                         cleanup=outcome.cleanup, error_code='budget_denied',
                         price_refused=True).public(self.authorization(row))
+                code = outcome.error_code
+                if outcome.state == 'failed' and code in ('report_failed', 'report_provider_response', 'report_provider_transport',
+                        'report_tool_execution', 'report_outline_validation'):
+                    code = frozen.get('_provider_failure', code)
                 return self.store.finish(self.principal, wire, state=outcome.state, cleanup=outcome.cleanup,
-                    error_code=outcome.error_code).public(self.authorization(row))
+                    error_code=code).public(self.authorization(row))
             self.store.stage_publication(self.principal, wire, outcome.manifest, outcome.cleanup)
             completed = self._publish(row, wire, outcome, deadline, checkpoint, tick)
             from .report_gateway import settle_drained

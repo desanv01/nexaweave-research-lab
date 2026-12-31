@@ -3,13 +3,14 @@ from contextlib import contextmanager
 from datetime import UTC
 import hashlib
 from importlib.resources import files
+from uuid import UUID, uuid5
 
 import psycopg
 from psycopg.types.json import Jsonb
 from nexaweave_storage.transaction_settings import apply_runtime_settings
 
 from .actor_contracts import (
-    ACTIVE, TERMINAL, SPEAKER, ActorError, checksum, digest, gap, owner, require,
+    ACTIVE, TERMINAL, SPEAKER, STAGES, ActorError, checksum, digest, gap, owner, require,
     text, uuid_string, validate_outcome, validate_plan,
 )
 from .native_run_store import _catalog_v3_receipt
@@ -107,7 +108,7 @@ def _record(raw):
         record = dict(operation_id=str(op), plan=plan, plan_sha256=fingerprint, state=state,
                       cancel_requested=cancelled, attempt_id=str(attempt) if attempt else None,
                       artifact_sha256=artifact, created_at=created.astimezone(UTC).isoformat(),
-                      slots=[], command_ids=[])
+                      slots=[], command_ids=[], progress=[])
         for index, row in enumerate(rows):
             ordinal, platform, agent, entity, command, outcome, proof = row
             recipient = plan['recipients'][index]
@@ -120,6 +121,10 @@ def _record(raw):
                 validate_outcome(plan, index, command, outcome)
             else:
                 require(state not in TERMINAL and proof is None)
+            record['progress'].append(outcome.get('progress', []) if outcome else [])
+            if outcome and outcome.get('provisional'):
+                require(state == 'running')
+                outcome = None
             record['slots'].append(outcome)
             record['command_ids'].append(command)
         return record
@@ -152,20 +157,85 @@ def _attempt(conn, binding, operation_id, attempt_id, index=_NO_INDEX):
 
 def _save(conn, row, index, outcome):
     command = row['command_ids'][index]
+    progress = row['progress'][index]
+    if progress and not outcome.get('provisional'):
+        outcome = dict(outcome, progress=progress)
     validate_outcome(row['plan'], index, command, outcome)
     proof = _proof(row, index, command, outcome)
     saved = conn.execute(
         """UPDATE mf_actor.slots SET outcome=%s,outcome_sha256=%s
-           WHERE operation_id=%s AND ordinal=%s AND outcome IS NULL""",
+           WHERE operation_id=%s AND ordinal=%s AND
+               (outcome IS NULL OR outcome->>'provisional'='true')""",
         (Jsonb(outcome), proof, row['operation_id'], index))
     require(saved.rowcount == 1)
+
+
+def _undispatched(conn, row, index):
+    # _attempt holds the operation lock. A surviving sender cannot advance
+    # request_admitted after this slot is closed, and cannot send without it.
+    # Keep legacy commands and any ambiguous metering evidence uncertain.
+    progress = row['progress'][index]
+    if not progress or progress[-1]['stage'] not in ('claimed', 'context_verified'):
+        return False
+    command = row['command_ids'][index]
+    reference = uuid5(UUID(row['attempt_id']), f'request-v1:actor:{command}:1')
+    receipt = conn.execute(
+        'SELECT state,possible_at FROM mf_spending.calls WHERE account_id=%s AND operation_id=%s AND call_id=%s',
+        (row['plan']['account_id'], row['operation_id'], reference)).fetchone()
+    return receipt is None or receipt == ('released', None)
 
 
 def _gaps(conn, row, reason):
     for index, slot in enumerate(row['slots']):
         if slot is None:
-            _save(conn, row, index, gap(row['plan']['recipients'][index],
-                                       row['command_ids'][index], row['cancel_requested'], reason))
+            command = row['command_ids'][index]
+            unsent = command is not None and _undispatched(conn, row, index)
+            outcome = gap(row['plan']['recipients'][index], None if unsent else command,
+                          row['cancel_requested'], 'not_dispatched' if unsent else reason)
+            if unsent:
+                outcome['predispatch'] = True
+            _save(conn, row, index, outcome)
+
+
+def _stage(conn, row, index, stage):
+    # A crash leaves a conservative, hashed uncertain outcome. Only the holder
+    # of the original open command may advance it, before gap closure.
+    progress = row['progress'][index]
+    require(len(progress) < len(STAGES) and STAGES[len(progress)] == stage)
+    now = conn.execute('SELECT clock_timestamp()').fetchone()[0].astimezone(UTC).isoformat()
+    outcome = gap(row['plan']['recipients'][index], row['command_ids'][index], False, None)
+    outcome.update(provisional=True, progress=[*progress, dict(stage=stage, at=now)])
+    _save(conn, row, index, outcome)
+
+
+def _questions(plan):
+    questions = plan['questions']
+    if plan['kind'] == 'batch' and all(q == questions[0] for q in questions):
+        return questions[:1]
+    return questions
+
+
+def _intent(plan):
+    # A new interview's conversation key is derived from its randomly chosen ID.
+    # A follow-up is already bound to the exact preceding artifact.
+    intent = {k: v for k, v in plan.items() if k not in ('operation_id', 'conversation_key', 'repeat_of')}
+    intent['questions'] = _questions(plan)
+    return intent
+
+
+def _matching(conn, binding, plan):
+    intent = _intent(plan)
+    key = bytes.fromhex(digest(['actor_intent', *binding, intent]))
+    conn.execute('SELECT pg_advisory_xact_lock(%s)', (int.from_bytes(key[:8], 'big', signed=True),))
+    # Keep the stored review verbatim, including older per-account arrays.
+    alternate = intent
+    if intent['kind'] == 'batch' and len(intent['questions']) == 1:
+        alternate = dict(intent, questions=intent['questions'] * len(intent['recipients']))
+    raw = conn.execute(_SELECT + """
+        AND (o.plan - 'operation_id' - 'conversation_key' - 'repeat_of') IN (%s, %s)
+        ORDER BY (o.state IN ('queued','running')) DESC,o.created_at DESC,o.operation_id DESC LIMIT 1""",
+        (*binding, Jsonb(intent), Jsonb(alternate))).fetchone()
+    return _record(raw) if raw else None
 
 
 def _reserve_head(conn, binding, plan):
@@ -229,6 +299,19 @@ class ActorStore:
         op = plan['operation_id']
         fingerprint = digest(plan)
         with transaction(self.connect) as conn:
+            if 'bindings' in plan:
+                match = _matching(conn, binding, plan)
+                existing = conn.execute(_SELECT + ' AND o.operation_id=%s', (*binding, op)).fetchone()
+                if existing:
+                    record = _record(existing)
+                    require(record['plan_sha256'] == fingerprint)
+                    return record
+                if match:
+                    reference = dict(operation_id=match['operation_id'], plan_sha256=match['plan_sha256'])
+                    if match['state'] not in TERMINAL or plan.get('repeat_of') != reference:
+                        return match
+                else:
+                    require('repeat_of' not in plan)
             inserted = conn.execute(
                 """INSERT INTO mf_actor.operations(operation_id,principal,scope_sha256,plan,plan_sha256)
                    VALUES(%s,%s,%s,%s,%s) ON CONFLICT(operation_id) DO NOTHING RETURNING operation_id""",
@@ -246,6 +329,21 @@ class ActorStore:
     def get(self, principal, scope, operation_id, plan_sha256=None):
         with transaction(self.connect) as conn:
             return _get(conn, owner(principal, scope), operation_id, fingerprint=plan_sha256)
+
+    def inflight(self, principal, scope, draft, revision, account):
+        """Find a matching sender even while it owns the live actor pipe."""
+        fields = {k: v for k, v in draft.items() if k not in ('operation_id', 'repeat_of', 'recipients', 'questions')}
+        fields.update(project_revision=revision, account_id=str(account))
+        with transaction(self.connect) as conn:
+            rows = conn.execute(_SELECT + " AND o.state IN ('queued','running') AND o.plan @> %s",
+                                (*owner(principal, scope), Jsonb(fields)))
+            for raw in rows:
+                row = _record(raw)
+                plan = row['plan']
+                if (all(plan[k] == v for k, v in fields.items()) and _questions(plan) == _questions(draft)
+                        and draft['recipients'] ==
+                        [{k: slot[k] for k in SPEAKER if k != 'name'} for slot in plan['recipients']]):
+                    return row
 
     def get_by_artifact(self, principal, scope, artifact_sha256):
         with transaction(self.connect) as conn:
@@ -273,12 +371,14 @@ class ActorStore:
             row = _get(conn, binding, operation_id, True, checksum(plan_sha256))
             if row['state'] != 'planned':
                 return row, False
+            if 'bindings' in row['plan']:
+                require(_matching(conn, binding, row['plan'])['operation_id'] == operation_id)
             _reserve_head(conn, binding, row['plan'])
             conn.execute("UPDATE mf_actor.operations SET state='queued',attempt_id=%s WHERE operation_id=%s",
                          (attempt_id, operation_id))
             return _get(conn, binding, operation_id), True
 
-    def begin_slot(self, principal, scope, operation_id, attempt_id, index, command_id):
+    def begin_slot(self, principal, scope, operation_id, attempt_id, index, command_id, *, track=False):
         uuid_string(command_id)
         with transaction(self.connect) as conn:
             row = _attempt(conn, owner(principal, scope), operation_id, attempt_id, index)
@@ -289,7 +389,17 @@ class ActorStore:
                          (command_id, operation_id, index))
             conn.execute("UPDATE mf_actor.operations SET state='running' WHERE operation_id=%s",
                          (operation_id,))
+            if track:
+                row['command_ids'][index] = command_id
+                _stage(conn, row, index, 'claimed')
             return True
+
+    def stage(self, principal, scope, operation_id, attempt_id, index, command_id, stage):
+        with transaction(self.connect) as conn:
+            row = _attempt(conn, owner(principal, scope), operation_id, attempt_id, index)
+            require(row['state'] == 'running' and row['slots'][index] is None
+                    and row['command_ids'][index] == str(uuid_string(command_id)))
+            _stage(conn, row, index, stage)
 
     def finish_slot(self, principal, scope, operation_id, attempt_id, index, command_id, outcome):
         uuid_string(command_id)
@@ -297,6 +407,12 @@ class ActorStore:
         with transaction(self.connect) as conn:
             row = _attempt(conn, binding, operation_id, attempt_id, index)
             require(row['command_ids'][index] == command_id)
+            require('provisional' not in outcome and 'progress' not in outcome)
+            if row['progress'][index]:
+                progress = row['progress'][index]
+                require(progress[-1]['stage'] == ('trace_verified' if outcome['state'] in ('answered', 'declined')
+                                                 else 'reply_received'))
+                outcome = dict(outcome, progress=progress)
             validate_outcome(row['plan'], index, command_id, outcome)
             if row['slots'][index] is not None:
                 require(digest(row['slots'][index]) == digest(outcome))

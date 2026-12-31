@@ -6,6 +6,47 @@ from uuid import uuid4
 import pytest
 
 
+def test_hosted_section_waits_for_slow_reply_once_and_fences_timeout(monkeypatch):
+    """Replay a 15.62 second interval without sleeping or making requests."""
+    import httpx
+    from contextlib import nullcontext
+    from threading import Lock
+    from unittest.mock import Mock
+    from app.services import research_transport as rt
+    clock = [0]
+    delays = iter([15.62, 15.62, 46])
+    requests = []
+    def chunks(chunk_size):
+        clock[0] += next(delays)
+        yield b'{"id":"fixture","model":"demo"}'
+    def stream(*args, **kwargs):
+        requests.append(True)
+        return nullcontext(SimpleNamespace(status_code=200, headers={'content-type': 'application/json'}, iter_raw=chunks))
+    monkeypatch.setattr(rt, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(rt, '_key', lambda: 'fixture')
+    monkeypatch.setattr(httpx, 'Client', lambda **kw: nullcontext(SimpleNamespace(stream=stream)))
+    monkeypatch.setattr(httpx, 'HTTPTransport', lambda **kw: None)
+    with pytest.raises(TimeoutError):
+        rt._send('fixture', 'fixture', b'{}')
+    sender = object.__new__(rt.ResearchTransport)
+    sender.lock, sender.closed = Lock(), False
+    sender.meter, sender.policy = Mock(), object()
+    sender.count, sender.hosted, sender.model, sender.url = 0, True, 'demo', 'fixture'
+    sender._allowed = lambda: not sender.closed or (_ for _ in ()).throw(RuntimeError())
+    sender.reauthorize = sender.checkpoint = lambda: None
+    sender.limits = dict(max_calls=5, max_input_bytes=1024, max_output_tokens=16)
+    raw = json.dumps(dict(model='demo', max_tokens=10, messages=[dict(role='user', content='hello')])).encode()
+    assert json.loads(sender.send(raw))['id'] == 'fixture'
+    with pytest.raises(rt.ReportError):
+        sender.send(raw)
+    assert sender.closed and sender.failure_code == 'report_provider_timeout'
+    with pytest.raises(rt.ReportError):
+        sender.send(raw)
+    assert sender.count == 2 and len(requests) == 3
+    sender.meter.success.assert_called_once()
+    sender.meter.failure.assert_called_once()
+
+
 def test_revoked_terms_are_read_only_and_can_never_reactivate(monkeypatch, tmp_path):
     from app.services import managed_research_startup as startup
     from app.services.research_transport import FLASH

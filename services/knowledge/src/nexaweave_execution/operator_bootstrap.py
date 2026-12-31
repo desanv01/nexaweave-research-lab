@@ -140,7 +140,8 @@ def _export_legacy_report(connect, args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    migrate = commands.add_parser("migrate", help="install or verify core catalogs and the selected extensions")
+    migrate = commands.add_parser("migrate", allow_abbrev=False,
+                                  help="install or verify core catalogs and the selected extensions")
     migrate.add_argument("--controlled-experiments", action="store_true",
                          help="install controlled variants and the experiment history catalog")
     migrate.add_argument("--research-transfer", action="store_true",
@@ -156,8 +157,10 @@ def main(argv=None):
     register.add_argument("--input-dir", required=True)
     export.add_argument("--output", required=True)
     for command in (migrate, bind, register, export):
-        command.add_argument("--database", required=True)
-        command.add_argument("--owner-role", required=True)
+        # Preserve established address aliases without accepting a prefix
+        # of a privileged migration switch as an opt-in.
+        command.add_argument("--database", *(("--dat",) if command is migrate else ()), required=True)
+        command.add_argument("--owner-role", *(("--owner",) if command is migrate else ()), required=True)
     for name in ("principal", "workspace-id", "project-id", "graph-id", "display-graph-id"):
         bind.add_argument("--" + name, required=True)
     arguments = sys.argv[1:] if argv is None else list(argv)

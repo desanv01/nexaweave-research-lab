@@ -1,5 +1,9 @@
 # NexaWeave status and evidence
 
+For Windows personal testing, use the [installation guide](personal-install.md) and [operator checklist](personal-acceptance.md). [PR #317](https://github.com/desanv01/nexaweave-research-lab/pull/317) added a source launcher, local project setup, upgrade and full recovery. Source testing leaves public binary release and production deployment blocked. Model-driven research currently uses DeepSeek Flash with explicit consent. Fully local generation is deferred.
+
+## Historical record from October 2026
+
 **Checkpoint: 7 October 2026.** The public repository is in active development. There is no qualified release or public application deployment. The accepted baseline is [PR #96](https://github.com/desanv01/nexaweave-research-lab/pull/96), merged as f14c332c448cb8177ce4b8f43184043440da1a4d (tree 46609af284ed9d93eecbc0dc9d7d594a2b26f90d). Issue #95 is closed on that accepted evidence.
 
 ## Accepted on the baseline

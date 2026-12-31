@@ -13,6 +13,7 @@ import sqlite3
 from time import monotonic
 
 from nexaweave_execution.native_seed_contracts import validate_native_seed_plan
+from nexaweave_execution.native_process_worker import trace_stage
 
 from .knowledge_report_tools import NeutralCapabilityError
 from .native_checkpoint_memory import (
@@ -195,6 +196,10 @@ class NativePairedCheckpointSession(NativeSimulationSession):
                                        self.seed, self.max_rounds, runtime_sha256, scope,
                                        bridge_policy=bridge_policy)
 
+    @property
+    def planned_round_limit(self):
+        return self.max_rounds
+
     def platform_for(self, platform, db_path, _oasis):
         from oasis.social_platform.platform import Platform
 
@@ -204,6 +209,7 @@ class NativePairedCheckpointSession(NativeSimulationSession):
 
     @staticmethod
     def _before_turn(platform, state):
+        trace_stage("round")
         if platform == "reddit":
             state.result.env.platform.sandbox_clock.time_step = state.completed_round + 1
 
@@ -221,6 +227,7 @@ class NativePairedCheckpointSession(NativeSimulationSession):
         return True
 
     async def _materialize_cut(self, completed_round, twitter, reddit):
+        trace_stage("snapshot")
         deadline = self._start_deadline
         budget = NativeMemoryCaptureBudget(max_bytes=_MEMORY_LIMIT, deadline_monotonic=deadline)
         state = {"random": _rng_wire(), "platforms": {}}
@@ -273,13 +280,16 @@ class NativePairedCheckpointSession(NativeSimulationSession):
             raise RecordingError()
         previous_random = random.getstate()
         try:
+            trace_stage("engine_import", self._start_deadline)
             native._load_native_engine()
+            trace_stage("graph")
             logs = native.SimulationLogManager(str(self.simulation_dir))
             self._reddit_actions = tuple(native.REDDIT_ACTIONS)
             random.seed(self.seed)
             self._reddit_graph = build_reddit_agent_graph(
                 self._profiles["reddit"], self._models["reddit"], list(self._reddit_actions))
             if self._restore_pair is not None:
+                trace_stage("restore")
                 await self._resume(native, logs)
                 return
             if "dynamic_bridge" in self._anchors:
@@ -304,6 +314,7 @@ class NativePairedCheckpointSession(NativeSimulationSession):
                 return result
 
             # A capture run stops at its cut; an uninterrupted control uses the full limit.
+            trace_stage("reset")
             await self.paired_rounds.run(
                 start, before_turn=self._before_turn,
                 at_cut=self._record_cut if self._capture_pair is not None else None,

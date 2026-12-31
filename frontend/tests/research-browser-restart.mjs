@@ -10,6 +10,17 @@ const readText = (locator, limit) => locator.evaluate((node, cap) => {
   return value !== null && value.length <= cap ? value : null
 }, limit)
 
+async function inspectEdition(inspector, revision, requireTrue) {
+  const edition = inspector.locator(':scope > .edition-details')
+  if (await edition.getAttribute('open') === null) await edition.locator('summary').click()
+  const id = edition.locator(':scope > .mono')
+  await id.waitFor({ state: 'visible' })
+  requireTrue(await readText(id, 36) === revision)
+  const details = inspector.locator('details:has(pre.exact-text)')
+  if (await details.getAttribute('open') === null) await details.locator('summary').click()
+  await details.locator('.exact-text').waitFor({ state: 'visible' })
+}
+
 async function recoverRetainedNotes({ page, notes, readItem, enabled, sha, requireTrue, setPhase }) {
   setPhase('source-inspect')
   requireTrue(notes && notes.byte_length > 0 && notes.byte_length <= 1024)
@@ -38,8 +49,7 @@ async function recoverRetainedNotes({ page, notes, readItem, enabled, sha, requi
   await enabled(submit)
   requireTrue(await inspector.evaluate(node => node === document.activeElement))
   requireTrue(await readText(inspector.locator('h3'), 256) === notes.source_name)
-  requireTrue(await readText(inspector.locator(':scope > .mono'), 36) === notes.source_revision)
-  await inspector.locator('summary').click()
+  await inspectEdition(inspector, notes.source_revision, requireTrue)
   requireTrue(await readText(inspector.locator('.exact-text'), 1024) === text)
 
   const passageButton = inspector.locator('ol button').filter({ hasText: passage.evidence_id })
@@ -136,9 +146,7 @@ export async function inspectPdfPages({ page, item, revision, sha, requireTrue }
     && passages.length === 3)
   const inspector = page.locator('#source-inspector')
   await inspector.waitFor({ state: 'visible' })
-  requireTrue(await readText(inspector.locator(':scope > .mono'), 36) === revision)
-  const details = inspector.locator('details')
-  if (await details.getAttribute('open') === null) await details.locator('summary').click()
+  await inspectEdition(inspector, revision, requireTrue)
   const exact = inspector.locator('.exact-text')
   await exact.waitFor({ state: 'visible' })
   requireTrue(await readText(exact, 32768) === text)

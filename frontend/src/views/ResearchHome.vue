@@ -2,12 +2,15 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { uiLocale } from '../i18n/index.js'
 import LanguageSwitcher from '../components/LanguageSwitcher.vue'
+import { theme } from '../store/workspaceTheme.js'
 
+const personal = !!document.querySelector('meta[name="nexaweave-personal"][content="1"]')
 const copy = {
   en: {
     title: 'What would change if…?', intro: 'Start with your sources. Build a graph, simulate reactions and check the evidence behind a report.',
     new: 'New project', open: 'Open recent project', inspect: 'Inspect a package', manual: 'Advanced connection',
     original: 'Original MiroFish workflow', separate: 'Uses a separate service and project history.',
+    unavailableOriginal: 'The original MiroFish workflow requires a separate service. The personal launcher opens the research workspace only.',
     local: 'Local research service', check: 'Check connection', checking: 'Checking…',
     idle: 'Check the default address or choose Advanced connection for another port.',
     research_local: 'Research service detected. Sign in to check project access.',
@@ -20,6 +23,7 @@ const copy = {
     title: '如果改变条件，会发生什么？', intro: '从资料出发，构建图谱、模拟反应，并核查报告背后的证据。',
     new: '新建项目', open: '打开最近的项目', inspect: '检查归档包', manual: '高级连接设置',
     original: '原版 MiroFish 工作流程', separate: '使用独立的服务和项目历史记录。',
+    unavailableOriginal: '原版 MiroFish 工作流程需要独立的服务。个人启动器仅打开研究工作区。',
     local: '本地研究服务', check: '检查连接', checking: '正在检查…',
     idle: '检查默认地址，或在高级连接设置中选择其他端口。',
     research_local: '已检测到研究服务。请登录以确认项目访问权限。',
@@ -31,6 +35,7 @@ const copy = {
     title: 'Apa yang akan berubah jika…?', intro: 'Mulakan dengan sumber anda. Bina graf, simulasikan reaksi dan semak bukti bagi laporan.',
     new: 'Projek baharu', open: 'Buka projek terkini', inspect: 'Periksa pakej', manual: 'Tetapan sambungan lanjutan',
     original: 'Aliran kerja asal MiroFish', separate: 'Menggunakan perkhidmatan dan sejarah projek yang berasingan.',
+    unavailableOriginal: 'Aliran kerja asal MiroFish memerlukan perkhidmatan berasingan. Pelancar peribadi hanya membuka ruang penyelidikan.',
     local: 'Perkhidmatan penyelidikan setempat', check: 'Semak sambungan', checking: 'Sedang menyemak…',
     idle: 'Semak alamat lalai atau pilih port lain dalam tetapan sambungan lanjutan.',
     research_local: 'Perkhidmatan penyelidikan dikesan. Log masuk untuk menyemak akses projek.',
@@ -60,7 +65,7 @@ async function probe() {
 </script>
 
 <template>
-  <div class="start">
+  <div class="start" :data-theme="theme">
     <header><strong><img src="/icon.png" alt="" width="32" height="32">NexaWeave</strong><LanguageSwitcher /></header>
     <main>
       <section class="lead">
@@ -69,8 +74,8 @@ async function probe() {
           <h1>{{ c.title }}</h1>
           <p>{{ c.intro }}</p>
           <div class="actions">
-            <RouterLink to="/research?entry=new" class="primary">{{ c.new }} <span aria-hidden="true">→</span></RouterLink>
-            <RouterLink to="/research?entry=open">{{ c.open }}</RouterLink>
+            <RouterLink to="/research?entry=open" class="primary">{{ c.open }} <span aria-hidden="true">→</span></RouterLink>
+            <RouterLink to="/research?entry=new">{{ c.new }}</RouterLink>
           </div>
         </div>
         <svg viewBox="0 0 396 278" aria-hidden="true">
@@ -91,12 +96,13 @@ async function probe() {
           </g>
         </svg>
       </section>
-      <section class="row">
+      <section v-if="!personal" class="row">
         <div><h2>{{ c.local }}</h2><code>127.0.0.1:5001</code><p role="status">{{ c[status] }}</p></div>
         <div class="actions"><button type="button" :disabled="status === 'checking'" @click="probe">{{ c.check }}</button><RouterLink to="/research">{{ c.manual }}</RouterLink></div>
       </section>
       <section class="row"><div><h2>{{ c.move }}</h2><p>{{ c.help }}</p></div><RouterLink to="/research?entry=inspect">{{ c.inspect }} <span aria-hidden="true">↗</span></RouterLink></section>
-      <footer><RouterLink to="/original">{{ c.original }}</RouterLink> · {{ c.separate }}</footer>
+      <footer v-if="personal">{{ c.unavailableOriginal }}</footer>
+      <footer v-else><RouterLink to="/original">{{ c.original }}</RouterLink> · {{ c.separate }}</footer>
     </main>
   </div>
 </template>
@@ -127,4 +133,15 @@ a:hover,button:hover { text-decoration:underline }
 :focus-visible { outline:3px solid #155fd2; outline-offset:4px }
 @media(max-width:850px){.row{align-items:flex-start;flex-direction:column}.lead svg{width:29%}}
 @media(max-width:640px){.lead{align-items:flex-start;flex-direction:column-reverse}.lead svg{width:38%}header{gap:.5rem}header strong{font-size:1rem}}
+@media(prefers-color-scheme:dark) {
+  .start[data-theme=system] { color-scheme:dark }
+}
+.start[data-theme=dark] { color-scheme:dark }
+.start { --paper: light-dark(#fff,#152633); --teal: light-dark(#005e58,#80e3cf); --quiet: light-dark(#425762,#b1c5cf); color:light-dark(#142934,#f0f7fa); background:light-dark(#f7f7f3,#0c1822) }
+header,button,.lead a,.row>a { background:var(--paper); border-color:light-dark(#9dafb3,#526d7b) }
+a,button,.kicker,code { color:var(--teal) }
+.lead a.primary { color:var(--paper); background:var(--teal); border-color:var(--teal) }
+.row,footer { border-color:light-dark(#cbd6d9,#344e5d) }
+p,footer { color:var(--quiet) }
+:focus-visible { outline-color:light-dark(#155fd2,#95cfff) }
 </style>

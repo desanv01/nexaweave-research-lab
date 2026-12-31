@@ -1,11 +1,15 @@
 <script setup>
+import { readerCopy } from '../../i18n/evidenceReader.js'
+import { FileReceipt, useDelivery, accessDenied } from './fileDelivery.js'
+import { CitationReader, compactReference, recordedTools } from './citationReader.js'
 import { draftLanguage, outputCopy, outputLanguages } from '../../i18n/outputLanguage.js'
 import { mayDeliver, saveBytes } from '../../api/access14.js'
-import AllowanceReview from './AllowanceReview.js'
+import AllowanceReview, { useAllowanceGate } from './AllowanceReview.js'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { reportIdentity, validateConnectedReportResult, validateConnectedReportRead } from '../../api/connectedReports.js'
 import { reportCitations, challengeQuestion, matchesParent } from '../../api/evidenceChallenge.js'
 import { challengeCopy } from '../../i18n/evidenceChallenge.js'
+import { nativeOriginCopy } from '../../i18n/nativeOrigin.js'
 import { connectedFollowupPayload, followupIdentity, followupSnapshot, newFollowupId, validateConnectedFollowupResult, validateConnectedFollowupRead, validateConnectedFollowupDownload, validateConnectedFollowupHistory } from '../../api/connectedFollowups.js'
 import { connectedFollowupsCopyFor, connectedFollowupsError } from '../../i18n/connectedFollowups.js'
 import { MAX_MARKDOWN_CHARS, renderSafeMarkdown } from '../../utils/safeMarkdown.js'
@@ -16,6 +20,10 @@ const copy = computed(() => connectedFollowupsCopyFor(props.locale))
 const selected = ref(null), question = ref(''), outputLanguage = ref(draftLanguage(props.locale))
 const labels = computed(() => challengeCopy(props.locale))
 const challenge = ref(false), pinned = ref([]), reportRead = ref(null), citationPanel = ref(null)
+const citationLabel = (key, i) => key.startsWith('native:')
+  ? compactReference({ id: '[[' + key + ']]' }, reader.value)
+  : reader.value.source + ' ' + (i + 1)
+const contextText = value => value.replace(/\[\[(?:source|native):[^\[\]]+\]\]/g, '…')
 const citations = computed(() => reportRead.value ? reportCitations(reportRead.value) : [])
 const challengeText = computed(() => {
   if (!challenge.value) return question.value
@@ -31,9 +39,36 @@ const output = computed(() => outputCopy(props.locale))
 const clone = followupSnapshot
 const locked = computed(() => !props.connected || props.busy || pending.value)
 const shown = computed(() => [plan.value && { value: plan.value, reviewed: true }, ...records.value.filter(v => v.turn_id !== plan.value?.turn_id).map(value => ({ value, reviewed: false }))].filter(Boolean))
-const canStart = v => !locked.value && v === plan.value && v.state === 'planned' && v.history.total_completed < 1000 && !attempted.has(v.turn_id) && v.authorization.model_calls_enabled && v.authorization.budget_configured && !!v.ceiling_microusd
+const gate = useAllowanceGate('followup', () => plan.value?.model_label)
+const canStart = v => gate.ready.value && !locked.value && v === plan.value && v.state === 'planned' && v.history.total_completed < 1000 && !attempted.has(v.turn_id) && v.authorization.model_calls_enabled && v.authorization.budget_configured && !!v.ceiling_microusd
+const reader = computed(() => readerCopy(props.locale))
+const { begin, receipt: transfer, reset: resetTransfer } = useDelivery()
+const transferOwner = ref('')
+const reading = ref(null)
+function inspectCitation(readerHint) {
+  if (locked.value || !content.value) return
+  const parent = content.value.turn
+  emit('review', { kind: 'followup', turn_id: parent.turn_id, plan_sha256: parent.plan_sha256, ...(readerHint ? { readerHint } : {}) })
+}
+function cancelTransfer() {
+  if (!transfer.value?.running) return
+  epoch++
+  props.methods.clear?.()
+  pending.value = false
+  download.value = null
+  notice.value = ''
+  begin('fetching').finish('interrupted')
+}
+function transferError(e, life) {
+  if (life !== epoch) return
+  discardArtifacts()
+  handleError(e, life)
+  if (accessDenied(e)) begin('authorizing').finish('denied')
+  else begin('checking').finish('interrupted')
+}
+const tools = computed(() => download.value?.name === 'tool_trace.json' ? recordedTools(download.value.literal) : null)
 const rendered = computed(() => content.value && content.value.content.length <= MAX_MARKDOWN_CHARS ? renderSafeMarkdown(content.value.content) : '')
-function discardArtifacts(keepAnswer = false) { if (!keepAnswer) content.value = null; download.value = null }
+function discardArtifacts(keepAnswer = false) { resetTransfer(); if (!keepAnswer) content.value = null; download.value = null }
 function invalidate(keepAnswer = false) { epoch++; props.methods.clear?.(); pending.value = false; declaration = null; discardArtifacts(keepAnswer) }
 function clear() { outputLanguage.value = draftLanguage(props.locale); invalidate(); resetCitations(); selected.value = null; plan.value = null; records.value = []; page.value = null; question.value = ''; recoveryId.value = ''; recoveryHash.value = ''; error.value = ''; notice.value = '' }
 function retain(value) { const index = records.value.findIndex(v => v.turn_id === value.turn_id); if (index < 0) records.value.push(value); else records.value[index] = value }
@@ -63,6 +98,7 @@ watch(() => props.resetVersion, clear, { flush: 'sync' })
 watch(() => props.displayGraphId, clear, { flush: 'sync' })
 watch(artifact, () => {
   download.value = null
+  resetTransfer()
   if (notice.value === 'downloadReady') notice.value = ''
 }, { flush: 'sync' })
 onBeforeUnmount(clear)
@@ -131,6 +167,7 @@ async function review() {
 }
 async function request(method, target) {
   if (locked.value || !target || method === 'start' && !canStart(target) || method === 'cancel' && (target.receipt || target.cancel_requested)) return
+  if (method === 'start' && (!await gate.verify() || !canStart(target))) return
   const known = clone(target), payload = followupIdentity(known), life = epoch
   if (method === 'start' || method === 'cancel') { attempted.add(known.turn_id); retain(known) }
   pending.value = true; error.value = ''; notice.value = ''; discardArtifacts(); recoveryId.value = known.turn_id; recoveryHash.value = known.plan_sha256
@@ -144,7 +181,7 @@ async function request(method, target) {
     if (attempted.has(turn.turn_id) || turn.state !== 'planned' || method === 'cancel') { attempted.add(turn.turn_id); retain(turn) }
     if (method === 'read') { content.value = value; notice.value = 'readReady' }
   } catch (e) { handleError(e, life, method) }
-  finally { if (life === epoch) { pending.value = false; await announce() } }
+  finally { if (life === epoch) { pending.value = false; if (method !== 'read') gate.refresh(); if (method === 'read' && content.value) { await nextTick(); reading.value?.focus() } else await announce() } }
 }
 // A history handoff can inspect an existing operation, never review or start it.
 async function visitRecent(row, action, current) {
@@ -224,49 +261,80 @@ async function loadHistory(beforeOrdinal = null) {
   } catch (e) { handleError(e, life) }
   finally { if (life === epoch) { pending.value = false; await announce() } }
 }
-async function readArtifact({ payload, known, graph }) {
+async function readArtifact({ payload, known, graph }, job) {
   const reply = await props.methods.download(clone(payload), clone(known))
+  job.step('checking')
   const value = await validateConnectedFollowupDownload(reply, { graph, payload, known })
   return value.artifact
 }
-async function prepareDownload(target, kind = artifact.value) {
+async function prepareDownload(target, kind = artifact.value, saveNow = false) {
   if (locked.value || target.state !== 'completed') return
   artifact.value = kind
   const payload = { ...followupIdentity(target), kind: artifact.value }, known = clone(target), life = epoch
   try { connectedFollowupPayload(payload, 'download') } catch (e) { error.value = e?.code || 'invalid_request'; await announce(); return }
   pending.value = true; error.value = ''; notice.value = ''; discardArtifacts(content.value?.turn.turn_id === target.turn_id)
+  transferOwner.value = known.turn_id
+  const job = begin('fetching', copy.value.artifacts[payload.kind])
   try {
     const request = { payload, known, graph: props.displayGraphId }
-    const file = await readArtifact(request)
+    const file = await readArtifact(request, job)
     if (life !== epoch || payload.kind !== artifact.value) return
     const literal = file.mime === 'application/json'
       ? new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(file.content_base64), c => c.charCodeAt(0)))
       : null
-    download.value = { request, name: file.name, mime: file.mime, sha256: file.sha256, literal, turn_id: known.turn_id }
-    notice.value = 'downloadReady'
-  } catch (e) { if (life === epoch) discardArtifacts(); handleError(e, life) }
-  finally { if (life === epoch) { pending.value = false; await announce() } }
+    download.value = { request, name: file.name, mime: file.mime, sha256: file.sha256, size: file.size, literal, turn_id: known.turn_id }
+    if (saveNow) {
+      // This click asks for delivery now, so the just-authorized file is
+      // current. A later click on Save still repeats the protected read.
+      const selected = download.value
+      const bytes = Uint8Array.from(atob(file.content_base64), c => c.charCodeAt(0))
+      job.step('authorizing')
+      const allowed = await mayDeliver()
+      if (life !== epoch || selected !== download.value || !props.connected || props.busy) {
+        if (job.current()) job.finish('interrupted')
+        return
+      }
+      if (!allowed) throw { code: 'unauthorized' }
+      saveBytes(bytes, file.mime, file.name)
+      job.finish('requested', file)
+    } else {
+      job.finish('ready', file)
+      notice.value = 'downloadReady'
+    }
+  } catch (e) { transferError(e, life) }
+  finally { if (life === epoch) { pending.value = false
+    await nextTick()
+    if (download.value) feedback.value?.closest('section')?.querySelector('.followup-save')?.focus()
+    else await announce()
+  } }
 }
 async function savePrepared() {
   const item = download.value, life = epoch
   if (!item || locked.value) return
   pending.value = true; error.value = ''; notice.value = ''
+  const job = begin('fetching', item.name)
   try {
     // The project grant can still be valid after a child artifact is withdrawn.
-    const file = await readArtifact(item.request)
+    const file = await readArtifact(item.request, job)
     if (life !== epoch || item !== download.value || !props.connected || props.busy) return
     if (file.sha256 !== item.sha256 || file.name !== item.name || file.mime !== item.mime) throw { code: 'invalid_reply' }
     const bytes = Uint8Array.from(atob(file.content_base64), c => c.charCodeAt(0))
+    job.step('authorizing')
     const allowed = await mayDeliver()
     if (life !== epoch || item !== download.value || !props.connected || props.busy) return
     if (!allowed) throw { code: 'unauthorized' }
     saveBytes(bytes, file.mime, file.name)
+    job.finish('requested', file)
   } catch (e) {
     if (life !== epoch || item !== download.value) return
-    discardArtifacts()
-    handleError(e, life)
+    transferError(e, life)
     if (life === epoch) void announce()
-  } finally { if (life === epoch) pending.value = false }
+  } finally {
+    if (life === epoch) {
+      pending.value = false
+      if (job.current()) job.finish('interrupted')
+    }
+  }
 }
 </script>
 <template>
@@ -292,14 +360,18 @@ async function savePrepared() {
       <div class="challenge-columns" :class="{ split: challenge && reportRead }">
         <section v-if="challenge && reportRead" class="challenge-panel" aria-labelledby="challenge-title">
           <h3 id="challenge-title" ref="citationPanel" tabindex="-1">{{ labels.heading }}</h3>
+          <p v-if="citations.some(c => c.native)" class="native-origin">{{ nativeOriginCopy(locale).guide }}</p>
           <details><summary>{{ labels.full }}</summary><pre class="literal" :lang="reportRead.report.options.output_language" dir="auto">{{ reportRead.content }}</pre></details>
           <p role="status">{{ labels.selected }} · {{ pinned.length }} / 6</p>
-          <label v-for="citation in citations" :key="citation.key" class="challenge-pin">
+          <div v-for="(citation, index) in citations" :key="citation.key">
+          <label class="challenge-pin">
             <input v-model="pinned" type="checkbox" :value="citation.key"
               :disabled="pinned.length >= 6 && !pinned.includes(citation.key)">
             <span><strong>{{ citation.native ? labels.native : labels.source }}</strong><br>
-              {{ citation.before }}<mark>{{ citation.key }}</mark>{{ citation.after }}</span>
+              {{ contextText(citation.before) }}<mark>{{ citationLabel(citation.key, index) }}</mark>{{ contextText(citation.after) }}</span>
           </label>
+          <details><summary>{{ reader.exact }}</summary><code>{{ citation.key }}</code></details>
+          </div>
         </section>
         <div class="challenge-editor">
           <p v-if="challenge" id="challenge-hint">{{ labels.hint }}</p>
@@ -311,41 +383,76 @@ async function savePrepared() {
       </div>
     </fieldset></form>
     <div id="followup-limits" class="limitations"><p>{{ copy.historyLimit }}</p><p>{{ copy.reportLimit }}</p><p>{{ copy.exportLimit }}</p><p>{{ copy.proofNote }}</p></div>
+    <FileReceipt v-if="transfer?.phase === 'denied'" :row="transfer" :locale="locale" />
     <p id="followup-feedback" ref="feedback" class="feedback" role="status" aria-live="polite" aria-atomic="true" tabindex="-1"><span v-if="pending">{{ copy.pending }}</span><span v-else-if="error">{{ connectedFollowupsError(copy, error) }}</span><span v-if="notice"> {{ copy[notice] }}</span></p>
     <form class="recovery" @submit.prevent="recover"><h3>{{ copy.recovery }}</h3><p id="followup-recovery-help">{{ copy.recoveryHint }}</p><fieldset :disabled="locked"><label for="followup-recovery-id">{{ copy.turnId }}<input id="followup-recovery-id" v-model="recoveryId" maxlength="36" required autocomplete="off" spellcheck="false" aria-describedby="followup-recovery-help followup-feedback"></label><label for="followup-recovery-hash">{{ copy.planHash }}<input id="followup-recovery-hash" v-model="recoveryHash" maxlength="64" required autocomplete="off" spellcheck="false" aria-describedby="followup-recovery-help followup-feedback"></label><button type="submit">{{ copy.recover }}</button></fieldset></form>
     <section class="history" aria-labelledby="followup-history-title"><h3 id="followup-history-title">{{ copy.fullHistory }}</h3><div class="actions"><button type="button" :disabled="locked" @click="loadHistory(null)">{{ copy.latest }}</button><button v-if="page?.pairs?.[0]?.ordinal > 1" type="button" :disabled="locked" @click="loadHistory(page.pairs[0].ordinal)">{{ copy.older }}</button></div><template v-if="page"><p>{{ copy.total }}: {{ page.total_completed }}</p><p class="mono">{{ copy.currentHead }}: {{ page.head_sha256 }}</p><p v-if="!page.pairs.length">{{ copy.noHistory }}</p><ol v-else :start="page.pairs[0].ordinal"><li v-for="pair in page.pairs" :key="pair.turn_id"><strong>{{ copy.pair }} {{ pair.ordinal }}</strong><p>{{ pair.question }}</p><p>{{ copy.answerPrefix }}: {{ pair.answer_prefix }}</p><p v-if="pair.truncated">{{ copy.historyLimit }}</p><p class="mono">{{ pair.published_head_sha256 }}</p></li></ol></template></section>
     <p v-if="page?.pairs?.length" role="status">{{ labels.recent }} · {{ page.pairs.at(-1).ordinal }} · {{ page.pairs.at(-1).turn_id }}</p>
     <article v-for="record in shown" :key="record.value.turn_id" class="turn-record" :data-turn-id="record.value.turn_id">
-      <h3>{{ copy.states[record.value.state] }}</h3><dl><dt>{{ copy.turnId }}</dt><dd class="mono">{{ record.value.turn_id }}</dd><dt>{{ copy.planHash }}</dt><dd class="mono">{{ record.value.plan_sha256 }}</dd><dt>{{ copy.report }}</dt><dd class="mono">{{ record.value.binding.report.report_id }}</dd><dt>{{ copy.reportHash }}</dt><dd class="mono">{{ record.value.binding.report.receipt_sha256 }}</dd><dt>{{ copy.question }}</dt><dd>{{ record.value.options.question }}</dd><dt>{{ copy.language }}</dt><dd>{{ output[record.value.options.output_language] }}</dd><dt>{{ copy.historyHead }}</dt><dd class="mono">{{ record.value.history.head_sha256 }}</dd><dt>{{ copy.total }}</dt><dd>{{ record.value.history.total_completed }}</dd><dt>{{ copy.model }}</dt><dd>{{ record.value.model_label }}</dd><dt>{{ copy.ceiling }}</dt><dd>{{ record.value.ceiling_microusd ?? copy.unknown }}</dd><dt>{{ copy.calls }}</dt><dd>{{ record.value.limits.max_calls }}</dd><dt>{{ copy.input }}</dt><dd>{{ record.value.limits.max_input_bytes }}</dd><dt>{{ copy.output }}</dt><dd>{{ record.value.limits.max_output_tokens }}</dd><dt>{{ copy.seconds }}</dt><dd>{{ record.value.limits.max_run_seconds }}</dd><dt>{{ copy.progress }}</dt><dd>{{ copy.stages[record.value.progress.stage] }} · {{ record.value.progress.percent }}%</dd></dl>
+      <h3>{{ copy.states[record.value.state] }}</h3>
+      <details class="record-inspector" :open="record.value.state !== 'completed'">
+        <summary>{{ reader.identity }} · {{ record.value.turn_id.slice(0, 8) }} · {{ output[record.value.options.output_language] }} · {{ record.value.model_label }}</summary><dl><dt>{{ copy.turnId }}</dt><dd class="mono">{{ record.value.turn_id }}</dd><dt>{{ copy.planHash }}</dt><dd class="mono">{{ record.value.plan_sha256 }}</dd><dt>{{ copy.report }}</dt><dd class="mono">{{ record.value.binding.report.report_id }}</dd><dt>{{ copy.reportHash }}</dt><dd class="mono">{{ record.value.binding.report.receipt_sha256 }}</dd><dt>{{ copy.question }}</dt><dd>{{ record.value.options.question }}</dd><dt>{{ copy.language }}</dt><dd>{{ output[record.value.options.output_language] }}</dd><dt>{{ copy.historyHead }}</dt><dd class="mono">{{ record.value.history.head_sha256 }}</dd><dt>{{ copy.total }}</dt><dd>{{ record.value.history.total_completed }}</dd><dt>{{ copy.model }}</dt><dd>{{ record.value.model_label }}</dd><dt>{{ copy.ceiling }}</dt><dd>{{ record.value.ceiling_microusd ?? copy.unknown }}</dd><dt>{{ copy.calls }}</dt><dd>{{ record.value.limits.max_calls }}</dd><dt>{{ copy.input }}</dt><dd>{{ record.value.limits.max_input_bytes }}</dd><dt>{{ copy.output }}</dt><dd>{{ record.value.limits.max_output_tokens }}</dd><dt>{{ copy.seconds }}</dt><dd>{{ record.value.limits.max_run_seconds }}</dd><dt>{{ copy.progress }}</dt><dd>{{ copy.stages[record.value.progress.stage] }} · {{ record.value.progress.percent }}%</dd></dl>
       <p v-if="record.value.error_code">{{ connectedFollowupsError(copy, record.value.error_code) }}</p><p v-if="record.value.cancel_requested">{{ copy.cancellation }}</p>
       <h4>{{ copy.cleanup }}</h4><p>{{ record.value.cleanup.known ? (record.value.cleanup.pending ? copy.pendingCleanup : copy.observedCleanup) : copy.unknown }} · {{ record.value.cleanup.owner_thread_alive === null ? copy.unknown : record.value.cleanup.owner_thread_alive ? copy.alive : copy.stopped }}</p>
       <p v-if="record.value.receipt" class="mono">{{ copy.ordinal }}: {{ record.value.receipt.ordinal }} · {{ record.value.receipt_sha256 }} · {{ record.value.published_history_head_sha256 }}</p><p v-else>{{ copy.noReceipt }}</p>
       <details><summary>{{ copy.promptHistory }}</summary><ol :start="record.value.history.window_start"><li v-for="pair in record.value.history.pairs" :key="pair.turn_id"><p>{{ pair.question }}</p><p>{{ copy.answerPrefix }}: {{ pair.answer_prefix }}</p><p v-if="pair.truncated">{{ copy.historyLimit }}</p></li></ol><p>{{ copy.historyLimit }}</p><p>{{ copy.reportLimit }} {{ record.value.report_context.prefix_characters }} / {{ record.value.report_context.total_characters }}</p></details>
       <details><summary>{{ copy.source }} / {{ copy.native }}</summary><ul><li v-for="key in record.value.binding.native_binding.reference_keys" :key="key" class="mono">{{ key }}</li></ul></details>
       <p v-if="record.value.options.question.startsWith('[Evidence] ')">{{ labels.challenge }} · {{ labels.warning }}</p>
+      </details>
       <AllowanceReview v-if="record.reviewed && record.value.state === 'planned' && !attempted.has(record.value.turn_id)" kind="followup" :ceiling="record.value.ceiling_microusd" :model="record.value.model_label" />
       <AllowanceReview v-else :operation-id="record.value.turn_id" />
       <p v-if="!record.value.authorization.model_calls_enabled || !record.value.authorization.budget_configured || !record.value.ceiling_microusd">{{ copy.disabled }}</p><p v-if="record.value.history.total_completed >= 1000">{{ copy.limitReached }}</p>
       <div class="actions"><button v-if="record.reviewed && record.value.state === 'planned'" class="followup-start primary" type="button" :disabled="!canStart(record.value)" @click="request('start', record.value)">{{ copy.start }}</button><button class="followup-refresh" type="button" :disabled="locked" @click="request('status', record.value)">{{ copy.refresh }}</button><button class="followup-cancel" type="button" :disabled="locked || !!record.value.receipt || record.value.cancel_requested" @click="request('cancel', record.value)">{{ copy.cancel }}</button><button v-if="record.value.state === 'completed'" class="followup-read" type="button" :disabled="locked" @click="request('read', record.value)">{{ copy.read }}</button></div>
-      <div v-if="record.value.state === 'completed'" class="download-controls"><label :for="`followup-artifact-${record.value.turn_id}`">{{ copy.artifact }}<select :id="`followup-artifact-${record.value.turn_id}`" v-model="artifact" :disabled="locked"><option v-for="(label, kind) in copy.artifacts" :key="kind" :value="kind">{{ label }}</option></select></label><button class="followup-download" type="button" :disabled="locked" @click="prepareDownload(record.value)">{{ copy.download }}</button><a v-if="download?.turn_id === record.value.turn_id" class="followup-save" href="#" :download="download.name" :aria-disabled="locked" :tabindex="locked ? -1 : 0" @click.prevent="savePrepared">{{ copy.save }} · {{ download.name }}</a></div>
+      <div v-if="record.value.state === 'completed'" class="download-controls"><label :for="`followup-artifact-${record.value.turn_id}`">{{ copy.artifact }}<select :id="`followup-artifact-${record.value.turn_id}`" v-model="artifact" :disabled="locked"><option v-for="(label, kind) in copy.artifacts" :key="kind" :value="kind">{{ label }}</option></select></label><button type="button" class="primary followup-save-now" :disabled="locked" @click="prepareDownload(record.value, artifact, true)">{{ reader.saveNow }}</button><button class="followup-download" type="button" :disabled="locked" @click="prepareDownload(record.value)">{{ copy.download }}</button><a v-if="download?.turn_id === record.value.turn_id" class="followup-save" href="#" :download="download.name" :aria-disabled="locked" :tabindex="locked ? -1 : 0" @click.prevent="savePrepared">{{ transfer?.phase === 'requested' ? reader.retry : copy.save }} · {{ download.name }}</a></div>
+      <FileReceipt v-if="transferOwner === record.value.turn_id" :row="transfer" :locale="locale" cancellable @cancel="cancelTransfer" />
     </article>
-    <section v-if="content" class="answer" aria-labelledby="followup-answer-title"><h3 id="followup-answer-title">{{ copy.answer }}</h3><p class="mono">{{ content.turn.turn_id }}</p><button v-if="reviewLabel" type="button" @click="emit('review', { kind: 'followup', turn_id: content.turn.turn_id, plan_sha256: content.turn.plan_sha256 })">{{ reviewLabel }}</button><p>{{ copy.interpretation }}</p><div v-if="rendered" class="markdown" :lang="content.turn.options.output_language" dir="auto" v-html="rendered"></div><template v-else><p v-if="content.content.length > MAX_MARKDOWN_CHARS">{{ copy.largeContent }}</p><pre class="literal" :lang="content.turn.options.output_language" dir="auto">{{ content.content }}</pre></template></section>
+    <section v-if="content" ref="reading" tabindex="-1" class="answer" aria-labelledby="followup-answer-title"><h3 id="followup-answer-title">{{ copy.answer }}</h3><details><summary>{{ reader.identity }} · {{ content.turn.turn_id.slice(0, 8) }}</summary><p class="mono">{{ content.turn.turn_id }}</p></details><button v-if="reviewLabel" type="button" :disabled="locked" @click="inspectCitation()">{{ reviewLabel }}</button>
+      <p>{{ copy.interpretation }}</p>
+      <CitationReader v-if="rendered" :key="content.turn.turn_id" :body="content.content" :locale="locale"
+        :language="content.turn.options.output_language" :references="content.turn.binding.native_binding.reference_keys"
+        :digest="content.turn.manifest.files.find(file => file.name === 'answer.md').sha256"
+        :review="!!reviewLabel && !locked" @inspect="inspectCitation">
+        <div v-if="rendered" class="markdown" :lang="content.turn.options.output_language" dir="auto" v-html="rendered"></div>
+      </CitationReader><template v-else><p v-if="content.content.length > MAX_MARKDOWN_CHARS">{{ copy.largeContent }}</p><pre class="literal" :lang="content.turn.options.output_language" dir="auto">{{ content.content }}</pre></template></section>
     <div v-if="content" class="answer-context">
       <p>{{ copy.report }} · {{ content.turn.binding.report.report_id }} · {{ output[content.turn.options.output_language] }}</p>
-      <p>{{ copy.question }} · {{ content.turn.options.question }}</p>
+      <p>{{ copy.question }} · {{ contextText(content.turn.options.question) }}</p>
+      <details v-if="content.turn.options.question.includes('[[')"><summary>{{ reader.exact }}</summary>
+        <p class="mono">{{ content.turn.options.question }}</p>
+      </details>
       <button v-if="!selected || !matchesParent(content.turn, selected)" type="button" :disabled="locked" @click="readCitations(content.turn)">{{ labels.original }}</button>
       <h4>{{ labels.evidence }}</h4>
+      <p v-if="content.turn.binding.native_binding.reference_keys.some(k => k.startsWith('native:'))" class="native-origin">{{ nativeOriginCopy(locale).guide }}</p>
       <p>{{ labels.warning }}</p>
       <div class="actions">
         <button v-for="kind in ['tools', 'evidence', 'native_evidence']" :key="kind" type="button"
           :disabled="locked" @click="prepareDownload(content.turn, kind)">{{ copy.artifacts[kind] }}</button>
       </div>
     </div>
-    <details v-if="download?.literal" class="literal-artifact" :open="!!content"><summary>{{ copy.literal }} · {{ download.name }}</summary><pre class="literal">{{ download.literal }}</pre></details>
+    <aside v-if="download?.name === 'tool_trace.json'" class="recorded-tools">
+      <strong>{{ tools ? (tools.length ? reader.history + ' · ' + tools.length : reader.empty) : reader.unavailable }}</strong>
+      <details v-for="(entry, i) in tools" :key="i">
+        <summary>#{{ i+1 }} · {{ entry.tool }}</summary>
+        <pre class="literal">{{ JSON.stringify(entry.parameters, null, 2) }}</pre>
+        <p dir="auto">{{ entry.observation }}</p>
+      </details>
+    </aside>
+    <details v-if="download?.literal"  class="literal-artifact" :open="!!content"><summary>{{ copy.literal }} · {{ download.name }}</summary><pre class="literal">{{ download.literal }}</pre></details>
     <div class="actions"><button class="followup-clear" type="button" @click="clear">{{ copy.clear }}</button></div>
   </section>
 </template>
 <style scoped>
+:deep(.citation-reader){container-type:inline-size}
+:deep(.reader-grid){display:grid;gap:16px;align-items:start;grid-template-columns:minmax(0,1fr)}
+:deep(.reader-prose){font-size:1.1rem;line-height:1.7;max-width:70ch;min-width:0;white-space:pre-wrap}
+:deep(.reader-prose h4),:deep(.reader-prose h5){font-size:1.15em;margin:20px 0 8px}
+:deep(.citation-reader button){cursor:pointer;max-width:100%;overflow-wrap:anywhere;color:var(--primary);background:var(--surface);border-radius:6px;border:1px solid var(--border);font:inherit;padding:8px 12px;margin:4px}
+:deep(.citation-reader .citation-chip){font:600 .85rem/1.4 system-ui,sans-serif;min-height:32px;padding:4px 8px;margin:2px 4px;border-radius:16px;background:var(--canvas)}
+:deep(.citation-reader button[aria-expanded=true]),:deep(.citation-reader :focus-visible){outline:2px solid var(--primary);outline-offset:2px}
+:deep(.reader-evidence){min-width:0;padding:16px;background:var(--canvas);border-inline-start:3px solid var(--primary);overflow-wrap:anywhere}
+:deep(.reader-evidence summary){padding-block:12px;cursor:pointer}
+@container (min-width: 48rem){:deep(.reader-grid){grid-template-columns:minmax(0,2fr) minmax(14rem,1fr)}:deep(.reader-evidence){position:sticky;top:8px}}
+
 .challenge-columns,.challenge-editor{display:grid;gap:16px;min-width:0;align-content:start}
 .challenge-context,.challenge-panel{background:var(--canvas);padding:14px;border-radius:6px;min-width:0}
 .challenge-panel{max-height:32rem;overflow:auto}

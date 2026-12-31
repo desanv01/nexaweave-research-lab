@@ -99,6 +99,14 @@ def test_both_links_required_even_when_only_one_passage_ranked(case):
     case.data["edges"][1]["source_node_id"] = "c"
     with pytest.raises(ValueError):
         report._Discussion(case.settings, case.payload["investigation_id"], case.reopen)
+    case.data["edges"][1]["target_node_id"] = "b"
+    with pytest.raises(ValueError):
+        report._Discussion(case.settings, case.payload["investigation_id"], case.reopen)
+    case.data["routes"]["paths"][0]["reason"] = "shared_neighbor"
+    shared = report._Discussion(case.settings, case.payload["investigation_id"], case.reopen)
+    assert shared.links == [[case.a], [case.b]]
+    with pytest.raises(ValueError):
+        report._extract(_reply("East Council", [case.b]), shared.passages, shared.links)
 
 
 class _Store:

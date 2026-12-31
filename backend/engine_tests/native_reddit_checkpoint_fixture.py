@@ -33,12 +33,14 @@ def _json(value):
 _CONTROL_ANCHORS = (
     ("import oasis", "engine_import"),
     ("from scripts.native_seed_posts import", "seed_import"),
+    ("_remaining(deadline)", "post_import_deadline"),
     ("root, config, config_digest,", "prepared_inputs"),
     ("producer = _new_native_directory(", "private_directory"),
     ("graph = _agent_graph(", "agent_graph"),
     ("_remaining(deadline)", "pre_database_deadline"),
     ("producer.mkdir(", "directory_create"),
     ("_write_new(path,", "database_create"),
+    ("platform = reddit_platform(", "platform_construct"),
     ("env = oasis.make(", "platform_construct"),
     ("database_path=str(path)", "platform_construct"),
     ("_install_clock(", "clock_install"),
@@ -52,7 +54,7 @@ _CONTROL_ANCHORS = (
     ('raise ValueError("invalid Reddit seed acknowledgement', "seed_ack"),
     ("result = await _advance(", "advance"),
     ("await _close(", "writer_close"),
-    ("env.platform.db.close(", "database_close"),
+    ("platform.db.close(", "database_close"),
     ("raw, artifact = _owned_database(", "capture"),
 )
 
@@ -272,7 +274,7 @@ def _rows(path):
         return users, posts, comments, trace, recs
 
 
-def assert_fresh_reddit_continuation(tmp_path):
+def assert_fresh_reddit_continuation(tmp_path, *, outer_deadline=None):
     from app.services.native_owned_session import NativeOwnedSessionFactory, _manifest
     from native_twitter_fresh_fixture import _run_child
     from nexaweave_execution.native_run_contracts import NativeRunRequest
@@ -304,6 +306,8 @@ def assert_fresh_reddit_continuation(tmp_path):
     )
     producer, checkpoint, child, control = (private / name for name in ("producer", "cut", "child", "control"))
     deadline = monotonic() + 120
+    if outer_deadline is not None:
+        deadline = min(deadline, outer_deadline)
     prior_instances = set()
     producer_identity, checkpoint_sha = _run_child(
         _Factory(prepared, request.fingerprint, "producer", str(producer), str(checkpoint)),

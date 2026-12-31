@@ -552,7 +552,8 @@ class FollowupBrowserSession:
             require(all(path.is_absolute() and path.is_file() and os.access(path, os.X_OK)
                         and not path.is_symlink() for path in (self.node, self.chrome_executable)))
             self._start_http()
-            self.vite = self._spawn([str(self.node), str(ROOT / 'frontend/tests/serve-browser-fixture.mjs')])
+            self.vite = self._spawn([str(self.node), str(ROOT / 'frontend/tests/serve-browser-fixture.mjs'),
+                                     '--scripted-followup', str(self.port), self.prep.display_graph_id])
             end = time.monotonic() + self._remaining(15)
             while True:
                 require(time.monotonic() < end and self.vite['process'].poll() is None,

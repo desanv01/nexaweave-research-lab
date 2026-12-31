@@ -363,11 +363,44 @@ def _scanned_chinese_lines(page, ordinary: str) -> str:
             separation = following[0] - previous[0]
             if not 0 < separation <= 1.6 * height * len(previous[4]):
                 return ordinary
-        lines.append("".join(word[4] for word in row))
+        lines.append(" ".join(_layer_tokens(" ".join(word[4] for word in row))))
     reconstructed = "\n".join(lines) + "\n"
     if sorted("".join(reconstructed.split())) != sorted("".join(ordinary.split())):
         return ordinary
     return reconstructed
+
+
+def _recover_scan_line(page, text, samples, width, height, bands, recognize):
+    """Retry one omitted, well separated line from its pixels. Never guess its position."""
+    if (not 2 <= len(bands) <= 16 or
+            not all(16 <= end - start <= 96 for start, end in bands) or
+            any(b[0] - a[1] < 16 for a, b in zip(bands, bands[1:]))):
+        return text
+    occupied = []
+    for word in page.get_text("words"):
+        center = (word[1] + min(word[3], page.rect.height)) * height / (2 * page.rect.height)
+        index = next((i for i, (a, b) in enumerate(bands) if a <= center < b), None)
+        if index is None:
+            raise UnreadableScanError()
+        if not occupied or occupied[-1] != index:
+            occupied.append(index)
+    missing = sorted(set(range(len(bands))) - set(occupied))
+    if not missing:
+        return text
+    lines = text.strip().splitlines()
+    if len(missing) != 1 or occupied != sorted(set(occupied)) or len(lines) != len(occupied):
+        raise UnreadableScanError()
+    start, end = bands[missing[0]]
+    padding = b"\xff" * (20 * width)
+    strip = padding + samples[start * width:end * width] + padding
+    recovered = recognize(*_crop_white_scan_margin(strip, width, end - start + 40, [])).strip()
+    if len(recovered.splitlines()) != 1 or not _readable_ocr(recovered, "chi_sim"):
+        raise UnreadableScanError()
+    lines.insert(missing[0], recovered)
+    result = "\n".join(lines) + "\n"
+    if len(result.encode()) > _SCANNED_OCR_MAX_TEXT_BYTES:
+        raise ParseLimitError()
+    return result
 
 
 def _recognize_scanned_samples(samples: bytes, image: _ScannedPDFImage, tessdata: Path,
@@ -392,10 +425,28 @@ def _recognize_scanned_samples(samples: bytes, image: _ScannedPDFImage, tessdata
             if ink and start is None:
                 start = y
             elif not ink and start is not None:
-                bands.append(y - start)
+                bands.append((start, y))
                 start = None
-        if bands and min(bands) >= 46 and max(bands) <= 96:
+        if bands and all(46 <= end - start <= 96 for start, end in bands):
             gray = pymupdf.Pixmap(pymupdf.Pixmap(gray, width * 0.72, height * 0.72, None), 0)
+    cropped = language == "chi_sim" and (width, height) != (image.width, image.height)
+
+    def read_strip(data, w, h):
+        return _scan_pdf(pymupdf.Pixmap(pymupdf.csGRAY, w, h, data, False), tessdata, language,
+                         lambda page: _scanned_chinese_lines(page, page.get_text()))
+
+    def read_page(page):
+        ordinary = page.get_text()
+        if not cropped:
+            return ordinary
+        return _recover_scan_line(page, _scanned_chinese_lines(page, ordinary), samples,
+                                  width, height, bands, read_strip)
+
+    return _scan_pdf(gray, tessdata, language, read_page)
+
+
+def _scan_pdf(gray, tessdata, language, read):
+    import pymupdf
     rgb = pymupdf.Pixmap(pymupdf.csRGB, gray)
     del gray
     rgb.set_dpi(_SCANNED_PDF_DPI, _SCANNED_PDF_DPI)
@@ -413,11 +464,7 @@ def _recognize_scanned_samples(samples: bytes, image: _ScannedPDFImage, tessdata
     with pymupdf.open(stream=generated_pdf, filetype="pdf") as recognized:
         if recognized.is_repaired or len(recognized) != 1:
             raise RuntimeError("OCR output unavailable")
-        page = recognized[0]
-        ordinary = page.get_text()
-        if language == "chi_sim" and (width, height) != (image.width, image.height):
-            return _scanned_chinese_lines(page, ordinary)
-        return ordinary
+        return read(recognized[0])
 
 
 def _readable_ocr(text, language):

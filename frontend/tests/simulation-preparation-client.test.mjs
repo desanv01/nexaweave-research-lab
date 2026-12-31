@@ -2,13 +2,60 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { webcrypto, createHash } from 'node:crypto'
 import { createWorkbenchClient } from '../src/api/workbench.js'
-import { preparationPayload, preparationInteger, preparationIdentity, preparationSources, validatePreparationResult } from '../src/api/simulationPreparation.js'
+import { allRoundQuotasZero, preparationPayload, preparationInteger, preparationIdentity, preparationSources, validatePreparationResult } from '../src/api/simulationPreparation.js'
 import { checkpointVersion, nativeReadyPreparation, validateCheckpointLaunchPlan, validateNativeLaunchResult } from '../src/api/nativeLaunch.js'
 globalThis.crypto ||= webcrypto
 const uid = n => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`
 const hash = 'a'.repeat(64), clone = v => JSON.parse(JSON.stringify(v)), code = expected => e => e.code === expected
 const source = { project_id: uid(2), source_revision: uid(5), source_name: '<img src=x> 中文😀', text_sha256: hash, byte_length: 8, codepoint_length: 4, recorded_at: '2026-10-05T00:00:00Z' }
 const payload = { schema_version: 1, operation_id: uid(9), source_revision: source.source_revision, options: { types: null, max_agents: 10, seed: 0, platforms: ['twitter', 'reddit'], max_rounds: 10, simulation_requirement: 'Study responses 中文😀' } }
+test('ordinary plans only accept an absent quota floor or an explicit true', async () => {
+  const request = clone(payload)
+  const controls = request.options.execution_controls = {
+    schema_version: 1, ranked: false, recommendation_presets: {}, initial_follows: {}, agent_activity: []
+  }
+  assert.equal(preparationPayload(request, true), JSON.stringify(request))
+  controls.positive_quota_floor = true
+  assert.equal(preparationPayload(request, true), JSON.stringify(request))
+  const record = fixture('planned', request.options)
+  const context = { graph: 'graph_1', payload: request, source, planning: true }
+  assert.deepEqual(await validatePreparationResult(record, context), record)
+  assert.equal(checkpointVersion(readyFixture(request.options)), null)
+  for (const value of [false, null, 0, 1, 'true', {}, [], undefined]) {
+    controls.positive_quota_floor = value
+    assert.throws(() => preparationPayload(request, true), code('invalid_request'))
+  }
+  controls.positive_quota_floor = true
+  record.options.execution_controls.positive_quota_floor = false
+  record.plan_sha256 = producerPlanSha(record)
+  await assert.rejects(validatePreparationResult(record, context), code('invalid_reply'))
+})
+
+test('quota warning respects maximum draw, period priority, ranked periods and both round limits', () => {
+  const time = {
+    total_simulation_hours: 12, minutes_per_round: 30, agents_per_hour_min: 1, agents_per_hour_max: 2,
+    peak_hours: [0], peak_activity_multiplier: 0.49, off_peak_hours: [0, 1], off_peak_activity_multiplier: 0.3,
+    morning_hours: [1, 2], morning_activity_multiplier: 0, work_hours: [2, 3], work_activity_multiplier: 0.4
+  }
+  const zero = (max_rounds, controls, change) => allRoundQuotasZero({
+    effective_controls: { max_rounds }, time_activity: { ...time, ...change }
+  }, controls)
+  const floor = { positive_quota_floor: true }, ranked = { ranked: true }
+  assert.equal(allRoundQuotasZero({ time_activity: null }), false)
+  assert.equal(zero(4), true)
+  assert.equal(zero(4, floor), false)
+  assert.equal(zero(4, floor, { peak_activity_multiplier: 0, off_peak_activity_multiplier: 0 }), true)
+  assert.equal(zero(4, ranked, { peak_activity_multiplier: 0.5 }), false)
+  assert.equal(zero(4, ranked, { morning_activity_multiplier: 1 }), true)
+  assert.equal(zero(5), false)
+  assert.equal(zero(5, ranked, { work_activity_multiplier: 1 }), true)
+  assert.equal(zero(8, ranked), true)
+  assert.equal(zero(9, ranked), false)
+  assert.equal(zero(9, undefined, { total_simulation_hours: 2 }), true)
+  assert.equal(zero(9, undefined, { total_simulation_hours: 1, minutes_per_round: 90 }), false)
+  assert.equal(zero(3, undefined, { total_simulation_hours: 72, minutes_per_round: 1440 }), true)
+})
+
 // Independent fixture producer: recursive JSON serializer, not the UI helper.
 function producerAscii(value) {
   if (Array.isArray(value)) return '[' + value.map(producerAscii).join(',') + ']'

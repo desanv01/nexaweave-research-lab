@@ -18,24 +18,26 @@ _OUTPUT_LIMIT = 64 * 1024 * 1024
 
 def _reparse(path: Path) -> bool:
     details = path.lstat()
-    return (path.is_symlink()
-            or getattr(os.path, "isjunction", lambda _: False)(path)
+    # lstat exposes both symlink mode and Windows reparse metadata, including
+    # junctions. Avoid two more path lookups per ancestor for the same facts.
+    return (stat.S_ISLNK(details.st_mode)
+            or bool(getattr(details, "st_reparse_tag", 0))
             or bool(getattr(details, "st_file_attributes", 0)
-                    & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)))
+                    & stat.FILE_ATTRIBUTE_REPARSE_POINT))
 
 
 def _safe_ancestors(path: Path) -> bool:
-    return not any(_reparse(item) for item in (path, *path.parents))
+    # Check parents before traversing them. Nothing is cached across opens.
+    return not any(_reparse(item) for item in (*reversed(path.parents), path))
 
 
 def _regular_bound_file(root: Path, name: str, limit: int) -> bytes:
-    path = root / name
-    components = [root]
-    for part in Path(name).parts:
-        components.append(components[-1] / part)
-    if (any(not _safe_ancestors(item) for item in components)
-            or path.resolve(strict=True) != path
-            or not path.is_file()):
+    relative = Path(name)
+    if relative.anchor or not relative.parts or ".." in relative.parts:
+        raise ValueError("invalid owned native file")
+    path = root / relative
+    # The leaf's ancestors include the root and every intermediate directory.
+    if not _safe_ancestors(path) or path.resolve(strict=True) != path:
         raise ValueError("invalid owned native file")
     details = path.stat()
     reparse = (getattr(details, "st_file_attributes", 0)
@@ -73,7 +75,7 @@ def _regular_bound_file(root: Path, name: str, limit: int) -> bytes:
         os.close(descriptor)
 
 
-def _manifest(root: Path, names: tuple[str, ...], limit: int) -> str:
+def _manifest_entries(root: Path, names: tuple[str, ...], limit: int):
     files = []
     for name in names:
         data = _regular_bound_file(root, name, limit)
@@ -82,7 +84,20 @@ def _manifest(root: Path, names: tuple[str, ...], limit: int) -> str:
     canonical = json.dumps({"schema_version": 1, "files": files},
                            sort_keys=True, separators=(",", ":"),
                            ensure_ascii=True).encode("ascii")
-    return hashlib.sha256(canonical).hexdigest()
+    return hashlib.sha256(canonical).hexdigest(), files
+
+
+def _manifest(root: Path, names: tuple[str, ...], limit: int) -> str:
+    return _manifest_entries(root, names, limit)[0]
+
+
+def _verified_json(root, entry):
+    # Reopen at the point of use, binding the parsed bytes to the just-checked
+    # manifest even if the path was replaced in between.
+    raw = _regular_bound_file(root, entry["name"], _INPUT_LIMIT)
+    if len(raw) != entry["size"] or hashlib.sha256(raw).hexdigest() != entry["sha256"]:
+        raise ValueError("changed owned native file")
+    return json.loads(raw)
 
 
 @dataclass(frozen=True)
@@ -136,10 +151,10 @@ class NativeOwnedSessionFactory:
             names += ("twitter_profiles.csv",)
         if "reddit" in self.platforms:
             names += ("reddit_profiles.json",)
-        if _manifest(root, names, _INPUT_LIMIT) != request.artifact_sha256:
+        digest, entries = _manifest_entries(root, names, _INPUT_LIMIT)
+        if digest != request.artifact_sha256:
             raise ValueError("owned native manifest mismatch")
-        state = json.loads(_regular_bound_file(root, "state.json", _INPUT_LIMIT))
-        config = json.loads(_regular_bound_file(root, "simulation_config.json", _INPUT_LIMIT))
+        state, config = (_verified_json(root, entry) for entry in entries[:2])
         if (type(state) is not dict or type(config) is not dict
                 or state.get("status") != "ready"
                 or state.get("simulation_id") != self.simulation_id

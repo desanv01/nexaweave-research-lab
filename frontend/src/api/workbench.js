@@ -260,11 +260,23 @@ function validateResultShape(method, v, graph) {
     list(v.nodes, 10000, n => graphRecord(n, false)); list(v.edges, 10000, n => graphRecord(n, true))
     if (v.node_count !== v.nodes.length || v.edge_count !== v.edges.length) fail()
   } else if (method === 'research') {
-    shape(v, 'schema_version source_claims simulation_observations other_claims scopes passage_coverage competing_claim_candidates linked_citations resolved_citations unavailable_citations historical historical_semantics rank_basis')
+    const screened = Object.hasOwn(v, 'matching_source_indices')
+    shape(v, 'schema_version source_claims simulation_observations other_claims scopes passage_coverage competing_claim_candidates linked_citations resolved_citations unavailable_citations historical historical_semantics rank_basis' +
+      (screened ? ' query matching_source_indices' : ''))
     if (v.schema_version !== 1) fail()
     researchMeta(v)
     for (const [k, classes] of [['source_claims', ['source']], ['simulation_observations', ['simulation']], ['other_claims', ['assumption', 'inference', 'analysis']]]) list(v[k], 100, f => { fact(f); if (!classes.includes(f.claim_class)) fail() })
     const facts = [...v.source_claims, ...v.simulation_observations, ...v.other_claims]
+    if (screened) {
+      text(v.query, 2000, 1)
+      let previous = -1
+      list(v.matching_source_indices, 100, index => {
+        integer(index, v.source_claims.length - 1)
+        const claim = v.source_claims[index]
+        if (index <= previous || !claim.episode_ids.length || !claim.citations.length || claim.unavailable_evidence_ids.length) fail()
+        previous = index
+      })
+    }
     if (facts.length > 100 || v.linked_citations !== facts.reduce((n, f) => n + f.evidence_ids.length, 0) || v.resolved_citations !== facts.reduce((n, f) => n + f.citations.length, 0)) fail()
     if (v.scopes.length !== 1 || v.scopes[0].display_graph_id !== graph || facts.some(f => !sameScope(f.scope, v.scopes[0].scope))) fail()
   } else {
@@ -667,6 +679,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
         preparationPlans.set(result.operation_id, JSON.parse(JSON.stringify(result)))
         if (result.state !== 'planned') preparationStarted.add(result.operation_id)
       }
+      if (method === 'research' && result.schema_version === 1 && result.query !== undefined && result.query !== JSON.parse(raw).text) fail()
       if (ingestion) ingestionScope = { ...result.scope }
       if (method === 'populationPreview') populationAdmission = { options: populationOptions(populationRequest), preview: JSON.parse(JSON.stringify(result)) }
       return result

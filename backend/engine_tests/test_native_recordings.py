@@ -222,6 +222,7 @@ def test_actual_native_closed_recording_fresh_process_metrics_and_parent_preserv
     for p in events:
         assert events[p][0]["event_type"] == "simulation_start"
         assert events[p][-1]["event_type"] == "simulation_end"
+        assert events[p][0]["total_rounds"] == events[p][-1]["total_rounds"] == 1
         assert any(e.get("round") == 0 and "action_type" in e for e in events[p])
         assert any(e.get("round") == 1 and "action_type" in e for e in events[p])
         # Independent expectations from the real native DB, not recorder output.

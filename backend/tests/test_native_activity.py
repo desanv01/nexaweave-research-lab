@@ -77,6 +77,38 @@ def test_versioned_schedule_preserves_legacy_precedence(monkeypatch, version, ho
     assert selection["data"]["target_count"] == target
 
 
+@pytest.mark.parametrize("enabled,multiplier,probability,hours,expected", [
+    (False, 0.05, 1, [0], []), (True, 0.05, 1, [0], [(0, "actor")]),
+    (True, 0, 1, [0], []), (True, 0.05, 0, [0], []), (True, 0.05, 1, [1], []),
+])
+def test_small_population_quota_preserves_actor_filters(enabled, multiplier, probability, hours, expected):
+    from app.services.feed_policy import freeze, validate
+    controls = dict(schema_version=1, ranked=True, recommendation_presets={}, initial_follows={},
+                    agent_activity=[])
+    if enabled:
+        controls["positive_quota_floor"] = True
+    options = dict(platforms=["twitter", "reddit"], execution_controls=controls)
+    config = dict(agent_configs=[dict(agent_id=0, active_hours=hours, activity_level=probability)],
+                  time_config=dict(agents_per_hour_min=1, agents_per_hour_max=2,
+                                   off_peak_activity_multiplier=multiplier))
+    freeze(options, config)
+    validate(options, config)
+    env = SimpleNamespace(agent_graph=SimpleNamespace(get_agent=lambda actor: "actor"))
+    assert runner.get_active_agents_for_round(env, config, 0, 0) == expected
+    if enabled:
+        with pytest.raises(ValueError):
+            validate(dict(platforms=options["platforms"]), config)
+        del config["execution_controls"]["positive_quota_floor"]
+        with pytest.raises(ValueError):
+            validate(options, config)
+    for invalid in (False, 1, None, "true"):
+        config["execution_controls"]["positive_quota_floor"] = invalid
+        with pytest.raises(ValueError):
+            validate(options, config)
+        with pytest.raises(ValueError):
+            freeze(dict(options, execution_controls=dict(controls, positive_quota_floor=invalid)), config)
+
+
 def test_trace_reader_never_acknowledges_a_partial_or_invalid_prefix(tmp_path):
     path = tmp_path / "legacy.db"
     with closing(sqlite3.connect(path)) as db:

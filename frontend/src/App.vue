@@ -42,6 +42,11 @@ const legal = computed(() => ({
 .legal p { max-width: 75ch; margin-block: 6px; }
 .legal pre { max-height: 45vh; padding: 12px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #fff; color: #172f39; }
 .legal :focus-visible { outline: 3px solid #17656b; outline-offset: 2px; }
+@media(prefers-color-scheme:dark) {
+  .legal { background:#0c1822; color:#b1c5cf }
+  .legal pre { background:#152633; color:#f0f7fa }
+  .legal :focus-visible { outline-color:#95cfff }
+}
 </style>
 
 <style>
@@ -60,6 +65,8 @@ const legal = computed(() => ({
   background-color: #ffffff;
 }
 
+.journey, .start { scrollbar-color: #748993 transparent; scrollbar-width: auto }
+.journey *, .start * { scrollbar-color: inherit }
 /* 滚动条样式 */
 ::-webkit-scrollbar {
   width: 8px;

@@ -5,7 +5,7 @@ import { factors, nextMember, terminal, validDesign, verifyControlledFile } from
 import { controlledCopy } from '../../i18n/controlledExperiments.js'
 import { draftLanguage, outputCopy, outputLanguages } from '../../i18n/outputLanguage.js'
 import { mayDeliver } from '../../api/access14.js'
-import AllowanceReview from './AllowanceReview.js'
+import AllowanceReview, { useAllowanceGate } from './AllowanceReview.js'
 import ControlledReport from './ControlledReport.vue'
 
 const props = defineProps({
@@ -97,8 +97,11 @@ function saveFile(data, format) {
     link.click()
   } finally { setTimeout(() => URL.revokeObjectURL(url), 1000) }
 }
+const gate = useAllowanceGate('native', () => next.value?.model)
 async function run(query, context = {}, format) {
   if (locked.value) return
+  if (query.action === 'advance' && (!await gate.verify() || locked.value ||
+      plan.value !== context.plan || next.value?.ordinal !== query.ordinal)) return
   const owner = new AbortController()
   pending.value = owner
   notice.value = ''
@@ -153,6 +156,7 @@ async function run(query, context = {}, format) {
   } finally {
     if (pending.value === owner) {
       pending.value = null
+      if (['advance', 'cancel', 'open'].includes(query.action)) gate.refresh()
       await nextTick()
       if (!pending.value && (document.activeElement === document.body || document.activeElement === trigger)) status.value?.focus()
     }
@@ -298,7 +302,7 @@ async function verify() {
             <AllowanceReview v-else :operation-id="m.launch_id" />
           </details>
           <div v-if="!terminal(m) && !m.cancel_requested" class="tools">
-            <button v-if="m.state === 'planned'" type="button" class="cx-start primary" :disabled="locked || next !== m"
+            <button v-if="m.state === 'planned'" type="button" class="cx-start primary" :disabled="locked || !gate.ready.value || next !== m"
               @click="update('advance', { ordinal: m.ordinal })">{{ t.native.start }}</button>
             <button type="button" class="cx-cancel" :disabled="locked" @click="update('cancel', { ordinal: m.ordinal })">{{ t.cancelOne }}</button>
           </div>

@@ -20,6 +20,8 @@ The UI uses Vue, the backend uses Flask, and native simulation behavior uses OAS
 
 ## Continue
 
+- [Install for Windows personal testing](personal-install.md)
+- [Check your installation and recover a project](personal-acceptance.md)
 - [Develop from source](development.md)
 - [Current status](status.md)
 - [Capability register](../plan/CAPABILITY-REGISTER.md)

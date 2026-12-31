@@ -114,7 +114,9 @@ export function pairedCheckpointRound(options, actorCount) {
   return Number.isSafeInteger(cut) && cut >= 1 && cut < rounds ? cut : null
 }
 export function validateExecutionControls(c, platforms, count) {
-  fields(c, 'schema_version ranked recommendation_presets initial_follows agent_activity')
+  const floor = c != null && Object.hasOwn(c, 'positive_quota_floor')
+  fields(c, 'schema_version ranked recommendation_presets initial_follows agent_activity' + (floor ? ' positive_quota_floor' : ''))
+  if (floor && c.positive_quota_floor !== true) bad()
   if (c.schema_version !== 1 || typeof c.ranked !== 'boolean') bad()
   const presets = { twitter: ['balanced_random', 'following_only'], reddit: ['compact_popularity', 'broad_popularity'] }
   for (const obj of [c.recommendation_presets, c.initial_follows]) {
@@ -230,6 +232,22 @@ export function configurationPayload(value) {
 }
 const timeLimits = { total_simulation_hours: 8760, minutes_per_round: 1440, agents_per_hour_min: 100, agents_per_hour_max: 100 }
 const periods = ['peak', 'off_peak', 'morning', 'work']
+// Mirror the native round clock and period precedence. This upper bound says
+// nothing about which actors pass their schedules or probability draws.
+export function allRoundQuotasZero(configuration, controls) {
+  const time = configuration?.time_activity
+  if (!time) return false
+  const rounds = Math.min(configuration.effective_controls.max_rounds,
+    Math.floor(time.total_simulation_hours * 60 / time.minutes_per_round))
+  const activePeriods = controls?.ranked === true ? periods : periods.slice(0, 2)
+  for (let i = 0; i < rounds; i++) {
+    const hour = Math.floor(i * time.minutes_per_round / 60) % 24
+    const period = activePeriods.find(name => time[name + '_hours'].includes(hour))
+    const maximum = time.agents_per_hour_max * (period ? time[period + '_activity_multiplier'] : 1)
+    if (maximum >= 1 || (maximum > 0 && controls?.positive_quota_floor === true)) return false
+  }
+  return rounds > 0
+}
 const weights = ['recency_weight', 'popularity_weight', 'relevance_weight', 'echo_chamber_strength']
 function boundedNumber(value, max) {
   if (!Number.isFinite(value) || value < 0 || value > max) bad()

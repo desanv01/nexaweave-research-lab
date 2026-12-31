@@ -32,6 +32,7 @@ const empty = dataModule('export default {render(){return null}}')
 const replacements = Object.fromEntries(['EvidenceResults', 'SourceIngestion', 'ExperimentComparison', 'PopulationWorkbench', 'SimulationPreparation', 'NativeLaunch', 'NativeObservations', 'ConnectedReports', 'ConnectedFollowup'].map(name => [`../components/workbench/${name}.vue`, empty]))
 const twoHop = await compile('../src/components/workbench/TwoHopResearch.vue')
 replacements['../components/workbench/InvestigationPanel.vue'] = (await compile('../src/components/workbench/InvestigationPanel.vue')).url
+replacements['../components/workbench/AllowanceReview.js'] = new URL('./allowance-render-fixture.mjs', import.meta.url).href
 const parent = await compile('../src/views/ResearchWorkbench.vue', { '../components/workbench/TwoHopResearch.vue': twoHop.url, ...replacements, '../i18n/index.js': localeUrl, '../components/workbench/SourceLibrary.vue': sources.url })
 const ingestion = await compile('../src/components/workbench/SourceIngestion.vue')
 const population = await compile('../src/components/workbench/PopulationWorkbench.vue')
@@ -348,6 +349,7 @@ function retainedPassageFixture() {
   return { chunks, text, hash, source, passages, viewFlags, scope, canonical, group, urlUuid, planReply }
 }
 
+const { provideAllowance: provideFixtureAllowance } = await import('./allowance-render-fixture.mjs')
 function mountPassageBatch(methods) {
   const { source, text, passages, planReply } = retainedPassageFixture()
   const plans = []
@@ -357,7 +359,10 @@ function mountPassageBatch(methods) {
       return { ...planReply(payload), window_ceiling_microusd: '700' }
     }
   } })
-  const m = mount({ setup: () => () => h(ingestion.component, props) })
+  const m = mount({ setup() {
+    provideFixtureAllowance()
+    return () => h(ingestion.component, props)
+  } })
   const find = selector => m.root.querySelector('.source-ingestion ' + selector)
   async function review() {
     find('.selected-source input[type="checkbox"]').click()

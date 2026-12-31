@@ -113,11 +113,12 @@ class ScriptedReportTransport:
         refs = re.findall(r'source:[0-9a-f-]{36}|native:(?:twitter|reddit):[0-9]+:[0-9a-f]{64}', all_text)
         sources = [value for value in refs if value.startswith('source:')]
         natives = [value for value in refs if value.startswith('native:')]
-        assert sources and natives, 'Connected prompts must expose only actual admitted reference keys'
         if kwargs.get('response_format') is not None:
+            assert not refs, 'Planning must not receive evidence keys before retrieval'
             content = json.dumps(dict(title='Recorded evidence report', summary='Source and native evidence are distinct.',
                 sections=[dict(title='Source evidence'), dict(title='Observed native records')]))
         else:
+            assert sources and natives, 'Connected prose must include both admitted reference types'
             slot = self.prose_count % 4
             self.prose_count += 1
             if slot == 0:

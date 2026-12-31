@@ -8,6 +8,8 @@ and search_path before admitting the application. The graph dump excludes system
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 import hashlib
 import ipaddress
 import json
@@ -19,6 +21,8 @@ import socket
 import stat
 import subprocess
 import time
+
+from . import progress
 
 
 IMAGES = {
@@ -243,6 +247,9 @@ class Stores:
         self.root = generation
         self.folder = generation / "private" / "stores"
         self.state = self.folder / "state.json"
+        self.reserve_ports = lambda ports: None
+        self.opened = {}
+        self.cleanup_failed = False
 
     def _binding(self):
         return hashlib.sha256(os.fsencode(os.path.normcase(str(self.root)))).hexdigest()
@@ -371,17 +378,34 @@ class Stores:
             _require(re.fullmatch(prefix + "[a-f0-9]{64}", raw), "invalid_store_secret")
             passwords[service] = raw.removeprefix(prefix)
         ports = {}
-        for service in IMAGES:
-            row = self._container(state, service)
-            if not row["State"]["Running"]:
-                _docker("container", "start", row["Id"], timeout=90)
-                row = self._container(state, service)
-            ports[service] = _published(row, service)
-            identity = _probe(service, row["Id"], ports[service])
-            if fresh:
-                state["identity"][service] = identity
-            else:
-                _require(identity == state["identity"][service], "changed_store_identity")
+
+        def probe(service, container, port):
+            # The calling thread alone owns the durable session journal.
+            with progress.stage(service, durable=False):
+                identity = _probe(service, container, port)
+                if not fresh:
+                    _require(identity == state["identity"][service], "changed_store_identity")
+                return identity
+
+        # Serialize ownership checks, starts and durable port reservations.
+        # Only the independent, read-only readiness probes may overlap.
+        probes = {}
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="store-probe") as pool:
+            for service in IMAGES:
+                with progress.stage("start_" + service):
+                    row = self._container(state, service)
+                    if not row["State"]["Running"]:
+                        _docker("container", "start", row["Id"], timeout=90)
+                        row = self._container(state, service)
+                    ports[service] = _published(row, service)
+                    self.opened[service] = row["Id"]
+                    self.reserve_ports([int(ports[service])])
+                    progress.event(service, "owned", port=int(ports[service]), container=row["Id"])
+                probes[service] = pool.submit(copy_context().run, probe, service, row["Id"], ports[service])
+            for service, future in probes.items():
+                identity = future.result()
+                if fresh:
+                    state["identity"][service] = identity
         self._network(state)
         return {"KNOWLEDGE_PG_HOST": "127.0.0.1", "KNOWLEDGE_PG_PORT": ports["postgres"],
                 "KNOWLEDGE_PG_DATABASE": "nwmanaged", "KNOWLEDGE_PG_USER": "postgres",
@@ -422,25 +446,46 @@ class Stores:
         return self._start()
 
     def _stop(self, state, service):
+        _require(service not in self.opened or state["containers"][service] == self.opened[service],
+                 "foreign_store_container")
         row = self._container(state, service)
         if row["State"]["Running"]:
+            if "NetworkSettings" in row:
+                self.reserve_ports([int(_published(row, service))])
             _docker("container", "stop", "--time", "120", row["Id"], timeout=150)
             status = _inspect("container", row["Id"])["State"]
             _require(not status["Running"] and status["ExitCode"] == 0 and not status["OOMKilled"],
                      service + "_unclean_shutdown")
+        elif service in self.opened:
+            _require(row["State"].get("ExitCode") == 0 and row["State"].get("OOMKilled") is False,
+                     service + "_unclean_shutdown")
+        self.opened.pop(service, None)
 
     def down(self):
         """Stop both verified containers without deleting either volume."""
+        try:
+            self._down()
+        except BaseException:
+            # Startup and the enclosing manager both attempt cleanup. A later
+            # already-stopped response cannot prove an earlier stop was clean.
+            self.cleanup_failed = True
+            raise
+        _require(not self.cleanup_failed, "shutdown_unconfirmed")
+
+    def _down(self):
         if not self.folder.exists():
+            _require(not self.opened, "missing_store_state")
             return
         state = self._load(ready=False)
         failures = []
         for service in state["containers"]:
             try:
-                self._stop(state, service)
-            except StoreError as exc:
-                failures.append(str(exc))
+                with progress.stage("stop_" + service):
+                    self._stop(state, service)
+            except Exception as exc:
+                failures.append(str(exc) if isinstance(exc, StoreError) else service + "_unclean_shutdown")
         _require(not failures, ",".join(failures))
+        _require(not self.opened, "missing_store_state")
 
     def _offline(self, state, path, *, load):
         _require(not self._container(state, "neo4j")["State"]["Running"], "graph_still_running")

@@ -14,6 +14,26 @@ def passage(key, excerpt):
     return dict(evidence_id=key, excerpt=excerpt, source_revision="edition")
 
 
+def test_template_logs_cannot_monopolize_semantic_only_results():
+    def block(start, count):
+        return "\n".join(f"Row {i}: stored {count} crates" for i in range(start, start + 4))
+    rows = [passage("a", block(1, 30)), passage("b", block(5, 30)),
+            passage("c", block(9, 29)), passage("d", "Warehouse closed")]
+
+    def search(query):
+        return compare(query, rows, [], limit=4, check=check,
+                       embed=lambda values: [[1, 0]] * len(values))
+
+    def ids(items):
+        return [hit["evidence_id"] for hit in items]
+
+    found = search("Welche Lieferungen?")
+    assert ids(found["embedding"]) == ["a", "b", "c", "d"]
+    assert ids(found["hybrid"]) == ["a", "c", "d", "b"]
+    assert ids(search("Welche 2025?")["hybrid"]) == ["a", "b", "c", "d"]
+    assert ids(search("crates")["hybrid"])[:2] == ["a", "b"]
+
+
 @pytest.mark.parametrize("locator", ["page 7", "第7页", "halaman 7"])
 def test_page_hint_preserves_evidence_and_component_rankings(locator):
     from nexaweave_knowledge.investigation_rank import _page_votes
