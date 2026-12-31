@@ -215,10 +215,13 @@ def test_crash_has_no_terminal_proof(tmp_path):
         child = driver.launch(value, attempt)
         result = await_terminal(driver, value, attempt, child)
         assert result.status == "unknown" and result.receipt is None
-        assert driver.diagnostics["exitcode"] == 9
-        assert "terminal" not in driver.diagnostics["stage_ms"]
+        # EOF may arrive before the process handle signals. Allow the actual
+        # crash to finish before close collects the exit code.
+        driver._owned.process.join(timeout=5)
     finally:
-        driver.close()
+        assert driver.close()
+    assert driver.diagnostics["exitcode"] == 9
+    assert "terminal" not in driver.diagnostics["stage_ms"]
 
 
 def test_child_failure_retains_exact_stage_without_disclosing_exception_or_changing_receipt(tmp_path):
