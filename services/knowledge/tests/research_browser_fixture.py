@@ -441,7 +441,8 @@ class ResearchBrowserSession:
             require(all(path.is_absolute() and path.is_file() and os.access(path, os.X_OK)
                         for path in (self.node, self.chrome_executable)))
             self._start_http()
-            self.vite = self._spawn([str(self.node), str(ROOT / 'frontend/tests/serve-browser-fixture.mjs')])
+            self.vite = self._spawn([str(self.node), str(ROOT / 'frontend/tests/serve-browser-fixture.mjs'),
+                                    '--scripted-research', str(self.port), self.prep.display_graph_id])
             ready = time.monotonic() + self._remaining(20)
             while True:
                 require(self.vite['process'].poll() is None, 'research_browser_vite_exit')
