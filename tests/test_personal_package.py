@@ -36,6 +36,21 @@ class PersonalPackageTests(unittest.TestCase):
                     pkg._inventory(self.app)
                 self.assertEqual(read.call_count, count)
 
+    def test_directory_diagnostic_has_no_path(self):
+        import hashlib
+        import json
+        observations = []
+        name = "private-source-name"
+        old = pkg.native.plain(self.app, True)
+        changed = (*old[:3], old[3] + 1, *old[4:])
+        unstable = set()
+        with pkg.progress.tracing(lambda _, line: observations.append(line)):
+            pkg._compare_observations({name: old}, {}, {name: changed}, {}, unstable)
+        self.assertTrue(unstable)
+        self.assertNotIn(name, observations[0])
+        self.assertEqual(json.loads(observations[0])["directory_ref"],
+                         hashlib.sha256(name.encode()).hexdigest()[:16])
+
     def test_bulk_hashes_check_each_identity_and_reject_changes(self):
         import hashlib
 

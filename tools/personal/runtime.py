@@ -1,6 +1,7 @@
 """One verified Windows installation, one bound project and one owned process tree."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import http.client
 import json
@@ -220,6 +221,23 @@ def _http(port, path, *, token=None, payload=None, status=200, revision=None, ti
         return json.loads(body)
     finally:
         connection.close()
+
+
+def _project_reads(read, library, display, revision):
+    """Independent read-only checks after binding. Join every listener before teardown."""
+    checks = (("library", library, None), ("graph", "/api/graph/data/" + display, None),
+              ("catalog", "/api/transfer/catalog/" + display, {}))
+    trace = progress.current()
+
+    def check(kind, path, payload):
+        require(read(path, payload=payload, revision=revision)["success"] is True, "readiness")
+        if trace:
+            trace.emit("authorized_reads", kind)
+
+    with ThreadPoolExecutor(max_workers=len(checks), thread_name_prefix="readiness") as pool:
+        futures = [pool.submit(check, *options) for options in checks]
+        for future in futures:
+            future.result()
 
 
 def _allowance(read, display, revision, revalidate):
@@ -636,10 +654,7 @@ class Runtime:
             binding()
             self.verify_pair = lambda: binding(timeout=8)
             with progress.stage("authorized_reads"):
-                for path, body in ((library, None), ("/api/graph/data/" + display, None),
-                                   ("/api/transfer/catalog/" + display, {})):
-                    require(read(path, payload=body, revision=identity["grant_revision"])["success"] is True,
-                            "readiness")
+                _project_reads(read, library, display, identity["grant_revision"])
             progress.event("allowance", "begin")
             try:
                 available = _allowance(read, display, identity["grant_revision"], binding)

@@ -1,4 +1,4 @@
-import { h, onBeforeUnmount, reactive, shallowRef } from 'vue'
+import { h, nextTick, onBeforeUnmount, reactive, shallowRef } from 'vue'
 import { readerCopy } from '../../i18n/evidenceReader.js'
 
 import { sha256 as byteDigest } from '../../api/sourceLibrary.js'
@@ -57,6 +57,16 @@ export const FileReceipt = {
   emits: ['cancel'],
   setup(props, { emit }) {
     const verification = shallowRef(null)
+    const status = shallowRef(null)
+    async function cancel(event) {
+      const button = event.currentTarget
+      const doc = button.ownerDocument
+      const focused = doc.activeElement === button
+      emit('cancel')
+      await nextTick()
+      // The button disappears. Keep keyboard users at the result of their action.
+      if (focused && !button.isConnected && doc.activeElement === doc.body) status.value?.focus()
+    }
     async function compare(event) {
       const file = event.target.files?.[0]
       event.target.value = ''
@@ -78,11 +88,11 @@ export const FileReceipt = {
       const t = readerCopy(props.locale)
       return h('section', { class: 'file-receipt', 'aria-label': t.files,
         style: { marginBlock: '12px', borderInlineStart: '3px solid var(--primary)', paddingInline: '12px', overflowWrap: 'anywhere' } }, [
-        h('strong', { role: 'status' }, t[r.phase]),
+        h('strong', { ref: status, role: 'status', tabindex: -1 }, t[r.phase]),
         h('span', ' · ' + (r.elapsed / 1000).toFixed(1) + ' ' + t.seconds),
         r.running && h('progress', { 'aria-label': t[r.phase], style: { display: 'block', maxWidth: '100%' } }),
         r.running && r.elapsed >= 10000 && props.cancellable && h('div', [
-          h('p', t.slow), h('button', { type: 'button', onClick: () => emit('cancel') }, t.cancel),
+          h('p', t.slow), h('button', { type: 'button', onClick: cancel }, t.cancel),
         ]),
         r.name && h('div', [r.name, r.size != null ? ' · ' + r.size + ' ' + t.bytes : '']),
         h('details', [h('summary', t.files), ...r.times.map(step => h('div', t[step.phase] + ' · ' + step.ms + ' ms')),

@@ -920,6 +920,7 @@ async def run_twitter_simulation(
             total_actions, logical_rounds, minutes_per_round, total_rounds,
         )
 
+    completed_rounds = 0
     for round_num in range(total_rounds):
         # 检查是否收到退出信号
         if _shutdown_event and _shutdown_event.is_set():
@@ -935,7 +936,8 @@ async def run_twitter_simulation(
         if paired_rounds is not None:
             await paired_rounds.after_round("twitter", round_num + 1, last_rowid, total_actions)
 
-        if active and (round_num + 1) % 20 == 0:
+        completed_rounds = round_num + 1
+        if active and completed_rounds % 20 == 0:
             simulated_minutes = round_num * minutes_per_round
             simulated_hour = (simulated_minutes // 60) % 24
             simulated_day = simulated_minutes // (60 * 24) + 1
@@ -947,7 +949,7 @@ async def run_twitter_simulation(
     if action_logger:
         if hasattr(native_dependencies, "startup_stage"):
             native_dependencies.startup_stage = "twitter_complete"
-        action_logger.log_simulation_end(total_rounds, total_actions)
+        action_logger.log_simulation_end(completed_rounds, total_actions)
     
     result.total_actions = total_actions
     elapsed = (datetime.now() - start_time).total_seconds()
@@ -1091,6 +1093,7 @@ async def run_reddit_simulation(
             total_actions, logical_rounds, minutes_per_round, total_rounds,
         )
 
+    completed_rounds = 0
     for round_num in range(total_rounds):
         # 检查是否收到退出信号
         if _shutdown_event and _shutdown_event.is_set():
@@ -1106,7 +1109,8 @@ async def run_reddit_simulation(
         if paired_rounds is not None:
             await paired_rounds.after_round("reddit", round_num + 1, last_rowid, total_actions)
 
-        if active and (round_num + 1) % 20 == 0:
+        completed_rounds = round_num + 1
+        if active and completed_rounds % 20 == 0:
             simulated_minutes = round_num * minutes_per_round
             simulated_hour = (simulated_minutes // 60) % 24
             simulated_day = simulated_minutes // (60 * 24) + 1
@@ -1118,7 +1122,7 @@ async def run_reddit_simulation(
     if action_logger:
         if hasattr(native_dependencies, "startup_stage"):
             native_dependencies.startup_stage = "reddit_complete"
-        action_logger.log_simulation_end(total_rounds, total_actions)
+        action_logger.log_simulation_end(completed_rounds, total_actions)
     
     result.total_actions = total_actions
     elapsed = (datetime.now() - start_time).total_seconds()

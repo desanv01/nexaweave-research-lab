@@ -24,7 +24,7 @@ class Trace:
         self.last = None
         self.lock = threading.Lock()
 
-    def emit(self, stage, state, *, reason=None, port=None, pid=None, container=None, fields=()):
+    def emit(self, stage, state, *, reason=None, port=None, pid=None, container=None, fields=(), directory_ref=None):
         with self.lock:
             row = dict(stage=stage, state=state, elapsed_ms=int((time.monotonic() - self.started) * 1000),
                        last_success=self.last)
@@ -38,6 +38,8 @@ class Trace:
                 row["pid"] = pid
             if isinstance(container, str) and re.fullmatch("[a-f0-9]{64}", container):
                 row["container"] = container[:12]
+            if isinstance(directory_ref, str) and re.fullmatch("[0-9a-f]{16}", directory_ref):
+                row["directory_ref"] = directory_ref
             if fields:
                 row["fields"] = sorted(set(fields) & {"device", "inode", "size", "mtime_ns",
                                                         "ctime_ns", "mode", "links", "paths"})

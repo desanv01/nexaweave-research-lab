@@ -16,6 +16,21 @@ from tools.personal import provision, runtime
 
 
 class PersonalRuntimeTests(unittest.TestCase):
+    def test_parallel_reads_preserve_binding_and_wait_for_every_result(self):
+        from threading import Barrier
+        gate = Barrier(3, timeout=4)
+        observed = {}
+
+        def read(path, *, payload, revision):
+            gate.wait()
+            observed[path] = (payload, revision)
+            return {"success": path != "/api/graph/data/demo"}
+
+        with self.assertRaisesRegex(ValueError, "readiness"):
+            runtime._project_reads(read, "/library", "demo", "rev")
+        self.assertEqual(observed, {"/library": (None, "rev"), "/api/graph/data/demo": (None, "rev"),
+                                    "/api/transfer/catalog/demo": ({}, "rev")})
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

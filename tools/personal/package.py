@@ -8,6 +8,7 @@ An inventory stored next to the files cannot on its own authenticate them.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import io
 import os
 from pathlib import Path
@@ -301,6 +302,11 @@ def _compare_observations(dirs, entries, after_dirs, after_entries, unstable):
         if old != after_entries[name]:
             raise native.InventoryError("installation_changed", fields=native.changed_fields(old, after_entries[name]))
     for name, old in dirs.items():
+        if old != after_dirs[name]:
+            # Identify the changed relative directory without exposing its name.
+            ref = hashlib.sha256(name.encode("utf-8")).hexdigest()[:16]
+            progress.event("inventory", "changed", directory_ref=ref,
+                           fields=native.changed_fields(old, after_dirs[name]))
         native.check_directory(old, after_dirs[name], unstable)
 
 

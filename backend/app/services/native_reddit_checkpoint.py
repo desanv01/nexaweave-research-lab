@@ -30,6 +30,7 @@ _INPUT_LIMIT = 2 * 1024 * 1024
 _EPOCH = datetime(2026, 1, 1)
 _COMMAND_SECONDS = 60
 _MAX_ELAPSED = 86400
+_DRAIN_SECONDS = 0.25
 _PRESET = {
     "show_score": True, "allow_self_rating": True, "refresh_rec_post_count": 5,
     "max_rec_post_len": 100, "following_post_count": 3, "rec_prob": 0.7,
@@ -238,18 +239,46 @@ async def _advance(env, clock, cursor, actor_id, content, *, intervention=None):
     return step
 
 
-async def _close(env):
+async def _close(env, deadline, *, close_database=True):
     task = env.platform_task
+    owned = [task]
+    stop = min(deadline, monotonic() + 2)
     try:
         if not task.done():
-            await asyncio.wait_for(env.close(), 2)
-        else:
-            task.result()
+            # OASIS close sends EXIT and awaits the writer. Leave time to
+            # cancel both even if EXIT stalls or the writer ignores it.
+            left = _remaining(stop)
+            closer = asyncio.create_task(env.close())
+            owned.insert(0, closer)
+            _, pending = await asyncio.wait(
+                owned, timeout=left - min(0.1, left / 2), return_when=asyncio.FIRST_EXCEPTION,
+            )
+            if closer.done():
+                closer.result()
+            if pending:
+                raise TimeoutError("Reddit checkpoint writer did not close")
+        task.result()
+        _remaining(stop)
     finally:
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        env.platform.db.close()
+        try:
+            # wait_for would itself wait indefinitely for cancellation.
+            # Give a writer already handling cancellation one final signal.
+            cancel_by = min(stop, monotonic() + 0.1)
+            for attempt in (1, 2):
+                if all(worker.done() for worker in owned):
+                    break
+                for worker in owned:
+                    if not worker.done() and (attempt == 2 or not worker.cancelling()):
+                        worker.cancel()
+                left = max(0, cancel_by - monotonic())
+                await asyncio.wait(owned, timeout=left / 2 if attempt == 1 else left)
+            for worker in owned:
+                if worker.done() and not worker.cancelled():
+                    worker.exception()
+        finally:
+            if close_database:
+                env.platform.db.close()
+    _remaining(deadline)
 
 
 def _owned_database(directory, deadline):
@@ -259,6 +288,8 @@ def _owned_database(directory, deadline):
 
 
 async def produce_reddit_checkpoint(prepared, request, producer_dir, *, checkpoint_dir, deadline):
+    close_deadline = deadline
+    deadline -= _DRAIN_SECONDS
     _remaining(deadline)
     import oasis
     from scripts.native_seed_posts import apply_native_seed_posts
@@ -294,12 +325,14 @@ async def produce_reddit_checkpoint(prepared, request, producer_dir, *, checkpoi
             _observe_seed(seed, cursor)
             if checkpoint is None:
                 result = await _advance(env, clock, cursor, actor_id, content)
+            _remaining(deadline)
     finally:
         if hasattr(env, "platform_task"):
-            await _close(env)
+            await _close(env, close_deadline)
         else:
             platform.db.close()
 
+    deadline = close_deadline
     raw, artifact = _owned_database(producer, deadline)
     if checkpoint is None:
         return {"pid": os.getpid(), "owner": _scope(prepared, request), "database": artifact,
@@ -345,6 +378,8 @@ def _restore_manifest(checkpoint, expected_digest, producer_pid, producer_scope,
 
 async def restore_reddit_checkpoint(prepared, request, *, producer_request, producer_pid,
                                     checkpoint_dir, expected_digest, child_dir, deadline, intervention=None):
+    close_deadline = deadline
+    deadline -= _DRAIN_SECONDS
     _remaining(deadline)
     import oasis
     from oasis.social_agent.agents_generator import connect_platform_channel
@@ -399,18 +434,19 @@ async def restore_reddit_checkpoint(prepared, request, *, producer_request, prod
         _install_clock(platform, clock)
         env = oasis.make(agent_graph=graph, platform=platform, database_path=str(path), semaphore=1)
         connect_platform_channel(channel=platform.channel, agent_graph=graph)
-        await _idle(platform)
-        db.execute("PRAGMA query_only = OFF")
         try:
             async with asyncio.timeout(_remaining(deadline)):
+                await _idle(platform)
+                db.execute("PRAGMA query_only = OFF")
                 env.platform_task = asyncio.create_task(platform.running())
                 step = await _advance(env, clock, cursor, actor_id, content, intervention=intervention)
+                _remaining(deadline)
         finally:
             if hasattr(env, "platform_task"):
-                await _close(env)
+                await _close(env, close_deadline, close_database=False)
             else:
                 platform.db_cursor.close()
 
-    _, output = _owned_database(child, deadline)
+    _, output = _owned_database(child, close_deadline)
     return {"pid": os.getpid(), "owner": _scope(prepared, request), "producer_run_id": str(producer_request.run_id),
             "checkpoint_sha256": expected_digest, "database": output, "step": step}

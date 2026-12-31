@@ -85,6 +85,33 @@ async def test_shared_employer_keeps_both_original_arrows_and_requires_citations
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("question", [
+    "Does {} employ both Mira Vale and Yan Lin?",
+    "Do Mira Vale and Yan Lin work for {}?",
+    "{} 是否雇用了 Mira Vale 和 Yan Lin？",
+    "Mira Vale 和 Yan Lin 是否都受雇于 {}？",
+    "Adakah {} menggaji Mira Vale dan Yan Lin?",
+    "Adakah Mira Vale dan Yan Lin bekerja untuk {}?",
+])
+async def test_standalone_shared_employer_requires_the_named_organization(dispatcher, question):
+    command, h = dispatcher
+    h.text = "Mira Vale and Yan Lin work for Riverside Library."
+    common = h.passage(0, len(h.text), revision=uuid4())
+    company = str(uuid4())
+    for person in ("Mira Vale", "Yan Lin"):
+        h.edge(target=company, text=f"{person} works for Riverside Library.", evidence=(common,))
+    for employer in ("Riverside Library", "Hilltop School", "Riverside"):
+        payload = dict(display_graph_ids=["source", "simulation"], text=question.format(employer))
+        reply = json.loads(await command.dispatch(envelope(command, payload=payload), principal="owner"))
+        assert reply["ok"], reply.get("error")
+        data = reply["result"]
+        assert len(data["source_claims"]) == 3
+        expected = [i for i, fact in enumerate(data["source_claims"]) if fact["target_node_id"] == company]
+        assert len(expected) == 2
+        assert data["matching_source_indices"] == (expected if employer == "Riverside Library" else [])
+
+
+@pytest.mark.asyncio
 async def test_standalone_and_dossier_retain_shared_employer_as_context(dispatcher):
     command, h = dispatcher
     h.text = "Mira Vale and Yan Lin work for Riverside Library."

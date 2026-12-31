@@ -81,6 +81,19 @@ test('retained offsets identify separate cells and page-relative regions without
   assert.deepEqual(highlightedParts(text, '32'), ['📘 East ', '32', ' West 25'])
 })
 
+test('cancelling a slow download returns keyboard focus to the interruption message', async t => {
+  const row = { phase: 'fetching', elapsed: 10500, running: true, times: [] }
+  const { root, props } = mount(t, FileReceipt, { row, locale: 'en', cancellable: true,
+    onCancel: () => { props.row = { ...row, running: false, phase: 'interrupted' } } })
+  const button = root.querySelector('button')
+  button.focus()
+  button.click()
+  await nextTick()
+  await nextTick()
+  assert.equal(document.activeElement, root.querySelector('[role=status]'))
+  assert.equal(document.activeElement.textContent, readerCopy('en').interrupted)
+})
+
 test('request state requires independent matching local bytes before a match is displayed', async t => {
   const sha256 = createHash('sha256').update('abc').digest('hex')
   const row = { phase: 'requested', size: 3, sha256, name: 'review.json', elapsed: 124, times: [] }

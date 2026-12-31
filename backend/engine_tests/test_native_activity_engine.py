@@ -97,6 +97,28 @@ def _run(tmp_path, monkeypatch, planned, session=NativeSimulationSession, *, con
     return root, events
 
 
+@pytest.mark.parametrize("platform", ["twitter", "reddit"])
+@pytest.mark.parametrize("completed", [0, 1])
+def test_shutdown_logs_only_completed_rounds(tmp_path, monkeypatch, platform, completed):
+    from scripts import run_parallel_simulation as native
+
+    class StopAfter:
+        remaining = completed
+
+        def is_set(self):
+            self.remaining -= 1
+            return self.remaining < 0
+
+    monkeypatch.setattr(native, "_shutdown_event", StopAfter())
+    root, _ = _run(tmp_path, monkeypatch, {platform: [[("do_nothing", {})]] * 3})
+    records = [json.loads(line) for line in
+               (root / platform / "actions.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert records[0]["total_rounds"] == 3
+    assert [r["round"] for r in records if r.get("event_type") == "round_end"] == list(range(completed + 1))
+    assert records[-1]["event_type"] == "simulation_end"
+    assert records[-1]["total_rounds"] == completed
+
+
 @pytest.mark.parametrize("platforms", [("twitter",), ("reddit",), ("twitter", "reddit")])
 def test_native_actor_decisions_reconcile_with_independent_rows(tmp_path, monkeypatch, platforms):
     contexts = {p: [] for p in platforms}

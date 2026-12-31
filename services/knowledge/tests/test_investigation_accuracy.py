@@ -256,6 +256,42 @@ def test_named_common_employer_needs_both_people_even_without_selected_endpoints
         assert not result["hits"] and not result["edges"]
 
 
+@pytest.mark.parametrize("question", [
+    "Does {} employ both Mira Vale and Yan Lin?",
+    "Do Mira Vale and Yan Lin work for {}?",
+    "{} 是否雇用了 Mira Vale 和 Yan Lin？",
+    "Mira Vale 和 Yan Lin 是否都在 {} 工作？",
+    "Adakah {} menggaji Mira Vale dan Yan Lin?",
+    "Adakah Mira Vale dan Yan Lin bekerja untuk {}?",
+])
+@pytest.mark.parametrize("with_endpoints", [False, True])
+def test_named_employer_must_match_both_cited_workers(question, with_endpoints):
+    left, right, org = (uuid4() for _ in range(3))
+    edges = [claim(key, person + " works for Riverside Library.", str(org),
+                   source_node_id=str(node), name="WORKS_FOR", evidence_ids=["bulletin"])
+             for key, person, node in (("m", "Mira Vale", left), ("y", "Yan Lin", right))]
+    bulletin = dict(evidence_id="bulletin", excerpt="Mira Vale and Yan Lin work for Riverside Library.")
+    snapshot = (edges, [dict(unknown=0, pending=0, truncated=False)], [], {"bulletin": bulletin})
+    endpoints = dict(source_node_id=left, target_node_id=right) if with_endpoints else {}
+
+    def ask(employer):
+        req = Investigation(schema_version=4, operation="investigate", display_graph_id="archive",
+                            displays=("archive",), operation_id=uuid4(), project_revision=1,
+                            text=question.format(employer), method="graph", **endpoints)
+        return service._result(SOURCE, PROJECT, req, NOW, NOW, NOW, snapshot, 0, lambda: None)
+
+    found = ask("Riverside Library")
+    assert found["status"] == "evidence" and found["citations"] == [bulletin]
+    assert found["edges"] == edges and found["hits"][0]["citation"] == bulletin
+    if with_endpoints:
+        assert found["routes"]["paths"][0]["reason"] == "shared_neighbor"
+    for wrong in ("Hilltop School", "Riverside"):
+        missing = ask(wrong)
+        assert missing["status"] == "insufficient_evidence"
+        assert not missing["routes"]["paths"] and not missing["hits"]
+        assert not missing["citations"] and not missing["edges"]
+
+
 @pytest.mark.parametrize("method", ["lexical", "graph"])
 def test_shared_bulletin_supports_only_the_common_organization(method):
     left, right, employer = (uuid4() for _ in range(3))

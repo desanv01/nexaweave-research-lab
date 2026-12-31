@@ -207,24 +207,38 @@ def direct_employment(question):
     return (lambda pair: pair == requested) if requested else None
 
 
-def shared_workers(question):
-    """Recognize two named workers in a shared-employer question."""
+_OPEN_EMPLOYER = re.compile(
+    r"(?:who|whom|which|what|where|siapa|siapakah|mana|majikan mana)\b.*|"
+    r"(?:the )?(?:same|shared|common) (?:employer|company|organization|organisation)|"
+    r"(?:majikan|syarikat|organisasi) yang sama|(?:谁|哪|同一|相同).*")
+
+
+def _shared_employment(question):
+    """Keep a named employer bound to both workers, in either word order."""
     text = _normalized(question or "").rstrip(" ?!.。")
     if "employment" not in _relationship_terms(text) or not _JOIN.search(text):
         return None
     text = " ".join(_DIRECT.sub("", text).split())
-    text = re.sub(r"^(?:do|did|are|adakah|apakah) ", "", text)
-    # Employer-first questions put the workers after the verb. In questions
-    # about a shared employer they precede the verb instead.
-    verb = _EMPLOYER_FIRST.search(text)
-    if verb and not _JOIN.search(text[:verb.start()]):
-        text = text[verb.end():].strip()
+    text = re.sub(r"^(?:(?:does|do|did|is|are|was|were|adakah|apakah) |请问)", "", text)
+    text = re.sub(r"是否|有没有|[吗呢]$", "", text).strip()
+    pair = _employment_pair(text)
+    employer = None
+    if pair and _JOIN.search(pair[1]):
+        employer, text = pair
+        if _OPEN_EMPLOYER.fullmatch(employer):
+            employer = None
     else:
+        # "Do A and B share an employer?" has no named employer.
         text = re.split(r"\b(?:share|have|work|both|berkongsi|bekerja|mempunyai)\b|"
                         r"(?:是否)?(?:有共同|的?共同|是同|都|在同|受雇于)", text, maxsplit=1)[0]
-    text = re.sub(r"^(?:both|kedua-dua) ", "", text)
+    text = re.sub(r"^(?:both|kedua-dua) |(?: both|都|均)$", "", text.strip())
     workers = tuple(name.strip() for name in _JOIN.split(text))
-    return workers if len(workers) == 2 and all(workers) else None
+    return (workers, employer) if len(workers) == 2 and all(workers) else None
+
+
+def shared_workers(question):
+    request = _shared_employment(question)
+    return request[0] if request else None
 
 
 def requires_direct_link(question):
@@ -253,9 +267,10 @@ def compatible_shared(left, right, question=None):
 
 def shared_links(question, edges, citations=None, *, check=None):
     """Keep both named employees, distinct arrows and the same scoped employer."""
-    workers = shared_workers(question)
-    if not workers:
+    request = _shared_employment(question)
+    if not request:
         return None
+    workers, requested_employer = request
     groups = defaultdict(lambda: defaultdict(list))
     excerpts = {}
     for edge in edges:
@@ -263,7 +278,8 @@ def shared_links(question, edges, citations=None, *, check=None):
             check()
         if not _cited(edge) or shared_predicate(edge.get("name"), question) != "employment":
             continue
-        pairs = {pair for pair in _employment_assertions(edge["fact"]) if pair[1] in workers}
+        pairs = {pair for pair in _employment_assertions(edge["fact"]) if pair[1] in workers
+                 and (requested_employer is None or pair[0] == requested_employer)}
         if not pairs:
             continue
         for eid in edge["evidence_ids"]:
