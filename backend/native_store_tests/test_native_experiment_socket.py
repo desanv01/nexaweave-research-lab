@@ -41,7 +41,7 @@ def server(settings, manifest, raw, tmp_path, *, bound=True):
     source = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
         and any(isinstance(t, ast.Name) and t.id == '_HTTP_CHILD' for t in n.targets))
     source = source.replace("blocked=('nexaweave_knowledge'", "blocked=('nexaweave_execution','nexaweave_storage','nexaweave_knowledge'")
-    bootstrap_check = ("Path(arguments[4]).name in {'read_bootstrap.py','evidence_bootstrap.py'}\n"
+    bootstrap_check = ("Path(arguments[4]).name in {'read_session_bootstrap.py','evidence_bootstrap.py'}\n"
                        "                  and 'site-packages' in Path(arguments[4]).parts")
     assert source.count(bootstrap_check) == 1, "Workbench child command changed"
     source = source.replace(bootstrap_check,

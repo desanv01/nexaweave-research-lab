@@ -59,7 +59,7 @@ def observe(frame,event,arg):
             allowed={'HOME','TMPDIR','TMP','TEMP','GRAPHITI_TELEMETRY_ENABLED','PYTHONNOUSERSITE',
                      'PATH','LANG','SystemRoot','WINDIR','USERPROFILE'}
             safe=(len(arguments)==5 and arguments[1:4]==['-I','-u','-B']
-                  and Path(arguments[4]).name in {'read_bootstrap.py','evidence_bootstrap.py'}
+                  and Path(arguments[4]).name in {'read_session_bootstrap.py','evidence_bootstrap.py'}
                   and 'site-packages' in Path(arguments[4]).parts
                   and all(k in allowed or k in {
                       'KNOWLEDGE_PRINCIPAL','KNOWLEDGE_DISPLAY_GRAPH_ID','KNOWLEDGE_BOUND_SCOPE_JSON',
@@ -68,13 +68,21 @@ def observe(frame,event,arg):
                       'KNOWLEDGE_NEO4J_PASSWORD'} for k in env))
             emit({'event':'spawn','safe':safe,'pid':child.pid,
                   'bootstrap':Path(arguments[4]).name if len(arguments)==5 else None})
-    if event=='return' and module=='app.services.knowledge_transport' and name=='_stop_owned':
-        owner=frame.f_locals.get('owner');child=getattr(owner,'process',None)
-        threads=frame.f_locals.get('threads',[])
+    session_close=module=='app.services.knowledge_read_session' and name=='_finish'
+    if event=='return' and (session_close or (module=='app.services.knowledge_transport' and name=='_stop_owned')):
+        session=frame.f_locals.get('self') if session_close else None
+        owner=session._owner if session_close else frame.f_locals.get('owner')
+        child=getattr(owner,'process',None)
+        threads=session._threads if session_close else frame.f_locals.get('threads',[])
         cleanup={'event':'cleanup','closed':owner is not None and owner.closed
               and (os.name!='nt' or (owner.tree_empty and owner.job is None))
               and child is not None and child.poll() is not None
               and child.stdin.closed and child.stdout.closed and all(not t.is_alive() for t in threads)}
+        if session_close:
+            cleanup['pages']=len(session._ids)
+            cleanup['closed'] = (cleanup['closed'] and not session.cleanup_failures
+                and not frame.f_locals.get('aborted') and child.returncode==0
+                and not Path(session._directory.name).exists())
         exit_code=getattr(child,'returncode',None)
         if os.environ.get('WORKBENCH_TEST_EVENT_LOST_ACK')=='0' and type(exit_code) is int and -(2**31)<=exit_code<2**32:
             cleanup['exit_code']=exit_code
@@ -214,7 +222,7 @@ async def test_actual_http_installed_pipe_retained_evidence_history_and_denial(r
             assert installed.resolved_citations == 4
     output_path, error_path = tmp_path / "http-events.jsonl", tmp_path / "http-errors.log"
     process = None
-    calls = 0  # Evidence calls each own one child; graph GET owns two page children.
+    calls = 0  # Each evidence call owns a child. One graph session reads both pages.
     try:
         with output_path.open("wb") as output, error_path.open("wb") as errors:
             process = subprocess.Popen([backend_python, "-I", "-u", "-c", _HTTP_CHILD],
@@ -306,9 +314,10 @@ async def test_actual_http_installed_pipe_retained_evidence_history_and_denial(r
     spawned = [e for e in events if e.get("event") == "spawn"]
     cleaned = [e for e in events if e.get("event") == "cleanup"]
     assert calls == 4
-    assert len(spawned) == len(cleaned) == calls + 2 == 6
-    assert len({e["pid"] for e in spawned}) == 6 and all(e["safe"] for e in spawned)
-    assert sum(e["bootstrap"] == "read_bootstrap.py" for e in spawned) == 2
+    assert len(spawned) == len(cleaned) == calls + 1 == 5
+    assert len({e["pid"] for e in spawned}) == 5 and all(e["safe"] for e in spawned)
+    assert sum(e["bootstrap"] == "read_session_bootstrap.py" for e in spawned) == 1
+    assert [e["pages"] for e in cleaned if "pages" in e] == [2]
     assert sum(e["bootstrap"] == "evidence_bootstrap.py" for e in spawned) == calls
     assert all(e["closed"] for e in cleaned)
     assert {"event": "shutdown", "loopback_blocked": 0} in events
@@ -322,7 +331,7 @@ async def test_actual_http_installed_pipe_retained_evidence_history_and_denial(r
 
 _EVENT_HTTP_CHILD = (_HTTP_CHILD
     .replace("blocked=('nexaweave_knowledge','graphiti_core'", "blocked=('neo4j','graphiti_core'")
-    .replace("'read_bootstrap.py','evidence_bootstrap.py'}", "'native_observation_event_bootstrap.py'}")
+    .replace("'read_session_bootstrap.py','evidence_bootstrap.py'}", "'native_observation_event_bootstrap.py'}")
     .replace("len(arguments)==5 and arguments[1:4]",
              "len(arguments)>=5 and arguments[5:] in ([],['--verify-uncertain'],['--read-completed']) and arguments[1:4]")
     .replace("'bootstrap':Path(arguments[4]).name if len(arguments)==5 else None",
