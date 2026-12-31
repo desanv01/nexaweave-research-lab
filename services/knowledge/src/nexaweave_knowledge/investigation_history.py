@@ -366,7 +366,7 @@ def _simulation(scope, connection, principal, facts, effective, known, round_num
 
 
 async def scan(*, scope, driver, connection, principal, effective, known, round_number, platform,
-               allowed, resolve, check, native_root=None, native_driver=None):
+               allowed, resolve, check, native_root=None, native_driver=None, obsolete=None):
     """Resolve citations with UUIDs. None means unrestricted within this one guarded scope."""
     if (not _aware(known) or (effective is not None and not _aware(effective))
             or (round_number is not None and (type(round_number) is not int or round_number < 0))
@@ -408,14 +408,28 @@ async def scan(*, scope, driver, connection, principal, effective, known, round_
 
         # One marker can cover multiple claims. If only some apply to
         # this view, its shared text cannot prove the surviving claims.
-        mixed = set()
+        # A re-indexed copy of the same ended assertion can have a different
+        # episode ID. Track these ranking exclusions separately from the frozen
+        # scan so reopening historical investigations retains its original digest.
+        def identity(fact):
+            return (fact.source_node_id, fact.target_node_id, fact.name,
+                    " ".join((fact.fact or "").casefold().split()).rstrip(".。"))
+
+        mixed, superseded = set(), defaultdict(set)
         for fact in facts:
             if _aware(fact.created_at) and fact.created_at <= known:
                 at = effective or known
-                if ((_aware(fact.valid_at) and fact.valid_at > at)
-                        or (_aware(fact.expired_at) and fact.expired_at <= known
-                            and _aware(fact.invalid_at) and fact.invalid_at <= at)):
+                ended = (_aware(fact.expired_at) and fact.expired_at <= known
+                         and _aware(fact.invalid_at) and fact.invalid_at <= at)
+                if ended or (_aware(fact.valid_at) and fact.valid_at > at):
                     mixed.update(fact.episode_ids)
+                if ended and obsolete is not None:
+                    check()
+                    episodes = [markers.get(key) for key in fact.episode_ids]
+                    if episodes and all(m and m is not _OUTSIDE and m[0] <= known for m in episodes):
+                        ids = {str(eid) for _, evidence, _ in episodes for eid in evidence}
+                        if allowed is None or ids <= allowed:
+                            superseded[identity(fact)].update(ids)
         for fact in facts:
             check()
             item = _document(fact, markers, effective, known, allowed, citation)
@@ -423,6 +437,9 @@ async def scan(*, scope, driver, connection, principal, effective, known, round_
                 item = 'unknown'
             if isinstance(item, dict):
                 result['edges'].append(item)
+                if obsolete is not None and superseded:
+                    stale = superseded.get(identity(fact), set())
+                    obsolete.update((fact.provider_id, eid) for eid in item['evidence_ids'] if eid in stale)
             else:
                 coverage[item] += 1
     coverage['eligible'] = len(result['edges'])

@@ -70,6 +70,28 @@ def test_table_row_beats_a_heading_without_creating_a_budget_amount():
     assert not investigate("What was the North Evening budget?", originals=rows)["source_history"]
 
 
+def test_only_admitted_edition_reaches_embedding_but_retained_text_stays_readable(monkeypatch):
+    old = claim("original", "East Evening capacity 40 seats.")
+    corrected = claim("revision", "East Evening capacity 32 seats.")
+    originals = {e["provider_id"]: dict(evidence_id=e["provider_id"], excerpt=e["fact"])
+                 for e in (old, corrected)}
+    inputs = []
+
+    def embed(texts):
+        inputs.append(texts)
+        return [[1, 0] if "32" not in text else [0, 1] for text in texts]
+
+    monkeypatch.setattr(service, "LocalModels", lambda _: SimpleNamespace(
+        config={"EMBEDDING": ("", "offline")}, embed=embed, rerank=pytest.fail, usage={}))
+    question = "East Evening capacity"
+    for eligible, other in ((corrected, old), (old, corrected)):
+        result = investigate(question, eligible, method="embedding", originals=originals)
+        assert inputs[-1] == [question, eligible["fact"]]
+        assert result["status"] == "evidence"
+        assert result["hits"][0]["evidence_id"] == eligible["provider_id"]
+        assert result["source_history"] == [originals[other["provider_id"]]]
+
+
 @pytest.mark.parametrize("query, expected", [
     ("Corrected East Evening 32 seats effective 10 June", True),
     ("Corrected East Evening 32 seats effective 12 June", False),
@@ -172,6 +194,114 @@ def test_shared_target_needs_two_cited_comparable_relations_and_preserves_direct
                    dict(name="PURCHASES_FROM"), dict(layer="analysis"), dict(unavailable_evidence_ids=["b"])):
         assert not route(left, dict(right, **change))["paths"]
     assert not route(left)["paths"] and not route(right)["paths"]
+
+
+@pytest.mark.parametrize("question", [
+    "Does Mira Vale employ Yan Lin?", "Does Yan Lin hire Mira Vale?",
+    "Is Yan Lin employed by Mira Vale?", "Does Yan Lin work for Mira Vale?",
+    "Is Yan Lin Mira Vale's employer?", "Is there a direct connection between the two?",
+    "米拉是否雇佣了小林？", "小林直接聘用了米拉吗？", "小林受雇于米拉吗？",
+    "Adakah Mira Vale menggaji Yan Lin?", "Adakah Yan Lin bekerja untuk Mira Vale?",
+    "Adakah Mira Vale diupah oleh Yan Lin?",
+])
+def test_direct_question_never_inherits_a_shared_or_transitive_route(question):
+    left = claim("a", "Mira Vale works for Riverside.", "org", source_node_id="mira", name="WORKS_FOR")
+    right = claim("b", "Yan Lin works for Riverside.", "org", source_node_id="yan", name="EMPLOYED_BY")
+    chain = dict(right, provider_id="c", source_node_id="org", target_node_id="yan", name="EMPLOYS")
+    for start, end in (("mira", "yan"), ("yan", "mira")):
+        result = paths(question, [left, right, chain], start, end, check=lambda: None)
+        assert result == dict(status="no_route", paths=[])
+
+
+@pytest.mark.parametrize("question, correct, reverse, colleague", [
+    ("Is Yan Lin Mira Vale’s employer?", "Yan Lin employs Mira Vale.",
+     "Mira Vale employs Yan Lin.", "Yan Lin does not employ Mira Vale."),
+    ("Does Lin employ Noor?", "Noor works for Lin.", "Lin works for Noor.", "Lin and Noor work for Union."),
+    ("Is Noor hired by Lin?", "Lin employs Noor.", "Noor employs Lin.", "Lin employs Alex."),
+    ("林是王的雇主吗？", "王受雇于林。", "林受雇于王。", "王和林都受雇于公司。"),
+    ("王为林工作吗？", "林聘用了王。", "王雇用林。", "林聘用了张。"),
+    ("Adakah Lin menggaji Noor?", "Noor bekerja untuk Lin.", "Lin bekerja untuk Noor.", "Lin menggaji Alex."),
+    ("Adakah Noor digaji oleh Lin?", "Lin mengupah Noor.", "Noor mengupah Lin.", "Noor digaji oleh Alex."),
+])
+def test_direction_must_match_both_fact_and_original(question, correct, reverse, colleague):
+    matches = cited_relevance(question)
+    assert matches(correct, correct)
+    for other in (reverse, colleague):
+        assert not matches(correct, other)
+        assert not matches(other, correct)
+    edge = claim("e", correct, "lin", source_node_id="noor", name="WORKS_FOR")
+    assert investigate(question, edge, method="graph")["status"] == "evidence"
+    for change in (dict(fact=reverse), dict(fact=colleague), dict(unavailable_evidence_ids=["e"]),
+                   dict(episode_ids=[])):
+        result = investigate(question, dict(edge, **change))
+        assert result["status"] == "insufficient_evidence"
+        assert not result["edges"] and not result["hits"] and not result["citations"]
+
+
+@pytest.mark.parametrize("question", ["Who employs both Mira Vale and Yan Lin?",
+                                      "Who directly employs both Mira Vale and Yan Lin?",
+                                      "Do Mira Vale and Yan Lin share an employer?"])
+def test_named_common_employer_needs_both_people_even_without_selected_endpoints(question):
+    left = claim("m", "Mira Vale works for Union.", "org", source_node_id="mira", name="WORKS_FOR")
+    right = claim("y", "Yan Lin is employed by Union.", "org", source_node_id="yan", name="HIRED_BY")
+    assert investigate(question, left, right)["status"] == "evidence"
+    assert paths(question, [left, right], "mira", "yan", check=lambda: None)["status"] == "candidate"
+    for other in ([], [dict(right, fact="Yan is employed by Union.")],
+                  [dict(right, fact="Yan Lin is not employed by Union.")],
+                  [dict(right, fact="Union is employed by Yan Lin.")],
+                  [dict(right, target_node_id="other")], [dict(right, source_node_id="mira")],
+                  [dict(right, display_graph_id="other")], [dict(right, evidence_ids=[])]):
+        result = investigate(question, left, *other)
+        assert result["status"] == "insufficient_evidence"
+        assert not result["hits"] and not result["edges"]
+
+
+@pytest.mark.parametrize("method", ["lexical", "graph"])
+def test_shared_bulletin_supports_only_the_common_organization(method):
+    left, right, employer = (uuid4() for _ in range(3))
+    edges = [claim(key, name + " works for Riverside Library.", str(employer),
+                   source_node_id=str(person), name=predicate, evidence_ids=["bulletin"])
+             for key, name, person, predicate in (("m", "Mira Vale", left, "WORKS_FOR"),
+                                                  ("y", "Yan Lin", right, "EMPLOYED_BY"))]
+    bulletin = dict(evidence_id="bulletin", excerpt="Mira Vale and Yan Lin work for Riverside Library.")
+
+    def ask(question, *, selected=edges, authorized=True):
+        req = Investigation(schema_version=4, operation="investigate", display_graph_id="archive",
+                            displays=("archive",), operation_id=uuid4(), project_revision=1,
+                            source_node_id=left, target_node_id=right, text=question, method=method)
+        snapshot = (selected, [dict(unknown=0, pending=0, truncated=False)], [],
+                    {"bulletin": bulletin} if authorized else {})
+        return service._result(SOURCE, PROJECT, req, NOW, NOW, NOW, snapshot, 0, lambda: None)
+
+    for question in ("Which organization connects Mira Vale and Yan Lin?",
+                     "Who directly employs both Mira Vale and Yan Lin?",
+                     "Mira Vale 和 Yan Lin 有共同的雇主吗？",
+                     "Adakah Mira Vale dan Yan Lin berkongsi majikan yang sama?"):
+        result = ask(question)
+        assert result["status"] == "evidence" and result["routes"]["status"] == "candidate"
+        route, = result["routes"]["paths"]
+        assert route["reason"] == "shared_neighbor" and route["middle"] == str(employer)
+        assert route["edge_ids"] == ["m", "y"] and result["edges"] == edges
+        assert result["citations"] == [bulletin]
+        for missing in (ask(question, selected=edges[:1]), ask(question, selected=edges[1:]),
+                        ask(question, authorized=False)):
+            assert missing["status"] == "insufficient_evidence" and not missing["routes"]["paths"]
+    for question in ("Does Mira Vale employ Yan Lin?", "Does Yan Lin employ Mira Vale?",
+                     "What is the approved renovation budget?"):
+        result = ask(question)
+        assert result["status"] == "insufficient_evidence"
+        assert result["routes"] == dict(status="no_route", paths=[])
+        assert not result["hits"] and not result["citations"] and not result["history"]
+
+    # Endpoints still request two hops. A directly cited fact remains a hit
+    # without creating a route or converting one edge into two.
+    direct = dict(edges[0], source_node_id=str(right), target_node_id=str(left),
+                  fact="Yan Lin works for Mira Vale.")
+    bulletin["excerpt"] = "Mira Vale employs Yan Lin."
+    result = ask("Does Mira Vale employ Yan Lin?", selected=[direct])
+    assert result["routes"] == dict(status="no_route", paths=[])
+    assert result["status"] == "insufficient_evidence"
+    assert result["edges"] == [direct] and result["hits"][0]["citation"] == bulletin
 
 
 @pytest.mark.asyncio

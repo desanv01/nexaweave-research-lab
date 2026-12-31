@@ -31,7 +31,8 @@ export function twoHopPayload(value, graph, fail) {
 function sharedPredicate(name) {
   const label = ((name || '').toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).join(' ')
   return ['works for', 'works at', 'employed by', 'employed at', 'employee of', 'staff of',
-    'bekerja di', 'bekerja untuk', '任职于', '受雇于'].includes(label) ? 'employment' : label
+    'hired by', 'bekerja di', 'bekerja untuk', 'digaji oleh', 'diupah oleh',
+    '任职于', '受雇于', '就职于'].includes(label) ? 'employment' : label
 }
 
 export async function validateTwoHopResult(value, request, checks) {

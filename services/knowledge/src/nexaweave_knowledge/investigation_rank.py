@@ -4,6 +4,7 @@ from functools import lru_cache
 import math
 import re
 import sys
+import unicodedata
 
 from .passage_research import _tokens, lexical_scores
 
@@ -78,7 +79,8 @@ _RELATIONS = {
     token: family
     for family, words in {
         "employment": "employer employers employee employees employ employs employment employed "
-                      "works work working bekerja majikan pekerja 雇主 就职 工作 任职",
+                      "works work working hire hires hired staff bekerja majikan pekerja menggaji "
+                      "digaji mengupah diupah 雇主 就职 工作 任职 雇用 雇佣 聘用 聘请 受雇 员工 雇员",
         "capacity": "capacity capacities seats seat seating places quota kapasiti tempat 座位 容量",
         "budget": "budget budgets budgeted allocation peruntukan bajet 预算",
         "price": "price cost costs harga kos 价格 费用",
@@ -124,11 +126,118 @@ _MODIFIERS = {"a", "are", "do", "both", "their", "many", "much", "has", "have", 
               "available", "listed", "stated", "there", "now", "number", "total", "per", "each"}
 
 
+# A question about two named parties requires a relationship in the requested
+# direction. Normalize only the comparison, retaining the original arrows,
+# excerpts and offsets. "X works for Y" and "Y employs X" express the same pair.
+_EMPLOYER_FIRST = re.compile(
+    r"\b(?:employs?|employed|hires?|hired|(?:(?:the|an) )?employer of|menggaji|mengupah|"
+    r"mengambil bekerja|majikan(?: kepada| bagi)?)\b|(?:雇用|雇佣|聘用|聘请)了?")
+_WORKER_FIRST = re.compile(
+    r"\b(?:works? (?:for|at)|working for|(?:employed|hired) by|(?:an? )?(?:employee|staff member) of|"
+    r"bekerja (?:di|untuk|dengan)|(?:digaji|diupah|diambil bekerja) oleh|pekerja(?: di| kepada)?)\b|"
+    r"(?:受雇于|任职于|就职于)")
+_SHARED = re.compile(
+    r"\b(?:common|same|shares?|shared|both|together|connects?|connected|connection|related|"
+    r"sama|bersama|berkongsi|menghubungkan|mengaitkan|kedua-dua|links?|linked)\b|"
+    r"共同|同一|同个|相同|一起|联系|连接|关联")
+_DIRECT = re.compile(r"\b(?:directly|direct|secara langsung)\b|直接")
+_JOIN = re.compile(r"\b(?:and|dan)\b|[和与]")
+_NEGATIVE = re.compile(r"\b(?:no|not|never|neither|nor|tidak|bukan|belum|tiada)\b|n['’]t\b|并非|没有|未曾|不|未")
+
+
+def _normalized(text):
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def _employment_pair(text):
+    text = _DIRECT.sub("", text).strip(" .。")
+    text = " ".join(text.split())
+    for pattern, reverse in ((_WORKER_FIRST, True), (_EMPLOYER_FIRST, False)):
+        match = pattern.search(text)
+        if match:
+            left = re.sub(r" (?:is|was|has|telah|ialah|adalah)$", "", text[:match.start()].strip())
+            right = text[match.end():].strip()
+            if left and right:
+                return (right, left) if reverse else (left, right)
+    for pattern, reverse in (
+        (r"(.{1,256}?)是(.{1,256})的(?:雇主|老板)", False),
+        (r"(.{1,256}?)是(.{1,256})的(?:员工|雇员)", True),
+        (r"(.{1,256}?)(?:为|在)(.{1,256})工作", True),
+        (r"(.{1,256}?)被(.{1,256})(?:雇用|雇佣|聘用|聘请)了?", True),
+        (r"(.{1,256}?) (?:is|was) (.{1,256})['’]s employer", False),
+        (r"(.{1,256}?) (?:is|was) (.{1,256})['’]s employee", True),
+    ):
+        match = re.fullmatch(pattern, text)
+        if match:
+            left, right = (part.strip() for part in match.groups())
+            return (right, left) if reverse else (left, right)
+    return None
+
+
+def _employment_assertions(text):
+    """Keep complete names and roles together, including a joint subject."""
+    pairs = set()
+    for clause in re.split(r"[\n;。；!?？]|[.,](?!\d)|，", text):
+        clause = _normalized(clause)
+        if _NEGATIVE.search(clause):
+            continue
+        pair = _employment_pair(clause)
+        if pair:
+            employer, workers = pair
+            workers = re.sub(r"^(?:both|kedua-dua) |(?: both|都|均)$", "", workers)
+            pairs.update((employer, name.strip()) for name in _JOIN.split(workers) if name.strip())
+    return pairs
+
+
+def direct_employment(question):
+    """Return a matcher for a binary question, or None for an open search."""
+    text = _normalized(question or "").rstrip(" ?!.。")
+    if (_SHARED.search(text) or _JOIN.search(text)
+            or re.search(r"\b(?:who|whom|which|what|where|siapa|siapakah|mana)\b|谁|哪", text)):
+        return None
+    text = re.sub(r"^(?:(?:does|do|did|is|was|adakah|apakah) |请问)", "", text)
+    text = re.sub(r"[吗呢]$", "", text)
+    text = re.sub(r"是否|有没有", "", text)
+    # An inverted possessive has no boundary between the two names. Let the
+    # independently cited assertion supply that boundary instead of guessing.
+    possessive = re.fullmatch(r"(.+)['’]s (employer|employee)", text)
+    if possessive and not re.search(r"\b(?:is|was)\b", text):
+        return lambda pair: " ".join(pair if possessive[2] == "employer" else pair[::-1]) == possessive[1]
+    requested = _employment_pair(text)
+    return (lambda pair: pair == requested) if requested else None
+
+
+def shared_workers(question):
+    """Recognize two named workers in a shared-employer question."""
+    text = _normalized(question or "").rstrip(" ?!.。")
+    if "employment" not in _relationship_terms(text) or not _JOIN.search(text):
+        return None
+    text = " ".join(_DIRECT.sub("", text).split())
+    text = re.sub(r"^(?:do|did|are|adakah|apakah) ", "", text)
+    # Employer-first questions put the workers after the verb. In questions
+    # about a shared employer they precede the verb instead.
+    verb = _EMPLOYER_FIRST.search(text)
+    if verb and not _JOIN.search(text[:verb.start()]):
+        text = text[verb.end():].strip()
+    else:
+        text = re.split(r"\b(?:share|have|work|both|berkongsi|bekerja|mempunyai)\b|"
+                        r"(?:是否)?(?:有共同|的?共同|是同|都|在同|受雇于)", text, maxsplit=1)[0]
+    text = re.sub(r"^(?:both|kedua-dua) ", "", text)
+    workers = tuple(name.strip() for name in _JOIN.split(text))
+    return workers if len(workers) == 2 and all(workers) else None
+
+
+def requires_direct_link(question):
+    text = _normalized(question or "")
+    return bool((_DIRECT.search(text) and not shared_workers(text)) or direct_employment(text))
+
+
 def shared_predicate(name, question):
     """Group equivalent employee → employer labels, never the inverse or mixed predicates."""
     label = " ".join(re.findall(r"[^\W_]+", (name or "").casefold()))
     if label in {"works for", "works at", "employed by", "employed at", "employee of", "staff of",
-                 "bekerja di", "bekerja untuk", "任职于", "受雇于"}:
+                 "hired by", "bekerja di", "bekerja untuk", "digaji oleh", "diupah oleh",
+                 "任职于", "受雇于", "就职于"}:
         return "employment"
     if "employment" in _relationship_terms(question or ""):
         return None
@@ -136,8 +245,47 @@ def shared_predicate(name, question):
 
 
 def compatible_shared(left, right, question=None):
+    if requires_direct_link(question):
+        return False
     family = shared_predicate(left, question)
     return family is not None and family == shared_predicate(right, question)
+
+
+def shared_links(question, edges, citations=None, *, check=None):
+    """Keep both named employees, distinct arrows and the same scoped employer."""
+    workers = shared_workers(question)
+    if not workers:
+        return None
+    groups = defaultdict(lambda: defaultdict(list))
+    excerpts = {}
+    for edge in edges:
+        if check:
+            check()
+        if not _cited(edge) or shared_predicate(edge.get("name"), question) != "employment":
+            continue
+        pairs = {pair for pair in _employment_assertions(edge["fact"]) if pair[1] in workers}
+        if not pairs:
+            continue
+        for eid in edge["evidence_ids"]:
+            if citations is not None and eid not in excerpts:
+                if check:
+                    check()
+                excerpts[eid] = {pair for pair in _employment_assertions(citations[eid]["excerpt"])
+                                 if pair[1] in workers}
+            supported = pairs if citations is None else pairs & excerpts[eid]
+            for employer, worker in supported:
+                scope = (edge.get("display_graph_id"), edge.get("group_id"), edge.get("layer"),
+                         (edge.get("scope") or {}).get("group_id"), edge.get("claim_class"),
+                         edge.get("target_node_id"), employer)
+                groups[scope][worker].append((edge["source_node_id"], edge["provider_id"], eid))
+    matches = defaultdict(set)
+    for subjects in groups.values():
+        for worker, other in (workers, workers[::-1]):
+            alternatives = {source for source, _, _ in subjects[other]}
+            for source, provider, eid in subjects[worker]:
+                if alternatives and (len(alternatives) > 1 or source not in alternatives):
+                    matches[provider].add(eid)
+    return matches
 
 
 # Keep measurements local to one clause. A day, page number or a different
@@ -257,10 +405,13 @@ def relevance(question):
     exact = (any(t.isdecimal() for t in terms) or terms & {"effective", "recorded", "edition", "corrected"}
              or original & _EDITION)
     labels = _quantity_labels(question) if exact else None
+    employment = direct_employment(question)
 
     def matches(text, *, table=False):
         if screens:
             return all(screen(text, table=table) for screen in screens)
+        if employment:
+            return any(map(employment, _employment_assertions(text)))
         if not anchors:
             return False
         # Exact identifiers, dates and editions must stay in one clause even
@@ -276,10 +427,13 @@ def cited_relevance(question):
     """Require the same amount on a graph claim and at least one linked original."""
     screens = [_quantity_screen(question, kind) for kind in _relationship_terms(question) & _QUANTITIES]
     matches = relevance(question)
+    employment = direct_employment(question)
 
     def paired(fact, excerpt):
         if screens:
             return all(screen(fact) & screen(excerpt, table=True) for screen in screens)
+        if employment:
+            return any(map(employment, _employment_assertions(fact) & _employment_assertions(excerpt)))
         return matches(fact) and matches(excerpt)
     return paired
 
@@ -460,12 +614,20 @@ def paths(question, edges, source_node_id, target_node_id, *, check):
     terms = _relationship_terms(question)
     first, second = defaultdict(list), defaultdict(list)
     shared_left, shared_right = defaultdict(list), defaultdict(list)
-    common = bool(terms & {"common", "same", "share", "shared", "both", "employment",
-                           "connect", "connects", "connected", "connection", "related",
-                           "sama", "bersama", "共同", "同一"})
+    text = _normalized(question)
+    common = bool(_SHARED.search(text) or (
+        "employment" in terms and re.search(r"\b(?:and|dan)\b|[和与]", text)))
+    unique = _unique(edges, "provider_id", check)
+    if requires_direct_link(question):
+        # Neither a chain nor a common neighbour establishes a one-hop claim.
+        return dict(status="no_route", paths=[])
     endpoints = (source_node_id, target_node_id)
-    for key, edge in _unique(edges, "provider_id", check).items():
+    shared = shared_links(question, [e for e in unique.values() if e.get("source_node_id") in endpoints],
+                          check=check)
+    for key, edge in unique.items():
         check()
+        if shared is not None and key not in shared:
+            continue
         start, end = edge.get("source_node_id"), edge.get("target_node_id")
         if start == source_node_id and end not in endpoints:
             index, middle = first, end
@@ -509,7 +671,8 @@ def paths(question, edges, source_node_id, target_node_id, *, check):
                 side = shared_left if index is first else shared_right
                 side[(bridge, family)].append((score, key))
 
-    bridges = first.keys() & second.keys()
+    # A → B → C cannot show that A and C work for the same B.
+    bridges = set() if common and "employment" in terms else first.keys() & second.keys()
     choices = []
     # A fourth edge on either side cannot beat all three better substitutions
     # on that side. Keep parallel links without a quadratic Cartesian product.

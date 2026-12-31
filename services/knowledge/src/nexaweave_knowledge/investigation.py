@@ -21,7 +21,8 @@ from .evidence_research import ResearchFailure, MAX_RESPONSE_BYTES
 from .investigation_contract import Investigation
 from .investigation_history import scan, source_passages
 from .investigation_models import LocalModels, options
-from .investigation_rank import rank, paths, relevance, cited_relevance, prefer_values, _relationship_terms, _QUANTITIES
+from .investigation_rank import (rank, paths, relevance, cited_relevance, direct_employment, shared_links,
+                                 prefer_values, _relationship_terms, _QUANTITIES)
 from .operations import Ledger
 from .research_contracts import Citation
 
@@ -175,7 +176,7 @@ def _verify_observed(settings, scope, display, edges, known):
             _permit(current.get(field) == value)
 
 
-async def _snapshot(settings, req, displays, effective, known, check, *, originals=None):
+async def _snapshot(settings, req, displays, effective, known, check, *, originals=None, obsolete=None):
     store = SourceStore(settings.connection)
     cache = {}
 
@@ -214,7 +215,7 @@ async def _snapshot(settings, req, displays, effective, known, check, *, origina
                               round_number=req.round_number if simulation else None,
                               platform=req.platform if simulation else None, allowed=allowed,
                               resolve=resolve, check=check, native_root=Path(root) if root else None,
-                              native_driver=lambda: _sync_driver(settings))
+                              native_driver=lambda: _sync_driver(settings), obsolete=obsolete)
             group = dict(display_graph_id=display, layer=scope.layer.value)
             if originals is not None:
                 originals.update(await source_passages(
@@ -243,24 +244,49 @@ async def _snapshot(settings, req, displays, effective, known, check, *, origina
     return edges, coverage, events, citations
 
 
-def _result(settings, project, req, stamp, effective, known, snapshot, deadline, check, *, originals=None):
+def _result(settings, project, req, stamp, effective, known, snapshot, deadline, check, *,
+            originals=None, obsolete=None):
     edges, coverage, events, citations = snapshot
+    usable = [e for e in edges if e["layer"] != "simulation" and e.get("episode_ids")
+              and not e.get("unavailable_evidence_ids") and e["evidence_ids"]
+              and all(i in citations for i in e["evidence_ids"])]
+    candidate_rows = citations
+    if obsolete:
+        # Remove only obsolete claim/passage votes. Leave unrelated claims
+        # from the same passage and the underlying replay snapshot intact.
+        eligible = []
+        for edge in usable:
+            keys = [eid for eid in edge["evidence_ids"] if (edge["provider_id"], eid) not in obsolete]
+            if keys:
+                eligible.append({**edge, "evidence_ids": keys})
+        usable = eligible
+        linked = {eid for edge in usable for eid in edge["evidence_ids"]}
+        candidate_rows = {eid: row for eid, row in citations.items() if eid in linked}
     provider = LocalModels(deadline)
     _permit(req.method in methods(provider.config))
     matches = relevance(req.text)
-    usable = [e for e in edges if e["layer"] != "simulation"
-              and e["evidence_ids"] and all(i in citations for i in e["evidence_ids"])]
+    endpoints = {str(req.source_node_id), str(req.target_node_id)} if req.source_node_id else None
+    shared = shared_links(req.text, [e for e in usable if not endpoints or e["source_node_id"] in endpoints],
+                          citations, check=check)
+    if shared is not None:
+        usable = [e for e in usable if e["provider_id"] in shared]
     routes = dict(status="not_requested", paths=[])
     if req.source_node_id:
         routes = paths(req.text, usable,
                        str(req.source_node_id), str(req.target_node_id), check=check)
     path_ids = {key for path in routes["paths"] for key in path["edge_ids"]}
     quantities = _relationship_terms(req.text) & _QUANTITIES
+    employment = direct_employment(req.text)
+    require_pair = bool(quantities or employment or shared is not None)
     paired = cited_relevance(req.text)
     relevant = []
     for edge in usable:
         check()
-        if quantities:
+        if employment and endpoints and {edge["source_node_id"], edge["target_node_id"]} != endpoints:
+            continue
+        if shared is not None:
+            relevant.append({**edge, "evidence_ids": sorted(shared[edge["provider_id"]])})
+        elif require_pair:
             keys = []
             for key in edge["evidence_ids"]:
                 check()
@@ -268,7 +294,7 @@ def _result(settings, project, req, stamp, effective, known, snapshot, deadline,
                     keys.append(key)
             if keys:
                 # These are ranking inputs only. A passage supporting a
-                # different value must not inherit this edge's graph vote.
+                # different value or relationship must not inherit this edge's graph vote.
                 # The display and history below retain the original edge.
                 relevant.append({**edge, "evidence_ids": keys})
         elif matches(edge["fact"] + " " + (edge["name"] or "")):
@@ -277,8 +303,8 @@ def _result(settings, project, req, stamp, effective, known, snapshot, deadline,
     # Graph ingestion may link every passage of a document, including its
     # title page, to the same edge. Rank only matching original excerpts.
     linked = {key for edge in relevant for key in edge["evidence_ids"]}
-    candidates = {key: row for key, row in citations.items()
-                  if (key in linked if quantities else matches(row["excerpt"], table=key in linked))}
+    candidates = {key: row for key, row in candidate_rows.items()
+                  if (key in linked if require_pair else matches(row["excerpt"], table=key in linked))}
     candidates = prefer_values(req.text, candidates)
     votes = [{**e, "evidence_ids": [key for key in e["evidence_ids"] if key in candidates]}
              for e in relevant]
@@ -295,8 +321,8 @@ def _result(settings, project, req, stamp, effective, known, snapshot, deadline,
         state = "incomplete_scan"
     elif req.source_node_id and routes["status"] not in ("candidate", "alternatives"):
         state = "insufficient_evidence"
-    elif quantities and not hits:
-        # Related topology or simulated activity cannot supply a missing amount.
+    elif require_pair and not hits:
+        # Related topology or simulated activity cannot supply a missing claim.
         state = "insufficient_evidence"
     elif conflicts:
         state = "competing"
@@ -386,8 +412,9 @@ async def investigate(settings, req):
                         historical and not req.source_node_id and
                         all(s.layer.value == "source" for _, s in targets))
         originals = {} if include_text else None
+        obsolete = set()
         snapshot = await _snapshot(settings,req,targets,effective if historical else None,known,check,
-                                   originals=originals)
+                                   originals=originals, obsolete=obsolete)
         edges, coverage, events, citations = snapshot
         # Later out-of-scope documents can change page/exclusion counts.
         # A loss of coverage, however, must invalidate a complete result.
@@ -401,6 +428,6 @@ async def investigate(settings, req):
             _permit(dependencies == expected)
             return prior
         result = _result(settings,project,req,started,effective,known,snapshot,deadline,check,
-                         originals=originals)
+                         originals=originals, obsolete=obsolete)
         validate()
         return _save(settings,project,req,result,dependencies)

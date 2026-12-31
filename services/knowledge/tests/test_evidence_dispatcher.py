@@ -60,6 +60,9 @@ async def test_shared_employer_keeps_both_original_arrows_and_requires_citations
     assert first["source_node_id"] == left and second["source_node_id"] == right
     assert first["target_node_id"] == second["target_node_id"] == employer
     assert first["citations"] and second["citations"]
+    for question in ("Does Lee hire Jo?", "林是否雇佣了王？", "Adakah Jo bekerja untuk Lee?"):
+        direct = await lookup(path_mode="shared_neighbor", question=question)
+        assert direct["path"] is None and direct["path_status"] == "no_path_in_scan"
     h.evidence.clear()
     assert (await lookup(path_mode="shared_neighbor"))["path_status"] == "selected_path_evidence_unavailable"
     good = TwoHopResult.model_validate_json(json.dumps(shared))
@@ -79,6 +82,36 @@ async def test_shared_employer_keeps_both_original_arrows_and_requires_citations
         raw = envelope(command, "two_hop", payload={**query, "path_mode": "shared_neighbor"})
         reply = json.loads(await command.dispatch(raw, principal="owner"))
         assert reply["error"] == {"code": "invalid_reply"}
+
+
+@pytest.mark.asyncio
+async def test_standalone_and_dossier_retain_shared_employer_as_context(dispatcher):
+    command, h = dispatcher
+    h.text = "Mira Vale and Yan Lin work for Riverside Library."
+    common = h.passage(0, len(h.text), revision=uuid4())
+    company = str(uuid4())
+    for person in ("Mira Vale", "Yan Lin"):
+        h.edge(target=company, text=f"{person} works for Riverside Library.", evidence=(common,))
+    question = "Does Mira Vale employ Yan Lin?"
+    payload = dict(display_graph_ids=["source", "simulation"], text=question)
+    reply = json.loads(await command.dispatch(envelope(command, payload=payload), principal="owner"))
+    assert reply["ok"] and not reply["result"]["matching_source_indices"]
+    assert len(reply["result"]["source_claims"]) == 3
+    payload = dict(title="Staff", display_graph_ids=["source", "simulation"],
+                   sections=[dict(heading="Employment", query=question)])
+    raw = envelope(command, "dossier", payload=payload)
+    reply = json.loads(await command.dispatch(raw, principal="owner"))
+    assert reply["ok"], reply.get("error")
+    result = reply["result"]
+    assert "A shared employer alone cannot establish direct employment" in result["markdown"]
+    assert "Context only." in result["markdown"] and "Direct employment wording matches" not in result["markdown"]
+    assert sum(claim["target_node_id"] == company for claim in result["claims"]) == 2
+    assert sum(ref["evidence_id"] == str(common) for ref in result["references"]) == 2
+    h.text = "Yan Lin works for Mira Vale."
+    direct = h.passage(0, len(h.text), revision=uuid4())
+    h.edge(text="Mira Vale employs Yan Lin.", name="EMPLOYS", evidence=(direct,))
+    reply = json.loads(await command.dispatch(raw, principal="owner"))
+    assert reply["ok"] and reply["result"]["markdown"].count("Direct employment wording matches") == 1
 
 
 @pytest.mark.asyncio

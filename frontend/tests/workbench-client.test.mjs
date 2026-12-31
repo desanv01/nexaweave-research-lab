@@ -78,8 +78,10 @@ test('protected two-hop preserves the legacy wire and accepts lexical rank only 
     next.path.hops[0].name = 'WORKS_FOR'
     next.path.hops[1].name = 'SUPPLIES'
     await assert.rejects(client.twoHop(common), code('invalid_reply'))
-    next.path.hops[1].name = 'EMPLOYED_BY'
-    assert.deepEqual(await client.twoHop(common), next)
+    for (const name of ['EMPLOYED_BY', 'HIRED_BY', 'DIGAJI_OLEH', 'DIUPAH_OLEH', '就职于']) {
+      next.path.hops[1].name = name
+      assert.deepEqual(await client.twoHop(common), next)
+    }
     next.path.hops[1].citations[0].project_id = scope.graph_id
     await assert.rejects(client.twoHop(common), code('invalid_reply'))
     await assert.rejects(client.twoHop({ ...base, path_mode: 'reverse' }), code('invalid_request'))

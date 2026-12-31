@@ -19,7 +19,7 @@ from .contracts import GraphPageRequest, KnowledgeScope
 from .operations import Ledger
 from .graph_page_provider import _native
 from .read_runtime import _DirectPageProvider
-from .investigation_rank import shared_predicate, cited_relevance
+from .investigation_rank import shared_predicate, cited_relevance, requires_direct_link, shared_links, shared_workers
 from .research_contracts import (Citation, ClaimCandidate, PassageCoverage, PassageSearchRequest, ResearchFact,
                                  ResearchRequest, ResearchResult, ScopeCoverage, ScreenedResearchResult,
                                  TwoHopEdge, TwoHopPath, TwoHopRequest, TwoHopResult)
@@ -126,14 +126,25 @@ def claim_candidates(facts):
 def screen_read(request, result):
     """Screen the bounded returned set without changing its order or discarding evidence."""
     matches = cited_relevance(request.text)
+    shared = None
+    if shared_workers(request.text):
+        rows = [dict(provider_id=i, source_node_id=f.source_node_id, target_node_id=f.target_node_id,
+                     layer=f.claim_class, group_id=f.scope.group_id, name=f.name, fact=f.fact,
+                     episode_ids=f.episode_ids, evidence_ids=[str(c.evidence_id) for c in f.citations],
+                     unavailable_evidence_ids=f.unavailable_evidence_ids)
+                for i, f in enumerate(result.source_claims)]
+        citations = {str(c.evidence_id): dict(excerpt=c.excerpt) for f in result.source_claims for c in f.citations}
+        shared = shared_links(request.text, rows, citations)
     indices = tuple(i for i, fact in enumerate(result.source_claims)
                     if fact.episode_ids and not fact.unavailable_evidence_ids
-                    and any(matches(fact.fact, c.excerpt) for c in fact.citations))
+                    and (i in shared if shared is not None else any(matches(fact.fact, c.excerpt) for c in fact.citations)))
     return ScreenedResearchResult(**result.model_dump(), query=request.text, matching_source_indices=indices)
 
 
 def _two_hop(facts, request, is_cited):
     """Prefer question overlap across both cited hops, then provider ID order."""
+    if requires_direct_link(request.question):
+        return (), False
     source, target = request.source_node_id, request.target_node_id
     shared = request.path_mode == "shared_neighbor"
 
