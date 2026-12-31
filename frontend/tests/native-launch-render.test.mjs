@@ -69,6 +69,29 @@ function mount(initial = {}) {
 }
 async function settle() { for (let i = 0; i < 20; i++) { await new Promise(resolve => setTimeout(resolve, 0)); await nextTick() } }
 async function review(m) { m.root.querySelector('.review').click(); await settle() }
+// Wait for Vue to publish the verified plan and then the requested state.
+// A fixed number of timers can finish before WebCrypto on a busy runner.
+async function activate(m, selector, ready) {
+  const button = m.root.querySelector(selector)
+  assert.ok(button && !button.disabled)
+  button.click()
+  await nextTick()
+  if (ready()) return
+  await new Promise((resolve, reject) => {
+    const observer = new window.MutationObserver(() => {
+      if (ready()) {
+        observer.disconnect()
+        clearTimeout(deadline)
+        resolve()
+      }
+    })
+    const deadline = setTimeout(() => {
+      observer.disconnect()
+      reject(new Error('Native launch state did not settle after ' + selector))
+    }, 5000)
+    observer.observe(m.root, { subtree: true, attributes: true, childList: true, characterData: true })
+  })
+}
 test('actual SFC uses explicit native controls, complete locale copy and no mount/locale fetch', async () => {
   let calls = 0; const m = mount({ connected: false, methods: { plan: () => { calls++ } } })
   try {
@@ -390,14 +413,19 @@ test('disabled or denied immutable review can be superseded explicitly without e
 test('cancelling an undispatched review fences Start while retaining intent-only recovery', async () => {
   let known, starts = 0
   const m = mount({ methods: { plan: async (p, ready) => known = planned(p, ready), start: () => { starts++ }, cancel: async () => { const v = clone(known); v.cancel_requested = true; v.state = 'cancelled'; return v } } })
-  try { await review(m); m.root.querySelector('.cancel').click(); await settle(); m.root.querySelector('.start').click(); await settle(); assert.equal(starts, 0); assert.equal(m.root.querySelector('.start').disabled, true); assert.equal(m.root.querySelector('.receipt'), null); assert.ok(m.root.querySelector('.cancellation')); assert.ok(m.root.textContent.includes(nativeLaunchCopy.en.unknown)) } finally { m.cleanup() }
+  try {
+    await activate(m, '.review', () => !!m.root.querySelector('.cancel:enabled'))
+    await activate(m, '.cancel', () => !!m.root.querySelector('.cancellation'))
+    m.root.querySelector('.start').click(); await settle(); assert.equal(starts, 0); assert.equal(m.root.querySelector('.start').disabled, true); assert.equal(m.root.querySelector('.receipt'), null); assert.ok(m.root.querySelector('.cancellation')); assert.ok(m.root.textContent.includes(nativeLaunchCopy.en.unknown))
+  } finally { m.cleanup() }
 })
 test('confirmed model/budget denial during Start or Cancel shows policy feedback without lost-reply wording', async () => {
   for (const method of ['start', 'cancel']) for (const denial of ['model_calls_disabled', 'budget_denied']) {
     let requests = 0
     const m = mount({ methods: { plan: async (p, ready) => planned(p, ready), [method]: async () => { requests++; throw Object.assign(new Error('raw-private-only'), { code: denial }) } } })
     try {
-      await review(m); assert.equal(m.root.querySelector('.' + method).disabled, false); m.root.querySelector('.' + method).click(); await settle()
+      await activate(m, '.review', () => !!m.root.querySelector('.' + method + ':enabled'))
+      await activate(m, '.' + method, () => m.root.textContent.includes(nativeLaunchCopy.en.errors[denial]))
       assert.equal(requests, 1); assert.ok(m.root.textContent.includes(nativeLaunchCopy.en.errors[denial])); assert.equal(m.root.textContent.includes(nativeLaunchCopy.en.lost), false); assert.equal(m.root.textContent.includes('raw-private-only'), false); assert.equal(m.root.querySelector('.start').disabled, true); assert.ok(m.root.querySelector('.refresh'))
     } finally { m.cleanup() }
   }
@@ -769,32 +797,9 @@ test('failed, cancelled and uncertain native outcomes never expose completed obs
   for (const state of ['running', 'failed', 'cancelled', 'uncertain']) {
     let known, inspections = 0
     const m = mount({ onInspect: () => { inspections++ }, methods: { plan: async (p, ready) => known = planned(p, ready), status: async () => observed(known, state) } })
-    // Wait for Vue to publish the verified plan and then the requested state.
-    // A fixed number of timers can finish before WebCrypto on a busy runner.
-    async function activate(selector, ready) {
-      const button = m.root.querySelector(selector)
-      assert.ok(button && !button.disabled)
-      button.click()
-      await nextTick()
-      if (ready()) return
-      await new Promise((resolve, reject) => {
-        const observer = new window.MutationObserver(() => {
-          if (ready()) {
-            observer.disconnect()
-            clearTimeout(deadline)
-            resolve()
-          }
-        })
-        const deadline = setTimeout(() => {
-          observer.disconnect()
-          reject(new Error('Native launch state did not settle after ' + selector))
-        }, 2000)
-        observer.observe(m.root, { subtree: true, attributes: true, childList: true, characterData: true })
-      })
-    }
     try {
-      await activate('.review', () => !!m.root.querySelector('.refresh:enabled'))
-      await activate('.refresh', () => !!m.root.querySelector('.refresh:enabled') &&
+      await activate(m, '.review', () => !!m.root.querySelector('.refresh:enabled'))
+      await activate(m, '.refresh', () => !!m.root.querySelector('.refresh:enabled') &&
         [...m.root.querySelectorAll('h3')].some(el => el.textContent.trim() === nativeLaunchCopy.en.states[state]))
       assert.equal(m.root.querySelector('.inspect'), null)
       assert.equal(inspections, 0)

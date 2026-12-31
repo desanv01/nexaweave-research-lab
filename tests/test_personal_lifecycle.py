@@ -126,7 +126,13 @@ class Inventory(unittest.TestCase):
         events = []
         with progress.tracing(lambda _, raw: events.append(json.loads(raw))):
             self.assertEqual(self.inventory(self.stable, self.drift, self.drift, self.drift), ({}, [""]))
-        self.assertEqual(events[0]["fields"], ["mtime_ns"])
+        retries = [event for event in events if event["state"] == "retry"]
+        self.assertEqual(len(retries), 1)
+        self.assertEqual(retries[0]["reason"], "directory_changed")
+        self.assertEqual(retries[0]["fields"], ["mtime_ns"])
+        self.assertEqual([event["state"] for event in events],
+                         ["enumerating", "hashing", "rechecking", "retry",
+                          "enumerating", "hashing", "rechecking"])
         self.wait.assert_called_once()
         self.assertEqual(self.snapshot.call_count, 4)
 

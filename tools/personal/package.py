@@ -7,6 +7,7 @@ An inventory stored next to the files cannot on its own authenticate them.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import io
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import time
+from threading import Event
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import zipfile
@@ -302,20 +304,48 @@ def _compare_observations(dirs, entries, after_dirs, after_entries, unstable):
         native.check_directory(old, after_dirs[name], unstable)
 
 
+def _hash_inventory(app, entries):
+    """Overlap Windows file opens without relaxing either snapshot or the handle checks."""
+    names = [name for name in entries if name != MANIFEST]
+    stopped = Event()
+
+    def read_batch(batch):
+        result = {}
+        try:
+            for name in batch:
+                if stopped.is_set():
+                    break
+                result[name] = native.read_stable(
+                    app / name, native.MAX_BYTES, lambda: None, expected=entries[name])[0]
+        except BaseException:
+            stopped.set()
+            raise
+        return result
+
+    if len(names) < 256:
+        return read_batch(names)
+    # Only four tasks, even for a full Python installation. Wait for all open
+    # handles to close before returning or allowing the caller to handle an error.
+    workers = 4
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="inventory") as pool:
+        groups = pool.map(read_batch, (names[i::workers] for i in range(workers)))
+        values = {name: digest for group in groups for name, digest in group.items()}
+    return {name: values[name] for name in names}
+
+
 def _consistent_inventory(app, baseline=None):
     # Enumerate independently. Manifest paths never determine what we open.
     root = native.boundary(app)
     unstable = set()
+    progress.event("inventory", "enumerating")
     dirs, entries = native.snapshot(app, lambda: None, unstable=unstable)
     if baseline:
         # Time may have settled between attempts. A path, identity, mode,
         # link-count or file change during the wait is never retryable.
         _compare_observations(*baseline, dirs, entries, set())
-    hashes = {}
-    for name, identity in entries.items():
-        if name != MANIFEST:
-            hashes[name] = native.read_stable(app / name, native.MAX_BYTES,
-                                              lambda: None, expected=identity)[0]
+    progress.event("inventory", "hashing")
+    hashes = _hash_inventory(app, entries)
+    progress.event("inventory", "rechecking")
     _require(root == native.boundary(app), "installation_changed")
     after_dirs, after_entries = native.snapshot(app, lambda: None, unstable=unstable)
     _compare_observations(dirs, entries, after_dirs, after_entries, unstable)

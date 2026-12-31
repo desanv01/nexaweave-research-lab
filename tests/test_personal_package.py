@@ -36,6 +36,22 @@ class PersonalPackageTests(unittest.TestCase):
                     pkg._inventory(self.app)
                 self.assertEqual(read.call_count, count)
 
+    def test_bulk_hashes_check_each_identity_and_reject_changes(self):
+        import hashlib
+
+        for index in range(260):
+            (self.app / str(index)).write_bytes(str(index).encode())
+        dirs, entries = pkg.native.snapshot(self.app, lambda: None)
+        with patch.object(pkg.progress, "event") as emit:
+            actual, directories = pkg._inventory(self.app)
+        self.assertEqual(directories, sorted(dirs))
+        self.assertEqual(actual, {name: hashlib.sha256(name.encode()).hexdigest() for name in entries})
+        self.assertEqual([call.args for call in emit.call_args_list],
+                         [("inventory", phase) for phase in ("enumerating", "hashing", "rechecking")])
+        (self.app / "17").write_bytes(b"changed since enumeration")
+        with self.assertRaisesRegex(pkg.native.InventoryError, "entry_changed"):
+            pkg._hash_inventory(self.app, entries)
+
     def test_exclusive_local_paths(self):
         pkg._write(self.app, "one/two", b"old")
         with self.assertRaises(FileExistsError):
