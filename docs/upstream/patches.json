@@ -3,6 +3,14 @@
   "note": "Explicit baseline differences. Entries are unverified candidates until main reviews and accepts the exact revision.",
   "entries": [
     {
+      "imported_path": "backend/scripts/action_logger.py",
+      "original_sha256": "2f446d46d95b334fc2fa07f3cf1b69c11dbd33b625d8c4a0cd6b9d9b076d7632",
+      "current_sha256": "535ee0f729431ac3bdb6bce9c27f1fb4497441bf51f7983d83e271fab6bd6909",
+      "reason": "Use the scheduled clock interval and effective round cap in both opening log records.",
+      "phase": "R12",
+      "review_status": "Local clock and log checks passed for 15, 30 and 60 minutes."
+    },
+    {
       "imported_path": ".dockerignore",
       "original_sha256": "39736c39991fe06532be721143afdd06d002fd43a3adb23f94775619abbd4d36",
       "current_sha256": "bc34a0898cc7f489dcb10f9020589132ecc80a0dde044aafb8b0ea00e40477af",
