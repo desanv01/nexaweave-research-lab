@@ -70,6 +70,38 @@ def test_table_row_beats_a_heading_without_creating_a_budget_amount():
     assert not investigate("What was the North Evening budget?", originals=rows)["source_history"]
 
 
+def test_partial_graph_link_cannot_send_retained_edition_to_ranker(monkeypatch):
+    old = claim("original", "East Evening capacity 40 seats.", unavailable_evidence_ids=["other"])
+    corrected = claim("revision", "East Evening capacity 32 seats.")
+    recorded = []
+
+    def embed(texts):
+        recorded.append(texts)
+        return [[1, 0] for _ in texts]
+
+    monkeypatch.setattr(service, "LocalModels", lambda _: SimpleNamespace(
+        config={"EMBEDDING": ("", "offline")}, embed=embed, rerank=pytest.fail, usage={}))
+    question = "East Evening"
+    result = investigate(question, old, corrected, method="embedding")
+    assert recorded == [[question, corrected["fact"]]]
+    assert [row["evidence_id"] for row in result["hits"]] == ["revision"]
+
+
+def test_mixed_edition_link_cannot_restore_superseded_id_after_ranking():
+    req = Investigation(schema_version=4, operation="investigate", display_graph_id="archive",
+                        displays=("archive",), operation_id=uuid4(), project_revision=1,
+                        recorded_before=NOW, text="East Evening capacity", method="lexical")
+    edge = claim("fresh", "East Evening capacity 32 seats.", evidence_ids=["a", "b"])
+    citations = {key: dict(evidence_id=key, excerpt=f"East Evening capacity {number} seats.")
+                 for key, number in (("a", 40), ("b", 32))}
+    snapshot = ([edge], [dict(unknown=0, pending=0, truncated=False)], [], citations)
+    result = service._result(SOURCE, PROJECT, req, NOW, NOW, NOW, snapshot, 0, lambda: None,
+                             obsolete={("fresh", "a")})
+    assert result["edges"][0]["evidence_ids"] == result["history"][0]["evidence_ids"] == ["b"]
+    assert [row["evidence_id"] for row in result["citations"]] == ["b"]
+    assert edge["evidence_ids"] == ["a", "b"]
+
+
 def test_only_admitted_edition_reaches_embedding_but_retained_text_stays_readable(monkeypatch):
     old = claim("original", "East Evening capacity 40 seats.")
     corrected = claim("revision", "East Evening capacity 32 seats.")

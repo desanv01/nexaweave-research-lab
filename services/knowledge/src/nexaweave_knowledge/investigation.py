@@ -250,7 +250,6 @@ def _result(settings, project, req, stamp, effective, known, snapshot, deadline,
     usable = [e for e in edges if e["layer"] != "simulation" and e.get("episode_ids")
               and not e.get("unavailable_evidence_ids") and e["evidence_ids"]
               and all(i in citations for i in e["evidence_ids"])]
-    candidate_rows = citations
     if obsolete:
         # Remove only obsolete claim/passage votes. Leave unrelated claims
         # from the same passage and the underlying replay snapshot intact.
@@ -260,8 +259,12 @@ def _result(settings, project, req, stamp, effective, known, snapshot, deadline,
             if keys:
                 eligible.append({**edge, "evidence_ids": keys})
         usable = eligible
-        linked = {eid for edge in usable for eid in edge["evidence_ids"]}
-        candidate_rows = {eid: row for eid, row in citations.items() if eid in linked}
+    # A citation can be retained for inspection while its edge is partial,
+    # unavailable or superseded. Apply the same admission to *every* ranking
+    # method, including queries with no conflicting editions. Never offer a
+    # dangling citation to the embedder or the reranker as a current fact.
+    admitted = {eid for edge in usable for eid in edge["evidence_ids"]}
+    candidate_rows = {eid: row for eid, row in citations.items() if eid in admitted}
     provider = LocalModels(deadline)
     _permit(req.method in methods(provider.config))
     matches = relevance(req.text)
@@ -313,7 +316,12 @@ def _result(settings, project, req, stamp, effective, known, snapshot, deadline,
     for hit in hits:
         hit["citation"] = citations[hit["evidence_id"]]
     keep = path_ids | {e["provider_id"] for e in relevant}
-    edges = [e for e in edges if e["layer"] == "simulation" or e["provider_id"] in keep]
+    # The route, displayed links and exported history must use the precise
+    # admitted occurrences too. Do not reattach a superseded ID to a surviving
+    # edge after ranking. The dependency snapshot remains intact for replay.
+    eligible = {e["provider_id"]: e for e in usable if e["provider_id"] in keep}
+    edges = [e if e["layer"] == "simulation" else eligible[e["provider_id"]]
+             for e in edges if e["layer"] == "simulation" or e["provider_id"] in eligible]
     cited = {key for e in edges for key in e["evidence_ids"]} | {h["evidence_id"] for h in hits}
     citations = {key: row for key, row in citations.items() if key in cited}
     incomplete = any(c["unknown"] or c["truncated"] or c["pending"] for c in coverage)

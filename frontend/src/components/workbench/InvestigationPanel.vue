@@ -15,6 +15,18 @@ const props = defineProps({
 })
 const t = computed(() => investigationCopy(props.locale))
 const decision = computed(() => researchDecisionCopy(props.locale))
+const editionLabels = {
+  en: ['Use this edition only', 'Effective on', 'Known by', 'These are ranked passages. Check the edition, date and opposing evidence before citing a claim.'],
+  zh: ['仅使用此版本', '生效时间', '获知时间上限', '以下片段按相关度排列。引用前请核实版本、日期和相反证据。'],
+  ms: ['Gunakan edisi ini sahaja', 'Berkuat kuasa', 'Diketahui sehingga', 'Petikan disusun mengikut kerelevanan. Semak edisi, tarikh dan bukti yang bercanggah sebelum memetik dakwaan.']
+}
+const edition = computed(() => editionLabels[props.locale] || editionLabels.en)
+function useInspectedEdition() {
+  const rows = inspected.value?.passages
+  if (!sourceOnly.value || busy.value || !rows?.length || rows.length > 100) return
+  form.restrict = true
+  form.selected = rows.map(row => row.evidence_id)
+}
 const reopened = ref(false)
 const defaults = () => ({
   text: '', method: 'lexical', displays: [], limit: 10, effective: '', known: '',
@@ -369,6 +381,9 @@ function exportRecord(json) {
           <label><input type="checkbox" v-model="form.restrict" :disabled="!sourceOnly && !form.restrict">
             {{ t.selected }} · {{ inspected?.source.source_name }}
           </label>
+          <button v-if="inspected?.passages?.length" type="button" id="investigation-edition"
+            :disabled="!sourceOnly || busy || inspected.passages.length > 100"
+            @click="useInspectedEdition">{{ edition[0] }} · {{ inspected.source.source_revision.slice(0, 8) }}</button>
           <div class="list" v-if="form.restrict">
             <label v-for="p in inspected?.passages" :key="p.evidence_id">
               <input type="checkbox" v-model="form.selected" :value="p.evidence_id"
@@ -439,8 +454,17 @@ function exportRecord(json) {
     <article v-if="result" id="investigation-result" ref="report">
       <h3>{{ reopened ? decision.previous : t.current }}</h3>
       <p v-if="reopened" class="archive-notice">{{ decision.warning }}</p>
-      <p class="scope">{{ scope(result) }}</p>
-      <small>{{ result.operation_id }} · {{ t.revision }} {{ result.project_revision }}</small>
+      <p class="scope">{{ result.request.text }}</p>
+      <dl class="scope-clock">
+        <div><dt>{{ edition[1] }}</dt><dd><time :datetime="result.effective">{{ result.effective }}</time></dd></div>
+        <div><dt>{{ edition[2] }}</dt><dd><time :datetime="result.known">{{ result.known }}</time></dd></div>
+      </dl>
+      <strong role="status">{{ decision.recorded }} · {{ t[result.status] }}</strong>
+      <details>
+        <summary>{{ t.scope }} · {{ t[result.request.method] }}</summary>
+        <p>{{ scope(result) }}</p>
+        <small>{{ result.operation_id }} · {{ t.revision }} {{ result.project_revision }}</small>
+      </details>
       <details>
         <summary>{{ t.coverage }} · {{ result.hits.length }} / {{ result.request.top_k }}</summary>
         <p v-for="row in result.coverage" :key="row.display_graph_id">
@@ -467,13 +491,19 @@ function exportRecord(json) {
       </div>
       <section v-show="view === 'evidence'">
         <p class="hint">{{ t.review }}</p>
+        <p v-if="result.hits.length" class="hint">{{ edition[3] }}</p>
         <p v-if="!result.hits.length && !result.events.length">{{ t[result.routes.paths.length ? 'paths' : result.status] }}</p>
         <article v-for="hit in result.hits" :key="hit.evidence_id" class="entry">
-          <strong>#{{ hit.rank }} · {{ hit.citation.source_name }}</strong>
-          <small>{{ t.revision }} {{ hit.citation.source_revision }} · {{ t.recorded }} {{ hit.citation.source_recorded_at }}</small>
-          <small><template v-if="hit.citation.declared_page">{{ t.page }} {{ hit.citation.declared_page }} · </template>
-            Unicode [{{ hit.citation.start }}, {{ hit.citation.end }}) · {{ hit.evidence_id }}</small>
+          <strong>#{{ hit.rank }} · <bdi>{{ hit.citation.source_name }}</bdi>
+            <span v-if="hit.citation.declared_page"> · {{ t.page }} {{ hit.citation.declared_page }}</span>
+          </strong>
+          <small>{{ t.recorded }} {{ hit.citation.source_recorded_at }}</small>
           <blockquote>{{ hit.citation.excerpt }}</blockquote>
+          <details>
+            <summary>{{ t.revision }} · {{ hit.citation.source_revision.slice(0, 8) }}</summary>
+            <small>{{ t.revision }} {{ hit.citation.source_revision }}</small>
+            <small>Unicode [{{ hit.citation.start }}, {{ hit.citation.end }}) · {{ hit.evidence_id }}</small>
+          </details>
           <details>
             <summary>{{ t.method }} · {{ t.score }} {{ hit.score }}</summary>
             <p v-for="(rank,m) in hit.ranks" :key="m">{{ t[m] }} · {{ t.rank }} {{ rank }} · {{ t.score }} {{ hit.scores[m] }}</p>
@@ -651,4 +681,8 @@ mark { border-color: var(--primary); color: var(--primary); font-weight: bold; }
 .pane { flex: 1 1 17rem; max-height: 60vh; overflow: auto; padding: 10px; border: 1px solid var(--border); }
 [data-anchor=true] { border-top: 3px solid var(--primary); }
 @media (max-width: 480px) { .route { display: flex; flex-wrap: wrap; } }
+.scope-clock { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:1rem;padding:1rem;background:var(--canvas);border-radius:.65rem }
+.scope-clock dt { font-weight:600;color:var(--muted) }
+.scope-clock dd { margin:.2rem 0 0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums }
+#investigation-result .entry blockquote { line-height:1.7;max-inline-size:68ch;margin:1rem 0;border-inline-start:3px solid var(--primary);padding-inline-start:1rem }
 </style>
