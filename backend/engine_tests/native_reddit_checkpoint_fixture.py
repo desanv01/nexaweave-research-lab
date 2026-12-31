@@ -274,7 +274,7 @@ def _rows(path):
         return users, posts, comments, trace, recs
 
 
-def assert_fresh_reddit_continuation(tmp_path):
+def assert_fresh_reddit_continuation(tmp_path, *, outer_deadline=None):
     from app.services.native_owned_session import NativeOwnedSessionFactory, _manifest
     from native_twitter_fresh_fixture import _run_child
     from nexaweave_execution.native_run_contracts import NativeRunRequest
@@ -306,6 +306,8 @@ def assert_fresh_reddit_continuation(tmp_path):
     )
     producer, checkpoint, child, control = (private / name for name in ("producer", "cut", "child", "control"))
     deadline = monotonic() + 120
+    if outer_deadline is not None:
+        deadline = min(deadline, outer_deadline)
     prior_instances = set()
     producer_identity, checkpoint_sha = _run_child(
         _Factory(prepared, request.fingerprint, "producer", str(producer), str(checkpoint)),

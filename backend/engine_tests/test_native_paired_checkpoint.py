@@ -209,6 +209,7 @@ def _compare_checkpoint(tmp_path, monkeypatch, rounds, *, live=False, cut=None, 
     deadline = monotonic() + (150 if cut is None else 255)
     _, control_evidence = _run_child(
         _PairedFixtureFactory(prepared), request, terminal, deadline, instances, require_closed=True,
+        phase="control",
     )
     assert control_evidence == prepared.evidence(request)
 
@@ -246,6 +247,7 @@ def _compare_checkpoint(tmp_path, monkeypatch, rounds, *, live=False, cut=None, 
     producer_child, digest = _run_child(
         NativePairedCheckpointFactory(prepared, capture_request, str(checkpoint), str(producer), scope),
         capture_request, observe_capture, deadline, instances, require_closed=True,
+        phase="capture",
     )
     assert captured is not None
     now = datetime.now(timezone.utc)
@@ -280,6 +282,7 @@ def _compare_checkpoint(tmp_path, monkeypatch, rounds, *, live=False, cut=None, 
     _, restore_evidence = _run_child(
         NativePairedCheckpointFactory(prepared, restore_request, str(checkpoint), str(restored), scope, parent),
         restore_request, terminal, deadline, instances, require_closed=True,
+        phase="restore",
     )
     assert len(instances) == 3 and restore_evidence == restore_binding.evidence(restore_request)
     assert _read_bundle(checkpoint) == bundle

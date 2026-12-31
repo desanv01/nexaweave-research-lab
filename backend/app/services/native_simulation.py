@@ -749,13 +749,16 @@ class NativeSimulationSession:
         return None if receipt is None else json.loads(json.dumps(receipt))
 
     async def _start_async(self):
+        from nexaweave_execution.native_process_worker import trace_stage
         from scripts import run_parallel_simulation as native
         from native_seed_posts import owned_seed_bridge
         previous_random_state = random.getstate()
         completed = False
         try:
             self.startup_stage = 'engine_import'
+            trace_stage("engine_import", self._start_deadline)
             native._load_native_engine()
+            trace_stage("graph")
             logs = native.SimulationLogManager(str(self.simulation_dir))
             random.seed(self.seed)
             # Fail adapter construction before either native platform task
@@ -771,6 +774,7 @@ class NativeSimulationSession:
                              else native.run_reddit_simulation)
                 logger = (logs.get_twitter_logger() if platform == "twitter" else logs.get_reddit_logger())
                 self.startup_stage = 'platform_' + platform
+                trace_stage("round")
                 result = await observe_startup(self, operation, platform, self._config,
                                                str(self.simulation_dir), logger, logs, self.max_rounds,
                                                native_dependencies=self)
@@ -805,6 +809,7 @@ class NativeSimulationSession:
             self._write_controls_diagnostic(completed)
 
     def start(self):
+        from nexaweave_execution.native_process_worker import trace_failure
         if self._closed or self._started:
             raise NeutralCapabilityError("invalid_request")
         self._claim_fresh_start()
@@ -817,6 +822,7 @@ class NativeSimulationSession:
             self._started = True
             return self
         except BaseException as error:
+            trace_failure(error)
             try:
                 self.close()
             except Exception:

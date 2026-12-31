@@ -7,6 +7,8 @@ import ipaddress
 import json
 import os
 import socket
+import sys
+from importlib.machinery import PathFinder, SourceFileLoader
 from time import monotonic
 from uuid import UUID
 
@@ -16,6 +18,85 @@ from .native_run_contracts import NativeRunRequest
 
 MAX_MESSAGE = 4096
 _GO = frozenset({"kind", "run_id", "attempt_id", "instance_id"})
+
+# One private array per spawned owner. Only numeric diagnostic values cross
+# this boundary. No interaction with the pipe protocol or proof of completion.
+_STAGES = ("ready", "go", "create", "validate", "start", "engine_import",
+           "inputs", "graph", "restore", "reset", "seed", "prefix", "round",
+           "writer_close", "snapshot", "actor_boundary", "interview", "close",
+           "evidence", "terminal")
+_FAULTS = ("none", "timeout", "import", "permission", "os", "invalid",
+           "assertion", "cancelled", "other", "sqlite", "sqlite_integrity",
+           "sqlite_operation", "type", "runtime", "key", "attribute")
+_trace = None
+
+
+def trace_stage(stage, deadline=None):
+    """Record first entry to each stage and its remaining inner work budget."""
+    if _trace is None:
+        return
+    cells, origin = _trace
+    index = _STAGES.index(stage)
+    now = monotonic()
+    if deadline is not None and not cells[2]:
+        cells[0] = int((deadline - origin) * 1000)
+    cells[1] = index + 1
+    if not cells[5 + index * 2]:
+        elapsed = max(0, int((now - origin) * 1000))
+        cells[6 + index * 2] = max(0, cells[0] - elapsed) + 1 if cells[0] else 0
+        cells[5 + index * 2] = elapsed + 1
+
+
+def trace_failure(error):
+    if _trace is None or _trace[0][2]:
+        return
+    cells, origin = _trace
+    kinds = ((TimeoutError, "timeout"), (ImportError, "import"),
+             (PermissionError, "permission"), (OSError, "os"),
+             (ValueError, "invalid"), (AssertionError, "assertion"),
+             (TypeError, "type"), (RuntimeError, "runtime"), (KeyError, "key"),
+             (AttributeError, "attribute"))
+    fixed = {("asyncio.exceptions", "CancelledError"): "cancelled",
+             ("sqlite3", "IntegrityError"): "sqlite_integrity",
+             ("sqlite3", "OperationalError"): "sqlite_operation",
+             ("sqlite3", "DatabaseError"): "sqlite"}
+    kind = fixed.get((type(error).__module__, type(error).__name__))
+    if kind is None:
+        kind = next((label for cls, label in kinds if isinstance(error, cls)), "other")
+    cells[3] = cells[1]
+    cells[4] = max(0, int((monotonic() - origin) * 1000))
+    cells[2] = _FAULTS.index(kind)
+
+
+def traced_child(target, cells, origin, args):
+    global _trace
+    _trace = cells, origin
+    try:
+        target(*args)
+    finally:
+        _trace = None
+
+
+class _RecommenderFinder:
+    """One shot, after GO and behind the worker's existing import boundary."""
+
+    def remove(self):
+        if self in sys.meta_path:
+            sys.meta_path.remove(self)
+
+    def find_spec(self, fullname, path=None, target=None):
+        # Paired sessions import CAMEL and OASIS while constructing their
+        # graph classes, before the explicit native loader is called.
+        if fullname in ("camel", "oasis"):
+            trace_stage("engine_import")
+        if fullname != "oasis.social_platform.recsys":
+            return None
+        self.remove()
+        spec = PathFinder.find_spec(fullname, path, target)
+        if spec is not None and type(spec.loader) is SourceFileLoader:
+            from app.services.native_recommender_import import DeferredRecommender
+            spec.loader = DeferredRecommender(spec.loader)
+        return spec
 
 
 def encode_message(value: dict) -> bytes:
@@ -187,6 +268,7 @@ def child_main(connection, request_bytes: bytes, attempt_text: str,
         factory.validate(request)
         base = {"run_id": str(request.run_id), "attempt_id": attempt_text,
                 "instance_id": instance_text}
+        trace_stage("ready")
         connection.send_bytes(encode_message({"kind": "ready", **base,
             "request_fingerprint": request.fingerprint, "process_id": os.getpid()}))
         if not connection.poll(go_timeout):
@@ -198,15 +280,22 @@ def child_main(connection, request_bytes: bytes, attempt_text: str,
             return
         if command["kind"] != "go" or connection.poll(0):
             return
+        trace_stage("go")
+        finder = _RecommenderFinder()
         session = None
         outcome = "failed"
         evidence = hashlib.sha256(b"native-session-failed").hexdigest()
         try:
             stage = 'create'
+            trace_stage(stage)
+            if PathFinder in sys.meta_path and "oasis.social_platform.recsys" not in sys.modules:
+                sys.meta_path.insert(sys.meta_path.index(PathFinder), finder)
             session = factory.create_session(request)
             stage = 'validate'
+            trace_stage(stage)
             factory.validate(request)
             stage = 'start'
+            trace_stage(stage)
             if activity_pipe is None:
                 session.start()
             else:
@@ -216,27 +305,36 @@ def child_main(connection, request_bytes: bytes, attempt_text: str,
             _check_intervention(request, factory, session, base, activity_pipe)
             if actor_pipe is not None:
                 stage = 'actor_boundary'
+                trace_stage(stage)
                 from app.services.actor_owner import serve_live
                 serve_live(actor_pipe, connection, session, base)
             if private_pipe is not None:
+                trace_stage("interview")
                 _serve_interview(connection, private_pipe, request, attempt, instance, factory, session)
             outcome = "completed"
         except Exception as error:
+            trace_failure(error)
             if actor_pipe is not None:
                 from app.services.actor_owner import report_failure
                 report_failure(actor_pipe, session, stage, error)
             outcome = "failed"
         finally:
+            finder.remove()
             if session is not None:
                 try:
+                    trace_stage("close")
                     session.close()
-                except Exception:
+                except Exception as error:
+                    trace_failure(error)
                     outcome = "failed"
             if outcome == "completed":
                 try:
+                    trace_stage("evidence")
                     evidence = factory.evidence(request)
-                except Exception:
+                except Exception as error:
+                    trace_failure(error)
                     outcome = "failed"
+        trace_stage("terminal")
         connection.send_bytes(encode_message({"kind": "terminal", **base,
             "request_fingerprint": request.fingerprint, "outcome": outcome,
             "evidence_sha256": evidence}))

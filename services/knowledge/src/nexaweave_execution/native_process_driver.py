@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import multiprocessing
 import queue
 import signal
@@ -11,7 +12,7 @@ from time import monotonic
 from uuid import UUID, uuid4
 
 from .native_process_worker import (MAX_MESSAGE, child_main, decode_message,
-                                    encode_message)
+                                    encode_message, traced_child, _FAULTS, _STAGES)
 from .native_run_contracts import (InvalidNativeRun, NativeChildIdentity,
                                    NativeObservation, NativeRunReceipt, NativeRunRequest,
                                    NativeRunUnavailable, canonical_uuid, sha256)
@@ -94,7 +95,10 @@ class NativeProcessDriver:
 
     def __init__(self, session_factory, *, handshake_seconds=5.0,
                  observe_seconds=0.05, grace_seconds=1.0,
-                 join_seconds=1.0, go_timeout_seconds=20.0):
+                 join_seconds=1.0, go_timeout_seconds=20.0, dispatch_deadline=None):
+        if dispatch_deadline is not None and (
+                type(dispatch_deadline) not in (int, float) or not math.isfinite(dispatch_deadline)):
+            raise InvalidNativeRun()
         if (not callable(getattr(session_factory, "validate", None))
                 or not callable(getattr(session_factory, "create_session", None))
                 or not callable(getattr(session_factory, "evidence", None))
@@ -114,6 +118,27 @@ class NativeProcessDriver:
         self._closed = False
         self._go_fenced = threading.Event()
         self._stop_signalled = False
+        self._dispatch_deadline = dispatch_deadline
+        self._marks = None
+        self._diagnostic = {}
+
+    @property
+    def diagnostics(self):
+        """Local, non-authoritative first-entry timings. Never used to settle work."""
+        result = dict(self._diagnostic)
+        if self._marks is None:
+            return result
+        cells = tuple(self._marks)
+        result["stage_ms"] = {name: value - 1 for name, value in zip(_STAGES, cells[5::2]) if value}
+        result["remaining_ms"] = {name: value - 1 for name, value in zip(_STAGES, cells[6::2]) if value}
+        if 0 < cells[1] <= len(_STAGES):
+            result["last_stage"] = _STAGES[cells[1] - 1]
+        if 0 < cells[2] < len(_FAULTS) and 0 < cells[3] <= len(_STAGES):
+            result.update(failure=_FAULTS[cells[2]], failed_stage=_STAGES[cells[3] - 1],
+                          failed_ms=cells[4])
+            if cells[0]:
+                result["failure_remaining_ms"] = max(0, cells[0] - cells[4])
+        return result
 
     def fence_execution(self):
         """One-way local admission gate. Only the owner touches the child."""
@@ -151,6 +176,7 @@ class NativeProcessDriver:
                    for owned_reader in (reader, private_reader)):
                 return False
             if process is not None and process.pid is not None:
+                self._diagnostic["exitcode"] = process.exitcode
                 process.close()
             return True
         except Exception:
@@ -175,6 +201,11 @@ class NativeProcessDriver:
         private_reader = None
         failure_stage = "spawn"
         try:
+            origin = monotonic()
+            if self._dispatch_deadline is not None and origin >= self._dispatch_deadline:
+                failure_stage = "dispatch_budget"
+                self._diagnostic["dispatch"] = "refused_before_spawn"
+                raise NativeRunUnavailable()
             context = multiprocessing.get_context("spawn")
             parent, child_pipe = context.Pipe(duplex=True)
             args = (
@@ -189,7 +220,9 @@ class NativeProcessDriver:
             activity = getattr(self, 'activity_endpoint', None)
             if activity is not None:
                 args += (None,) * (8 - len(args)) + (activity.open(context, attempt, instance),)
-            process = context.Process(target=child_main, args=args, daemon=False)
+            self._marks = context.RawArray("q", 5 + 2 * len(_STAGES))
+            process = context.Process(target=traced_child,
+                                      args=(child_main, self._marks, origin, args), daemon=False)
             process.start()
             if activity is not None:
                 activity.spawned()
@@ -239,6 +272,7 @@ class NativeProcessDriver:
                 f"{request.fingerprint}:{attempt}:{instance}:{process.pid}".encode("ascii")
             ).hexdigest()
             identity = NativeChildIdentity(instance, process.pid, fingerprint)
+            self._diagnostic["ready_ms"] = int((monotonic() - origin) * 1000)
             self._owned = _Owned(request, attempt, identity, process, parent, reader,
                                  private_parent, private_reader)
             return identity
@@ -390,6 +424,7 @@ class NativeProcessDriver:
                     break
 
     def _qualified_terminal(self, owned):
+        self._diagnostic["exitcode"] = owned.process.exitcode
         if owned.invalid or owned.process.exitcode != 0 or owned.terminal is None:
             owned.invalid = True
             return _observation("unknown")
@@ -410,12 +445,16 @@ class NativeProcessDriver:
             # shutdown. Admission linearizes here, immediately before GO.
             if self._go_fenced.is_set():
                 return self.cancel(request, attempt_id, child)
+            if self._dispatch_deadline is not None and monotonic() >= self._dispatch_deadline:
+                self._diagnostic["dispatch"] = "refused_before_go"
+                return self.cancel(request, attempt_id, child)
             try:
                 owned.pipe.send_bytes(encode_message({
                     "kind": "go", "run_id": str(owned.request.run_id),
                     "attempt_id": str(owned.attempt),
                     "instance_id": str(owned.child.instance_id)}))
                 owned.sent_go = True
+                self._diagnostic["dispatch"] = "sent"
             except Exception:
                 owned.invalid = True
                 return _observation("unknown")

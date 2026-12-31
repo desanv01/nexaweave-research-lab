@@ -37,6 +37,10 @@ class FileSession:
     def start(self):
         if self.mode == "crash":
             os._exit(9)
+        if self.mode == "checkpoint-timeout":
+            from nexaweave_execution.native_process_worker import trace_stage
+            trace_stage("engine_import", time.monotonic() - 1)
+            raise TimeoutError("private checkpoint text")
         if self.mode == "slow":
             time.sleep(5)
         Path(self.marker).write_text("started", encoding="ascii")
@@ -211,8 +215,56 @@ def test_crash_has_no_terminal_proof(tmp_path):
         child = driver.launch(value, attempt)
         result = await_terminal(driver, value, attempt, child)
         assert result.status == "unknown" and result.receipt is None
+        assert driver.diagnostics["exitcode"] == 9
+        assert "terminal" not in driver.diagnostics["stage_ms"]
     finally:
         driver.close()
+
+
+def test_child_failure_retains_exact_stage_without_disclosing_exception_or_changing_receipt(tmp_path):
+    marker = tmp_path / "checkpoint"
+    driver = NativeProcessDriver(FileFactory(str(marker), "checkpoint-timeout"))
+    value, attempt = request(), uuid4()
+    try:
+        child = driver.launch(value, attempt)
+        result = await_terminal(driver, value, attempt, child)
+        assert result.status == "failed"
+        assert result.receipt.attempt_id == attempt and result.receipt.instance_id == child.instance_id
+        assert result.receipt.evidence_sha256 == hashlib.sha256(b"native-session-failed").hexdigest()
+    finally:
+        assert driver.close()
+    diagnostic = driver.diagnostics
+    assert diagnostic["failure"] == "timeout" and diagnostic["failed_stage"] == "engine_import"
+    assert diagnostic["failure_remaining_ms"] == diagnostic["remaining_ms"]["engine_import"] == 0
+    assert diagnostic["exitcode"] == 0 and diagnostic["dispatch"] == "sent"
+    stages = diagnostic["stage_ms"]
+    assert stages["ready"] <= stages["go"] <= stages["start"] <= stages["engine_import"]
+    assert stages["engine_import"] <= diagnostic["failed_ms"] <= stages["close"] <= stages["terminal"]
+    assert "evidence" not in stages
+    assert "private checkpoint text" not in repr(diagnostic) and str(marker) not in repr(diagnostic)
+
+
+def test_dispatch_deadline_refuses_expired_spawn_and_never_sends_late_go(tmp_path, monkeypatch):
+    marker = tmp_path / "no-go"
+    value, attempt = request(), uuid4()
+    factory = FileFactory(str(marker))
+    expired = NativeProcessDriver(factory, dispatch_deadline=time.monotonic() - 1)
+    with pytest.raises(NativeRunUnavailable):
+        expired.launch(value, attempt)
+    assert expired.diagnostics == {"dispatch": "refused_before_spawn"}
+    assert expired.close()
+    cutoff = time.monotonic() + 60
+    driver = NativeProcessDriver(factory, dispatch_deadline=cutoff)
+    try:
+        child = driver.launch(value, attempt)
+        real = time.monotonic
+        monkeypatch.setattr(driver_module, "monotonic", lambda: real() + 61)
+        result = driver.observe(value, attempt, child)
+        assert result.status == "cancelled"
+        assert driver.diagnostics["dispatch"] == "refused_before_go"
+        assert "go" not in driver.diagnostics["stage_ms"] and not marker.exists()
+    finally:
+        assert driver.close()
 
 
 def test_local_fence_blocks_go_after_child_attachment(tmp_path):

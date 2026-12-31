@@ -13,6 +13,7 @@ import sqlite3
 from time import monotonic
 
 from nexaweave_execution.native_seed_contracts import validate_native_seed_plan
+from nexaweave_execution.native_process_worker import trace_failure, trace_stage
 
 from .native_recording_contracts import canonical
 from .native_recordings import _root
@@ -290,22 +291,26 @@ def _owned_database(directory, deadline):
 async def produce_reddit_checkpoint(prepared, request, producer_dir, *, checkpoint_dir, deadline):
     close_deadline = deadline
     deadline -= _DRAIN_SECONDS
+    trace_stage("engine_import", deadline)
     _remaining(deadline)
     import oasis
     from scripts.native_seed_posts import apply_native_seed_posts
     from .native_reply_channel import reddit_platform
 
     _remaining(deadline)
+    trace_stage("inputs")
     root, config, config_digest, profiles, seed, actor_id, content = _inputs(prepared, request, deadline)
     producer = _new_native_directory(producer_dir)
     checkpoint = None if checkpoint_dir is None else _new_native_directory(checkpoint_dir)
     _disjoint_native_paths(root, producer, *(() if checkpoint is None else (checkpoint,)))
+    trace_stage("graph")
     graph = _agent_graph(prepared, profiles)
     _remaining(deadline)
     producer.mkdir(mode=0o700)
     path = producer / _DATABASE
     _write_new(path, b"", deadline)
     env = None
+    trace_stage("reset")
     platform = reddit_platform(str(path))
     try:
         env = oasis.make(agent_graph=graph, platform=platform,
@@ -317,22 +322,30 @@ async def produce_reddit_checkpoint(prepared, request, producer_dir, *, checkpoi
             await env.reset()
             await _idle(env.platform)
             clock.advance()
+            trace_stage("seed")
             seeded = await apply_native_seed_posts(env, config, "reddit")
             await _idle(env.platform)
+            trace_stage("prefix")
             cursor = _prefix(env.platform.db, profiles, seed, clock, deadline)
             if (seeded.successful_count, seeded.trace_cursor) != (1, cursor):
                 raise ValueError("invalid Reddit seed acknowledgement")
             _observe_seed(seed, cursor)
             if checkpoint is None:
+                trace_stage("round")
                 result = await _advance(env, clock, cursor, actor_id, content)
             _remaining(deadline)
+    except BaseException as error:
+        trace_failure(error)
+        raise
     finally:
+        trace_stage("writer_close", close_deadline)
         if hasattr(env, "platform_task"):
             await _close(env, close_deadline)
         else:
             platform.db.close()
 
     deadline = close_deadline
+    trace_stage("snapshot")
     raw, artifact = _owned_database(producer, deadline)
     if checkpoint is None:
         return {"pid": os.getpid(), "owner": _scope(prepared, request), "database": artifact,
@@ -380,6 +393,7 @@ async def restore_reddit_checkpoint(prepared, request, *, producer_request, prod
                                     checkpoint_dir, expected_digest, child_dir, deadline, intervention=None):
     close_deadline = deadline
     deadline -= _DRAIN_SECONDS
+    trace_stage("engine_import", deadline)
     _remaining(deadline)
     import oasis
     from oasis.social_agent.agents_generator import connect_platform_channel
@@ -389,6 +403,7 @@ async def restore_reddit_checkpoint(prepared, request, *, producer_request, prod
     from .native_reply_channel import NativeReplyChannel
 
     _remaining(deadline)
+    trace_stage("inputs")
     root, _, config_digest, profiles, seed, actor_id, content = _inputs(prepared, request, deadline)
     prepared.validate(producer_request)
     if (request.run_id == producer_request.run_id
@@ -397,12 +412,14 @@ async def restore_reddit_checkpoint(prepared, request, *, producer_request, prod
     checkpoint = _root(checkpoint_dir)
     child = _new_native_directory(child_dir)
     _disjoint_native_paths(root, checkpoint, child)
+    trace_stage("restore")
     manifest, clock, raw = _restore_manifest(checkpoint, expected_digest, producer_pid, _scope(prepared, producer_request),
                                              config_digest, profiles, actor_id, deadline)
     if intervention is not None:
         from .native_interventions import reddit_commenter
 
         reddit_commenter(intervention, manifest["next_command"]["actor_id"], len(profiles))
+    trace_stage("graph")
     graph = _agent_graph(prepared, profiles)
     _remaining(deadline)
     child.mkdir(mode=0o700)
@@ -416,6 +433,7 @@ async def restore_reddit_checkpoint(prepared, request, *, producer_request, prod
         db.execute("PRAGMA query_only = ON")
         if db.execute("PRAGMA journal_mode").fetchone() != ("delete",):
             raise ValueError("invalid Reddit checkpoint journal mode")
+        trace_stage("prefix")
         _bound_schema(db, deadline)
         cursor = _prefix(db, profiles, seed, clock, deadline)
         _observe_seed(seed, cursor, producer_request)
@@ -439,14 +457,20 @@ async def restore_reddit_checkpoint(prepared, request, *, producer_request, prod
                 await _idle(platform)
                 db.execute("PRAGMA query_only = OFF")
                 env.platform_task = asyncio.create_task(platform.running())
+                trace_stage("round")
                 step = await _advance(env, clock, cursor, actor_id, content, intervention=intervention)
                 _remaining(deadline)
+        except BaseException as error:
+            trace_failure(error)
+            raise
         finally:
+            trace_stage("writer_close", close_deadline)
             if hasattr(env, "platform_task"):
                 await _close(env, close_deadline, close_database=False)
             else:
                 platform.db_cursor.close()
 
+    trace_stage("snapshot")
     _, output = _owned_database(child, close_deadline)
     return {"pid": os.getpid(), "owner": _scope(prepared, request), "producer_run_id": str(producer_request.run_id),
             "checkpoint_sha256": expected_digest, "database": output, "step": step}
