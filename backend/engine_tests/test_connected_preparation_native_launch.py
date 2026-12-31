@@ -195,20 +195,22 @@ async def _partial_cases(http, host, source, roster, slots):
         assert release.wait(15)
         return 'This reply arrived after cancellation.'
 
-    def payload():
+    def payload(question):
         return dict(operation_id=str(uuid4()), source=source, mode='live', kind='survey', language='en',
-                    recipients=slots, questions=['Did you see the notice?'], predecessor_sha256=None,
+                    recipients=slots, questions=[question], predecessor_sha256=None,
                     context_sha256=roster['context_sha256'])
 
-    async def planned():
-        message = payload()
+    async def planned(question):
+        message = payload(question)
         result = await http('actors/plan', message)
+        assert result['operation_id'] == message['operation_id'] and result['state'] == 'planned'
         await http('actors/plan', {**message, 'recipients': list(reversed(slots))}, status=409, code='conflict')
         return {key: result[key] for key in ('operation_id', 'plan_sha256')}
 
     balance = host.budget.status(host.principal, host.account_id).remaining_microusd
     try:
-        key = await planned()
+        first_question = 'Did you see the notice?'
+        key = await planned(first_question)
         host.actor_responder = paused
         work = asyncio.create_task(http('actors/start', key))
         try:
@@ -224,8 +226,13 @@ async def _partial_cases(http, host, source, roster, slots):
         assert all(item['answer'] is None for item in result['slots'])
         assert result['slots'][0]['request_reference'] and terminal['held_microusd'] == 0
 
-        # Simulate an interrupted sender after claim, before the first request.
-        key = await planned()
+        # Re-entering the same intent with a fresh ID recovers the original receipt.
+        duplicate = await http('actors/plan', payload(first_question))
+        _assert_same_actor_operation(terminal, duplicate)
+        assert len(calls) == 1
+
+        # Simulate an interrupted sender for a distinct intent, before its first request.
+        key = await planned('Which notice did you see?')
         from nexaweave_execution.actor_store import ActorStore
         from app.services.actor_allowance import Allowance
         journal = ActorStore(host.connect)

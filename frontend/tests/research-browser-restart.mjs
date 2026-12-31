@@ -16,7 +16,7 @@ async function inspectEdition(inspector, revision, requireTrue) {
   const id = edition.locator(':scope > .mono')
   await id.waitFor({ state: 'visible' })
   requireTrue(await readText(id, 36) === revision)
-  const details = inspector.locator(':scope > details:has(> .exact-text)')
+  const details = inspector.locator('details:has(pre.exact-text)')
   if (await details.getAttribute('open') === null) await details.locator('summary').click()
   await details.locator('.exact-text').waitFor({ state: 'visible' })
 }
