@@ -131,8 +131,14 @@ class Inventory(unittest.TestCase):
         self.assertEqual(retries[0]["reason"], "directory_changed")
         self.assertEqual(retries[0]["fields"], ["mtime_ns"])
         self.assertEqual([event["state"] for event in events],
-                         ["enumerating", "hashing", "rechecking", "retry",
-                          "enumerating", "hashing", "rechecking"])
+                         ["enumerating", "hashing", "rechecking", "changed", "retry",
+                          "enumerating", "changed", "hashing", "rechecking"])
+        # The second pass identifies the same directory before validating stability.
+        changes = [event for event in events if event["state"] == "changed"]
+        for change in changes:
+            self.assertEqual(change["directory_ref"], "e3b0c44298fc1c14")
+            self.assertEqual(change["fields"], ["mtime_ns"])
+            self.assertNotIn("path", change)
         self.wait.assert_called_once()
         self.assertEqual(self.snapshot.call_count, 4)
 
