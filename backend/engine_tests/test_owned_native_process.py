@@ -104,7 +104,7 @@ def test_owned_child_runs_real_both_platforms_and_preserves_prepared_inputs(tmp_
         timing(phase, "close-start", deadline)
         closed = driver.close()
         timing(phase, "close-returned", deadline, closed=closed is True)
-        child_diagnostics(driver, deadline, phase, closed, receipt, error)
+        child_diagnostics(driver, deadline, phase, closed, receipt, error, capture=capsys)
     assert closed is True and time.monotonic() < deadline
     assert_fresh_twitter_continuation(
         tmp_path, request, child.instance_id, observed_terminal, deadline, timing,

@@ -223,6 +223,11 @@ class NativeProcessDriver:
             self._marks = context.RawArray("q", 5 + 2 * len(_STAGES))
             process = context.Process(target=traced_child,
                                       args=(child_main, self._marks, origin, args), daemon=False)
+            # Pipe setup and binding actor endpoints may consume the remaining budget.
+            if self._dispatch_deadline is not None and monotonic() >= self._dispatch_deadline:
+                failure_stage = "dispatch_budget"
+                self._diagnostic["dispatch"] = "refused_before_spawn"
+                raise NativeRunUnavailable()
             process.start()
             if activity is not None:
                 activity.spawned()
@@ -240,7 +245,10 @@ class NativeProcessDriver:
                 private_reader = _FrameReader(private_parent)
                 private_reader.thread.start()
             failure_stage = "ready_wait"
-            event = reader.next(self._handshake)
+            wait = self._handshake
+            if self._dispatch_deadline is not None:
+                wait = min(wait, max(0.0, self._dispatch_deadline - monotonic()))
+            event = reader.next(wait)
             if event is None or event[0] != "data" or reader.overflow:
                 if reader.overflow:
                     failure_stage = "ready_queue_overflow"

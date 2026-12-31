@@ -462,8 +462,10 @@ def record_owned_timing(phase, event, deadline, *, capture, status=None, closed=
         pass
 
 
-def child_diagnostics(driver, deadline, phase, closed, receipt, error=None):
+def child_diagnostics(driver, deadline, phase, closed, receipt, error=None, *, capture=None):
     """Expose no identities, request data, paths, or arbitrary exception text."""
+    from contextlib import nullcontext
+
     try:
         fields = dict(driver.diagnostics, phase=phase, closed=closed is True,
                       remaining_seconds=round(deadline - monotonic(), 3),
@@ -474,7 +476,8 @@ def child_diagnostics(driver, deadline, phase, closed, receipt, error=None):
         if error is not None:
             BaseException.add_note(error, note)
         else:
-            print(note, flush=True)
+            with capture.disabled() if capture is not None else nullcontext():
+                print(note, flush=True)
     except Exception:
         pass
 
@@ -520,7 +523,8 @@ def _run_child(factory, request, terminal, deadline, prior_instances, *,
         record("close-start")
         closed = driver.close()
         record("close-returned", closed=closed is True)
-        child_diagnostics(driver, deadline, phase or getattr(factory, "role", None), closed, receipt, error)
+        child_diagnostics(driver, deadline, phase or getattr(factory, "role", None), closed, receipt,
+                          error, capture=getattr(timing, "keywords", {}).get("capture"))
     if require_closed:
         assert closed is True
     assert monotonic() < deadline

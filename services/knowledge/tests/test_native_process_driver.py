@@ -244,6 +244,29 @@ def test_child_failure_retains_exact_stage_without_disclosing_exception_or_chang
     assert "private checkpoint text" not in repr(diagnostic) and str(marker) not in repr(diagnostic)
 
 
+def test_no_spawn_if_setup_consumed_dispatch_budget(tmp_path, monkeypatch):
+    context = driver_module.multiprocessing.get_context("spawn")
+    construct = context.Process
+    now = time.monotonic()
+    driver = NativeProcessDriver(FileFactory(str(tmp_path / "no-go")), dispatch_deadline=now + 10)
+    spawned = []
+
+    def delayed_setup(*args, **kwargs):
+        process = construct(*args, **kwargs)
+        monkeypatch.setattr(process, "start", lambda: spawned.append(True))
+        monkeypatch.setattr(driver_module, "monotonic", lambda: now + 11)
+        return process
+
+    monkeypatch.setattr(context, "Process", delayed_setup)
+    try:
+        with pytest.raises(NativeRunUnavailable):
+            driver.launch(request(), uuid4())
+        assert not spawned
+        assert driver.diagnostics["dispatch"] == "refused_before_spawn"
+    finally:
+        assert driver.close()
+
+
 def test_dispatch_deadline_refuses_expired_spawn_and_never_sends_late_go(tmp_path, monkeypatch):
     marker = tmp_path / "no-go"
     value, attempt = request(), uuid4()

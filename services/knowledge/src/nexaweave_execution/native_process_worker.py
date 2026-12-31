@@ -24,7 +24,7 @@ _GO = frozenset({"kind", "run_id", "attempt_id", "instance_id"})
 _STAGES = ("ready", "go", "create", "validate", "start", "engine_import",
            "inputs", "graph", "restore", "reset", "seed", "prefix", "round",
            "writer_close", "snapshot", "actor_boundary", "interview", "close",
-           "evidence", "terminal")
+           "evidence", "terminal", "model_import")
 _FAULTS = ("none", "timeout", "import", "permission", "os", "invalid",
            "assertion", "cancelled", "other", "sqlite", "sqlite_integrity",
            "sqlite_operation", "type", "runtime", "key", "attribute")
@@ -88,7 +88,7 @@ class _RecommenderFinder:
         # Paired sessions import CAMEL and OASIS while constructing their
         # graph classes, before the explicit native loader is called.
         if fullname in ("camel", "oasis"):
-            trace_stage("engine_import")
+            trace_stage("model_import")
         if fullname != "oasis.social_platform.recsys":
             return None
         self.remove()
