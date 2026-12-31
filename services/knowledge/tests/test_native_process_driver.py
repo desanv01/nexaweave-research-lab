@@ -39,7 +39,9 @@ class FileSession:
             os._exit(9)
         if self.mode == "checkpoint-timeout":
             from nexaweave_execution.native_process_worker import trace_stage
-            trace_stage("engine_import", time.monotonic() - 1)
+            # Keep the injected deadline distinctly before the process origin,
+            # even with a slow spawn. Zero denotes an unset deadline.
+            trace_stage("engine_import", time.monotonic() - 60)
             raise TimeoutError("private checkpoint text")
         if self.mode == "slow":
             time.sleep(5)
