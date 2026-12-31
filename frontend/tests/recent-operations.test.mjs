@@ -295,6 +295,10 @@ test('mounted recent operations checks one identity, pages empty scans and confi
     assert.deepEqual(calls.at(-1).body, { operation_id: row.operation_id, fingerprint: pin })
     assert.equal(calls.filter(call => call.url.endsWith('/retry-cleanup')).length, 1)
     assert.equal(find('[data-action=retry_cleanup]'), null)
+    const afterCleanup = calls.length
+    props.active = false; await settle()
+    props.active = true; await settle()
+    assert.equal(calls.length, afterCleanup, 'returning to a completed action never replays it')
     assert.ok(find('[data-field=charge]').textContent.includes(operationsCopy.en.states.held))
     await click('.op-back')
     await input('#operation-filter', 'attention'); await settle()

@@ -56,6 +56,7 @@ const glyphs = [
   top: 0;
   height: 100dvh;
   overflow-y: auto;
+  scroll-padding-block: 8px;
   background: #102634;
   color: #d1e2eb;
   scrollbar-color: #76909c #102634;
@@ -82,7 +83,7 @@ button,.mirror {
 .mirror span, .rail-label, button small { display: none }
 .rail-label { padding: 8px 12px; color: #a9c5d2; font-size: .875rem; font-weight: 600 }
 button small { font: .825rem/1.4 var(--identifier); margin-inline-start: auto; opacity: .87 }
-button { min-height: 44px }
+button { min-height: 44px; flex-shrink: 0 }
 svg { fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linejoin: round; stroke-linecap: round }
 button:hover,.mirror:hover { background: #213e4e; color: white }
 button[aria-current],button[aria-expanded=true] {
@@ -95,7 +96,7 @@ button[aria-current] svg, button[aria-expanded=true] svg { color: #66e5ce }
 .history { margin-top: auto }
 .rail :focus-visible { outline: 2px solid white; outline-offset: 2px }
 @media (min-width: 1180px) {
-  .rail { padding: 8px 12px 16px }
+  .rail { padding: 8px 12px 16px; gap: 6px }
   .rail-label, .mirror span, button small { display: block }
   .mirror { display: flex; gap: 10px; align-items: center; justify-content: start; padding-inline: 12px; border-bottom: 1px solid #354f5d; border-radius: 0 }
   .mirror svg { width: 32px }
@@ -105,6 +106,16 @@ button[aria-current] svg, button[aria-expanded=true] svg { color: #66e5ce }
     text-align: start; font-size: .95rem; gap: 10px; padding: 12px; border-radius: 8px;
   }
   button svg { width: 21px; height: 21px }
+  button small {
+    display: grid;
+    place-items: center;
+    min-width: 1.5rem;
+    min-height: 1.5rem;
+    border-radius: 5px;
+    color: #b6cfda;
+  }
+  button[aria-current] small { background: #bbfff2; color: #102634; opacity: 1 }
+  .history { border-color: #486272 }
 }
 @media (max-width: 840px) {
   .rail { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); height: auto; gap: 4px; padding: 6px; z-index: 5; overflow: visible }
@@ -118,10 +129,11 @@ button[aria-current] svg, button[aria-expanded=true] svg { color: #66e5ce }
   button svg { width: 21px; height: 21px }
   button { border-radius: 6px }
 }
-@media (max-height: 510px) and (max-width: 840px) {
+@media (max-height: 36rem) and (max-width: 840px) {
   .rail { position: static }
 }
 @media (forced-colors: active) {
   button[aria-current],button[aria-expanded=true] { border: 3px solid Highlight }
+  button[aria-current] small { border: 1px solid Highlight }
 }
 </style>

@@ -17,7 +17,8 @@ const ui = computed(() => workspaceCopyFor(props.locale))
 const refreshed = ref(null)
 const pagingSelections = new Map()
 function focusRecord() {
-  if (detail.value && selected.value) inspector.value?.focus()
+  if (pending.value || needsRefresh) heading.value?.focus()
+  else if (detail.value && selected.value) inspector.value?.focus()
   else (panel.value?.querySelector('.operation-row[aria-current=true]') || heading.value)?.focus()
 }
 defineExpose({ focusRecord })
@@ -25,6 +26,8 @@ const copy = computed(() => operationsCopyFor(props.locale))
 const rows = shallowRef([]), chosen = shallowRef(null), proof = shallowRef(null)
 const filter = ref('all'), search = ref(''), order = ref('newest'), manual = ref(false), lookup = ref(''), exactId = ref('')
 const cursors = ref([null]), next = ref(null), pending = ref(false), error = ref(''), message = ref(''), stale = ref(false)
+const slowRead = ref(false)
+const progress = computed(() => slowRead.value ? copy.value.slow : copy.value.loading)
 const detail = ref(false), returned = ref(false), width = ref(40)
 const panel = ref(null), heading = ref(null), inspector = ref(null), idField = ref(null), feedback = ref(null)
 const dialog = ref(null), confirmTarget = shallowRef(null)
@@ -65,7 +68,14 @@ function reason(row) {
 const actions = computed(() => selected.value ? Object.keys(copy.value.actions).filter(action =>
   selected.value.actions.includes(action) && (action === 'check' || (!stale.value && allowsVisit(selected.value, action)))) : [])
 let owner = null
+let readingList = false, slowTimer
+function finishRead() {
+  readingList = false
+  clearTimeout(slowTimer)
+  slowRead.value = false
+}
 function retire() {
+  finishRead()
   owner?.abort()
   reviewingNative = false
   dismissNative()
@@ -92,8 +102,17 @@ function reset() {
 function refreshIfNeeded() {
   if (!needsRefresh || !props.active || locked.value || document.visibilityState === 'hidden') return
   needsRefresh = false
-  void load()
+  void load(cursors.value, filter.value, exactId.value, true)
 }
+// History stays mounted between stages. Only a list request may be
+// resumed. An Open action can itself hide this panel to deliver a record.
+watch(() => props.active, active => {
+  if (active || !readingList) return
+  needsRefresh = true
+  retire()
+  stale.value = true
+  message.value = 'interrupted'
+}, { flush: 'sync' })
 watch([() => props.graph, () => props.context, () => props.resetVersion], () => {
   reset()
   nextTick(refreshIfNeeded)
@@ -145,14 +164,16 @@ function failure(code) {
   if (code === 'cancel_unconfirmed') return 'cancelUnconfirmed'
   if (['unauthorized', 'origin_denied', 'disconnected'].includes(code)) return 'denied'
   if (['conflict', 'tombstoned'].includes(code)) return 'conflict'
-  if (['deadline', 'timeout', 'transport_failure', 'cancelled'].includes(code)) return 'offline'
+  if (code === 'cancelled') return 'interrupted'
+  if (['deadline', 'timeout'].includes(code)) return 'timedOut'
+  if (code === 'transport_failure') return 'offline'
   if (code === 'not_found') return 'missing'
   if (code === 'unsupported') return code
   if (['busy', 'invalid_request', 'unavailable'].includes(code)) return 'unavailable'
   return 'invalidReply'
 }
 const spending = useAllowanceGate('native')
-async function run(task, refreshCosts = false) {
+async function run(task, { refreshCosts = false, list = false } = {}) {
   if (locked.value) return
   retire()
   const controller = new AbortController()
@@ -160,6 +181,10 @@ async function run(task, refreshCosts = false) {
   const current = () => owner === controller && !controller.signal.aborted
   error.value = message.value = ''
   pending.value = true
+  if (list) {
+    readingList = true
+    slowTimer = setTimeout(() => { if (current()) slowRead.value = true }, 3000)
+  }
   try {
     await task(controller.signal, current)
   } catch (e) {
@@ -167,19 +192,23 @@ async function run(task, refreshCosts = false) {
     error.value = failure(e?.code)
     proof.value = null
     stale.value = true
-    if (!['offline', 'unavailable', 'unconfirmed', 'cancelUnconfirmed'].includes(error.value)) {
+    if (!['offline', 'timedOut', 'interrupted', 'unavailable', 'unconfirmed', 'cancelUnconfirmed'].includes(error.value)) {
       rows.value = []; next.value = chosen.value = null; detail.value = false
+      refreshed.value = null
+      pagingSelections.clear()
     }
   } finally {
     if (current()) {
+      finishRead()
       pending.value = false
       if (refreshCosts) spending.refresh()
       await nextTick()
-      if (current() && (error.value || document.activeElement === document.body)) feedback.value?.focus()
+      if (current() && props.active && (error.value || document.activeElement === document.body)) feedback.value?.focus()
     }
   }
 }
 function load(stack = [null], scope = filter.value, id = '', preserve = false) {
+  if (!props.active || locked.value || document.visibilityState === 'hidden') return
   const cursor = stack.at(-1)
   const paging = !id && !exactId.value && scope === filter.value
   if (paging && selected.value) pagingSelections.set(cursors.value.at(-1), selected.value)
@@ -206,7 +235,7 @@ function load(stack = [null], scope = filter.value, id = '', preserve = false) {
       await nextTick()
       if (current()) inspector.value?.focus()
     }
-  })
+  }, { list: true })
 }
 function find() {
   const id = lookup.value.trim()
@@ -291,7 +320,7 @@ function perform(action, target = selected.value) {
       const updated = await props.methods.verify(row, 'check', signal)
       if (current()) replace(updated)
     }
-  }, target.kind !== 'source' && ['check', 'cancel', 'reconcile', 'verify_graph'].includes(action))
+  }, { refreshCosts: target.kind !== 'source' && ['check', 'cancel', 'reconcile', 'verify_graph'].includes(action) })
 }
 function inspect() {
   const row = selected.value, selection = proof.value
@@ -393,8 +422,9 @@ function escape(event) {
       </button>
     </div>
     <button v-if="exactId" class="link" type="button" :disabled="locked" @click="load([null], 'all')">← {{ copy.list }}</button>
-    <p id="operation-feedback" ref="feedback" tabindex="-1" role="status" aria-live="polite" aria-atomic="true" :class="{ problem: error }">
-      {{ pending ? copy.loading : error ? copy[error] : message ? copy[message] : '' }}
+    <p id="operation-feedback" ref="feedback" tabindex="-1" role="status" aria-live="polite" aria-atomic="true"
+      :class="{ problem: error, waiting: pending, delayed: slowRead }">
+      {{ pending ? progress : error ? copy[error] : message ? copy[message] : '' }}
       <span v-if="!pending && stale && rows.length">{{ copy.stale }}</span>
     </p>
     <p class="sub refresh-time">{{ ui.counts }} <span v-if="refreshed">{{ ui.recent }} · <time :datetime="refreshed.toISOString()">{{ refreshed.toLocaleString(locale) }}</time></span></p>
@@ -411,7 +441,7 @@ function escape(event) {
             </button>
           </li>
         </ul>
-        <p v-else class="empty">{{ pending ? copy.loading : error || message === 'stale' ? '—' : rows.length || next ? copy.noMatch : copy.empty }}</p>
+        <p v-else-if="!pending && !error && message !== 'stale'" class="empty">{{ rows.length || next ? copy.noMatch : copy.empty }}</p>
         <nav v-if="next || cursors.length > 1" :aria-label="copy.history">
           <button class="prev" type="button" :disabled="locked || cursors.length === 1" @click="load(cursors.slice(0, -1))">{{ copy.previous }}</button>
           <span>{{ copy.page }} {{ cursors.length }}</span>
@@ -542,15 +572,25 @@ input,select{width:100%;font-size:1rem;font-weight:400;accent-color:var(--blue)}
 .sub,small,.empty,.count,.pin,dt,#operation-feedback,nav{color:var(--sub)}
 .sub,small,.pin{display:block;margin-top:5px;font-size:.875rem}
 .pin,dt,.count{font-family:ui-monospace,monospace;font-variant-numeric:tabular-nums}
-.appearance{position:relative}.appearance summary{display:list-item}
-.display-controls{min-width:min(16rem,68vw);position:absolute;inset-inline-end:0;top:calc(100% + 5px);padding:16px;border-radius:10px;background:var(--card);border:1px solid var(--rule);box-shadow:0 9px 24px #0002;z-index:1}
+.appearance summary{display:list-item}
+.op-header .tools:has(.appearance[open]){flex-basis:100%;align-items:start}
+.appearance[open]{flex:1 1 20rem}
+.display-controls{padding:14px;border-radius:8px;background:var(--paper);border:1px solid var(--rule);margin-top:8px}
 .resize{margin-top:10px}
 form{margin-top:16px;align-items:end}form label{flex:1 1 20rem}
 .op-toolbar{margin-top:18px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) minmax(0,1fr) minmax(0,max-content);gap:12px;align-items:end}
 .op-toolbar label{font-weight:600}
 .op-toolbar input::placeholder{color:var(--sub);opacity:1}
 #operation-feedback{font-size:.9rem;min-height:1.5em;margin:10px 0}
-#operation-feedback.problem{color:var(--red)}
+#operation-feedback.problem,#operation-feedback.waiting {
+  padding:10px 14px;
+  color:var(--red);
+  border-inline-start:3px solid currentColor;
+  background:var(--bad-bg);
+  border-radius:0 6px 6px 0;
+}
+#operation-feedback.waiting { color:var(--blue); background:var(--paper) }
+#operation-feedback.delayed { color:var(--amber); background:var(--warn-bg) }
 .op-panes{display:grid;grid-template-columns:var(--history-width) minmax(0,1fr);align-items:start;gap:18px}
 .op-panes>section,dialog{background:var(--card);border-radius:12px;border:1px solid var(--rule);color:var(--text)}
 .op-panes header{padding:14px var(--pad);border-bottom:1px solid var(--rule);background:var(--paper);border-radius:11px 11px 0 0}
@@ -585,21 +625,21 @@ dd span{display:inline-grid;place-items:center;width:1.25rem;height:1.25rem;bord
 .identifiers summary{font-size:.92rem;color:var(--blue);padding-block:10px}
 .proof p,.proof ul,.proof button{margin-top:8px}.proof ul{padding-inline-start:18px}
 dialog{max-width:min(92vw,30rem);padding:24px}dialog::backdrop{background:#0e1d2d85}dialog p,dialog .tools{margin-top:16px}
-.op-back{display:none}.return{position:fixed;inset-inline-end:14px;bottom:14px;z-index:5;max-width:calc(100vw - 28px);box-shadow:0 3px 12px #0003}
+.op-back{display:none}.return{margin-top:16px}
 @container operations (max-width:900px) {
   .op-toolbar{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.operation-row{flex-wrap:wrap}.symbol{display:none}
 }
 @container operations (max-width:700px) {
   .op-panes{display:block}.resize,.op-inspector,.show-detail .op-history,.show-detail .op-toolbar{display:none}
   .show-detail .op-inspector{display:block}button.op-back{display:inline-flex;margin-inline-start:12px}
-  .op-history ul{max-height:60vh}.appearance[open]{flex-basis:100%}.display-controls{position:static;box-shadow:none}
+  .op-history ul{max-height:60vh}.appearance[open]{flex-basis:100%}
 }
 @container operations (max-width:440px) {
   .op-header .tools{width:100%}.tools .find-toggle,.tools .appearance:not([open]){flex:1 1 auto}
   .tools .appearance summary{text-align:center}
   .op-toolbar,.facts{grid-template-columns:1fr}.tools{gap:6px}.op-panes header{padding:12px}
   .operation-row{padding:12px;gap:8px}.op-body{padding:14px}.badge{max-width:44%}
-  .appearance[open]{flex-basis:100%}.display-controls{position:static;min-width:0;box-shadow:none}
 }
+@media(max-height:36rem){.op-history ul{max-height:none}}
 @media(forced-colors:active){.operation-row[aria-current=true]{outline:2px solid Highlight;outline-offset:-3px}}
 </style>

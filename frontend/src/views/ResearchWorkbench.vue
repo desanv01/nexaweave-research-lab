@@ -170,6 +170,22 @@ function goTo(name, focus = true) {
   const index = panels.findIndex(group => group.includes(name))
   if (index >= 0) navigate(index, name, focus)
 }
+// Keyboard travel previews the available topics. Only activation changes
+// the visible workspace, preserving unsent drafts and explicit reads.
+function focusTopic(event) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  const buttons = [...event.currentTarget.querySelectorAll('button')]
+  const current = buttons.indexOf(event.target)
+  if (current < 0) return
+  const destination = {
+    ArrowLeft: (current + buttons.length - 1) % buttons.length,
+    ArrowRight: (current + 1) % buttons.length,
+    Home: 0, End: buttons.length - 1,
+  }[event.key]
+  if (!Number.isInteger(destination)) return
+  event.preventDefault()
+  buttons[destination].focus()
+}
 function selectActors(selection) {
   actorSelection.value = selection
   goTo('actors')
@@ -458,8 +474,9 @@ function closeRecent() {
   const trigger = recentTrigger?.isConnected ? recentTrigger : recentToggle.value
   recentTrigger = null
   nextTick(() => {
-    if (trigger?.isConnected) trigger.focus()
-    else journeyRail.value?.focusHistory()
+    if (recentOpen.value || hidden.value) return
+    trigger?.focus()
+    if (document.activeElement !== trigger) journeyRail.value?.focusHistory()
   })
 }
 const sourceReset = ref(0)
@@ -1011,7 +1028,7 @@ onBeforeUnmount(disconnect)
         </div>
         <template v-if="readOnly">
           <p>{{ labels.readOnly }}</p>
-          <nav class="topics" :aria-label="labels.graph">
+          <nav class="topics" :aria-label="labels.graph" @keydown="focusTopic">
             <button type="button" :aria-current="layout === 'graph' ? 'page' : undefined"
               @click="layouts[stage] = 'graph'">{{ labels.graph }}</button>
             <button v-for="item in ['question','population']" :key="item" type="button" :data-panel="item"
@@ -1019,7 +1036,7 @@ onBeforeUnmount(disconnect)
           </nav>
         </template>
         <template v-else>
-          <nav class="topics" :aria-label="labels.stages[stage]">
+          <nav class="topics" :aria-label="labels.stages[stage]" @keydown="focusTopic">
             <button v-for="item in panels[stage]" :key="item" type="button" :data-panel="item"
               :aria-current="visible(item) ? 'page' : undefined" @click="goTo(item, false)">{{ labels.panels[item] }}</button>
           </nav>
@@ -1098,7 +1115,8 @@ onBeforeUnmount(disconnect)
           </template>
         </TwoHopResearch>
       </section>
-      <div v-show="!journey || layout !== 'graph'" class="editor">
+      <div v-show="!journey || layout !== 'graph'" class="editor" :role="journey ? 'region' : undefined"
+        :aria-label="journey ? labels.panels[panel] : undefined">
       <template v-if="!readOnly">
       <div v-show="visible('library')">
       <SourceLibrary ref="sourcePane" :methods="sourceMethods" :connected="connected" :busy="busy" :reset-version="sourceReset" :locale="locale" @inspected="inspectedSource = $event" @catalog="sourceCatalog = $event" />
@@ -1129,7 +1147,12 @@ onBeforeUnmount(disconnect)
       <NativeLaunch ref="launchPane" :methods="nativeMethods" :ready="nativeReady" :connected="connected" :busy="busy" :reset-version="nativeReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" @inspect="selectObservations" @report="selectReport" @actors="selectActors" @cleared="clearNativeViews" @activity-open="viewingRecovered = false" @activity-invalidated="clearReports" />
       </div>
       <div v-if="connected && graphData" v-show="visible('actors')" class="actor-entry">
-        <button type="button" ref="actorToggle" class="actor-toggle" :aria-expanded="!!actorSelection" @click="actorSelection ? closeActors() : (actorSelection = {})">
+        <div v-if="journey && !actorSelection" class="panel-intro">
+          <h2>{{ labels.panels.actors }}</h2>
+          <p>{{ actorCopy.intro }}</p>
+        </div>
+        <button type="button" ref="actorToggle" class="actor-toggle" :class="{ primary: journey && !actorSelection }"
+          :aria-expanded="!!actorSelection" @click="actorSelection ? closeActors() : (actorSelection = {})">
           {{ actorSelection ? actorCopy.close : actorCopy.open }}
         </button>
         <ActorInteractions v-if="actorSelection" :channel="actors" :locale="locale" :selection="actorSelection" />
@@ -1163,7 +1186,12 @@ onBeforeUnmount(disconnect)
       <ConnectedFollowup :review-label="reviewLabel" @review="showReview" ref="followupPane" :methods="followupMethods" :selection="followupSelection" :connected="connected" :busy="busy" :reset-version="followupReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" />
       </div>
     <section v-if="connected && graphData" v-show="visible('review')" class="query-section" id="report-reader" tabindex="-1">
-      <button type="button" id="open-report-review" :aria-expanded="reviewOpen" @click="reviewOpen ? (reviewOpen = false) : showReview()">{{ reviewLabel }}</button>
+      <div v-if="journey && !reviewOpen" class="panel-intro">
+        <h2>{{ labels.panels.review }}</h2>
+        <p>{{ labels.guide.review }}</p>
+      </div>
+      <button type="button" id="open-report-review" :class="{ primary: journey && !reviewOpen }"
+        :aria-expanded="reviewOpen" @click="reviewOpen ? (reviewOpen = false) : showReview()">{{ reviewLabel }}</button>
       <ReportReview v-if="reviewOpen" :key="graphData.graph_id" :locale="locale" :review="reviewRecord"
         :target="reviewTarget" :source-methods="{ originalMetadata: sourceMethods.originalMetadata, get: preparationMethods.sourceGet }" :connected="connected" :reset="reviewReset" :graph-id="graphData.graph_id"
         @open-original="reviewOriginal" />

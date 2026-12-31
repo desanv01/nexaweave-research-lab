@@ -1,6 +1,7 @@
 const labels = {
   en: {
     saveNow: 'Save file now',
+    useEdition: 'Use this edition for the original file',
     inspect: 'Inspect claim', back: 'Back to citation', source: 'Source', outline: 'Sections', exact: 'Exact reference',
     classic: 'Formatted original', compact: 'Compact citations', identity: 'Record and limits', files: 'File delivery',
     unavailable: 'Generation history unavailable', unknown: 'Unavailable', empty: '0 recorded tools',
@@ -20,6 +21,7 @@ const labels = {
   },
   zh: {
     saveNow: '立即保存文件',
+    useEdition: '使用此版本查看原始文件',
     inspect: '检查主张', back: '返回引文', source: '来源', outline: '章节', exact: '完整引用',
     classic: '原文排版', compact: '简洁引用', identity: '记录与限制', files: '文件传送',
     unavailable: '无可用的生成历史', unknown: '不可用', empty: '记录的工具数为 0',
@@ -39,6 +41,7 @@ const labels = {
   },
   ms: {
     saveNow: 'Simpan fail sekarang',
+    useEdition: 'Gunakan edisi ini untuk fail asal',
     inspect: 'Periksa dakwaan', back: 'Kembali ke petikan', source: 'Sumber', outline: 'Bahagian', exact: 'Rujukan penuh',
     classic: 'Format asal', compact: 'Rujukan ringkas', identity: 'Rekod dan had', files: 'Penghantaran fail',
     unavailable: 'Sejarah penjanaan tidak tersedia', unknown: 'Tidak tersedia', empty: '0 alat direkodkan',

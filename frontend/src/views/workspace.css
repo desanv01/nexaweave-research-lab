@@ -5,32 +5,83 @@
 .journey .header { padding-block: 8px }
 .journey .header .segments { margin-inline-end: auto }
 .with-rail #display-settings { flex: 1 1 auto }
-.journey .compact { padding-block: 4px; gap: 4px 12px }
+.journey .compact { padding-block: 6px 0; gap: 4px 12px }
 .journey .compact details[open] { flex-basis: 100% }
-.journey .compact details summary { color: var(--primary); font-size: .94rem }
-.journey .compact .status { font-size: .94rem }
+.journey .compact details summary { color: var(--primary); font-size: .94rem; padding-block: 9px }
+.journey .compact .status { font-size: .9rem }
+.journey .compact [role=timer] { font-family: var(--identifier); color: var(--primary) }
 .journey .compact bdi, .selection bdi { user-select: all; font-variant-numeric: tabular-nums }
-.journey .selection { padding: 0 0 16px; font-size: .94rem; grid-template-columns: repeat(auto-fit,minmax(min(100%,20rem),1fr)) }
+.journey .selection {
+  background: var(--surface);
+  border-inline-start: 3px solid var(--primary);
+  border-radius: 0 8px 8px 0;
+  padding: 12px 16px;
+  font-size: .9rem;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,20rem),1fr));
+}
+.journey .selection dt { font-weight: 550 }
+.journey .selection dd { font-family: var(--identifier); font-size: .875rem }
 .journey .operations-entry { gap: 4px 8px; padding-bottom: 8px }
 .journey .operations-entry > button { border-color: transparent; background: transparent; border-radius: 6px; font-size: .94rem; padding: 6px 8px }
 .journey .operations-entry > button:hover:not(:disabled), .journey .operations-entry > button[aria-expanded=true] { background: var(--tint); border-color: var(--control-border) }
 .journey .operations-entry > .recent-toggle { border-color: var(--border); background: var(--surface) }
-.journey .allowance-notice { margin-inline-start: auto; color: var(--accent); flex: 0 1 auto; max-width: 55ch }
+.journey .operations-entry .allowance-notice {
+  margin-inline-start: auto;
+  color: var(--accent);
+  flex: 0 1 auto;
+  max-width: min(100%,55ch);
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  border-inline-start: 3px solid currentColor;
+  border-radius: 0 6px 6px 0;
+  padding: 6px 12px;
+}
 .journey .allowance-notice:empty { display: none }
-.journey .stage-title { border-top: 1px solid var(--border); padding-block: 16px 8px }
-.journey .stage-title h1 small { background: transparent; padding-inline-start: 0; font-size: .94rem }
-.journey .stage-title h1 { font-size: clamp(1.45rem,2vw,1.9rem) }
-.journey .topics button { padding-inline: 12px }
-.journey .topics button:hover { background: var(--tint); border-radius: 6px 6px 0 0 }
-.journey .guide { padding-block: 8px 12px; font-size: .95rem }
-.journey .guide p { max-width: 88ch }
-.journey details.guide > summary { color: var(--primary); cursor: pointer; width: fit-content; max-width: 100%; padding-block: 4px }
+.journey .stage-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; padding-bottom: 8px }
+.journey .stage-heading > * { min-width: 0; max-width: 100% }
+.journey .stage-title { flex-basis: 100%; border-top: 1px solid var(--border); padding-block: 14px 10px }
+.journey .stage-title h1 small { font-size: .84rem; letter-spacing: normal; white-space: nowrap; margin-inline-end: 10px }
+.journey .stage-title h1 { font-size: clamp(1.45rem,2.1vw,2rem); font-weight: 660; line-height: 1.24; text-wrap: balance }
+.journey .topics { flex-basis: 100%; gap: 4px; border-bottom: 1px solid var(--control-border) }
+.journey .topics button { padding-inline: 14px; border-radius: 7px 7px 0 0; color: var(--muted) }
+.journey .topics button[aria-current] { color: var(--primary); background: var(--surface); border-block-end-color: currentColor }
+.journey .topics button:hover { background: var(--tint) }
+.journey .topics button:focus-visible { outline-offset: -3px }
+.journey :is(.guide,.advanced-scope) { padding: 0; font-size: .94rem }
+.journey :is(.guide,.advanced-scope)[open] { flex-basis: 100% }
+.journey .guide p { max-width: 88ch; line-height: 1.6; margin-bottom: 8px }
+.journey :is(.guide,.advanced-scope) > summary { color: var(--primary); cursor: pointer; font-weight: 550; width: fit-content; max-width: 100% }
+.journey .scope-line:not(:empty) + details:not([open]) { margin-inline-start: auto }
+.journey .stage-footer { margin-top: 18px; padding-top: 12px }
+.journey .stage-footer > button { background: transparent; border-color: transparent }
+.journey .stage-footer > button:hover { border-color: var(--control-border) }
 .journey .editor :deep(.connected-followup) { --surface: inherit; --ink: inherit; --canvas: inherit; --muted: inherit; --border: inherit; --primary: inherit; color-scheme: inherit }
 .journey .editor :deep(.connected-followup button:disabled) { opacity: 1; color: var(--muted); background: var(--canvas); border-color: var(--border) }
-.journey .scope-line { display: flex; flex-wrap: wrap; gap: 8px 16px; color: var(--primary); font-variant-numeric: tabular-nums; font-weight: 600; font-size: .94rem; padding-top: 8px }
+.journey .scope-line { display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 550; font-size: .94rem; padding-block: 8px }
+.journey .scope-line bdi { color: var(--primary) }
 .journey .scope-line:empty { display: none }
-.journey .panes { border-radius: 10px; box-shadow: 0 1px 2px rgb(12 32 46 / .04) }
+.journey .panes { border-radius: 12px; box-shadow: var(--elevation) }
 .journey .editor { container: editor / inline-size }
+.journey .editor :deep(:is(h2,h3,h4,legend)) { line-height: 1.35 }
+.journey .editor :deep(:is(h2,h3,h4)) { text-wrap: balance; font-family: var(--heading) }
+.journey .editor :deep(section > h2 + p),
+.journey .panel-intro p { max-width: 85ch; color: var(--muted); line-height: 1.6; margin: 6px 0 16px }
+.journey .panel-intro h2 { margin: 0 }
+.journey .actor-entry { margin: 0 }
+.journey .editor :deep(:is(.limitation,.limitations,.notice)) { max-width: 95ch; line-height: 1.55 }
+.journey .editor :deep(:is(.population-workbench > .limitation,.source-library .notice,.source-ingestion > .notice)) {
+  padding: 10px 14px;
+  border-inline-start: 3px solid var(--accent);
+  color: var(--ink);
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+}
+.journey .editor :deep(:is(button,select,textarea,input:not([type=checkbox],[type=radio],[type=range],[type=file]))) {
+  font-family: inherit;
+  border-radius: 7px;
+}
+.journey .editor :deep(:is(input,textarea,select)[aria-invalid=true]) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) }
+.journey .editor :deep(:is(.actions,.buttons) > button) { font-weight: 600 }
+.journey .editor :deep(summary:hover) { color: var(--primary); text-decoration: underline; text-underline-offset: 3px }
+.journey .editor :deep(:is(.mono,code)) { font-family: var(--identifier); font-variant-numeric: tabular-nums }
 .journey .record-switch, .journey .recipient-picker, .journey .editor > div > button:first-child { margin-bottom: 16px }
 .journey .recipient-picker, .journey .saved-run { display: flex; gap: 8px; flex-wrap: wrap; align-items: center }
 .journey .saved-run :deep(section) { flex-basis: 100%; min-width: 0 }
@@ -44,44 +95,135 @@
 .journey .editor :deep(.run-activity .feeds section > h4) { font-size: 1.1rem; padding: 8px 0 }
 .journey .editor :deep(.preparation-workbench > :is(.source,.plan)) { margin-block: 16px }
 .journey .editor :deep(.preparation-workbench > .source) { background: var(--canvas); border: none; padding: 12px 16px }
+.journey .editor :deep(:is(.draft-summary,.checkpoint-history,.actor-roster-panel,.reader-evidence)) {
+  scrollbar-color: var(--control-border) var(--canvas);
+  scroll-padding-block: 12px;
+}
+.journey .editor :deep(:is(.draft-summary,.checkpoint-history,.plan,.actor-workspace) > h3) {
+  margin-block: 0 8px;
+  font-size: 1.16rem;
+}
+.journey .editor :deep(.draft-summary dl) { margin-block: 16px }
+.journey .editor :deep(.draft-summary dt) { padding-block-start: 8px; border-block-start: 1px solid var(--border) }
+.journey .editor :deep(.draft-summary dd) { margin: 0 0 10px; font-size: 1.05rem }
+.journey .editor :deep(.population-workbench > .profiles) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,22rem),1fr));
+  padding: 0;
+  list-style: none;
+  gap: 12px;
+}
+.journey .editor :deep(.population-workbench > .profiles > li) { margin: 0; padding: 12px 16px; background: var(--canvas); border-radius: 8px }
+.journey .editor :deep(.native-launch .checkpoint-history),
+.journey .editor :deep(.native-observations > .provenance),
+.journey .editor :deep(.connected-followup > :is(.challenge-context,.answer-context)) {
+  padding: 16px;
+  border-radius: 8px;
+  margin-block: 16px;
+  background: var(--canvas);
+}
+.journey .editor :deep(.run-activity .run-strip) { margin-block: 12px; padding: 12px 16px; background: var(--canvas); border-radius: 8px }
+.journey .editor :deep(.run-activity :is(.run-strip,.metrics) dt) { color: var(--muted); font-size: .9rem }
+.journey .editor :deep(.run-activity :is(.run-strip,.metrics) dd) { font-weight: 650; margin-inline-start: 0 }
+.journey .editor :deep(.run-activity .feeds td button:focus-visible) { outline-offset: -4px }
+.journey .editor :deep(.run-activity :is(.feeds section,dialog)) { scroll-padding-block-start: 6rem }
+.journey .editor :deep(:is(.connected-reports > .narrative,.connected-followup > .answer)) {
+  border: 1px solid var(--border);
+  border-block-start: 3px solid var(--primary);
+  border-radius: 8px;
+  padding: clamp(14px,3cqi,32px);
+  margin-block: 20px;
+  box-shadow: none;
+}
+.journey .editor :deep(:is(.narrative,.answer) > h3) { margin-block: 0 8px; font-size: 1.3rem }
+.journey .editor :deep(:is(.narrative,.answer) > p) { max-width: 83ch; color: var(--muted) }
+.journey .editor :deep(.citation-reader .reader-prose) { line-height: 1.75; font-size: 1.08rem }
+.journey .editor :deep(.citation-reader .reader-grid:not(:has(.reader-evidence))) { grid-template-columns: minmax(0,1fr) }
+.journey .editor :deep(.reader-prose :is(h4,h5)) { line-height: 1.3; margin-block: 24px 10px }
+.journey .editor :deep(.reader-prose h4) { font-size: 1.35em }
+.journey .editor :deep(.citation-reader .reader-evidence) { max-height: calc(100dvh - 32px); overflow: auto }
+.journey .editor :deep(.citation-reader .citation-chip[aria-expanded=true]) { background: var(--tint) }
+.journey .editor :deep(.actors > .buttons) { border-block-end: 1px solid var(--border); padding-bottom: 14px }
+.journey .editor :deep(.actor-roster-panel .picker) { background: var(--surface); padding: 6px }
+.journey .editor :deep(.actors :is(.actor-message,.totals,table)) { font-variant-numeric: tabular-nums }
+.journey .editor :deep(.actors .verbatim) { padding: 12px 16px; background: var(--canvas); border-inline-start: 3px solid var(--primary) }
 .journey .editor :deep(button.primary) { background: var(--primary); color: var(--surface); border-color: var(--primary) }
 .journey .editor :deep(button.primary:hover:not(:disabled)) { filter: brightness(.92) }
 .journey .editor :deep(:is(input:not([type=checkbox],[type=radio]),textarea,select)) { max-inline-size: 100%; border-radius: 7px }
 .journey .editor :deep(:is(button:not(.primary),input,textarea,select):disabled) { opacity: .8 }
 .journey .editor :deep(:is(.help,.limitations,.hint)) { font-size: .94rem; line-height: 1.55 }
-.journey .editor :deep(.mono) { font-variant-numeric: tabular-nums }
 .journey .editor :deep(:is(.report-review,.investigation,.actors,.native-launch,.source-library,.connected-followup,.preparation-workbench,.population-workbench,.connected-reports) > h2) { margin-block: 0 12px }
-.journey .editor :deep(:is(h2,h3,h4)) { text-wrap: balance }
-.journey .editor :deep(:is(p,li,summary,dt,dd)) { hyphens: auto }
-.journey .editor :deep(.source-library) {
+.journey .editor :deep(:is(p,li,summary,dt,dd)) { overflow-wrap: anywhere }
+/* The reader owns one row. Its children can never pin over a later
+   preview or file form. Keep tab order and visual reading order aligned. */
+.journey .editor :deep(.source-library),
+.journey .editor :deep(.source-reader) {
   display: grid;
   grid-template-columns: minmax(0,1fr);
-  gap: 8px 24px;
+  gap: 12px 24px;
   align-items: start;
 }
 .journey .editor :deep(.source-library > *) { grid-column: 1 / -1; min-width: 0 }
-.journey .editor :deep(.source-library > .source-window) { order: -2 }
-.journey .editor :deep(.source-library > .source-inspector) { order: -1; margin-block: 0 16px; padding: clamp(12px,2vw,24px) }
-.journey .editor :deep(.source-library > .source-feedback) { order: -3 }
-.journey .editor :deep(.source-library > header) { order: -5 }
-.journey .editor :deep(.source-library > header + .source-actions) { order: -4 }
-.journey .editor :deep(.source-window .source-list) { overflow: auto; max-height: 46dvh; padding: 4px; scroll-padding: 8px }
-.journey .editor :deep(.source-window .source-list button) { text-align: start; border: 0; background: transparent; padding-inline: 0; font-weight: 650 }
-.journey .editor :deep(.source-list summary) { font-size: .94rem }
+.journey .editor :deep(.source-library > header :is(h2,p)) { margin-block: 0 6px }
+.journey .editor :deep(.source-library > header + .source-actions) { margin: 0 }
+.journey .editor :deep(.source-feedback) { margin: 0; color: var(--primary); font-weight: 600 }
+.journey .editor :deep(.source-feedback:empty) { min-height: 0 }
+.journey .editor :deep(.source-feedback.problem) { color: var(--accent) }
+.journey .editor :deep(.source-reader > *) { min-width: 0 }
+.journey .editor :deep(.source-window h3) { margin-top: 0 }
+.journey .editor :deep(.source-window time) { font-variant-numeric: tabular-nums }
+.journey .editor :deep(.source-window .source-list summary bdi) { font-family: var(--identifier); user-select: all }
+.journey .editor :deep(.source-window .source-list) {
+  gap: 8px;
+  padding: 5px;
+  margin: 6px 0 0;
+  scroll-padding: 10px;
+}
+.journey .editor :deep(.source-window .source-list li) { padding: 4px 14px; margin: 0; border-radius: 8px }
+.journey .editor :deep(.source-window .source-list li:has([aria-current=true])) {
+  background: var(--tint);
+  border-color: var(--primary);
+  box-shadow: inset 3px 0 var(--primary);
+}
+.journey .editor :deep(.source-window .source-list button) {
+  width: 100%;
+  text-align: start;
+  border: 0;
+  background: transparent;
+  padding: 6px 0;
+  font-weight: 650;
+}
+.journey .editor :deep(.source-list button:hover:not(:disabled)) { text-decoration: underline; text-underline-offset: 3px }
+.journey .editor :deep(.source-list summary) { font-size: .9rem; line-height: 1.45; padding-block: 6px }
 .journey .editor :deep(.source-list dl) { grid-template-columns: minmax(0,1fr) }
+.journey .editor :deep(.source-reader > .source-inspector) {
+  padding: clamp(12px,2vw,24px);
+  margin: 0;
+  box-shadow: none;
+}
+.journey .editor :deep(.source-reader #source-inspector-title) { margin-top: 0; font: 650 1.35rem/1.3 var(--heading) }
 .journey .editor :deep(.source-inspector .exact-text) { font: 1.08rem/1.65 system-ui,"Microsoft YaHei",sans-serif; max-width: 72ch; margin-inline: auto }
-.journey .editor :deep(.source-inspector .passage-search) { padding: 16px; background: var(--canvas); margin-block: 16px }
+.journey .editor :deep(.source-inspector .passage-search) { padding: 16px; background: var(--canvas); margin-block: 16px; border-radius: 8px }
 .journey .editor :deep(.source-inspector .source-excerpt) { border-inline-start: 3px solid var(--primary); padding-inline: 16px }
+.journey .editor :deep(.source-library > .source-form) { margin: 0; padding-block: 16px 4px }
+.journey .editor :deep(.source-form legend) { color: var(--ink); font: 650 1.12rem/1.4 var(--heading); margin-bottom: 12px }
+.journey .editor :deep(.source-form .choices) { margin: 8px 0 }
+.journey .editor :deep(.source-form.original-file) { background: var(--canvas); padding: 16px; border: 0; border-radius: 8px }
+.journey .editor :deep(.original-file h3) { margin-top: 0 }
+.journey .editor :deep(.original-file .source-actions) { margin: 12px 0 0 }
+.journey .editor :deep(.original-file dl) { margin-bottom: 0 }
 @container editor (min-width: 43rem) {
-  .journey .editor :deep(.source-library) { grid-template-columns: minmax(16rem,.85fr) minmax(0,1.65fr) }
-  .journey .editor :deep(.source-library > header) { grid-area: 1 / 1 / 2 / -1; padding-inline-end: 15rem }
-  .journey .editor :deep(.source-library > header + .source-actions) { grid-area: 1 / 2; justify-self: end; max-width: 14rem }
-  .journey .editor :deep(.source-library:has(.source-inspector) > .source-window) { grid-column: 1; position: sticky; top: 12px; max-height: calc(100dvh - 24px); overflow: auto }
-  .journey .editor :deep(.source-library:has(.source-window) > .source-inspector) { grid-column: 2 }
-  .journey .editor :deep(.source-library:has(.source-inspector) .source-list) { grid-template-columns: minmax(0,1fr); max-height: none }
-  .journey .editor :deep(.source-library > .source-revision-recovery) { grid-column: 1; order: 0 }
-  .journey .editor :deep(.source-library > form.source-form:not(.source-revision-recovery)) { grid-column: 2; order: 1 }
-  .journey .editor :deep(.source-library > :not(header,.source-window,.source-inspector,.source-feedback,header + .source-actions,form.source-form)) { order: 2 }
+  .journey .editor :deep(.source-library) { grid-template-columns: minmax(0,1.65fr) minmax(16rem,1fr) }
+  .journey .editor :deep(.source-library > header:has(+ .source-actions)) { grid-column: 1 }
+  .journey .editor :deep(.source-library > header + .source-actions) { grid-column: 2; justify-self: end }
+  .journey .editor :deep(.source-library > form.source-form) { grid-column: 1 }
+  .journey .editor :deep(.source-library > form.source-revision-recovery) { grid-column: 2 }
+  .journey .editor :deep(.source-reader:has(.source-window + .source-inspector)) { grid-template-columns: minmax(16rem,.85fr) minmax(0,1.65fr) }
+  .journey .editor :deep(.source-reader:has(.source-inspector) .source-list) { grid-template-columns: minmax(0,1fr) }
+  @media (min-height: 36rem) {
+    .journey .editor :deep(.source-window .source-list) { overflow: auto; max-height: 48dvh; scrollbar-color: var(--control-border) var(--surface) }
+    .journey .editor :deep(.source-reader:has(.source-inspector) .source-list) { max-height: 66dvh }
+  }
 }
 @media(min-width: 1360px) {
   .journey [data-workspace=library] .split { grid-template-columns:minmax(0,2fr) minmax(22rem,1fr) }
@@ -95,7 +237,11 @@
 @container editor (max-width: 40rem) {
   .journey .editor :deep(:is(.options,.advanced,.selection,dl)) { grid-template-columns: minmax(0,1fr) }
   .journey .editor :deep(:is(dl,dd,dt,form,fieldset,section,article,li,label,summary,div)) { min-inline-size: 0 }
-  .journey .editor :deep(.narrative) { margin-inline: 0; padding-inline: 12px }
+  .journey .editor :deep(:is(.narrative,.answer,.checkpoint-history,.draft-summary,.actor-roster-panel,.actor-message,.reader-evidence)) { margin-inline: 0; padding-inline: 12px }
+  .journey .editor :deep(.citation-reader .reader-evidence) { max-height: none; overflow: visible }
+  .journey .editor :deep(:is(.run-activity .feeds caption,.run-activity dialog header,.lanes h4)) { position: static }
+  .journey .editor :deep(.source-reader .source-inspector .passage-search) { padding: 10px }
+  .journey .editor :deep(.original-file .source-actions button) { flex: 1 1 100% }
 }
 @media(max-width: 840px) {
   .journey.has-project :deep(:is(button,input,textarea,select,summary,a,h1,h2,h3,[tabindex])) { scroll-margin-block-start: 104px }
@@ -121,5 +267,27 @@
   .journey .header .segments { margin: 0 }
   .journey .stage-title .segments { flex-basis: 100% }
   .journey .operations-entry .allowance-notice { font-size: .9rem; margin: 4px 0; flex-basis: 100% }
-  .journey .editor :deep(.source-inspector) { margin-block: 12px; padding-inline: 12px }
+  .journey .editor :deep(.source-reader .source-inspector) { padding-inline: 12px }
+  .journey .stage-title h1 small { margin-inline-end: 2px; padding-inline: 6px }
+  .journey .stage-footer > button { width: 100%; border-color: var(--border); background: var(--surface); margin: 0 }
+  .journey .scope-line:not(:empty) + details:not([open]) { margin-inline-start: 0 }
+  .journey .topics button { border-radius: 6px; border: 1px solid transparent }
+  .journey .topics button[aria-current] { background: var(--tint); border: 1px solid var(--primary) }
+  .journey .topics { border-bottom: 0; padding-bottom: 4px }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .journey :deep(:is(button,summary)) { transition: color .12s ease, border-color .12s ease, background-color .12s ease }
+}
+@media (max-height: 36rem) {
+  .journey.has-project :deep(:is(button,input,textarea,select,summary,a,h1,h2,h3,[tabindex])) { scroll-margin-block: 12px }
+  .journey .split .graph-overview,
+  .journey .editor :deep(:is(.actor-roster-panel,.draft-summary,.citation-reader .reader-evidence,.run-activity .feeds caption,.run-activity dialog header,.lanes h4)) {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+}
+@media (forced-colors: active) {
+  .journey .editor :deep(.source-list li:has([aria-current=true])) { border: 2px solid Highlight }
+  .journey .editor :deep(:focus-visible), .journey .topics button:focus-visible { outline-color: Highlight }
 }

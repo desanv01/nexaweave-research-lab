@@ -16,6 +16,13 @@ const fileJob = useDelivery()
 const copy = computed(() => copyFor(props.locale).sources)
 const recoveryCopy = computed(() => sourceRevisionRecoveryCopyFor(props.locale))
 const windowData = ref(null), loadedAt = ref(''), inspected = ref(null), receipt = ref(null)
+const dateFormat = computed(() => new Intl.DateTimeFormat(props.locale, {
+  day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
+}))
+function localTime(value) {
+  const date = Date.parse(value)
+  return Number.isFinite(date) ? dateFormat.value.format(date) : value
+}
 const name = ref(''), draft = ref(''), inputMode = ref('paste'), selectedFile = ref(null), fileInput = ref(null)
 const prepared = ref(null), attempt = ref(null), preparing = ref(false), pending = ref(false), message = ref(''), error = ref('')
 const inspector = ref(null), excerptPanel = ref(null), activePassage = ref(null)
@@ -45,6 +52,13 @@ function inspectPages(page = null) {
 }
 const pageAnalysis = computed(() => originalInfo.value?.analysis || originalInfo.value?.extraction)
 const originalRevision = ref(''), originalInfo = ref(null)
+const originalField = ref(null)
+async function useEdition() {
+  if (disabled.value || !inspected.value) return
+  originalRevision.value = inspected.value.source.source_revision
+  await nextTick()
+  originalField.value?.focus()
+}
 let originalUrl = null, originalAbort = null, originalOperation = null
 let generation = 0, inspectorReturnFocus = null, passageReturnFocus = null
 const disabled = computed(() => !props.connected || props.busy || preparing.value || pending.value)
@@ -341,22 +355,86 @@ function viewPositions() {
 }
 async function selectPassage(p, event) { passageReturnFocus = event.currentTarget; activePassage.value = p; await nextTick(); excerptPanel.value?.focus() }
 async function closePassage() { activePassage.value = null; await nextTick(); passageReturnFocus?.focus() }
-async function closeInspection() { inspected.value = null; activePassage.value = null; await nextTick(); inspectorReturnFocus?.focus() }
+async function closeInspection() {
+  inspected.value = null
+  activePassage.value = null
+  await nextTick()
+  const trigger = inspectorReturnFocus?.isConnected && !inspectorReturnFocus.disabled ? inspectorReturnFocus : recoveryButton.value
+  trigger?.focus()
+}
 </script>
 <template>
   <section class="source-library" aria-labelledby="sources-title">
     <header><h2 id="sources-title">{{ copy.title }}</h2><p class="help">{{ copy.intro }}</p></header>
     <p v-if="!connected" class="help">{{ copy.disconnected }}</p>
     <div class="source-actions"><button type="button" :disabled="disabled" @click="load">{{ copy.load }}</button></div>
-    <p id="source-feedback" class="source-feedback" aria-live="polite" aria-atomic="true">{{ feedback }}</p>
-    <div v-if="windowData" class="source-window">
-      <h3>{{ copy.window }}</h3><p>{{ copy.current }} <time>{{ loadedAt }}</time></p><p class="help">{{ copy.stale }}</p>
-      <p v-if="windowData.has_more" class="notice">{{ copy.more }}</p><p v-if="!windowData.sources.length">{{ copy.empty }}</p>
-      <ul class="source-list"><li v-for="source in windowData.sources" :key="source.source_revision">
-        <button type="button" :disabled="disabled" @click="inspect(source, $event)">{{ copy.select }}: {{ source.source_name }}</button>
-        <details><summary>{{ reader.edition }} · {{ source.source_revision.slice(0, 8) }} · {{ source.recorded_at }}</summary>
-        <dl><dt>{{ copy.revision }}</dt><dd class="mono">{{ source.source_revision }}</dd><dt>{{ copy.digest }}</dt><dd class="mono">{{ source.text_sha256 }}</dd><dt>{{ copy.bytes }}</dt><dd>{{ source.byte_length }}</dd><dt>{{ copy.codepoints }}</dt><dd>{{ source.codepoint_length }}</dd><dt>{{ copy.recorded }}</dt><dd><time>{{ source.recorded_at }}</time></dd></dl></details>
-      </li></ul>
+    <p id="source-feedback" class="source-feedback" :class="{ problem: error || attempt?.uncertain }" aria-live="polite" aria-atomic="true">{{ feedback }}</p>
+    <div v-if="windowData || inspected" class="source-reader">
+      <div v-if="windowData" class="source-window">
+        <h3>{{ copy.window }}</h3>
+        <p>{{ copy.current }} <time :datetime="loadedAt" :title="loadedAt">{{ localTime(loadedAt) }}</time></p>
+        <p class="help">{{ copy.stale }}</p>
+        <p v-if="windowData.has_more" class="notice">{{ copy.more }}</p><p v-if="!windowData.sources.length">{{ copy.empty }}</p>
+        <ul class="source-list"><li v-for="source in windowData.sources" :key="source.source_revision">
+          <button type="button" :disabled="disabled"
+            :aria-current="inspected?.source.source_revision === source.source_revision ? 'true' : undefined"
+            @click="inspect(source, $event)">{{ copy.select }}: <bdi>{{ source.source_name }}</bdi></button>
+          <details><summary>{{ reader.edition }} · <bdi>{{ source.source_revision.slice(0, 8) }}</bdi> ·
+            <time :datetime="source.recorded_at" :title="source.recorded_at">{{ localTime(source.recorded_at) }}</time>
+          </summary>
+          <dl><dt>{{ copy.revision }}</dt><dd class="mono">{{ source.source_revision }}</dd><dt>{{ copy.digest }}</dt><dd class="mono">{{ source.text_sha256 }}</dd><dt>{{ copy.bytes }}</dt><dd>{{ source.byte_length }}</dd><dt>{{ copy.codepoints }}</dt><dd>{{ source.codepoint_length }}</dd><dt>{{ copy.recorded }}</dt><dd><time>{{ source.recorded_at }}</time></dd></dl></details>
+        </li></ul>
+      </div>
+      <article v-if="inspected" id="source-inspector" ref="inspector" class="source-inspector" tabindex="-1" aria-labelledby="source-inspector-title" @keydown.esc.stop.prevent="closeInspection">
+        <h3 id="source-inspector-title">{{ inspected.source.source_name }}</h3><p class="notice">{{ copy.v1ViewNotice }}</p><p>{{ copy.noGraph }}</p><p class="mono">{{ inspected.source.source_revision }}</p>
+        <div v-if="methods.originalMetadata" class="edition-actions">
+          <button type="button" :disabled="disabled" aria-controls="source-original-revision" @click="useEdition">{{ reader.useEdition }}</button>
+        </div>
+        <form v-if="methods.find && inspected.passages.length" @submit.prevent="findPassages" class="passage-search">
+          <fieldset :disabled="disabled">
+            <legend>{{ docs.search }}</legend>
+            <label>{{ docs.query }}<input v-model="search" required maxlength="2000" autocomplete="off"></label>
+            <label>{{ docs.scope }}
+              <select v-model="selectedOnly"><option :value="false">{{ docs.whole }}</option><option :value="true">{{ docs.chosen }}</option></select>
+            </label>
+            <div v-if="selectedOnly" class="scope-list">
+              <label v-for="(p, i) in inspected.passages" :key="p.evidence_id">
+                <input v-model="chosen" type="checkbox" :value="p.evidence_id">
+                {{ p.page ? copy.page + ' ' + p.page : '#' + (i + 1) }} · {{ p.start }}–{{ p.end }}
+              </label>
+            </div>
+            <button type="submit" :disabled="!search.trim() || (selectedOnly && !chosen.length)">{{ docs.run }}</button>
+          </fieldset>
+          <div role="status" aria-live="polite">
+            <p v-if="matches">{{ docs.results }} {{ docs.count }} {{ matches.scan.admitted_passages }} / {{ matches.scan.retained_passages }} ·
+              {{ docs.missing }} {{ matches.scan.retained_passages - matches.scan.admitted_passages }}
+              <strong v-if="matches.scan.uncovered_codepoints">{{ docs.partial }}</strong>
+              <span v-if="!matches.rows.length" class="no-match">{{ docs.empty }}</span>
+            </p>
+          </div>
+          <ol v-if="matches">
+            <li v-for="row in matches.rows" :key="row.passage.evidence_id">
+              <button type="button" :disabled="disabled" @click="selectPassage(row.passage, $event)">
+                {{ docs.open }} <span v-if="row.passage.page">· {{ copy.page }} {{ row.passage.page }}</span>
+                · {{ row.passage.start }}–{{ row.passage.end }}
+              </button>
+              <p>{{ row.preview }}</p>
+            </li>
+          </ol>
+        </form>
+        <details><summary>{{ copy.exact }} </summary><pre class="exact-text">{{ inspected.text }}</pre></details>
+        <h4>{{ copy.passages }}</h4><p v-if="!inspected.passages.length">{{ copy.noPassages }}</p><ol><li v-for="p in inspected.passages" :key="p.evidence_id"><button type="button" :aria-expanded="activePassage?.evidence_id === p.evidence_id" aria-controls="source-excerpt" @click="selectPassage(p, $event)"><span v-if="p.page !== null">{{ copy.page }} {{ p.page }} · </span>{{ p.start }}–{{ p.end }} · <span class="passage-id">{{ p.evidence_id }}</span></button></li></ol>
+        <div v-if="activePassage" id="source-excerpt" ref="excerptPanel" class="source-excerpt" tabindex="-1" @keydown.esc.stop.prevent="closePassage">
+          <h4>{{ inspected.source.source_name }} · {{ reader.edition }} {{ inspected.source.source_revision.slice(0, 8) }}
+            <span v-if="activePassage.page"> · {{ copy.page }} {{ activePassage.page }}</span>
+          </h4>
+          <pre class="excerpt-text"><template v-for="(part, i) in excerpts" :key="i"><mark v-if="i % 2">{{ part }}</mark><template v-else>{{ part }}</template></template></pre>
+          <PassagePositions :positions="positions" :locale="locale" />
+          <button v-if="methods.originalMetadata && originalInfo?.source.source_revision !== inspected.source.source_revision"
+            type="button" :disabled="disabled" @click="viewPositions">{{ reader.positions }}</button>
+          <details open><summary>{{ reader.exact }}</summary><dl><dt>{{ copy.evidence }}</dt><dd class="mono">{{ activePassage.evidence_id }}</dd><dt>{{ copy.offsets }}</dt><dd>{{ activePassage.start }}–{{ activePassage.end }}</dd><dt>{{ copy.page }}</dt><dd>{{ activePassage.page ?? copy.unknownLayout }}</dd><dt>{{ copy.excerptDigest }}</dt><dd class="mono">{{ activePassage.excerpt_sha256 }}</dd></dl></details><button type="button" @click="closePassage">{{ copy.close }}</button></div>
+        <button type="button" @click="closeInspection">{{ copy.close }}</button>
+      </article>
     </div>
     <form class="source-form" @submit.prevent="prepare">
       <fieldset aria-describedby="source-feedback source-file-help" :disabled="disabled || !!attempt?.uncertain"><legend>{{ copy.input }}</legend>
@@ -414,60 +492,30 @@ async function closeInspection() { inspected.value = null; activePassage.value =
         <span v-if="b.kind === 'table_cell'">{{ docs.cells }} · {{ b.table + 1 }} / {{ b.row + 1 }} / {{ b.cell + 1 }}</span>
       </li></ol>
     </details>
-    <div class="source-form"><h3>{{ copy.originalTitle }}</h3><p id="source-original-help" class="help">{{ copy.originalNotice }}</p><label for="source-original-revision">{{ copy.revision }}<input id="source-original-revision" v-model="originalRevision" autocomplete="off" spellcheck="false" aria-describedby="source-original-help source-feedback"></label><div class="source-actions"><button type="button" :disabled="disabled || !methods.originalMetadata" @click="originalMetadata">{{ copy.originalLookup }}</button><button v-if="originalInfo" type="button" :disabled="disabled || !methods.originalRead" @click="originalRead">{{ copy.originalDownload }}</button></div><dl v-if="originalInfo"><dt>{{ copy.inputDigest }}</dt><dd class="mono">{{ originalInfo.binary.sha256 }}</dd><dt>{{ copy.bytes }}</dt><dd>{{ originalInfo.binary.byte_length }}</dd></dl></div>
+    <div class="source-form original-file" role="group" aria-labelledby="source-original-title">
+      <h3 id="source-original-title">{{ copy.originalTitle }}</h3>
+      <p id="source-original-help" class="help">{{ copy.originalNotice }}</p>
+      <label for="source-original-revision">{{ copy.revision }}
+        <input id="source-original-revision" ref="originalField" v-model="originalRevision"
+          autocomplete="off" spellcheck="false" aria-describedby="source-original-help source-feedback">
+      </label>
+      <div class="source-actions">
+        <button type="button" :disabled="disabled || !methods.originalMetadata" @click="originalMetadata">{{ copy.originalLookup }}</button>
+        <button v-if="originalInfo" class="primary" type="button" :disabled="disabled || !methods.originalRead"
+          @click="originalRead">{{ copy.originalDownload }}</button>
+      </div>
+      <dl v-if="originalInfo" aria-live="polite">
+        <dt>{{ copy.name }}</dt><dd><bdi>{{ originalInfo.source.source_name }}</bdi></dd>
+        <dt>{{ copy.inputDigest }}</dt><dd class="mono">{{ originalInfo.binary.sha256 }}</dd>
+        <dt>{{ copy.bytes }}</dt><dd>{{ originalInfo.binary.byte_length }}</dd>
+      </dl>
+    </div>
     <FileReceipt :row="fileJob.receipt.value" :locale="locale" />
     <div class="source-actions"><button type="button" :disabled="disabled" @click="discard">{{ copy.discard }}</button></div>
     <div v-if="attempt" class="attempt"><h3>{{ attempt.uncertain ? copy.uncertain : copy.revision }}</h3><p>{{ attempt.source_name }}</p><dl><dt>{{ copy.revision }}</dt><dd class="mono">{{ attempt.source_revision }}</dd><dt>{{ copy.inputDigest }}</dt><dd class="mono">{{ attempt.input_sha256 }}</dd></dl><button type="button" :disabled="disabled" @click="inspect(attempt, $event)">{{ copy.inspectAttempt }}</button></div>
     <article v-if="receipt" class="receipt"><h3>{{ copy.receipt }}</h3><p>{{ receipt.source.source_name }}</p><dl><dt>{{ copy.revision }}</dt><dd class="mono">{{ receipt.source.source_revision }}</dd><dt>{{ copy.digest }}</dt><dd class="mono">{{ receipt.source.text_sha256 }}</dd><dt>{{ copy.bytes }}</dt><dd>{{ receipt.source.byte_length }}</dd><dt>{{ copy.codepoints }}</dt><dd>{{ receipt.source.codepoint_length }}</dd><dt>{{ copy.recorded }}</dt><dd><time>{{ receipt.source.recorded_at }}</time></dd></dl><p class="notice">{{ receipt.binary_retained ? docs.saved : copy.flags }}</p><p>{{ copy.noGraph }}</p><h4>{{ copy.extraction }}</h4><p>{{ receipt.binary_retained && receipt.extraction.format === 'pdf' ? (receipt.extraction.ocr_performed ? copy.originalOcrExtraction : copy.originalExtraction) : receipt.extraction.format === 'pdf' ? copy.pdfExtraction : receipt.extraction.format === 'docx' ? copy.docxExtraction : copy.textExtraction }}</p><dl><dt>{{ copy.format }}</dt><dd>{{ receipt.extraction.format }}</dd><dt>{{ copy.inputDigest }}</dt><dd class="mono">{{ receipt.extraction.input_sha256 }}</dd></dl>
       <details v-if="receipt.extraction.blocks"><summary>{{ copy.blocks }} ({{ receipt.extraction.blocks.length }})</summary><ol><li v-for="block in receipt.extraction.blocks" :key="block.ordinal">{{ block.ordinal }} · {{ block.kind }} · {{ block.start }}–{{ block.end }}</li></ol></details>
       <div v-if="receipt.extraction.format === 'pdf'" class="pdf-summary"><dl><dt>{{ copy.pages }}</dt><dd>{{ receipt.extraction.page_count }}</dd><dt>{{ copy.emptyPages }}</dt><dd>{{ receipt.extraction.empty_page_count }}</dd><dt>{{ copy.pagePassages }}</dt><dd>{{ receipt.extraction.declared_passage_count }}</dd></dl><p>{{ copy.pdfEligibility }}</p><details><summary>{{ copy.pageDeclarations }}</summary><ol><li v-for="page in receipt.extraction.pages" :key="page.page">{{ copy.page }} {{ page.page }} · {{ page.start }}–{{ page.end }} · {{ page.empty ? copy.emptyPage : copy.textPage }}</li></ol></details></div><h4>{{ copy.passages }}</h4><ol><li v-for="p in receipt.passages" :key="p.evidence_id"><span v-if="p.page !== null">{{ copy.page }} {{ p.page }} · </span><span class="mono">{{ p.evidence_id }}</span> · {{ p.start }}–{{ p.end }}<p class="mono">{{ p.excerpt_sha256 }}</p></li></ol>
-    </article>
-    <article v-if="inspected" id="source-inspector" ref="inspector" class="source-inspector" tabindex="-1" aria-labelledby="source-inspector-title" @keydown.esc.stop.prevent="closeInspection">
-      <h3 id="source-inspector-title">{{ inspected.source.source_name }}</h3><p class="notice">{{ copy.v1ViewNotice }}</p><p>{{ copy.noGraph }}</p><p class="mono">{{ inspected.source.source_revision }}</p>
-      <form v-if="methods.find && inspected.passages.length" @submit.prevent="findPassages" class="passage-search">
-        <fieldset :disabled="disabled">
-          <legend>{{ docs.search }}</legend>
-          <label>{{ docs.query }}<input v-model="search" required maxlength="2000" autocomplete="off"></label>
-          <label>{{ docs.scope }}
-            <select v-model="selectedOnly"><option :value="false">{{ docs.whole }}</option><option :value="true">{{ docs.chosen }}</option></select>
-          </label>
-          <div v-if="selectedOnly" class="scope-list">
-            <label v-for="(p, i) in inspected.passages" :key="p.evidence_id">
-              <input v-model="chosen" type="checkbox" :value="p.evidence_id">
-              {{ p.page ? copy.page + ' ' + p.page : '#' + (i + 1) }} · {{ p.start }}–{{ p.end }}
-            </label>
-          </div>
-          <button type="submit" :disabled="!search.trim() || (selectedOnly && !chosen.length)">{{ docs.run }}</button>
-        </fieldset>
-        <div role="status" aria-live="polite">
-          <p v-if="matches">{{ docs.results }} {{ docs.count }} {{ matches.scan.admitted_passages }} / {{ matches.scan.retained_passages }} ·
-            {{ docs.missing }} {{ matches.scan.retained_passages - matches.scan.admitted_passages }}
-            <strong v-if="matches.scan.uncovered_codepoints">{{ docs.partial }}</strong>
-            <span v-if="!matches.rows.length" class="no-match">{{ docs.empty }}</span>
-          </p>
-        </div>
-        <ol v-if="matches">
-          <li v-for="row in matches.rows" :key="row.passage.evidence_id">
-            <button type="button" :disabled="disabled" @click="selectPassage(row.passage, $event)">
-              {{ docs.open }} <span v-if="row.passage.page">· {{ copy.page }} {{ row.passage.page }}</span>
-              · {{ row.passage.start }}–{{ row.passage.end }}
-            </button>
-            <p>{{ row.preview }}</p>
-          </li>
-        </ol>
-      </form>
-      <details><summary>{{ copy.exact }} </summary><pre class="exact-text">{{ inspected.text }}</pre></details>
-      <h4>{{ copy.passages }}</h4><p v-if="!inspected.passages.length">{{ copy.noPassages }}</p><ol><li v-for="p in inspected.passages" :key="p.evidence_id"><button type="button" :aria-expanded="activePassage?.evidence_id === p.evidence_id" aria-controls="source-excerpt" @click="selectPassage(p, $event)"><span v-if="p.page !== null">{{ copy.page }} {{ p.page }} · </span>{{ p.start }}–{{ p.end }} · <span class="passage-id">{{ p.evidence_id }}</span></button></li></ol>
-      <div v-if="activePassage" id="source-excerpt" ref="excerptPanel" class="source-excerpt" tabindex="-1" @keydown.esc.stop.prevent="closePassage">
-        <h4>{{ inspected.source.source_name }} · {{ reader.edition }} {{ inspected.source.source_revision.slice(0, 8) }}
-          <span v-if="activePassage.page"> · {{ copy.page }} {{ activePassage.page }}</span>
-        </h4>
-        <pre class="excerpt-text"><template v-for="(part, i) in excerpts" :key="i"><mark v-if="i % 2">{{ part }}</mark><template v-else>{{ part }}</template></template></pre>
-        <PassagePositions :positions="positions" :locale="locale" />
-        <button v-if="methods.originalMetadata && originalInfo?.source.source_revision !== inspected.source.source_revision"
-          type="button" :disabled="disabled" @click="viewPositions">{{ reader.positions }}</button>
-        <details open><summary>{{ reader.exact }}</summary><dl><dt>{{ copy.evidence }}</dt><dd class="mono">{{ activePassage.evidence_id }}</dd><dt>{{ copy.offsets }}</dt><dd>{{ activePassage.start }}–{{ activePassage.end }}</dd><dt>{{ copy.page }}</dt><dd>{{ activePassage.page ?? copy.unknownLayout }}</dd><dt>{{ copy.excerptDigest }}</dt><dd class="mono">{{ activePassage.excerpt_sha256 }}</dd></dl></details><button type="button" @click="closePassage">{{ copy.close }}</button></div>
-      <button type="button" @click="closeInspection">{{ copy.close }}</button>
     </article>
   </section>
 </template>

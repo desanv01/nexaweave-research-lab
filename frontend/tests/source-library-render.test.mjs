@@ -120,6 +120,44 @@ test('original-PDF controls are explicit and localized without replacing V1 reta
     assert.ok(mounted.root.querySelector('.source-form button[type="submit"]'))
   } finally { mounted.cleanup() }
 })
+test('edition selection stays in the reader and moves to the original field without dispatching a request', async () => {
+  const data = await item()
+  const calls = []
+  const mounted = mount(sources.component, { connected: true, resetVersion: 0, locale: 'en', methods: {
+    list: async () => library([data.source]), get: async () => data,
+    originalMetadata: request => calls.push(request),
+  } })
+  const find = selector => mounted.root.querySelector(selector)
+  try {
+    button(mounted.root, cp.load).click(); await settle()
+    const trigger = find('.source-list button')
+    trigger.click(); await settle()
+    const reader = find('.source-reader')
+    assert.equal(reader.querySelector('.source-window + #source-inspector'), find('#source-inspector'))
+    assert.ok(reader.contains(trigger))
+    assert.equal(trigger.getAttribute('aria-current'), 'true')
+    assert.equal(reader.querySelector('.source-form,.prepared'), null)
+    const original = find('#source-original-revision')
+    assert.equal(original.closest('.source-form').parentElement, reader.parentElement)
+    for (const locale of ['en', 'zh', 'ms']) {
+      mounted.props.locale = locale
+      await settle()
+      const shortcut = find('.edition-actions button')
+      assert.ok(shortcut.textContent.trim())
+      shortcut.click()
+      await settle()
+      assert.equal(document.activeElement, original)
+      assert.equal(original.value, revision)
+      assert.equal(find('.original-file button').disabled, false)
+    }
+    assert.deepEqual(calls, [])
+    find('#source-inspector > button').click(); await settle()
+    assert.equal(document.activeElement, trigger)
+    assert.equal(trigger.getAttribute('aria-current'), null)
+    assert.equal(original.value, revision)
+  } finally { mounted.cleanup() }
+})
+
 test('actual source inspection uses literal text, stored declaration order and codepoint excerpts with focus return', async () => {
   const data = await item(); let requests = []
   const mounted = mount(sources.component, { connected: true, resetVersion: 0, locale: 'en', methods: { list: async () => library([data.source]), get: async p => { requests.push(p); return data } } })
