@@ -583,16 +583,27 @@ async def test_actual_native_receipt_to_inherited_report_preserves_inputs_and_di
                 wire = json.dumps(dict(payload=dict(kind=kind), request_id=str(uuid4()))).encode()
                 facts[kind] = json.loads(projection_transport.call(wire))['result']['facts']
             bootstrap = tmp_path/'slow-projection-child.py'
-            bootstrap.write_text(
+            # The same synthetic projection backs one-shot lookups and the
+            # owned, multi-page graph reader. Delay each page, not each process.
+            transport = (
                 'import json,sys,time\nfrom pathlib import Path\n'
                 f'facts={facts!r}\ncounter=Path({str(slow_counter)!r})\nlog=Path({str(reader_wait_log)!r})\n'
-                'header=sys.stdin.buffer.read(4)\nrequest=json.loads(sys.stdin.buffer.read(int.from_bytes(header,"big")))\n'
-                'remaining=int(counter.read_text()) if counter.exists() else 0\n'
-                'if remaining:\n counter.write_text(str(remaining-1))\n start=time.perf_counter()\n elapsed=time.perf_counter()-start\n'
-                ' while elapsed < 4.25:\n  time.sleep(4.25-elapsed)\n  elapsed=time.perf_counter()-start\n'
-                ' with log.open("a",encoding="utf-8") as stream: stream.write(json.dumps(dict(elapsed=elapsed))+"\\n")\n'
-                'reply=json.dumps(dict(version=1,request_id=request["request_id"],ok=True,result=dict(schema_version=1,facts=facts[request["payload"]["kind"]],next_cursor=None)),ensure_ascii=False).encode()\n'
+                'def project(raw):\n'
+                ' request=json.loads(raw)\n'
+                ' remaining=int(counter.read_text()) if counter.exists() else 0\n'
+                ' if remaining:\n  counter.write_text(str(remaining-1))\n  start=time.perf_counter()\n  elapsed=time.perf_counter()-start\n'
+                '  while elapsed < 4.25:\n   time.sleep(4.25-elapsed)\n   elapsed=time.perf_counter()-start\n'
+                '  with log.open("a",encoding="utf-8") as stream: stream.write(json.dumps(dict(elapsed=elapsed))+"\\n")\n'
+                ' return json.dumps(dict(version=1,request_id=request["request_id"],ok=True,result=dict(schema_version=1,facts=facts[request["payload"]["kind"]],next_cursor=None)),ensure_ascii=False).encode()\n')
+            bootstrap.write_text(transport +
+                'header=sys.stdin.buffer.read(4)\nreply=project(sys.stdin.buffer.read(int.from_bytes(header,"big")))\n'
                 'sys.stdout.buffer.write(len(reply).to_bytes(4,"big")+reply)\nsys.stdout.buffer.flush()\n', encoding='utf-8')
+            bootstrap.with_name('read_session_bootstrap.py').write_text(transport +
+                'import asyncio\nfrom nexaweave_knowledge.read_session import serve_read_session\n'
+                'class Projection:\n'
+                ' async def dispatch(self, raw, *, principal):\n  return project(raw)\n'
+                f'asyncio.run(serve_read_session(Projection(), principal="owner", scope={dict(prep.settings.scope)!r}, '
+                'input_stream=sys.stdin.buffer, output_stream=sys.stdout.buffer))\n', encoding='utf-8')
             settings = replace(prep.settings, python=str(Path(sys.executable).resolve()),
                                bootstrap=str(bootstrap), child_environment={})
             report_reader = KnowledgeReadFacade(settings)

@@ -18,7 +18,7 @@ import pytest
 from psycopg.conninfo import conninfo_to_dict
 
 from nexaweave_knowledge.evidence_research import EvidenceResearchService
-from nexaweave_knowledge.research_contracts import ResearchRequest, ResearchResult
+from nexaweave_knowledge.research_contracts import ResearchRequest, ScreenedResearchResult
 from nexaweave_knowledge.report_contracts import EvidenceDossier
 from nexaweave_knowledge.operations import Ledger
 from test_evidence_research_integration import retained_graph, factory, _CLI_CHILD
@@ -208,7 +208,10 @@ async def test_actual_http_installed_pipe_retained_evidence_history_and_denial(r
         if operation == "dossier":
             _assert_connected(EvidenceDossier.model_validate_json(json.dumps(result["result"])), f)
         else:
-            assert ResearchResult.model_validate_json(json.dumps(result["result"])).resolved_citations == 4
+            installed = ScreenedResearchResult.model_validate_json(json.dumps(result["result"]))
+            assert installed.query == request_payload["text"]
+            assert installed.matching_source_indices == ()
+            assert installed.resolved_citations == 4
     output_path, error_path = tmp_path / "http-events.jsonl", tmp_path / "http-errors.log"
     process = None
     calls = 0  # Evidence calls each own one child; graph GET owns two page children.
@@ -260,10 +263,12 @@ async def test_actual_http_installed_pipe_retained_evidence_history_and_denial(r
             status, headers, body = await http("POST", route, payload, token=token, origin="http://localhost:3000")
             calls += 1
             assert status == 200 and headers["Access-Control-Allow-Origin"] == "http://localhost:3000"
-            actual = ResearchResult.model_validate_json(json.dumps(body["data"]))
+            actual = ScreenedResearchResult.model_validate_json(json.dumps(body["data"]))
             expected = await EvidenceResearchService("owner", f["factory"], f["new_driver"],
                 trusted_scope=f["source"]).research(research)
-            assert actual == expected and actual.resolved_citations == 4
+            assert actual == ScreenedResearchResult(**expected.model_dump(), query=research.text,
+                                                     matching_source_indices=())
+            assert actual.resolved_citations == 4
             assert set(map(str, actual.source_claims[0].evidence_ids)) == source_evidence
             for claim in (*actual.source_claims, *actual.simulation_observations):
                 assert {c.excerpt for c in claim.citations} == {"😀猫 ", " ev"}
