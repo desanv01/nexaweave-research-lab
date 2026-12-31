@@ -161,7 +161,11 @@ class KnowledgeReadFacade:
                                     graph_id=self._settings.display_graph_id, limits=ReadLimits())
 
     def graph_data(self, graph_id):
-        return self._reader().get_graph_data(graph_id)
+        # One scoped, bounded interpreter for node and edge scans. Each page
+        # still reads live data under its own request ID. Never cache a graph
+        # or share a child across requests, project bindings or background tasks.
+        with self.delivery_session(self, "read"):
+            return self._reader().get_graph_data(graph_id)
 
     def entities(self, graph_id, types=None, enrich=True):
         return self._reader().filter_defined_entities(graph_id, types, enrich)

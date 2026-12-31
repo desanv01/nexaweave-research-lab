@@ -81,6 +81,41 @@ def test_session_cannot_be_used_from_inheriting_thread(tmp_path):
         session.call(request())
     closed(session)
 
+def test_graph_pages_share_only_the_current_read_session(monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from app.services.knowledge_read_facade import KnowledgeReadFacade
+    facade = KnowledgeReadFacade(SimpleNamespace())
+    opened, closed_readers = [], []
+
+    @contextmanager
+    def session():
+        marker = object()
+        opened.append(marker)
+        token = facade._verification_client.set(marker)
+        try:
+            yield
+        finally:
+            facade._verification_client.reset(token)
+            closed_readers.append(marker)
+
+    def read(key):
+        assert facade._verification_client.get() is opened[-1]
+        if key == 'revoked':
+            raise PermissionError()
+        return key
+
+    monkeypatch.setattr(facade, 'parent_verification_session', session)
+    monkeypatch.setattr(facade, '_reader', lambda: SimpleNamespace(get_graph_data=read))
+    assert facade.graph_data('one') == 'one'
+    with pytest.raises(PermissionError):
+        facade.graph_data('revoked')
+    with session():
+        assert facade.graph_data('nested') == 'nested'
+    assert len(opened) == 3 and closed_readers == opened
+    assert not facade.has_parent_verification_session()
+
+
 def test_context_local_reader_does_not_leak_to_another_request(tmp_path):
     from types import SimpleNamespace
     from app.services.knowledge_read_facade import KnowledgeReadFacade
