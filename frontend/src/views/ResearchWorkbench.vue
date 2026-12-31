@@ -4,6 +4,7 @@ import { createAccessGuard, discoverProject, initializeProject, mayDeliver } fro
 import { createQualityReader } from '../api/quality.js'
 import { qualityCopy } from '../i18n/quality.js'
 import { workspaceCopyFor } from '../i18n/workspace.js'
+import { allowanceCopy } from '../i18n/allowance.js'
 import { theme, themes, saveTheme } from '../store/workspaceTheme.js'
 import { journeyCopy } from '../i18n/journey.js'
 import { createRecentOperationsChannel } from '../api/recentOperations.js'
@@ -77,6 +78,30 @@ const labels = computed(() => journeyCopy[locale.value])
 const ui = computed(() => workspaceCopyFor(locale.value))
 const displayTools = ref(false)
 const settingsOpen = ref(false)
+const settingsTrigger = ref(null), toolsTrigger = ref(null)
+function closeSettings() {
+  if (!settingsOpen.value) return
+  settingsOpen.value = false
+  nextTick(() => settingsTrigger.value?.focus())
+}
+function closeTools() {
+  if (!displayTools.value || !workspaceOpen.value) return
+  displayTools.value = false
+  nextTick(() => toolsTrigger.value?.focus())
+}
+function restoreToolFocus(trigger) {
+  nextTick(() => {
+    if (hidden.value) return
+    trigger.value?.focus()
+    if (document.activeElement !== trigger.value) toolsTrigger.value?.focus()
+  })
+}
+function collapseProject(event) {
+  const details = event.currentTarget
+  if (!details.open) return
+  details.open = false
+  details.querySelector('summary')?.focus()
+}
 const historyMounted = ref(false), historyPane = ref(null)
 const savedPreparation = ref(null), preparationPane = ref(null)
 const showSaved = ref(false)
@@ -128,7 +153,7 @@ const qualityOpen = ref(false), qualityToggle = ref(null)
 const quality = ref(null)
 function closeQuality() {
   qualityOpen.value = false
-  nextTick(() => qualityToggle.value?.focus())
+  restoreToolFocus(qualityToggle)
 }
 const hidden = guard.hidden
 // Keep the document height stable while the access guard conceals all project content.
@@ -217,7 +242,7 @@ function openRecent(trigger) {
 }
 function closeAllowance() {
   allowanceOpen.value = false
-  nextTick(() => allowanceToggle.value?.focus())
+  restoreToolFocus(allowanceToggle)
 }
 const ControlledExperiments = defineAsyncComponent(() => import('../components/workbench/ControlledExperiments.vue'))
 const experimentsOpened = ref(false)
@@ -247,7 +272,7 @@ function closeTransfer() {
   transferOpen.value = false
   if (!connected.value) { transfer.clear(); guard.clear() }
   else transfer.cancel()
-  nextTick(() => transferToggle.value?.focus())
+  restoreToolFocus(transferToggle)
 }
 function toggleTransfer() {
   if (transferOpen.value) return closeTransfer()
@@ -411,6 +436,14 @@ function closeActors() {
   actorToggle.value?.focus()
 }
 const spending = provideAllowance(locale, denied, guard.fetch)
+// Keep the full refusal or error. Only routine notices have shorter wording.
+const allowanceNotice = computed(() => {
+  const message = spending.notice.value
+  const costs = allowanceCopy(locale.value)
+  if (message === costs.stale) return ui.value.stale
+  if (message === costs.disabled) return ui.value.disabled
+  return message
+})
 function toggleAllowance() {
   switchTool('allowance')
   allowanceOpen.value = !allowanceOpen.value
@@ -888,19 +921,32 @@ onBeforeUnmount(disconnect)
     <JourneyRail v-if="journey && connected && !readOnly" ref="journeyRail" :labels="labels" :stage="stage" :home="copy.home"
       :recent="recentOpen" :inert="hidden" :working="workspaceOpen" @navigate="navigate" @history="openRecent" />
     <div class="workspace">
-    <header class="header">
+    <header class="header" @keydown.esc="closeSettings">
       <RouterLink to="/" class="brand">NexaWeave <span>{{ copy.home }}</span></RouterLink>
-      <button v-if="journey && connected" class="settings-trigger" type="button" aria-controls="display-settings"
-        :aria-expanded="settingsOpen" @click="settingsOpen = !settingsOpen">{{ ui.settings }}</button>
+      <details v-if="journey && connected && !hidden" class="project" @keydown.esc="collapseProject">
+        <summary :title="ui.details">
+          <span class="project-name">{{ labels.project }}</span>
+          <span class="project-state" v-if="status === 'connected'">{{ ui.connected }}</span>
+        </summary>
+        <dl class="selection" :aria-label="ui.details">
+          <div v-for="[key, value] in selectionDetails" :key="key"><dt>{{ key }}</dt><dd><bdi>{{ value }}</bdi></dd></div>
+        </dl>
+        <RouterLink to="/" class="project-home">NexaWeave · {{ copy.home }}</RouterLink>
+      </details>
+      <button v-if="journey && connected && graphData && !readOnly && !hidden" ref="toolsTrigger" class="tools-trigger"
+        type="button" aria-controls="operations-entry" :aria-label="labels.tools" :aria-expanded="displayTools"
+        @click="displayTools = !displayTools; settingsOpen = false" @keydown.esc="closeTools">{{ ui.tools }}</button>
+      <button v-if="journey && connected" ref="settingsTrigger" class="settings-trigger" type="button" aria-controls="display-settings"
+        :aria-label="ui.settings" :aria-expanded="settingsOpen" @click="settingsOpen = !settingsOpen; displayTools = false">{{ ui.display }}</button>
       <div id="display-settings" :class="{ 'display-closed': journey && connected && !settingsOpen }">
       <div v-if="journey && connected && !readOnly" class="segments" role="group" :aria-label="labels.mode">
         <button type="button" data-mode="guided" :aria-pressed="!detailed" @click="detailed = false">{{ labels.guided }}</button>
         <button type="button" data-mode="advanced" :aria-pressed="detailed" @click="detailed = true">{{ labels.advanced }}</button>
       </div>
-      <label for="workbench-language">{{ copy.language }}
+      <label for="workbench-language"><span>{{ copy.language }}</span>
         <select id="workbench-language" v-model="locale"><option value="en" lang="en">English</option><option value="zh" lang="zh-Hans">简体中文</option><option value="ms" lang="ms">Bahasa Melayu</option></select>
       </label>
-      <label v-if="journey" for="workspace-theme">{{ recentCopy.theme }}
+      <label v-if="journey" for="workspace-theme"><span>{{ recentCopy.theme }}</span>
         <select id="workspace-theme" v-model="theme" @change="saveTheme">
           <option v-for="value in themes" :key="value" :value="value">{{ recentCopy[value] }}</option>
         </select>
@@ -950,13 +996,7 @@ onBeforeUnmount(disconnect)
           </form>
           <p id="connection-help" class="help">{{ personal ? pairHelp : copy.privacy }}</p>
         </template>
-        <details v-if="journey && connected" class="project">
-          <summary>{{ labels.project }} · <bdi>{{ (project?.project_id || graph).slice(0, 8) }}</bdi></summary>
-          <dl class="selection" :aria-label="ui.details">
-            <div v-for="[key, value] in selectionDetails" :key="key"><dt>{{ key }}</dt><dd><bdi>{{ value }}</bdi></dd></div>
-          </dl>
-        </details>
-        <p id="connection-status" class="status" :class="{ problem: bannerError || accessMessage }" role="status" aria-live="polite" aria-atomic="true">
+        <p id="connection-status" class="status" :class="{ problem: bannerError || accessMessage, 'quiet-status': journey && connected && status === 'connected' && !bannerError && !accessMessage && !(populationStatus && visible('population')) }" role="status" aria-live="polite" aria-atomic="true">
           {{ accessMessage ? (connectionHint[accessMessage] ?? labels[accessMessage]) : journey && status === 'connecting' ? labels.checking : copy.status[status] }}
           <span v-if="bannerError && !accessMessage"> · {{ bannerError }}</span><span v-if="populationStatus && (!journey || visible('population'))"> · {{ populationStatus }}</span>
         </p>
@@ -970,14 +1010,13 @@ onBeforeUnmount(disconnect)
           aria-controls="portable-panel" @click="toggleTransfer">{{ transferOpen ? transferLabels.close : transferLabels.inspect }}</button>
         <span v-if="!transferOpen" class="help">{{ transferLabels.entry }}</span>
       </div>
-      <div v-if="connected && graphData && !readOnly" class="operations-entry" :class="{ 'with-tools': displayTools || allowanceOpen || transferOpen || qualityOpen }" id="operations-entry" role="group" :aria-label="labels.tools">
+      <div v-if="connected && graphData && !readOnly" class="operations-entry" :class="{ 'with-tools': displayTools || allowanceOpen || transferOpen || qualityOpen }" id="operations-entry" role="group" :aria-label="labels.tools" @keydown.esc="!$event.defaultPrevented && closeTools()">
         <button v-if="!journey" ref="recentToggle" class="recent-toggle" type="button" :aria-expanded="recentOpen" aria-controls="recent-panel"
           @click="openRecent($event.currentTarget)">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v6l4 2"/></svg>
           {{ recentOpen ? recentCopy.close : recentCopy.title }}
         </button>
         <span v-if="!journey" class="help">{{ recentCopy.intro }}</span>
-        <button v-else class="tools-trigger" type="button" :aria-expanded="displayTools" @click="displayTools = !displayTools">{{ labels.tools }}</button>
         <button v-if="journey" ref="qualityToggle" type="button" :aria-expanded="qualityOpen" aria-controls="quality-panel"
           @click="toggleQuality">{{ qualityCopy(locale).title }}</button>
         <button v-if="journey" ref="allowanceToggle" type="button" :aria-expanded="allowanceOpen"
@@ -985,7 +1024,7 @@ onBeforeUnmount(disconnect)
         <button ref="transferToggle" type="button" class="move-research" :aria-expanded="transferOpen"
           aria-controls="portable-panel" @click="toggleTransfer">{{ transferOpen ? transferLabels.close : transferLabels.move }}</button>
         <button type="button" class="actor-recent" @click="selectActors({ history: true })">{{ actorCopy.history }}</button>
-        <span v-if="journey && !allowanceOpen" class="help allowance-notice" role="status" aria-atomic="true">{{ spending.notice.value }}</span>
+        <span v-if="journey && !allowanceOpen" class="help allowance-notice" role="status" aria-atomic="true" :title="spending.notice.value">{{ allowanceNotice }}</span>
         <div id="project-allowance" v-show="!journey || allowanceOpen" @keydown.esc="journey && !$event.defaultPrevented && closeAllowance()">
           <AllowanceReview header />
         </div>
@@ -1013,10 +1052,10 @@ onBeforeUnmount(disconnect)
       <div v-if="journey && connected && graphData" class="stage-heading">
         <div class="stage-title">
           <h1 tabindex="-1" ref="activeStage" id="stage-title">
-            <small v-if="!readOnly">{{ stage + 1 }} / {{ panels.length }}</small>
-            {{ readOnly ? labels.graph : labels.stages[stage] }}
+            <small v-if="!readOnly">{{ stage + 1 }} / {{ panels.length }} · {{ labels.stages[stage] }}</small>
+            {{ readOnly ? labels.graph : visible('prepare') && showSaved ? ui.saved : ui.taskTitles[layout === 'graph' ? 'graph' : panel] }}
           </h1>
-          <button v-if="!readOnly && visible('library')" type="button" :disabled="busy" @click="addSource">{{ labels.add }}</button>
+          <button v-if="!readOnly && visible('library')" type="button" class="add-source" :class="{ primary: !inspectedSource?.source }" :disabled="busy" @click="addSource">{{ labels.add }}</button>
           <button v-if="!readOnly && stage === 0 && inspectedSource?.source && layout !== 'graph'" type="button"
             class="primary" :disabled="busy" @click="panel === 'question' ? (showSaved = false, goTo('prepare')) : goTo('question')">
             {{ panel === 'question' ? ui.prepare : ui.evidence }}
@@ -1025,6 +1064,21 @@ onBeforeUnmount(disconnect)
             <button v-for="view in ['graph','split','work']" :key="view" type="button" :data-layout="view"
               :aria-pressed="layout === view" @click="layouts[stage] = view">{{ labels[view] }}</button>
           </div>
+        </div>
+        <div v-if="!readOnly" class="compact-navigation">
+          <label for="task-switcher">
+            <span>{{ ui.task }}</span>
+            <select id="task-switcher" :value="layout === 'graph' ? 'graph' : panel" :title="layout === 'graph' ? labels.graph : labels.panels[panel]" @change="goTo($event.target.value, false)">
+              <option v-if="layout === 'graph'" disabled value="graph">{{ labels.graph }}</option>
+              <option v-for="item in panels[stage]" :key="item" :value="item">{{ ui.shortTasks[item] || labels.panels[item] }}</option>
+            </select>
+          </label>
+          <label v-if="stage <= 2" for="layout-switcher">
+            <span>{{ labels.layout }}</span>
+            <select id="layout-switcher" v-model="layouts[stage]">
+              <option v-for="view in ['graph','split','work']" :key="view" :value="view">{{ labels[view] }}</option>
+            </select>
+          </label>
         </div>
         <template v-if="readOnly">
           <p>{{ labels.readOnly }}</p>
@@ -1036,13 +1090,12 @@ onBeforeUnmount(disconnect)
           </nav>
         </template>
         <template v-else>
-          <nav class="topics" :aria-label="labels.stages[stage]" @keydown="focusTopic">
+          <nav class="topics task-topics" :aria-label="labels.stages[stage]" @keydown="focusTopic">
             <button v-for="item in panels[stage]" :key="item" type="button" :data-panel="item"
               :aria-current="visible(item) ? 'page' : undefined" @click="goTo(item, false)">{{ labels.panels[item] }}</button>
           </nav>
           <div class="scope-line">
-            <span v-if="visible('prepare') && showSaved && savedPreparation">{{ ui.saved }} · {{ savedPreparation.operation_id.slice(0, 8) }}</span>
-            <span v-else-if="inspectedSource?.source && stage < 2">{{ ui.selection }} · <bdi>{{ inspectedSource.source.source_name }}</bdi> · {{ inspectedSource.source.source_revision.slice(0, 8) }}</span>
+            <span v-if="inspectedSource?.source && stage < 2 && !(visible('prepare') && showSaved)">{{ ui.selection }} · <bdi>{{ inspectedSource.source.source_name }}</bdi></span>
             <span v-if="lastRecord?.panel === panel && !['library', 'indexing'].includes(panel)">{{ labels.history }} · {{ lastRecord.id.slice(0, 8) }}</span>
             <span v-else-if="stage === 2 && nativeReady && panel === 'launch'">{{ labels.preparation }} · {{ nativeReady.operation_id.slice(0, 8) }}</span>
             <span v-else-if="stage === 3 && reportSelection?.launch">{{ labels.reportRun }} · {{ reportSelection.launch.request.run_id.slice(0, 8) }}</span>
@@ -1062,7 +1115,8 @@ onBeforeUnmount(disconnect)
       </div>
       <section v-if="recovered && connected" v-show="!journey || visible('events') && (!observationSelection || observationSelection.launch?.request.run_id === recovered.launch.request.run_id)" class="connection saved-run">
         <h2 id="recovered-title" tabindex="-1">{{ activityCopy.recovered }}</h2>
-        <p class="mono">{{ recovered.launch.request.run_id }}</p>
+        <details v-if="journey"><summary>{{ labels.selectedRun }}</summary><p class="mono">{{ recovered.launch.request.run_id }}</p></details>
+        <p v-else class="mono">{{ recovered.launch.request.run_id }}</p>
         <button v-if="journey && observableNativeLaunch(recovered.launch)" type="button" @click="inspectRecovered" :disabled="busy || recoveredBusy">{{ recentCopy.inspect }}</button>
         <p v-if="recoveredBusy || recoveredIssue" role="status">{{ recoveredBusy ? recentCopy.loading : recentCopy[recoveredIssue] }}</p>
         <button class="recovered-activity-toggle" type="button" :aria-expanded="viewingRecovered" @click="toggleRecovered">
@@ -1079,7 +1133,9 @@ onBeforeUnmount(disconnect)
           @report="selectReport({ launch: recovered.launch, preparation: recovered.preparation, activity: $event })" @invalidated="clearReports" />
       </section>
       <div v-if="!journey || connected" class="panes" :class="{ split: journey && layout === 'split' }">
-      <section v-if="graphData" v-show="!journey || layout !== 'work'" class="graph-overview"><h2>{{ copy.graphOverview }} <span class="mono">{{ graphData.graph_id }}</span></h2><p>{{ copy.nodes }}: {{ graphData.node_count }} · {{ copy.edges }}: {{ graphData.edge_count }}</p>
+      <section v-if="graphData" v-show="!journey || layout !== 'work'" class="graph-overview">
+        <h2>{{ copy.graphOverview }} <span v-if="!journey" class="mono">{{ graphData.graph_id }}</span></h2>
+        <p class="graph-counts">{{ copy.nodes }}: {{ graphData.node_count }} · {{ copy.edges }}: {{ graphData.edge_count }}</p>
         <button class="graph-refresh" type="button" :disabled="!connected || busy" aria-describedby="graph-refresh-help" @click="refreshGraph">{{ copy.refreshGraph }}</button><p id="graph-refresh-help" class="help">{{ copy.refreshGraphHint }}</p>
         <TwoHopResearch :graph-data="graphData" :read-path="readTwoHop" :disabled="!connected || busy" :reset-version="twoHopReset" :locale="locale">
           <template #nodes="{ choose, source, target, copy: pathCopy, locked }">
@@ -1139,11 +1195,19 @@ onBeforeUnmount(disconnect)
       </div>
       <PreparationRecord v-if="journey && showSaved && savedPreparation" :record="savedPreparation" :locale="locale"
         :draft="preparationPane?.summary" :inspected="inspectedSource?.source" @draft="changeDraft(false)" />
-      <button v-if="journey && !showSaved && !inspectedSource?.source" class="primary" type="button" @click="goTo('library')">{{ ui.source }}</button>
+      <div v-if="journey && !showSaved && !inspectedSource?.source" class="task-start">
+        <p>{{ ui.needSource }}</p>
+        <button class="primary" type="button" @click="goTo('library')">{{ ui.source }}</button>
+        <button type="button" @click="openRecent($event.currentTarget)">{{ labels.history }}</button>
+      </div>
       <SimulationPreparation v-show="!journey || !showSaved" ref="preparationPane" :journey="journey" :methods="preparationMethods" :connected="connected" :busy="busy" :reset-version="preparationReset" :locale="locale" :source="inspectedSource?.source || null" :inspected="inspectedSource" :source-catalog="sourceCatalog" :display-graph-id="graphData?.graph_id || ''" :type-labels="populationTypes" @ready="nativeReady = $event" @cleared="nativeReset++" />
       </div>
       <div v-show="visible('launch')">
-      <button v-if="journey && !nativeReady" type="button" class="primary" @click="goTo('prepare')">{{ labels.panels.prepare }}</button>
+      <div v-if="journey && !nativeReady" class="task-start">
+        <p>{{ ui.needPlan }}</p>
+        <button type="button" class="primary" @click="showSaved = false; goTo('prepare')">{{ labels.panels.prepare }}</button>
+        <button type="button" @click="openRecent($event.currentTarget)">{{ ui.openRun }}</button>
+      </div>
       <NativeLaunch ref="launchPane" :methods="nativeMethods" :ready="nativeReady" :connected="connected" :busy="busy" :reset-version="nativeReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" @inspect="selectObservations" @report="selectReport" @actors="selectActors" @cleared="clearNativeViews" @activity-open="viewingRecovered = false" @activity-invalidated="clearReports" />
       </div>
       <div v-if="connected && graphData" v-show="visible('actors')" class="actor-entry">
@@ -1172,14 +1236,24 @@ onBeforeUnmount(disconnect)
       </details>
       </div>
       <div v-show="visible('events')">
+      <div v-if="journey && !observationSelection && !recovered" class="task-start">
+        <p>{{ ui.needRun }}</p>
+        <button class="primary" type="button" @click="openRecent($event.currentTarget)">{{ ui.openRun }}</button>
+        <button type="button" @click="goTo('launch')">{{ labels.panels.launch }}</button>
+      </div>
       <NativeObservations :methods="observationMethods" :selection="observationSelection" :connected="connected" :busy="busy" :reset-version="observationReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" />
       </div>
       <div v-show="visible('report')">
-      <button v-if="journey && !reportSelection && lastRecord?.panel !== 'report'" class="primary" type="button" @click="openRecent($event.currentTarget)">{{ ui.report }}</button>
+      <div v-if="journey && !reportSelection && lastRecord?.panel !== 'report'" class="task-start">
+        <p>{{ ui.needReport }}</p>
+        <button class="primary" type="button" @click="openRecent($event.currentTarget)">{{ ui.report }}</button>
+        <button type="button" @click="goTo('launch')">{{ labels.panels.launch }}</button>
+      </div>
       <ConnectedReports :review-label="reviewLabel" @review="showReview" ref="reportsPane" :methods="reportMethods" :selection="reportSelection" :source-catalog="sourceCatalog" :connected="connected" :busy="busy" :reset-version="reportReset" :locale="locale" :display-graph-id="graphData?.graph_id || ''" @followup="selectFollowup" />
       </div>
       <div v-show="visible('followup')">
-      <div v-if="journey && !followupSelection && lastRecord?.panel !== 'followup'" class="recipient-picker">
+      <div v-if="journey && !followupSelection && lastRecord?.panel !== 'followup'" class="recipient-picker task-start">
+        <p>{{ ui.needParent }}</p>
         <button type="button" class="primary" @click="goTo('report')">{{ ui.openReport }}</button>
         <button type="button" @click="selectActors(actorSelection || {})">{{ ui.actor }}</button>
       </div>
@@ -1254,21 +1328,21 @@ onBeforeUnmount(disconnect)
 .revalidating :deep(dialog), .revalidating :deep(dialog::backdrop) { visibility: hidden !important }
 .checking { position: sticky; top: 40vh; padding: 1rem; text-align: center }
 .journey {
-  --canvas: #eff3f5;
+  --canvas: #f2f6f5;
   --surface: #fff;
-  --ink: #142b39;
-  --muted: #506474;
-  --border: #d5e0e4;
-  --control-border: #748993;
-  --primary: #09695f;
+  --ink: #132c32;
+  --muted: #48616a;
+  --border: #cfdddc;
+  --control-border: #738889;
+  --primary: #00685f;
   --accent: #854506;
-  --tint: #d8f4ee;
+  --tint: #dcf4ef;
   --focus: #125eae;
-  --gutter: clamp(12px, 2vw, 24px);
+  --gutter: clamp(12px, 2.2vw, 32px);
   --inset: clamp(12px, 1.7vw, 24px);
   --heading: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
   --identifier: "Cascadia Mono", Consolas, monospace;
-  --elevation: 0 2px 4px #19354105, 0 6px 16px #183a4e05;
+  --elevation: 0 2px 4px #08293406, 0 8px 20px #08293406;
   font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
   background: var(--canvas);
   min-height: 100dvh;
@@ -1309,7 +1383,7 @@ onBeforeUnmount(disconnect)
   max-width: 620px;
   padding: clamp(18px, 3vw, 40px);
 }
-.onboarding bdi, .compact .project bdi { font: .85rem/1.55 var(--identifier); user-select: all }
+.onboarding bdi { font: .85rem/1.55 var(--identifier); user-select: all }
 .journey .onboarding .status { background: var(--canvas); border-radius: 0 8px 8px 0 }
 .journey .onboarding .connection-form > [aria-pressed] { border-color: var(--control-border) }
 .onboarding .endpoint { color: var(--muted); margin-block: 12px 24px }
@@ -1330,11 +1404,7 @@ onBeforeUnmount(disconnect)
   align-items: center;
   gap: 6px 16px;
 }
-.compact .project, .compact .status { margin: 0; font-size: .9rem; min-width: 0 }
-.compact .status { border: none; padding: 0; color: var(--muted) }
-.compact .project { font-weight: 600 }
-.compact .project bdi { color: var(--muted) }
-.compact .status { border-inline-start: 2px solid var(--control-border); padding-inline-start: 12px }
+.compact .status { margin: 0; font-size: .9rem; min-width: 0; color: var(--muted); border-inline-start: 2px solid var(--control-border); padding: 0 0 0 12px }
 .journey .status.problem { color: var(--accent); border-color: currentColor; font-weight: 600 }
 .journey .operations-entry { gap: 5px 8px; padding-block: 2px 8px; margin: 0 }
 .journey .operations-entry > button { padding: 6px 12px; font-size: .9rem }
@@ -1354,16 +1424,7 @@ onBeforeUnmount(disconnect)
   line-height: 1.16;
   margin: 0 auto 0 0;
 }
-.stage-title h1 small {
-  display: inline-block;
-  font: 600 .8rem/1.6 var(--identifier);
-  color: var(--primary);
-  background: var(--tint);
-  vertical-align: middle;
-  padding: 4px 9px;
-  margin-right: 6px;
-  border-radius: 7px;
-}
+.stage-title h1 small { color: var(--primary) }
 .segments {
   display: flex; flex-wrap: wrap; max-width: 100%; min-width: 0; gap: 3px;
   border: 1px solid var(--border); background: var(--canvas); border-radius: 11px; padding: 3px;

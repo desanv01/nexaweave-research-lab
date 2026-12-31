@@ -2,15 +2,40 @@
    the same DOM so changing width or presentation never rebinds a draft. */
 #display-settings { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-width: 0 }
 .settings-trigger, .tools-trigger { display: none }
-.journey .header { padding-block: 8px }
+.journey .header { padding-block: 8px; min-height: 64px; gap: 8px 16px }
 .journey .header .segments { margin-inline-end: auto }
-.with-rail #display-settings { flex: 1 1 auto }
-.journey .compact { padding-block: 6px 0; gap: 4px 12px }
-.journey .compact details[open] { flex-basis: 100% }
-.journey .compact details summary { color: var(--primary); font-size: .94rem; padding-block: 9px }
-.journey .compact .status { font-size: .9rem }
+.with-rail #display-settings { flex: 1 1 auto; min-width: 0; max-width: 100% }
+.journey.with-rail .header .brand, .journey .project-home { display: none }
+.journey .project { min-width: 0; margin-inline-end: auto }
+.journey .project[open] { flex: 1 1 100% }
+.journey .project summary {
+  display: flex; align-items: center; gap: 8px; padding: 8px 0; width: fit-content;
+  color: var(--ink); list-style: none; font-weight: 650;
+}
+.journey .project summary::-webkit-details-marker { display: none }
+.journey .project summary::after,
+.journey .header > button::after {
+  content: ""; display: inline-block; width: 6px; height: 6px; margin: -3px 3px 0 4px;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+}
+.journey .project[open] summary::after, .journey .header > button[aria-expanded=true]::after { transform: rotate(225deg); margin-top: 3px }
+.journey .project-state { display: inline-flex; align-items: center; color: var(--muted); gap: 6px; font-size: .875rem; font-weight: 500 }
+.journey .project-state::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--primary) }
+.journey .project .selection { background: var(--canvas); margin: 0 0 8px }
+.journey .compact { padding: 0; gap: 4px 12px }
+.journey .compact .status { font-size: .94rem; margin-block: 8px; border-color: var(--primary) }
+.journey .compact .status.problem { color: var(--accent); border-color: currentColor }
+.journey .quiet-status, .journey .compact-navigation label > span {
+  position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
 .journey .compact [role=timer] { font-family: var(--identifier); color: var(--primary) }
-.journey .compact bdi, .selection bdi { user-select: all; font-variant-numeric: tabular-nums }
+.journey .selection bdi { user-select: all; font-variant-numeric: tabular-nums }
+@media (min-width: 841px) and (max-width: 1450px) {
+  .journey.has-project #display-settings label span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  .journey.has-project #display-settings { gap: 8px }
+  .journey.has-project .header { gap: 8px 12px }
+  .journey.has-project #display-settings .segments button { padding-inline: 10px }
+}
 .journey .selection {
   background: var(--surface);
   border-inline-start: 3px solid var(--primary);
@@ -21,36 +46,45 @@
 }
 .journey .selection dt { font-weight: 550 }
 .journey .selection dd { font-family: var(--identifier); font-size: .875rem }
-.journey .operations-entry { gap: 4px 8px; padding-bottom: 8px }
-.journey .operations-entry > button { border-color: transparent; background: transparent; border-radius: 6px; font-size: .94rem; padding: 6px 8px }
+.journey .operations-entry { gap: 4px 8px; padding-block: 4px }
+.journey .operations-entry > button { border-color: transparent; background: transparent; border-radius: 6px; font-size: .91rem; padding: 6px 8px; color: var(--muted) }
 .journey .operations-entry > button:hover:not(:disabled), .journey .operations-entry > button[aria-expanded=true] { background: var(--tint); border-color: var(--control-border) }
 .journey .operations-entry > .recent-toggle { border-color: var(--border); background: var(--surface) }
 .journey .operations-entry .allowance-notice {
   margin-inline-start: auto;
   color: var(--accent);
   flex: 0 1 auto;
-  max-width: min(100%,55ch);
-  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
-  border-inline-start: 3px solid currentColor;
-  border-radius: 0 6px 6px 0;
-  padding: 6px 12px;
+  max-width: min(100%,52ch);
+  font-size: .9rem;
+  line-height: 1.45;
+  padding: 4px 0;
+}
+.journey .allowance-notice:not(:empty)::before {
+  content: "!"; display: inline-grid; place-content: center; inline-size: 1.15em; block-size: 1.15em;
+  margin-inline-end: 6px; border: 1.5px solid currentColor; border-radius: 50%; font-weight: 700; font-size: .85em;
 }
 .journey .allowance-notice:empty { display: none }
-.journey .stage-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; padding-bottom: 8px }
+.journey .compact-navigation { display: none }
+.journey .stage-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; padding-bottom: 4px }
 .journey .stage-heading > * { min-width: 0; max-width: 100% }
-.journey .stage-title { flex-basis: 100%; border-top: 1px solid var(--border); padding-block: 14px 10px }
-.journey .stage-title h1 small { font-size: .84rem; letter-spacing: normal; white-space: nowrap; margin-inline-end: 10px }
-.journey .stage-title h1 { font-size: clamp(1.45rem,2.1vw,2rem); font-weight: 660; line-height: 1.24; text-wrap: balance }
-.journey .topics { flex-basis: 100%; gap: 4px; border-bottom: 1px solid var(--control-border) }
-.journey .topics button { padding-inline: 14px; border-radius: 7px 7px 0 0; color: var(--muted) }
-.journey .topics button[aria-current] { color: var(--primary); background: var(--surface); border-block-end-color: currentColor }
+.journey .stage-title { flex-basis: 100%; border-top: 1px solid var(--border); padding-block: 16px 8px; gap: 8px 12px }
+.journey .stage-title h1 small {
+  display: block; font: 650 .84rem/1.4 var(--heading); letter-spacing: .035em;
+  margin: 0 0 4px; padding: 0; background: none; font-variant-numeric: tabular-nums;
+}
+.journey .stage-title h1 { font-size: clamp(1.55rem,2.5vw,2.2rem); font-weight: 670; line-height: 1.2; text-wrap: balance }
+.journey .stage-title > button { min-height: 44px }
+.journey .add-source::before { content: "+"; font-size: 1.12em; line-height: 1; margin-inline-end: 8px }
+.journey .topics { flex: 1 1 auto; gap: 4px; border-bottom: 1px solid var(--border) }
+.journey .topics button { padding-inline: 14px; border-radius: 6px 6px 0 0; color: var(--muted) }
+.journey .topics button[aria-current] { color: var(--primary); background: transparent; border-block-end-color: currentColor }
+.journey .stage-heading:has(.scope-line:not(:empty)) .topics { flex-basis: 100% }
 .journey .topics button:hover { background: var(--tint) }
 .journey .topics button:focus-visible { outline-offset: -3px }
-.journey :is(.guide,.advanced-scope) { padding: 0; font-size: .94rem }
+.journey :is(.guide,.advanced-scope) { padding: 0; font-size: .92rem; margin-inline-start: auto }
 .journey :is(.guide,.advanced-scope)[open] { flex-basis: 100% }
 .journey .guide p { max-width: 88ch; line-height: 1.6; margin-bottom: 8px }
 .journey :is(.guide,.advanced-scope) > summary { color: var(--primary); cursor: pointer; font-weight: 550; width: fit-content; max-width: 100% }
-.journey .scope-line:not(:empty) + details:not([open]) { margin-inline-start: auto }
 .journey .stage-footer { margin-top: 18px; padding-top: 12px }
 .journey .stage-footer > button { background: transparent; border-color: transparent }
 .journey .stage-footer > button:hover { border-color: var(--control-border) }
@@ -59,7 +93,23 @@
 .journey .scope-line { display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 550; font-size: .94rem; padding-block: 8px }
 .journey .scope-line bdi { color: var(--primary) }
 .journey .scope-line:empty { display: none }
-.journey .panes { border-radius: 12px; box-shadow: var(--elevation) }
+.journey .panes { border-radius: 10px; box-shadow: var(--elevation) }
+.journey .graph-counts { font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 600 }
+.journey .task-start {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 16px;
+  margin-block: 0 24px; border-inline-start: 3px solid var(--primary); background: color-mix(in srgb,var(--tint) 58%,var(--surface));
+}
+.journey .task-start > p { margin: 0 auto 0 0; flex: 1 1 23rem; font-weight: 600; max-width: 64ch }
+.journey .task-start > button { flex: 0 1 auto }
+.journey .editor > div > .task-start:first-child { margin-bottom: 24px }
+.journey .editor :deep(button:not(:disabled):hover) { border-color: var(--primary) }
+.journey .editor :deep(button:disabled) { cursor: not-allowed }
+.journey .editor :deep(:is(input,select,textarea):focus-visible) { border-color: var(--focus); outline-offset: 2px }
+.journey .editor :deep(:is(input,select,textarea)) { font-size: 1rem; font-variant-numeric: tabular-nums }
+.journey .editor :deep(:is(h2,h3,h4,legend,button)) { letter-spacing: normal }
+.journey .editor :deep(h2) { font-weight: 650; letter-spacing: -.015em }
+.journey .editor :deep(:is(h3,h4,legend)) { font-weight: 630 }
+.journey .editor :deep(:is(.source-list,.source-actions,.run-strip,.records,.download-controls,.actions)) { font-variant-numeric: tabular-nums }
 .journey .editor { container: editor / inline-size }
 .journey .editor :deep(:is(h2,h3,h4,legend)) { line-height: 1.35 }
 .journey .editor :deep(:is(h2,h3,h4)) { text-wrap: balance; font-family: var(--heading) }
@@ -93,6 +143,10 @@
 .journey .editor :deep(.run-activity .metrics), .journey .editor :deep(.run-activity .progress) { font-variant-numeric: tabular-nums }
 .journey .editor :deep(.run-activity .feeds section) { border: 1px solid var(--border); border-radius: 8px; padding: 12px }
 .journey .editor :deep(.run-activity .feeds section > h4) { font-size: 1.1rem; padding: 8px 0 }
+.journey .editor :deep(.run-activity .feeds .meta) { font: .88rem/1.5 var(--identifier); color: var(--muted) }
+.journey .editor :deep(.run-activity .feeds td button:hover) { background: var(--tint) }
+.journey .editor :deep(.run-activity .run-strip > div) { min-width: 0; border-inline-start: 2px solid var(--primary); padding-inline-start: 12px }
+.journey .editor :deep(.run-activity .run-strip > div:has(.warn)) { border-color: var(--accent) }
 .journey .editor :deep(.preparation-workbench > :is(.source,.plan)) { margin-block: 16px }
 .journey .editor :deep(.preparation-workbench > .source) { background: var(--canvas); border: none; padding: 12px 16px }
 .journey .editor :deep(:is(.draft-summary,.checkpoint-history,.actor-roster-panel,.reader-evidence)) {
@@ -103,7 +157,11 @@
   margin-block: 0 8px;
   font-size: 1.16rem;
 }
-.journey .editor :deep(.draft-summary dl) { margin-block: 16px }
+.journey .editor :deep(.draft-summary dl) { margin-block: 16px; font-variant-numeric: tabular-nums }
+.journey .editor :deep(.draft-summary :is(dt,dd)) { overflow-wrap: anywhere }
+.journey .editor :deep(.preparation-workbench .platforms label) { cursor: pointer; display: flex; align-items: center; gap: 8px; padding: 12px; min-height: 48px }
+.journey .editor :deep(.preparation-workbench .platforms label:has(:checked)) { box-shadow: inset 3px 0 var(--primary) }
+.journey .editor :deep(.preparation-workbench .platforms label:has(:disabled)) { cursor: not-allowed }
 .journey .editor :deep(.draft-summary dt) { padding-block-start: 8px; border-block-start: 1px solid var(--border) }
 .journey .editor :deep(.draft-summary dd) { margin: 0 0 10px; font-size: 1.05rem }
 .journey .editor :deep(.population-workbench > .profiles) {
@@ -137,20 +195,39 @@
 }
 .journey .editor :deep(:is(.narrative,.answer) > h3) { margin-block: 0 8px; font-size: 1.3rem }
 .journey .editor :deep(:is(.narrative,.answer) > p) { max-width: 83ch; color: var(--muted) }
-.journey .editor :deep(.citation-reader .reader-prose) { line-height: 1.75; font-size: 1.08rem }
+.journey .editor :deep(.citation-reader .reader-prose) { line-height: 1.78; font-size: 1.1rem; max-width: 68ch; margin-inline: auto; width: 100% }
+.journey .editor :deep(.citation-reader .reader-grid) { padding-top: 12px; border-top: 1px solid var(--border); margin-top: 12px; gap: 24px }
+.journey .editor :deep(.citation-reader .reader-prose h4) { font: 650 clamp(1.55rem, 3cqi, 2.1rem)/1.25 var(--heading); letter-spacing: -.02em; text-wrap: balance }
+.journey .editor :deep(.citation-reader .reader-prose h5) { font: 650 1.2rem/1.35 var(--heading) }
+.journey .editor :deep(.citation-reader .reader-prose p) { margin-block: 0 1em }
+.journey .editor :deep(.citation-reader .citation-chip) { border-radius: 5px; background: var(--tint); color: var(--primary); font: 650 .88rem/1.45 var(--heading); border-color: transparent }
+.journey .editor :deep(.citation-reader .reader-evidence) { border-radius: 0 8px 8px 0; font-size: 1rem; line-height: 1.65 }
+.journey .editor :deep(:is(.connected-reports,.connected-followup) .download-controls) { background: var(--canvas); border-radius: 6px; padding: 16px; gap: 12px }
 .journey .editor :deep(.citation-reader .reader-grid:not(:has(.reader-evidence))) { grid-template-columns: minmax(0,1fr) }
 .journey .editor :deep(.reader-prose :is(h4,h5)) { line-height: 1.3; margin-block: 24px 10px }
 .journey .editor :deep(.reader-prose h4) { font-size: 1.35em }
 .journey .editor :deep(.citation-reader .reader-evidence) { max-height: calc(100dvh - 32px); overflow: auto }
-.journey .editor :deep(.citation-reader .citation-chip[aria-expanded=true]) { background: var(--tint) }
+.journey .editor :deep(.citation-reader .citation-chip[aria-expanded=true]) { background: var(--primary); color: var(--surface) }
 .journey .editor :deep(.actors > .buttons) { border-block-end: 1px solid var(--border); padding-bottom: 14px }
 .journey .editor :deep(.actor-roster-panel .picker) { background: var(--surface); padding: 6px }
+.journey .editor :deep(.actors .actor-roster-panel) { border: 1px solid var(--border); border-radius: 8px; padding: 12px 16px }
+.journey .editor :deep(.actors .actor-roster-panel > summary) { font-weight: 650; color: var(--primary) }
+.journey .editor :deep(.actors .actor-message textarea) { min-height: 8rem; line-height: 1.6 }
+.journey .editor :deep(.actors .actor-message .totals) { background: var(--tint); font-weight: 550 }
 .journey .editor :deep(.actors :is(.actor-message,.totals,table)) { font-variant-numeric: tabular-nums }
 .journey .editor :deep(.actors .verbatim) { padding: 12px 16px; background: var(--canvas); border-inline-start: 3px solid var(--primary) }
 .journey .editor :deep(button.primary) { background: var(--primary); color: var(--surface); border-color: var(--primary) }
 .journey .editor :deep(button.primary:hover:not(:disabled)) { filter: brightness(.92) }
+.journey .editor :deep(button.primary:disabled) { color: var(--muted); border-color: var(--border); background: var(--canvas); opacity: 1 }
 .journey .editor :deep(:is(input:not([type=checkbox],[type=radio]),textarea,select)) { max-inline-size: 100%; border-radius: 7px }
-.journey .editor :deep(:is(button:not(.primary),input,textarea,select):disabled) { opacity: .8 }
+.journey .editor :deep(fieldset:disabled) { opacity: 1 }
+.journey .editor :deep(:is(button:not(.primary),input,textarea,select):disabled) {
+  opacity: 1;
+  color: var(--muted);
+  -webkit-text-fill-color: currentColor;
+  background-color: var(--canvas);
+  cursor: not-allowed;
+}
 .journey .editor :deep(:is(.help,.limitations,.hint)) { font-size: .94rem; line-height: 1.55 }
 .journey .editor :deep(:is(.report-review,.investigation,.actors,.native-launch,.source-library,.connected-followup,.preparation-workbench,.population-workbench,.connected-reports) > h2) { margin-block: 0 12px }
 .journey .editor :deep(:is(p,li,summary,dt,dd)) { overflow-wrap: anywhere }
@@ -245,35 +322,64 @@
 }
 @media(max-width: 840px) {
   .journey.has-project :deep(:is(button,input,textarea,select,summary,a,h1,h2,h3,[tabindex])) { scroll-margin-block-start: 104px }
-  .journey .header { justify-content: space-between }
+  .journey .header { justify-content: space-between; gap: 4px 8px; min-height: 0; padding-block: 4px }
+  .journey.with-rail .project-home { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600 }
   .journey .settings-trigger, .journey .tools-trigger { display: inline-flex; align-items: center; justify-content: center }
-  .journey.has-project #display-settings { flex: 1 1 100% }
+  .journey .header > button { border: none; background: transparent; padding-inline: 8px; gap: 4px }
+  .journey .header > button[aria-expanded=true] { background: var(--tint) }
+  .journey.has-project #display-settings { flex: 1 1 100%; padding-block: 8px 12px; border-top: 1px solid var(--border) }
   .journey.has-project #display-settings.display-closed { display: none }
   .journey .operations-entry:not(.with-tools) > button:not(.tools-trigger,.recent-toggle) { display: none }
-  .journey .compact:not(:has(.problem)) .status { font-size: .9rem }
+  .journey .operations-entry:not(.with-tools) { padding: 0 }
+  .journey .operations-entry.with-tools { padding-block: 8px; gap: 8px }
+  .journey .operations-entry.with-tools > button { border: 1px solid var(--border); background: var(--surface); color: var(--primary) }
+  .journey .operations-entry .allowance-notice { margin: 0; padding-block: 8px 0; flex-basis: 100%; font-size: .875rem }
   .journey .topics { gap: 4px }
   .journey .topics button { font-size: .94rem; flex: 1 1 8rem; padding: 8px 6px }
-  .journey .stage-title { gap: 8px; padding-top: 12px }
+  .journey .stage-title { gap: 8px; padding-top: 8px; border-block-start: 0 }
   .journey .stage-title h1 { flex: 1 1 auto }
   .journey .operations-entry > button { flex: 1 1 7rem }
 }
+@media(max-width: 670px) {
+  .journey.has-project :deep(:is(button,input,textarea,select,summary,a,h1,h2,h3,[tabindex])) { scroll-margin-block-start: 12px }
+  .journey .header .project-state { font-size: 0; gap: 0 }
+  .journey .header .project[open] .project-state { font-size: .9rem; gap: 6px }
+  .journey .stage-title .segments, .journey .task-topics { display: none }
+  .journey .compact-navigation { display: flex; flex: 1 1 100%; gap: 8px; min-width: 0 }
+  .journey .compact-navigation label { flex: 1 1 0; min-width: 0 }
+  .journey .compact-navigation label:first-child { flex-grow: 1.45 }
+  .journey .compact-navigation select { min-width: 0; max-width: 100%; padding: 6px; font: 600 .94rem/1.3 var(--heading); color: var(--primary); border-color: var(--control-border) }
+  .journey .stage-title h1 { font-size: 1.32rem; flex: 1 1 100% }
+  .journey .stage-title h1 small { margin-block-end: 2px }
+  .journey .stage-heading { gap: 0 8px }
+  .journey .stage-heading .scope-line { padding-bottom: 0; max-width: 100% }
+  .journey .stage-heading :is(.guide,.advanced-scope) { margin-inline-start: 0 }
+  .journey .stage-title > button { padding: 8px; font-size: .9rem }
+  .journey .stage-title:has(.add-source) > button { flex: 1 1 7rem }
+  .journey .task-start { padding: 12px; margin-bottom: 16px }
+  .journey .task-start > button { flex: 1 1 auto }
+  .journey .editor :deep(.run-activity .run-strip > div) { padding-inline-start: 8px }
+  .journey .editor :deep(.citation-reader .reader-prose) { font-size: 1rem }
+}
 @media(max-width: 520px) {
-  .journey .header { gap: 8px; padding-block: 4px }
+  .journey .header { gap: 4px; padding-block: 0 }
   .journey .header .brand { font-size: 1.15rem; gap: 8px }
   .journey .header .brand span { display: none }
-  .journey .header .settings-trigger { font-size: .9rem; padding-inline: 8px }
+  .journey .header .settings-trigger, .journey .header .tools-trigger { font-size: .9rem; padding-inline: 6px }
   .journey .compact { padding-top: 0; gap: 0 8px }
-  .journey .compact .status { border: 0; padding: 0 0 4px }
+  .journey .compact .status { padding-block: 0 }
   .journey .header .segments { margin: 0 }
-  .journey .stage-title .segments { flex-basis: 100% }
-  .journey .operations-entry .allowance-notice { font-size: .9rem; margin: 4px 0; flex-basis: 100% }
   .journey .editor :deep(.source-reader .source-inspector) { padding-inline: 12px }
-  .journey .stage-title h1 small { margin-inline-end: 2px; padding-inline: 6px }
+  .journey .stage-title h1 small { font-size: .8rem }
+  .journey .panes { margin-inline: calc(-1 * var(--gutter)); border-inline: 0; border-radius: 0; box-shadow: none }
   .journey .stage-footer > button { width: 100%; border-color: var(--border); background: var(--surface); margin: 0 }
-  .journey .scope-line:not(:empty) + details:not([open]) { margin-inline-start: 0 }
   .journey .topics button { border-radius: 6px; border: 1px solid transparent }
   .journey .topics button[aria-current] { background: var(--tint); border: 1px solid var(--primary) }
   .journey .topics { border-bottom: 0; padding-bottom: 4px }
+}
+@media (forced-colors: active) {
+  .journey .project-state::before { border: 1px solid CanvasText }
+  .journey .header > button[aria-expanded=true] { outline: 2px solid Highlight; outline-offset: -2px }
 }
 @media (prefers-reduced-motion: no-preference) {
   .journey :deep(:is(button,summary)) { transition: color .12s ease, border-color .12s ease, background-color .12s ease }
