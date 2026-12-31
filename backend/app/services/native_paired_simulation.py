@@ -195,6 +195,10 @@ class NativePairedCheckpointSession(NativeSimulationSession):
                                        self.seed, self.max_rounds, runtime_sha256, scope,
                                        bridge_policy=bridge_policy)
 
+    @property
+    def planned_round_limit(self):
+        return self.max_rounds
+
     def platform_for(self, platform, db_path, _oasis):
         from oasis.social_platform.platform import Platform
 

@@ -309,6 +309,7 @@ def _compare_checkpoint(tmp_path, monkeypatch, rounds, *, live=False, cut=None, 
 
         prefix = bundle[f"{platform}.jsonl"]
         cut_events = _events(prefix)
+        assert cut_events[0]["event_type"] == "simulation_start" and cut_events[0]["total_rounds"] == rounds
         assert cut_events[-1]["event_type"] == "round_end" and cut_events[-1]["round"] == completed
         assert producer_outputs[log_name].startswith(prefix)
         final, = _events(producer_outputs[log_name][len(prefix):])
@@ -317,6 +318,7 @@ def _compare_checkpoint(tmp_path, monkeypatch, rounds, *, live=False, cut=None, 
         restored_log = _regular_bound_file(restored, log_name, 8 * _MIB)
         assert restored_log.startswith(prefix)
         reference_events = _events(_regular_bound_file(control, log_name, 8 * _MIB))
+        assert reference_events[0]["total_rounds"] == reference_events[-1]["total_rounds"] == rounds
         assert reference_events[:len(cut_events)] == cut_events
         restored_events = _events(restored_log[len(prefix):])
         assert restored_events == reference_events[len(cut_events):]

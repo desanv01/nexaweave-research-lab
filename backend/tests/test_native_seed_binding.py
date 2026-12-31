@@ -9,6 +9,57 @@ class ModelFactoryReached(Exception):
     pass
 
 
+@pytest.mark.parametrize("target", ["state.json", "simulation_config.json"])
+def test_structurally_valid_replacement_after_manifest_is_rejected(tmp_path, monkeypatch, target):
+    from nexaweave_execution import native_owned_binding as binding
+
+    root, factory, request, calls, original = prepared_binding(tmp_path, [])
+    read = binding._regular_bound_file
+
+    def replace_after_read(directory, name, limit):
+        raw = read(directory, name, limit)
+        if name == target and raw == original[target]:
+            (root / name).write_bytes(raw + b" ")
+        return raw
+
+    monkeypatch.setattr(binding, "_regular_bound_file", replace_after_read)
+    with pytest.raises(ValueError, match="changed owned native file"):
+        factory.create_session(request)
+    assert not calls
+
+
+def test_each_ancestor_checked_once_per_open_including_windows_reparse(tmp_path, monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+    import stat
+    from nexaweave_execution import native_owned_binding as binding
+
+    root = tmp_path.resolve()
+    folder = root / "twitter"
+    folder.mkdir()
+    path = folder / "actions.jsonl"
+    path.write_bytes(b"{}")
+    original = Path.lstat
+    seen = []
+    junction = False
+
+    def lstat(item):
+        seen.append(item)
+        if junction and item == folder:
+            return SimpleNamespace(st_mode=stat.S_IFDIR, st_reparse_tag=0xA0000003,
+                                   st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        return original(item)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    assert binding._regular_bound_file(root, "twitter/actions.jsonl", 2) == b"{}"
+    assert seen == [*reversed(path.parents), path]
+    junction = True
+    with pytest.raises(ValueError, match="invalid owned native file"):
+        binding._regular_bound_file(root, "twitter/actions.jsonl", 2)
+    with pytest.raises(ValueError):
+        binding._regular_bound_file(folder, "../twitter/actions.jsonl", 2)
+
+
 def prepared_binding(tmp_path, posts, actors=None, *, config_fields=None, max_rounds=1):
     from nexaweave_execution.native_owned_binding import NativeOwnedSessionFactory, _manifest
     from nexaweave_execution.native_run_contracts import NativeRunRequest

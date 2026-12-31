@@ -183,7 +183,7 @@ def _prefix(db, profiles, seed, clock, deadline):
 
 async def _idle(platform):
     if (platform.db.in_transaction or not platform.channel.receive_queue.empty()
-            or await platform.channel.send_dict.keys()):
+            or await platform.channel.pending_replies()):
         raise ValueError("pending Reddit writer work")
 
 
@@ -259,9 +259,12 @@ def _owned_database(directory, deadline):
 
 
 async def produce_reddit_checkpoint(prepared, request, producer_dir, *, checkpoint_dir, deadline):
+    _remaining(deadline)
     import oasis
     from scripts.native_seed_posts import apply_native_seed_posts
+    from .native_reply_channel import reddit_platform
 
+    _remaining(deadline)
     root, config, config_digest, profiles, seed, actor_id, content = _inputs(prepared, request, deadline)
     producer = _new_native_directory(producer_dir)
     checkpoint = None if checkpoint_dir is None else _new_native_directory(checkpoint_dir)
@@ -271,12 +274,14 @@ async def produce_reddit_checkpoint(prepared, request, producer_dir, *, checkpoi
     producer.mkdir(mode=0o700)
     path = producer / _DATABASE
     _write_new(path, b"", deadline)
-    env = oasis.make(agent_graph=graph, platform=oasis.DefaultPlatformType.REDDIT,
-                     database_path=str(path), semaphore=1)
-    clock = RedditElapsedClock(_EPOCH, 0)
-    _install_clock(env.platform, clock)
-    env.platform.db.set_progress_handler(lambda: monotonic() >= deadline, 1000)
+    env = None
+    platform = reddit_platform(str(path))
     try:
+        env = oasis.make(agent_graph=graph, platform=platform,
+                         database_path=str(path), semaphore=1)
+        clock = RedditElapsedClock(_EPOCH, 0)
+        _install_clock(env.platform, clock)
+        env.platform.db.set_progress_handler(lambda: monotonic() >= deadline, 1000)
         async with asyncio.timeout(_remaining(deadline)):
             await env.reset()
             await _idle(env.platform)
@@ -293,7 +298,7 @@ async def produce_reddit_checkpoint(prepared, request, producer_dir, *, checkpoi
         if hasattr(env, "platform_task"):
             await _close(env)
         else:
-            env.platform.db.close()
+            platform.db.close()
 
     raw, artifact = _owned_database(producer, deadline)
     if checkpoint is None:
@@ -340,13 +345,15 @@ def _restore_manifest(checkpoint, expected_digest, producer_pid, producer_scope,
 
 async def restore_reddit_checkpoint(prepared, request, *, producer_request, producer_pid,
                                     checkpoint_dir, expected_digest, child_dir, deadline, intervention=None):
+    _remaining(deadline)
     import oasis
     from oasis.social_agent.agents_generator import connect_platform_channel
-    from oasis.social_platform.channel import Channel
     from oasis.social_platform.platform import Platform
     from oasis.social_platform.platform_utils import PlatformUtils
     from oasis.social_platform.typing import RecsysType
+    from .native_reply_channel import NativeReplyChannel
 
+    _remaining(deadline)
     root, _, config_digest, profiles, seed, actor_id, content = _inputs(prepared, request, deadline)
     prepared.validate(producer_request)
     if (request.run_id == producer_request.run_id
@@ -383,7 +390,7 @@ async def restore_reddit_checkpoint(prepared, request, *, producer_request, prod
 
         platform = Platform.__new__(Platform)
         platform.db_path, platform.db, platform.db_cursor = str(path), db, db.cursor()
-        platform.channel = Channel()
+        platform.channel = NativeReplyChannel()
         platform.recsys_type = RecsysType.REDDIT
         for key, value in _PRESET.items():
             setattr(platform, key, value)

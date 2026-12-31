@@ -4,9 +4,8 @@ import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
-from oasis.social_platform.channel import Channel
-
 from .native_recording_contracts import RecordingError
+from .native_reply_channel import NativeReplyChannel
 
 
 PLATFORMS = ("twitter", "reddit")
@@ -23,7 +22,7 @@ class _WriterFence:
     release: asyncio.Event
 
 
-class PairedWriterChannel(Channel):
+class PairedWriterChannel(NativeReplyChannel):
     """Let the same native writer acknowledge a drain and then park it."""
 
     def __init__(self):
@@ -56,7 +55,7 @@ class PairedWriterChannel(Channel):
             completed, _ = await asyncio.wait(
                 (writer, fence.parked), return_when=asyncio.FIRST_COMPLETED,
             )
-            if writer in completed or not self.receive_queue.empty() or await self.send_dict.keys():
+            if writer in completed or not self.receive_queue.empty() or await self.pending_replies():
                 raise RecordingError()
             yield
         finally:

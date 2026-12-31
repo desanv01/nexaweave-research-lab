@@ -463,7 +463,7 @@ def record_owned_timing(phase, event, deadline, *, capture, status=None, closed=
 
 
 def _run_child(factory, request, terminal, deadline, prior_instances, *,
-               phase=None, timing=None, require_closed=False):
+               phase=None, timing=None, require_closed=True):
     from nexaweave_execution.native_process_driver import NativeProcessDriver
 
     def record(event, **details):
@@ -733,6 +733,8 @@ def assert_fresh_twitter_continuation(tmp_path, request, original_instance_id, t
     original_log = _read_bounded(producer_log, _LOG_LIMIT)
     assert original_log.startswith(prefix)
     prefix_events = _events(prefix)
+    assert prefix_events[0]["event_type"] == "simulation_start"
+    assert prefix_events[0]["total_rounds"] == 2
     assert prefix_events[-1]["event_type"] == "round_end" and prefix_events[-1]["round"] == 1
     end, = _events(original_log[len(prefix):])
     assert end == {"event_type": "simulation_end", "platform": "twitter", "total_rounds": 1,

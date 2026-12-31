@@ -619,24 +619,21 @@ class NativeSimulationSession:
         return self._reddit_graph
 
     def platform_for(self, platform, db_path, oasis):
+        from oasis.social_platform.platform import Platform
+        from .native_reply_channel import NativeReplyChannel, reddit_platform
+
         kwargs = (self._controls.platform_kwargs(platform)
                   if self._controls is not None else None)
-        if kwargs is not None:
-            from oasis.social_platform.platform import Platform
-            owned_platform = Platform(db_path=db_path, **kwargs)
-            return (self._round_capture.wrap_platform(owned_platform)
-                    if self._round_capture is not None else owned_platform)
-        if platform == "reddit":
-            return oasis.DefaultPlatformType.REDDIT
-        # OASIS's default Twitter platform selects TWHIN weights. Its native
-        # random recommender uses local Python random and keeps the real DB,
-        # environment, action and interview implementations.
-        from oasis.social_platform.platform import Platform
-        owned_platform = Platform(db_path=db_path, recsys_type="random",
-                                  refresh_rec_post_count=2, max_rec_post_len=2,
-                                  following_post_count=3, use_openai_embedding=False)
-        return (self._round_capture.wrap_platform(owned_platform)
-                if self._round_capture is not None else owned_platform)
+        if kwargs is None:
+            if platform == "reddit":
+                return reddit_platform(db_path)
+            # Keep the local random recommender instead of downloading TWHIN.
+            kwargs = dict(recsys_type="random", refresh_rec_post_count=2,
+                          max_rec_post_len=2, following_post_count=3, use_openai_embedding=False)
+        if self._round_capture is not None:
+            # Capture requires an exact unmodified upstream Channel delegate.
+            return self._round_capture.wrap_platform(Platform(db_path=db_path, **kwargs))
+        return Platform(db_path=db_path, channel=NativeReplyChannel(), **kwargs)
 
     def schedule_for(self, agent_config, simulated_minutes, current_hour):
         if self._controls is None:
@@ -724,6 +721,12 @@ class NativeSimulationSession:
                 raise NeutralCapabilityError("invalid_request")
             return self._round_capture.check_projection(
                 result.env, round_num, deadline_monotonic=self._start_deadline)
+
+    @property
+    def planned_round_limit(self):
+        # A one-round capture seals the start of a longer run. Its opening
+        # event must match the uninterrupted prefix used for continuation.
+        return None if self.runner_state_enabled else self.max_rounds
 
     @property
     def runner_state_enabled(self):
