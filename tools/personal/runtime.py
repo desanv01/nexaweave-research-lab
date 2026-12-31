@@ -186,6 +186,53 @@ def _listener(owner, port):
     return True
 
 
+def _process_birth(pid, *, job=None):
+    """Pin one process for both job membership and birth time. Never signal it."""
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
+    kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.OpenProcess(0x1000 | 0x100000, False, pid)  # query limited + synchronize
+    if not handle:
+        require(ctypes.get_last_error() == 87, "process_inventory")  # invalid PID
+        if job is not None:
+            require(pid not in job._process_ids(time.monotonic() + 3), "process_inventory")
+        return None
+    try:
+        if job is not None:
+            require(job.handle, "process_inventory")
+            member = wintypes.BOOL()
+            require(kernel.IsProcessInJob(handle, job.handle, ctypes.byref(member)), "process_inventory")
+            if not member.value:
+                # The job's snapshot can race an exit and PID reuse. Keep
+                # this handle pinned until the job confirms the PID is gone.
+                require(pid not in job._process_ids(time.monotonic() + 3), "process_inventory")
+                return None
+        times = [wintypes.FILETIME() for _ in range(4)]
+        require(kernel.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)), "process_inventory")
+        status = kernel.WaitForSingleObject(handle, 0)
+        require(status in (0, 258), "process_inventory")
+        if status == 0:
+            return None
+        return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def confirm_children(rows):
+    """A recycled PID is unrelated. A matching process may outlive its listener."""
+    require(type(rows) is list and len(rows) <= 256, "process_inventory")
+    for row in rows:
+        require(type(row) is list and len(row) == 2
+                and type(row[0]) is int and 0 < row[0] <= 0xffffffff
+                and type(row[1]) is int and 0 < row[1] < 2**64, "process_inventory")
+        require(_process_birth(row[0]) != row[1], "child_running")
+
+
 def confirm_released(ports):
     # A replacement listener can delay reconciliation. Never signal its PID.
     if not ports:
@@ -414,6 +461,7 @@ class Runtime:
         self.children = []
         self.cleanup_failures = []
         self.reserve_ports = lambda ports: None
+        self.track_children = None
         self.env = _private_env(self.scratch)
 
     def _pg(self, *, privileged=False):
@@ -475,11 +523,15 @@ class Runtime:
                 self.cleanup_failures.append(role)
             raise
         self.children.append((role, owner, port))
+        if self.track_children:
+            self.track_children(owner.job, [proc.pid])
         progress.event(role, "owned", pid=proc.pid, port=port)
         end = time.monotonic() + 120
         while time.monotonic() < end:
             require(proc.poll() is None, role + "_exited")
             if _listener(owner, port):
+                if self.track_children:
+                    self.track_children(owner.job, owner.job._process_ids(time.monotonic() + 3))
                 return
             time.sleep(.2)
         raise RuntimeError(role + "_not_listening")

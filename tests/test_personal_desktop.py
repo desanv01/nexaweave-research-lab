@@ -137,6 +137,62 @@ class DesktopTests(unittest.TestCase):
         field.insert.assert_called_once_with(0, "00998877")
         field.configure.assert_called_with(state="readonly")
 
+    def test_browser_and_health_failures_notify_closing_before_cleanup(self):
+        from tools.personal import actions
+
+        (self.base / "settings.json").write_text("{}", encoding="utf-8")
+        for failure in ("browser", "health"):
+            with self.subTest(failure=failure), patch.object(actions, "settings", return_value={}), \
+                    patch.object(actions, "Browser"), patch.object(actions, "_show_reader"), \
+                    patch.object(actions.webbrowser, "open") as launch:
+                order = []
+                manager = Mock()
+                manager.active.return_value = self.base
+                manager.state = {}
+                session = dict(allowance_ready=True, generation_enabled=False)
+                context = manager.running.return_value
+                context.__enter__ = Mock(return_value=(self.base, session))
+                context.__exit__ = Mock(side_effect=lambda *args: order.append("cleanup"))
+                stop = Mock()
+                stop.is_set.return_value = stop.wait.return_value = False
+                if failure == "browser":
+                    launch.side_effect = RuntimeError("browser")
+                manager.runtime.check.side_effect = RuntimeError("health")
+                with self.assertRaisesRegex(RuntimeError, failure):
+                    actions._open(manager, {}, lambda code, *args: order.append(code), stop)
+                self.assertEqual(order[-3:], ["ready", "closing", "cleanup"])
+
+    def test_post_ready_cleanup_hides_pairing_and_times_only_shutdown(self):
+        for signal in ("closing", "cleanup", "user"):
+            with self.subTest(signal=signal):
+                ui = desktop._Desktop.__new__(desktop._Desktop)
+                ui.lang, ui.timer, ui.failed_phase = 0, None, ""
+                ui.stop, ui.events = Event(), SimpleQueue()
+                ui.status, ui.stop_button, ui.progress = Mock(), Mock(), Mock()
+                ui.window, ui._layout, ui.wrapped = Mock(), Mock(), []
+                pin, address = Mock(), Mock()
+                ui.details = {"pair": [pin], "ready": [address]}
+                ui.events.put(("progress", ("stage_binding", "begin", 3550)))
+                ui._poll()
+                ui.status.configure.assert_not_called()
+                self.assertFalse(ui.stop.is_set())
+                if signal == "closing":
+                    ui.events.put(("closing", ""))
+                elif signal == "user":
+                    ui._closing()
+                ui.events.put(("progress", ("stage_stop_admissions", "begin", 3600)))
+                ui.events.put(("pair", "12345678"))
+                ui._poll()
+                self.assertTrue(ui.stop.is_set())
+                self.assertEqual(ui.details, {})
+                pin.destroy.assert_called_once_with()
+                address.destroy.assert_called_once_with()
+                ui.stop_button.state.assert_called_once_with(["disabled"])
+                ui.status.configure.assert_called_with(text=ui._t("stage_stop_admissions") + " · 0 s")
+                ui.events.put(("progress", ("stage_drain_backend", "begin", 3607)))
+                ui._poll()
+                ui.status.configure.assert_called_with(text=ui._t("stage_drain_backend") + " · 7 s")
+
     def test_backup_fingerprint_survives_failed_upgrade_without_logging_details(self):
         def perform(action, fields, notify, stop):
             notify("backup_pin", "a" * 64)
@@ -166,3 +222,13 @@ class DesktopTests(unittest.TestCase):
         result = {"revision": "f" * 40, "fingerprint": "b" * 64}
         self.assertEqual(self.events("verify", lambda *args: result), [
             ("revision", "f" * 40), ("backup_pin", "b" * 64), ("done", "")])
+
+    def test_interrupted_phase_and_incompatible_reader_are_allowlisted(self):
+        def perform(action, fields, notify, stop):
+            notify("interrupted_phase", "private")
+            notify("interrupted_phase", "stop_temporal")
+            notify("progress", json.dumps(dict(stage="inventory", state="hashing", elapsed_ms=5200)))
+            raise desktop.ReaderMismatch("a" * 64, "b" * 64)
+        self.assertEqual(self.events("open", perform), [
+            ("interrupted_phase", "stage_stop_temporal"), ("progress", ("stage_hashing", "begin", 5)),
+            ("source_reader", "a" * 64), ("target_reader", "b" * 64), ("failed", "runtime_changed")])

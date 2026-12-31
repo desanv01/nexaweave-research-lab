@@ -8,6 +8,8 @@ and search_path before admitting the application. The graph dump excludes system
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 import hashlib
 import ipaddress
 import json
@@ -376,21 +378,34 @@ class Stores:
             _require(re.fullmatch(prefix + "[a-f0-9]{64}", raw), "invalid_store_secret")
             passwords[service] = raw.removeprefix(prefix)
         ports = {}
-        for service in IMAGES:
-            with progress.stage(service):
-                row = self._container(state, service)
-                if not row["State"]["Running"]:
-                    _docker("container", "start", row["Id"], timeout=90)
+
+        def probe(service, container, port):
+            # The calling thread alone owns the durable session journal.
+            with progress.stage(service, durable=False):
+                identity = _probe(service, container, port)
+                if not fresh:
+                    _require(identity == state["identity"][service], "changed_store_identity")
+                return identity
+
+        # Serialize ownership checks, starts and durable port reservations.
+        # Only the independent, read-only readiness probes may overlap.
+        probes = {}
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="store-probe") as pool:
+            for service in IMAGES:
+                with progress.stage("start_" + service):
                     row = self._container(state, service)
-                ports[service] = _published(row, service)
-                self.opened[service] = row["Id"]
-                self.reserve_ports([int(ports[service])])
-                progress.event(service, "owned", port=int(ports[service]), container=row["Id"])
-                identity = _probe(service, row["Id"], ports[service])
+                    if not row["State"]["Running"]:
+                        _docker("container", "start", row["Id"], timeout=90)
+                        row = self._container(state, service)
+                    ports[service] = _published(row, service)
+                    self.opened[service] = row["Id"]
+                    self.reserve_ports([int(ports[service])])
+                    progress.event(service, "owned", port=int(ports[service]), container=row["Id"])
+                probes[service] = pool.submit(copy_context().run, probe, service, row["Id"], ports[service])
+            for service, future in probes.items():
+                identity = future.result()
                 if fresh:
                     state["identity"][service] = identity
-                else:
-                    _require(identity == state["identity"][service], "changed_store_identity")
         self._network(state)
         return {"KNOWLEDGE_PG_HOST": "127.0.0.1", "KNOWLEDGE_PG_PORT": ports["postgres"],
                 "KNOWLEDGE_PG_DATABASE": "nwmanaged", "KNOWLEDGE_PG_USER": "postgres",

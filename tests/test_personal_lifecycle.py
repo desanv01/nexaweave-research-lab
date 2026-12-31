@@ -85,6 +85,8 @@ class Readiness(unittest.TestCase):
         with self.assertRaises(RuntimeError), progress.stage("allowance"):
             raise RuntimeError("private data")
         self.assertEqual(self.events[-1]["last_success"], "binding")
+        self.assertGreaterEqual(self.events[-1]["duration_ms"], 0)
+        self.assertGreaterEqual(self.events[-3]["duration_ms"], 0)
         self.assertNotIn("private", json.dumps(self.events))
         site = browser.Browser.__new__(browser.Browser)
         site.lock = Lock()
@@ -231,6 +233,61 @@ class Shutdown(unittest.TestCase):
 
 
 class ListenerChecks(unittest.TestCase):
+    def test_capture_pins_membership_and_skips_reused_pid_only_after_job_recheck(self):
+        manager = control.Controller(Path("root"), {"session": {"children": []}})
+        job = Mock(handle=222)
+        kernel = Mock()
+        kernel.OpenProcess.return_value = 111
+        kernel.WaitForSingleObject.return_value = 258
+        kernel.IsProcessInJob.return_value = 1  # output BOOL remains false
+
+        def absent(deadline):
+            kernel.CloseHandle.assert_not_called()
+            return ()
+
+        with patch.object(runtime.ctypes, "WinDLL", return_value=kernel, create=True), \
+                patch.object(control, "record") as save:
+            job._process_ids.side_effect = absent
+            manager._track_children(job, [1234])
+            job._process_ids.assert_called_once()
+            kernel.CloseHandle.assert_called_once_with(111)
+            job._process_ids.side_effect = None
+            job._process_ids.return_value = (1234,)
+            with self.assertRaisesRegex(ValueError, "process_inventory"):
+                manager._track_children(job, [1234])
+            kernel.IsProcessInJob.return_value = 0
+            with self.assertRaisesRegex(ValueError, "process_inventory"):
+                manager._track_children(job, [1234])
+            kernel.GetProcessTimes.assert_not_called()
+            save.assert_not_called()
+            self.assertEqual(kernel.CloseHandle.call_count, 3)
+
+            def member(handle, job_handle, flag):
+                self.assertEqual((handle, job_handle), (111, 222))
+                flag._obj.value = 1
+                return 1
+
+            def times(handle, created, *unused):
+                self.assertEqual(handle, 111)
+                created._obj.dwLowDateTime = 987654321
+                return 1
+
+            kernel.IsProcessInJob.side_effect = member
+            kernel.GetProcessTimes.side_effect = times
+            manager._track_children(job, [1234])
+            self.assertEqual(manager.state["session"]["children"], [[1234, 987654321]])
+            self.assertEqual(kernel.CloseHandle.call_count, 4)
+
+    def test_process_inventory_ambiguity_and_malformed_birth_never_count_as_exit(self):
+        with patch.object(runtime, "_process_birth", side_effect=ValueError("process_inventory")) as inspect:
+            for invalid in (None, [[True, 1]], [[1, 0]], [[2**32, 1]], [[1, 2**64]], [[1]]):
+                with self.assertRaisesRegex(ValueError, "process_inventory"):
+                    runtime.confirm_children(invalid)
+            inspect.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "process_inventory"):
+                runtime.confirm_children([[1234, 87654321]])
+            inspect.assert_called_once_with(1234)
+
     def test_unrelated_listener_is_never_signalled(self):
         with patch.object(runtime, "_listeners", return_value=[(40000, 0, 123)]), \
                 patch.object(runtime.time, "monotonic", side_effect=[0, 6]), \

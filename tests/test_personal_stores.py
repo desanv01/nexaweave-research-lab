@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from threading import Barrier, get_ident
 import unittest
 from unittest.mock import patch
 
@@ -152,6 +153,28 @@ class PersonalStoresTests(unittest.TestCase):
                 patch.object(db, "_published", return_value="40100"), patch.object(db, "_probe", return_value="102"):
             with self.assertRaisesRegex(db.StoreError, "changed_store_identity"):
                 self.instance._open(self.state)
+
+    def test_probes_overlap_but_only_owner_records_ports(self):
+        together = Barrier(2, timeout=5)
+        owner = get_ident()
+        saved = []
+
+        def probe(service, container, port):
+            self.assertNotEqual(get_ident(), owner)
+            together.wait()
+            self.assertEqual(container, self.state["containers"][service])
+            return self.state["identity"][service]
+
+        def container(state, service):
+            return {"Id": state["containers"][service], "State": {"Running": True}}
+
+        self.instance.reserve_ports = lambda ports: saved.append((get_ident(), ports))
+        with patch.object(self.instance, "_network"), patch.object(self.instance, "_container", side_effect=container), \
+                patch.object(db, "_published", side_effect=["40100", "40101"]), patch.object(db, "_probe", side_effect=probe):
+            env = self.instance._open(self.state)
+        self.assertEqual(saved, [(owner, [40100]), (owner, [40101])])
+        self.assertEqual(env["KNOWLEDGE_PG_PORT"], "40100")
+        self.assertEqual(env["KNOWLEDGE_NEO4J_URI"], "bolt://127.0.0.1:40101")
 
     def test_restore_rejects_populated_destination_and_mixed_archives(self):
         self.backup()

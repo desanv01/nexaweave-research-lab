@@ -8,8 +8,9 @@ from queue import Empty, SimpleQueue
 import re
 import stat
 from threading import Event, Thread
+import time
 
-from .recovery import clean
+from .recovery import clean, ReaderMismatch
 
 
 LANGUAGES = ("English", "简体中文", "Bahasa Melayu")
@@ -122,6 +123,8 @@ TEXT = {
     "backup_origin": ("Verified backup revision", "已验证的备份版本", "Semakan sandaran disahkan"),
     "native_slot": ("Active Windows installation", "当前 Windows 安装槽", "Pemasangan Windows aktif"),
     "reader_digest": ("Verified application manifest · SHA-256", "已验证的应用清单 · SHA-256", "Manifes aplikasi disahkan · SHA-256"),
+    "source_reader": ("Original reader · SHA-256", "原读取版本 · SHA-256", "Pembaca asal · SHA-256"),
+    "target_reader": ("Destination reader · SHA-256", "目标读取版本 · SHA-256", "Pembaca destinasi · SHA-256"),
     "address": ("Local Workbench address", "本地工作台地址", "Alamat ruang kerja setempat"),
     "previous": ("Last step", "上一步", "Langkah terakhir"),
     "backup_pin": ("Save this SHA-256 fingerprint separately. You need it to restore.",
@@ -174,10 +177,10 @@ REPAIRS = {
     "busy": (("Close the other session and wait for all operations to finish.", "请关闭其他会话，等待所有操作完成。",
               "Tutup sesi lain dan tunggu semua operasi selesai."),
              "already_running operations_pending active_postgres_clients sqlite_busy temporal_busy store_volume_in_use runtime_active"),
-    "shutdown": (("Close other sessions. Choose Confirm interrupted shutdown for this installation before reopening.",
-                  "请关闭其他会话，选择本安装的“确认中断的关闭操作”，然后再打开。",
-                  "Tutup sesi lain. Pilih Sahkan penutupan yang terganggu bagi pemasangan ini sebelum membukanya semula."),
-                 "shutdown_unconfirmed postgres_unclean_shutdown neo4j_unclean_shutdown graph_still_running listener_busy"),
+    "shutdown": (("A second writer is blocked until shutdown is verified. Wait for the other window to close. If it was interrupted, choose Confirm interrupted shutdown for this installation.",
+                  "关闭未确认，已阻止第二个写入进程。请等待其他窗口关闭。若关闭中断，请选择本安装的“确认中断的关闭操作”。",
+                  "Penulis kedua disekat sehingga penutupan disahkan. Tunggu tetingkap lain ditutup. Jika terganggu, pilih Sahkan penutupan yang terganggu bagi pemasangan ini."),
+                 "shutdown_unconfirmed postgres_unclean_shutdown neo4j_unclean_shutdown graph_still_running listener_busy child_running process_inventory"),
     "access": (("Could not verify project access. Check the installation and project permissions before reopening.",
                 "无法验证项目访问权限。请先检查安装及项目权限，然后再打开。",
                 "Akses projek tidak dapat disahkan. Semak pemasangan dan keizinan projek sebelum membukanya semula."),
@@ -229,6 +232,12 @@ STAGES = {
     "assets": ("Local tools", "本地工具", "Alat setempat"),
     "writer": ("Project lock", "项目锁", "Kunci projek"),
     "inventory": ("Installed files", "已安装的文件", "Fail terpasang"),
+    "enumerating": ("Listing installed files", "列出安装文件", "Menyenaraikan fail terpasang"),
+    "hashing": ("Verifying file contents", "验证文件内容", "Mengesahkan kandungan fail"),
+    "rechecking": ("Checking for file changes", "复查文件变动", "Menyemak perubahan fail"),
+    "start_postgres": ("Starting PostgreSQL", "启动 PostgreSQL", "Memulakan PostgreSQL"),
+    "start_neo4j": ("Starting Neo4j", "启动 Neo4j", "Memulakan Neo4j"),
+    "children": ("Checking for remaining processes", "检查残留进程", "Menyemak baki proses"),
     "postgres": ("PostgreSQL",) * 3,
     "neo4j": ("Neo4j",) * 3,
     "project": ("Project access", "项目访问权限", "Akses projek"),
@@ -251,12 +260,18 @@ STAGES = {
     "stop_services": ("Stopping local services", "停止本地服务", "Menghentikan perkhidmatan setempat"),
     "stop_stores": ("Stopping databases", "停止数据库", "Menghentikan pangkalan data"),
 }
+for service in ("backend", "graph", "transfer", "embedding", "temporal", "postgres", "neo4j"):
+    for prefix, labels in (("drain_", ("Finishing work", "完成任务", "Menyiapkan tugas")),
+                           ("stop_", ("Stopping", "正在停止", "Menghentikan"))):
+        STAGES[prefix + service] = tuple(f"{label} · {name}" for label, name in zip(labels, STAGES[service]))
 TEXT.update({"stage_" + key: label for key, label in STAGES.items()})
+TEXT["interrupted_phase"] = ("Last recorded shutdown step", "上次记录的关闭步骤", "Langkah penutupan terakhir direkodkan")
 TEXT["retrying"] = ("Retrying", "重试中", "Mencuba semula")
 TEXT["seconds"] = ("s", "秒", "s")
 PHASES = {"install": "installing", "backup": "backing_up", "restore": "restoring",
           "verify": "verifying", "starting": "starting", "provision": "provision", "closing": "closing"}
 VALUES = {"revision": r"[0-9a-f]{40}", "backup_pin": r"[0-9a-f]{64}", "pair": r"[0-9]{8}",
+          "source_reader": r"[0-9a-f]{64}", "target_reader": r"[0-9a-f]{64}",
           "native_slot": r"[0-9a-f]{16}", "reader_digest": r"[0-9a-f]{64}", "backup_origin": r"[0-9a-f]{40}",
           "ready": r"http://127\.0\.0\.1:[1-9][0-9]{3,4}/research\?entry=open"}
 CONSENT = ("owner", "current", "isolated")
@@ -349,10 +364,14 @@ def _worker(action, fields, events, stop):
             try:
                 row = json.loads(value)
                 key, state, elapsed = row["stage"], row["state"], row["elapsed_ms"]
+                if key == "inventory" and state in ("enumerating", "hashing", "rechecking"):
+                    key, state = state, "begin"
                 if key in STAGES and state in ("begin", "retry", "failed") and type(elapsed) is int and elapsed >= 0:
                     events.put(("progress", ("stage_" + key, state, elapsed // 1000)))
             except (TypeError, ValueError, KeyError):
                 pass
+        elif code == "interrupted_phase" and isinstance(value, str) and value in STAGES:
+            events.put((code, "stage_" + value))
         elif code == "ready" and action != "open":
             events.put(("activating", ""))
         elif code in PHASES or code in {"local_only", "reading_only", "recovery_only"}:
@@ -366,6 +385,9 @@ def _worker(action, fields, events, stop):
         notify("revision", result.get("revision"))
         notify("backup_pin", result.get("fingerprint"))
     except Exception as exc:
+        if isinstance(exc, ReaderMismatch):
+            notify("source_reader", exc.source)
+            notify("target_reader", exc.target)
         events.put(("failed", _failure(exc)))
     else:
         events.put(("done", "recovery_only" if result.get("recovery_only") is True else ""))
@@ -619,6 +641,7 @@ class _Desktop:
         self.status.focus_set()
         self.last_phase = ""
         self.failed_phase = ""
+        self.timer = None
         self.progress = self.ttk.Progressbar(self.page, mode="indeterminate")
         self.progress.pack(fill="x", pady=12)
         self.progress.start()
@@ -640,10 +663,12 @@ class _Desktop:
         if not self.running:
             return
         self.quit_after_stop = quit_after
-        self.stop.set()
         self._closing()
 
     def _closing(self):
+        self.stop.set()
+        self.shutdown_offset = None
+        self.timer = None
         self.status.configure(text=self._t("closing"))
         self.progress.start()
         self.stop_button.state(["disabled"])
@@ -689,6 +714,12 @@ class _Desktop:
             try:
                 code, value = self.events.get_nowait()
             except Empty:
+                if self.timer:
+                    label, started, previous = self.timer
+                    elapsed = int(time.monotonic() - started)
+                    if elapsed > previous:
+                        self.status.configure(text=f"{label} · {elapsed} {self._t('seconds')}")
+                        self.timer = label, started, elapsed
                 self.window.after(80, self._poll)
                 return
             if code in {"failed", "done"}:
@@ -696,27 +727,47 @@ class _Desktop:
                 return
             if code == "progress":
                 stage, state, elapsed = value
+                cleanup = (stage.startswith(("stage_stop_", "stage_drain_"))
+                           or stage in {"stage_checkpoint", "stage_listeners", "stage_reconcile", "stage_children"})
+                if "ready" in self.details:
+                    if stage == "stage_binding":
+                        # Re-pairing checks must not displace the live status.
+                        continue
+                    if cleanup:
+                        # A failed launch or health check can start teardown
+                        # without the user selecting Stop or a closing event.
+                        self._closing()
+                if self.stop.is_set():
+                    if not cleanup:
+                        continue
+                    # The trace starts at launch, possibly hours before Stop.
+                    if self.shutdown_offset is None:
+                        self.shutdown_offset = elapsed
+                    elapsed = max(0, elapsed - self.shutdown_offset)
                 if state == "failed":
                     self.failed_phase = self.failed_phase or stage
                     continue
-                if self.stop.is_set() and not stage.startswith("stage_stop_") and stage not in {"stage_checkpoint", "stage_listeners", "stage_reconcile"}:
-                    continue
                 self.last_phase = stage
                 prefix = self._t("retrying") + " · " if state == "retry" else ""
+                self.timer = prefix + self._t(stage), time.monotonic() - elapsed, elapsed
                 self.status.configure(text=f"{prefix}{self._t(stage)} · {elapsed} {self._t('seconds')}")
                 self._layout()
                 continue
             if self.stop.is_set():
                 continue
-            if code == "closing":
+            if code == "interrupted_phase":
+                self._detail(code, self._t(value))
+            elif code == "closing":
                 self.last_phase = code
                 self._closing()
             elif code in VALUES or code in {"local_only", "reading_only", "recovery_only"}:
                 if code == "ready":
+                    self.timer = None
                     self.progress.stop()
                     self.status.configure(text=self._t("ready"))
                 self._detail(code, value)
             else:
+                self.timer = None
                 self.last_phase = code
                 self.status.configure(text=self._t(code))
             self._layout()

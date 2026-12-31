@@ -102,10 +102,12 @@ def _open(manager, fields, notify, stop):
                 server.verify_pair = manager.runtime.verify_pair
                 url = server.launch(app / "frontend/dist", session, notify)
             notify("ready", url)
-            webbrowser.open(url)
-            while not stop.wait(5):
-                manager.runtime.check()
-            notify("closing")
+            try:
+                webbrowser.open(url)
+                while not stop.wait(5):
+                    manager.runtime.check()
+            finally:
+                notify("closing")
     return {}
 
 
@@ -126,6 +128,13 @@ def _perform(action, fields, notify, stop):
         _check(source, root, fields)
         return {"revision": revision(source)}
     with installation(root, create=action in ("install", "restore")) as manager:
+        if manager.state["live"] and action in {"open", "reconcile", "resume"}:
+            notify("native_slot", manager.active().name)
+            marker = manager.state.get("session")
+            if isinstance(marker, dict):
+                notify("interrupted_phase", marker.get("phase"))
+            # Refuse before reading tools, Flash policy or opening a listener.
+            require(action != "open", "shutdown_unconfirmed")
         if action in ("reconcile", "open", "resume"):
             if action == "reconcile":
                 manager.reconcile_shutdown()

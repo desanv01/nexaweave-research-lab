@@ -8,10 +8,11 @@ import time
 
 
 _current = ContextVar("personal_progress", default=None)
+_journal = ContextVar("personal_journal", default=None)
 _REASONS = {"busy", "evidence_unavailable", "ledger_unavailable", "transport_timeout",
             "transport_unavailable", "access_denied_project", "directory_changed", "installation_changed",
             "binding_changed", "allowance_invalid", "listener_busy", "listener_inventory",
-            "shutdown_unconfirmed", "operations_pending", "stale_project", "temporal_busy",
+            "shutdown_unconfirmed", "child_running", "process_inventory", "operations_pending", "stale_project", "temporal_busy",
             "temporal_integrity", "asset", "source_changed", "runtime_changed", "already_running",
             "installation_mismatch", "damaged_installation", "unsafe_entry", "entry_changed",
             "changed_during_read", "changed_on_open", "directory_identity_changed"}
@@ -24,12 +25,15 @@ class Trace:
         self.last = None
         self.lock = threading.Lock()
 
-    def emit(self, stage, state, *, reason=None, port=None, pid=None, container=None, fields=(), directory_ref=None):
+    def emit(self, stage, state, *, reason=None, port=None, pid=None, container=None, fields=(), directory_ref=None,
+             duration_ms=None):
         with self.lock:
             row = dict(stage=stage, state=state, elapsed_ms=int((time.monotonic() - self.started) * 1000),
                        last_success=self.last)
             if state == "ok":
                 self.last = stage
+            if duration_ms is not None:
+                row["duration_ms"] = duration_ms
             if reason is not None:
                 row["reason"] = reason if reason in _REASONS else "unconfirmed"
             if type(port) is int and 0 < port < 65536:
@@ -70,12 +74,41 @@ def event(name, state, **details):
 
 
 @contextmanager
-def stage(name):
+def recording(save):
+    """Defer journal failures until all independent shutdown attempts finish."""
+    errors = []
+
+    def persist(name, state):
+        try:
+            save(name, state)
+        except Exception:
+            errors.append(name)
+
+    token = _journal.set(persist)
+    try:
+        yield
+        if errors:
+            raise RuntimeError("cleanup_unconfirmed_journal")
+    finally:
+        _journal.reset(token)
+
+
+@contextmanager
+def stage(name, *, durable=True):
+    started = time.monotonic()
+    journal = _journal.get() if durable else None
+    if journal:
+        journal(name, "begin")
     event(name, "begin")
     try:
         yield
     except BaseException as error:
-        event(name, "failed", reason=str(error), fields=getattr(error, "fields", ()))
+        if journal:
+            journal(name, "failed")
+        event(name, "failed", reason=str(error), fields=getattr(error, "fields", ()),
+              duration_ms=int((time.monotonic() - started) * 1000))
         raise
     else:
-        event(name, "ok")
+        if journal:
+            journal(name, "ok")
+        event(name, "ok", duration_ms=int((time.monotonic() - started) * 1000))

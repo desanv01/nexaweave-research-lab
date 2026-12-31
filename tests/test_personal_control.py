@@ -1,5 +1,6 @@
 """Exercise the real backup seal, recovery and activation with offline store and package doubles."""
 import os
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -131,6 +132,86 @@ class PersonalOriginTests(unittest.TestCase):
             old.stage(self.base / "source", TARGET, ASSETS, backup=backup)
         self.assertFalse(backup.exists())
         self.install.assert_not_called()
+
+    def test_retest_readers_require_the_exact_installed_tree(self):
+        for revision, tree in control.RETEST_READERS.items():
+            with self.subTest(revision=revision):
+                self.assertIn(revision, control.COMPATIBLE_ORIGINS)
+                old, backup = self.original(revision, tree)
+                self.assertEqual(control.application(old.active())[1], revision)
+                old, backup = self.original(revision, "0" * 40)
+                with self.assertRaisesRegex(ValueError, "damaged_installation"):
+                    old.stage(self.base / "source", TARGET, ASSETS, backup=backup)
+                self.assertFalse(backup.exists())
+
+    def staged_upgrade(self):
+        old, backup = self.original(HEAD)
+        original = old.active()
+        recovery.record(original / "settings.json", ASSETS)
+
+        def install(*args, **kwargs):
+            pin = install_overlay(*args, **kwargs)
+            manifest = args[1] / control.package.MANIFEST
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            recovery.record(manifest, {"distribution": "fixture"})
+            pin["manifest_sha256"] = recovery.sha(manifest)
+            return pin
+
+        self.install.side_effect = install
+        old.stage(self.base / "source", TARGET, ASSETS, backup=backup)
+        current = old.active()
+        self.verify.side_effect = lambda app: json.loads((app.parent / "installed.json").read_bytes())
+        seal = old.state["latest_transition"]["fingerprint"]
+        return old, original, current, backup, seal
+
+    def test_exact_reader_rollback_keeps_both_slots_and_revokes_restore_eligibility(self):
+        old, original, current, backup, seal = self.staged_upgrade()
+        old.rollback()
+        self.assertEqual(old.active(), original)
+        self.assertTrue((current / "data/binding.json").is_file())
+        self.assertEqual(recovery.verify(backup, seal)["revision"], HEAD)
+        with authority.writer(old.root, original) as lease:
+            self.assertIsNone(lease["latest"])
+
+    def test_rollback_under_writer_refuses_changed_receipt_then_reseals_current_history(self):
+        old, original, current, backup, seal = self.staged_upgrade()
+        baseline = recovery.verify(backup, seal)
+        with authority.writer(old.root, current), patch.object(control, "Stores") as factory, \
+                self.assertRaisesRegex(ValueError, "already_running"):
+            old.rollback()
+        factory.assert_not_called()
+        newer = dict(baseline["inventory"], tables={"ledger": [2, "latest-receipt"]})
+        with patch.object(control, "inventory", return_value=newer), \
+                patch.object(recovery, "inventory", return_value=newer):
+            with self.assertRaisesRegex(ValueError, "newer_research"):
+                old.rollback()
+            self.assertEqual(old.active(), current)
+            latest = backup.parent / "latest"
+            pin = old.backup(latest)
+            self.assertEqual(recovery.verify(latest, pin)["inventory"], newer)
+            self.assertEqual(recovery.verify(backup, seal), baseline)
+        with patch.object(control, "inventory", return_value=dict(baseline["inventory"], graph={"nodes": 2})), \
+                self.assertRaisesRegex(ValueError, "newer_research"):
+            old.rollback()
+        self.assertEqual(old.active(), current)
+
+    def test_reader_mismatch_before_restore_leaves_backup_and_destination_data_untouched(self):
+        old, backup = self.original(HEAD)
+        seal = old.backup(backup)
+        body = recovery.verify(backup, seal)
+        dest = backup.parent / "candidate"
+        install_overlay(self.base, dest / "app", TARGET, offline=True)
+        path = dest / "app" / recovery._RECORD
+        path.write_bytes(path.read_bytes().replace(b"original", b"different"))
+        stores = control.Stores(dest)
+        stores.reset_mock()
+        with self.assertRaises(recovery.ReaderMismatch) as refused:
+            recovery.recover(dest, dest / "app", stores, backup, seal)
+        self.assertNotEqual(refused.exception.source, refused.exception.target)
+        stores.restore.assert_not_called()
+        self.assertFalse((dest / "data").exists())
+        self.assertFalse((dest / "launch-record.json").exists())
+        self.assertEqual(recovery.verify(backup, seal), body)
 
     def test_known_origin_still_requires_fingerprint_and_authorization(self):
         old, backup = self.original(HEAD)

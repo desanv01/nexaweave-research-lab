@@ -42,6 +42,11 @@ READER_PREVIEW = "9411a3f5e6db7f733dd7c472d596115e6e29f340"
 READER_TREE = "0dda4d59a44f7cbb84957b63cd787e009724ed60"
 BRIEF_PREVIEW = "78566935edfbf6a5f844ccd792a5f70971f5d769"
 BRIEF_TREE = "2e31dea4991d3b64f2695cbab070028157aee88e"
+RETEST_READERS = {
+    "f11978c2924116983d6523c7b9305040fc83fd94": "756cc4e8128f6e746e3e2848a033e1d52870dac4",
+    "f893777a017710d422a49bb076beb79d7b3fadf7": "08f837d36866a25dac7988b01cd54b72cbe13a26",
+    "c2a977e74ea2e7f49b4a0db8f5f8150fc725b651": "fccca28a949588c145bcb81290b1af98e66dcee6",
+}
 # Personal Windows format 1. Match the actual installed origin, including
 # the native slot used beneath the earlier private Workbench launcher.
 PERSONAL_READERS = {
@@ -52,7 +57,7 @@ PERSONAL_READERS = {
 COMPATIBLE_ORIGINS = (*PERSONAL_READERS, BASE, PREVIEW, *REPORT_PREVIEWS, *PR317, PRELAUNCH, PAIRED_PREVIEW,
                       CONTEXT_PREVIEW, PLAYBACK_PREVIEW, ATTRIBUTION_PREVIEW, FIELD_PREVIEW,
                       OUTLINE_PREVIEW, RECOVERY_PREVIEW, READER_PREVIEW, BRIEF_PREVIEW,
-                      "f11978c2924116983d6523c7b9305040fc83fd94")
+                      *RETEST_READERS)
 
 
 def revision(source):
@@ -77,6 +82,8 @@ def application(folder):
     path = folder / "app"
     pin = json.loads(clean(folder / "installed.json").read_bytes())
     require(package.verify(path) == pin, "damaged_installation")
+    if pin["revision"] in RETEST_READERS:
+        require(pin.get("tree") == RETEST_READERS[pin["revision"]], "damaged_installation")
     if pin["revision"] in PERSONAL_READERS:
         require(pin.get("tree") == PERSONAL_READERS[pin["revision"]], "damaged_installation")
     if pin["revision"] in PR317:
@@ -103,6 +110,9 @@ def application(folder):
         require(pin.get("tree") == BRIEF_TREE, "damaged_installation")
     evidence = json.loads(clean(folder / "evidence.json").read_bytes())
     require(evidence.get("launch_pin") == _launch_pin(folder), "runtime_changed")
+    if evidence.get("launch_pin") is not None:
+        from .recovery import runtime_record
+        runtime_record(folder, path)
     return path, pin["revision"]
 
 
@@ -303,7 +313,7 @@ class Controller:
     def reconcile_shutdown(self):
         # Only accessible under the exclusive installation and project leases.
         # Windows job objects kill children when their owning launcher dies.
-        from .runtime import _checkpoint, confirm_released
+        from .runtime import _checkpoint, confirm_children, confirm_released
         require(self._locked and self.state["live"] is True and not self.state["pending"], "shutdown_unconfirmed")
         current = self.active()
         with ExitStack() as stack:
@@ -322,27 +332,59 @@ class Controller:
                     and all(type(marker.get(key)) is list and len(marker[key]) <= 32
                             and all(type(port) is int and 0 < port < 65536 for port in marker[key])
                             for key in ("ports", "store_ports")), "shutdown_unconfirmed")
-            services = Stores(current)
-            services.reserve_ports = self._reserve_store_ports
-            with progress.stage("listeners"):
-                confirm_released(marker["ports"])
-            services.down()
-            with progress.stage("listeners"):
-                confirm_released(self.state["session"]["store_ports"])
-            self._save(session={**marker, "store_ports": []})
-            scheduler = current / "data/temporal.db"
-            with progress.stage("checkpoint"):
-                if scheduler.exists():
-                    _checkpoint(scheduler)
-                files(current / "data", sqlite=True)
-            try:
-                with progress.stage("reconcile"):
-                    fence = self._shutdown_fence(app, services.up(), identity)
-            finally:
+            # A durable acknowledgement is diagnostic only. Recheck every
+            # boundary, even after losing just the final pointer replacement.
+            with progress.recording(self._shutdown_phase):
+                with progress.stage("children"):
+                    confirm_children(marker.get("children", []))
+                services = Stores(current)
+                services.reserve_ports = self._reserve_store_ports
+                with progress.stage("listeners"):
+                    confirm_released(marker["ports"])
                 services.down()
-            with progress.stage("listeners"):
-                confirm_released(marker["ports"] + self.state["session"]["store_ports"])
-            self._save(live=False, session=None, recovery_only=fence)
+                with progress.stage("listeners"):
+                    confirm_released(self.state["session"]["store_ports"])
+                self._save(session={**self.state["session"], "store_ports": []})
+                scheduler = current / "data/temporal.db"
+                with progress.stage("checkpoint"):
+                    if scheduler.exists():
+                        _checkpoint(scheduler)
+                    files(current / "data", sqlite=True)
+                try:
+                    with progress.stage("reconcile"):
+                        fence = self._shutdown_fence(app, services.up(), identity)
+                finally:
+                    services.down()
+                with progress.stage("listeners"):
+                    confirm_released(marker["ports"] + self.state["session"]["store_ports"])
+            self._closed(fence)
+
+    def _track_children(self, job, pids):
+        from .runtime import _process_birth
+        require(job is not None and job.handle, "process_inventory")
+        marker = self.state["session"]
+        children = marker["children"].copy()
+        for pid in pids:
+            birth = _process_birth(pid, job=job)
+            if birth is not None and [pid, birth] not in children:
+                children.append([pid, birth])
+        require(len(children) <= 256, "process_inventory")
+        if children != marker["children"]:
+            self._save(session={**marker, "children": children})
+
+    def _shutdown_phase(self, name, state):
+        marker = self.state["session"]
+        phases = marker.get("phases", {}).copy()
+        row = {"state": state, "updated_ns": time.time_ns()}
+        if state != "begin":
+            row["started_ns"] = phases[name]["updated_ns"]
+        phases[name] = row
+        self._save(session={**marker, "phase": name, "phases": phases})
+
+    def _closed(self, fence):
+        marker = self.state["session"]
+        receipt = dict(slot=marker["slot"], phases=marker.get("phases", {}), closed_ns=time.time_ns())
+        self._save(live=False, session=None, recovery_only=fence, last_shutdown=receipt)
 
     def _reserve_store_ports(self, ports):
         self._reserve_ports(ports, "store_ports")
@@ -365,21 +407,29 @@ class Controller:
         self._save(pending=None, interrupted=pending)
 
     def rollback(self):
+        from .recovery import runtime_record, sha
         self._idle()
         require(not self.state["pending"] and self.state["previous"], "no_previous_version")
+        current = self.active()
         previous = generation(self.root, self.state["previous"])
-        oldapp, _ = application(previous)
         entry = self.state["latest_transition"]
-        baseline = verify(self._outside(Path(entry["backup"])), entry["fingerprint"])
-        # Never restore obsolete grants or accounting after a new write.
-        for folder, app in ((self.active(), application(self.active())[0]), (previous, oldapp)):
-            stores = Stores(folder)
-            try:
-                require(inventory(app, stores.up()) == baseline["inventory"], "newer_research")
-                require(files(folder / "data", sqlite=True) == baseline["data"], "newer_research")
-            finally:
-                stores.down()
-        with authority.writer(self.root, self.active()) as lease:
+        require(entry["key"] == current.name and current != previous, "stage_modified")
+        # A restored root may have fenced us since the upgrade. Acquire the
+        # project before even opening the stores and retain it through cutover.
+        with authority.writer(self.root, current) as lease:
+            require(authority.binding(current) == authority.binding(previous), "stale_project")
+            baseline = verify(self._outside(Path(entry["backup"])), entry["fingerprint"])
+            oldapp, origin = application(previous)
+            app, revision = application(current)
+            require(origin == baseline["revision"] and revision == entry["revision"]
+                    and sha(clean(current / "evidence.json")) == entry["evidence"]
+                    and sha(clean(app / package.MANIFEST)) == entry["manifest"], "stage_modified")
+            require(runtime_record(previous, oldapp) == baseline.get("launch_record"), "runtime_changed")
+            permitted = runtime_record(current, app, restored=baseline["launch_record"], backup=baseline)
+            require(runtime_record(current, app) == permitted, "runtime_changed")
+            self._compare(current, app, baseline)
+            self._compare(previous, oldapp, baseline)
+            authority.invalidate(current)
             lease["latest"] = None
             self._save(active=previous.name, previous=None, exposed=False, rolled_back=entry)
         record(self.root / "settings.json", json.loads((previous / "settings.json").read_bytes()))
@@ -399,7 +449,7 @@ class Controller:
 
     @contextmanager
     def _running(self, assets, browser=None):
-        from .runtime import Runtime, confirm_released
+        from .runtime import Runtime, confirm_children, confirm_released
         self._idle(opening=True)
         require(not self.state["pending"], "unfinished_stage")
         target = self.active()
@@ -414,7 +464,7 @@ class Controller:
         stores.reserve_ports = self._reserve_store_ports
         self._save(live=True, exposed=True, session={
             **identity,
-            "ports": [browser.server_port] if browser else [], "store_ports": []})
+            "ports": [browser.server_port] if browser else [], "store_ports": [], "children": []})
         runtime = None
         opened = False
         try:
@@ -422,6 +472,7 @@ class Controller:
                 config = stores.up()
             runtime = Runtime(target, app, assets, config)
             runtime.reserve_ports = self._reserve_ports
+            runtime.track_children = self._track_children
             self.runtime = runtime
             connection = runtime.start()
             if fence is not None:
@@ -433,6 +484,7 @@ class Controller:
                     runtime.stop()
                     runtime = Runtime(target, app, {**assets, "profile": "confined"}, config)
                     runtime.reserve_ports = self._reserve_ports
+                    runtime.track_children = self._track_children
                     self.runtime = runtime
                     connection = runtime.start()
                     require(not connection["generation_enabled"], "shutdown_unconfirmed")
@@ -444,23 +496,27 @@ class Controller:
 
             def recheck():
                 nonlocal fence
-                if not failures:
-                    fence = self._shutdown_fence(app, config, identity)
+                fence = self._shutdown_fence(app, config, identity)
 
-            for name, stop in (("stop_admissions", runtime.close_admissions if runtime else None),
-                               ("stop_browser", browser.close if browser else None),
-                               ("stop_services", runtime.stop if runtime else None),
-                               ("reconcile", recheck if opened and fence is not None else None),
-                               ("stop_stores", stores.down),
-                               ("listeners", lambda: confirm_released(self.state["session"]["ports"]
-                                                                      + self.state["session"]["store_ports"]))):
-                if stop:
-                    try:
-                        with progress.stage(name):
-                            stop()
-                    except Exception:
-                        failures.append(name)
+            steps = (("stop_admissions", runtime.close_admissions if runtime else None),
+                     ("stop_browser", browser.close if browser else None),
+                     ("stop_services", runtime.stop if runtime else None),
+                     ("children", lambda: confirm_children(self.state["session"]["children"])),
+                     ("reconcile", recheck if opened and fence is not None else None),
+                     ("stop_stores", stores.down),
+                     ("listeners", lambda: confirm_released(self.state["session"]["ports"]
+                                                           + self.state["session"]["store_ports"])))
+            with progress.recording(self._shutdown_phase):
+                for name, stop in steps:
+                    if name == "reconcile" and failures:
+                        continue
+                    if stop:
+                        try:
+                            with progress.stage(name):
+                                stop()
+                        except Exception:
+                            failures.append(name)
             if failures:
                 raise RuntimeError("cleanup_unconfirmed_" + "_".join(failures)) from None
-            self._save(live=False, session=None, recovery_only=fence)
+            self._closed(fence)
             progress.event("closed", "ok")

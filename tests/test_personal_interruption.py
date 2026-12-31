@@ -147,3 +147,65 @@ class InterruptedOwner(unittest.TestCase):
         self.store.down.assert_called_once()
         self.assertTrue(self.state()["live"])
         self.assertEqual(self.state()["recovery_only"], self.identity)
+
+    def test_live_child_blocks_even_without_a_listener_and_pid_reuse_is_safe(self):
+        state = self.state()
+        state["session"]["children"] = [[4321, 987654321]]
+        recovery.record(self.pointer, state)
+        with patch.object(runtime, "_process_birth", return_value=987654321) as born, \
+                patch.object(runtime.os, "kill") as kill:
+            with control.installation(self.root) as manager, self.assertRaisesRegex(ValueError, "child_running"):
+                manager.reconcile_shutdown()
+            self.assertEqual(self.state()["session"]["phases"]["children"]["state"], "failed")
+            self.store.down.assert_not_called()
+            self.listeners.assert_not_called()
+            self.probe.assert_not_called()
+            born.return_value = 987654322
+            self.reconcile()
+            kill.assert_not_called()
+
+    def test_missing_final_pointer_write_preserves_phases_and_requires_full_recheck(self):
+        self.reconcile()
+        self.probe.side_effect = None
+
+        def interrupt(path, value):
+            if value.get("live") is False:
+                raise OSError("lost final write")
+            recovery.record(path, value)
+
+        with control.installation(self.root) as manager, patch.object(control, "record", side_effect=interrupt), \
+                self.assertRaisesRegex(OSError, "lost final write"), manager.running({}):
+            pass
+        state = self.state()
+        self.assertTrue(state["live"])
+        for phase in ("stop_admissions", "stop_services", "stop_stores", "children", "listeners"):
+            row = state["session"]["phases"][phase]
+            self.assertEqual(row["state"], "ok")
+            self.assertGreaterEqual(row["updated_ns"], row["started_ns"])
+        notify = Mock()
+        with patch.object(actions, "Browser") as server, patch.object(actions, "settings") as settings, \
+                self.assertRaisesRegex(ValueError, "shutdown_unconfirmed"):
+            actions.perform("open", self.fields, notify, Event())
+        server.assert_not_called()
+        settings.assert_not_called()
+        notify.assert_any_call("native_slot", self.slot.name)
+        notify.assert_any_call("interrupted_phase", "listeners")
+        self.probe.reset_mock()
+        with control.installation(self.root) as manager:
+            manager.reconcile_shutdown()
+        self.probe.assert_called_once()
+        self.assertFalse(self.state()["live"])
+        self.assertEqual(self.state()["last_shutdown"]["slot"], self.slot.name)
+
+    def test_journal_error_cannot_skip_cleanup_or_approve_a_stop(self):
+        self.reconcile()
+        self.store.down.reset_mock()
+        self.listeners.reset_mock()
+        with control.installation(self.root) as manager, \
+                patch.object(manager, "_shutdown_phase", side_effect=OSError()), \
+                self.assertRaisesRegex(RuntimeError, "cleanup_unconfirmed_journal"), manager.running({}):
+            pass
+        self.service.stop.assert_called_once()
+        self.store.down.assert_called_once()
+        self.listeners.assert_called_once()
+        self.assertTrue(self.state()["live"])

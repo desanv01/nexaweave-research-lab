@@ -210,6 +210,27 @@ def _prelaunch_transition(body, before, after):
                     for name in _HISTORY))
 
 
+class ReaderMismatch(ValueError):
+    """Only the normalized reader digests may cross the desktop boundary."""
+
+    def __init__(self, source, target):
+        super().__init__("runtime_changed")
+        self.source, self.target = source, target
+
+
+def reader_preflight(original, current, backup=None):
+    """Pure compatibility check. Return the permitted launch identity, without writing."""
+    previous, installed = _portable_rows(original), _portable_rows(current)
+    if previous == installed:
+        return original
+    before, after = (hashlib.sha256("".join(rows).encode()).hexdigest()
+                     for rows in (previous, installed))
+    if backup is None or not _prelaunch_transition(backup, before, after):
+        raise ReaderMismatch(before, after)
+    # Only an explicitly reviewed prelaunch pair may adopt a different identity.
+    return current
+
+
 def runtime_record(generation, app, *, restored=None, backup=None):
     """Keep a launch identity across a relocation of the same verified overlay.
 
@@ -224,16 +245,7 @@ def runtime_record(generation, app, *, restored=None, backup=None):
             return current
         require(path.stat().st_size <= 8 << 20, "runtime_record")
         original = json.loads(path.read_bytes())
-    previous, installed = _portable_rows(original), _portable_rows(current)
-    if previous != installed:
-        # A new pre-launch installation must carry its own identity. Never
-        # relabel changed code with the previous runtime's launch record.
-        def digest(rows):
-            return hashlib.sha256("".join(rows).encode()).hexdigest()
-        require(restored is not None and backup is not None
-                and _prelaunch_transition(backup, digest(previous), digest(installed)), "runtime_changed")
-        return current
-    return original
+    return reader_preflight(original, current, backup if restored is not None else None)
 
 
 def snapshot(generation, app, revision, stores, folder):
@@ -275,6 +287,13 @@ def recover(generation, app, stores, folder, fingerprint):
         require(type(body["launch_record"]) is str, "runtime_record")
         original = runtime_record(generation, app, restored=body["launch_record"], backup=body)
         record(generation / "launch-record.json", original)
+    else:
+        # Older seals without a reader cannot prove native lineage. Preserve
+        # document recovery only when the full history exclusion is provable.
+        tables = body["inventory"]["tables"]
+        empty = hashlib.sha256(b"").hexdigest()
+        require(all(tables.get(name) == [0, empty] and type(tables[name][0]) is int
+                    for name in _DOCUMENT_ONLY), "runtime_record")
     require(shutil.disk_usage(generation).free > sum(v[0] for v in body["data"].values())
             + sum(v[0] for v in body["stores"].values()) + 128 * 1024**2, "restore_space")
     shutil.copytree(folder / "data", target, symlinks=True)
