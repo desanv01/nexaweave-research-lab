@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { JSDOM } from 'jsdom'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import { copyFor } from '../src/i18n/workbench.js'
+import { experimentPairwiseCopyFor } from '../src/i18n/experimentPairwise.js'
 import { experimentTables } from '../src/api/experimentComparison.js'
 const dom = new JSDOM('<!doctype html><html><body></body></html>')
 for (const name of ['window', 'document', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Document', 'ShadowRoot']) globalThis[name] = name === 'window' ? dom.window : dom.window[name]
@@ -45,6 +46,70 @@ function input(root, selector, value) { const el = root.querySelector(selector);
 function select(root, index) { root.querySelector('#experiment-member-' + index).click() }
 async function prepare(mounted) { mounted.root.querySelector('.catalog-load').click(); await settle(); select(mounted.root, 1); await settle(); select(mounted.root, 0); await settle(); input(mounted.root, '#experiment-comparison-title', malicious); await settle() }
 function submit(root) { root.querySelector('form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })) }
+test('Compare checks only setup on entry and offers saved experiments without a catalog', async () => {
+  for (const locale of ['en', 'zh', 'ms']) {
+    const calls = []
+    const text = experimentPairwiseCopyFor(locale)
+    const mounted = mount({ active: false, locale, onOpenControlled: () => calls.push('open'),
+      methods: { status: async () => { calls.push('status'); return { configured: false } },
+        catalog: async () => { calls.push('catalog'); return catalog() } } })
+    try {
+      await settle()
+      assert.deepEqual(calls, [])
+      mounted.props.active = true
+      await settle()
+      assert.equal(mounted.root.querySelector('.catalog-load'), null)
+      assert.equal(mounted.root.querySelector('.feedback').textContent, text.missing)
+      const button = mounted.root.querySelector('.controlled-history')
+      assert.equal(button.textContent, text.saved)
+      button.click()
+      mounted.props.locale = 'ms'
+      await settle()
+      assert.deepEqual(calls, ['status', 'open'])
+    } finally { mounted.cleanup() }
+  }
+})
+test('configured runs distinguish no completions, rejected setup, denied access and unavailable reads', async () => {
+  for (const [code, key] of [['experiment_binding_rejected', 'rejected'], ['experiment_access_denied', 'restricted'],
+    ['experiment_unavailable', 'temporary'], [null, 'empty']]) {
+    let reads = 0
+    const mounted = mount({ active: true, methods: { status: async () => ({ configured: true }),
+      catalog: async () => {
+        reads++
+        if (code) throw { code }
+        const data = catalog()
+        data.members[0].state = 'failed'
+        return data
+      } } })
+    try {
+      await settle()
+      assert.equal(reads, 0)
+      mounted.root.querySelector('.catalog-load').click()
+      await settle()
+      assert.equal(reads, 1)
+      assert.equal(mounted.root.querySelector('.feedback').textContent, experimentPairwiseCopyFor('en')[key])
+      assert.equal(mounted.root.querySelectorAll('.catalog-member').length, code ? 0 : 2)
+      assert.ok(mounted.root.querySelector('.controlled-history:enabled'))
+    } finally { mounted.cleanup() }
+  }
+})
+test('leaving Compare cancels a late setup reply and keeps the newer setup result', async () => {
+  let resolve, signal, calls = 0
+  const mounted = mount({ active: true, methods: { status: s => ++calls === 1
+    ? new Promise(r => { resolve = r; signal = s }) : Promise.resolve({ configured: false }) } })
+  try {
+    await settle()
+    mounted.props.active = false
+    await settle()
+    assert.equal(signal.aborted, true)
+    mounted.props.active = true
+    await settle()
+    resolve({ configured: true })
+    await settle()
+    assert.equal(mounted.root.querySelector('.catalog-load'), null)
+    assert.equal(mounted.root.querySelector('.feedback').textContent, experimentPairwiseCopyFor('en').missing)
+  } finally { mounted.cleanup() }
+})
 test('actual SFC makes no automatic requests on mount/connect/locale and uses labeled native controls', async () => {
   let calls = 0
   const mounted = mount({ connected: false, methods: { catalog: async () => { calls++; return catalog() } } })
@@ -208,11 +273,11 @@ test('failed comparison clears prior results and unavailable catalog recovery is
   const mounted = mount({ methods: { catalog: async () => { if (++loads === 1) throw { code: 'experiment_unavailable' }; return catalog() }, compare: async (payload, cat) => { if (++compares === 2) throw { code: 'experiment_unavailable' }; return result(cat, payload) } } })
   try {
     mounted.root.querySelector('.catalog-load').click(); await settle(); assert.equal(loads, 1)
-    assert.ok(mounted.root.textContent.includes(copyFor('en').experiments.unavailableHost)); assert.equal(mounted.root.querySelector('.catalog-member'), null)
+    assert.ok(mounted.root.textContent.includes(experimentPairwiseCopyFor('en').temporary)); assert.equal(mounted.root.querySelector('.catalog-member'), null)
     await prepare(mounted); submit(mounted.root); await settle(); assert.ok(mounted.root.querySelector('.comparison-result'))
     submit(mounted.root); await settle(); assert.equal(mounted.root.querySelector('.comparison-result'), null); assert.equal(compares, 2)
     mounted.props.locale = 'zh'; await settle(); assert.equal(loads, 2); assert.equal(compares, 2)
-    assert.ok(mounted.root.textContent.includes(copyFor('zh').experiments.unavailableHost))
+    assert.ok(mounted.root.textContent.includes(experimentPairwiseCopyFor('zh').temporary))
   } finally { mounted.cleanup() }
 })
 test('unknown/foreign result never displays and locale copy keys remain complete', async () => {

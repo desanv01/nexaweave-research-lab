@@ -26,6 +26,8 @@ const encoder = new TextEncoder()
 const idPattern = /^[A-Za-z0-9_-]{1,128}$/
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const hashPattern = /^[0-9a-f]{64}$/
+const experimentErrors = { experiment_not_configured: 409, experiment_binding_rejected: 409,
+  experiment_access_denied: 404, experiment_unavailable: 503 }
 const layers = ['source', 'assumption', 'inference', 'simulation', 'analysis']
 export const SERVER_CODES = new Set(['invalid_request', 'invalid_configuration', 'invalid_reply', 'not_found', 'evidence_unavailable', 'unauthorized', 'origin_denied', 'busy', 'tombstoned', 'conflict', 'timeout', 'transport_failure', 'result_too_large', 'limit_exceeded', 'inconsistent_graph', 'unsupported', 'empty_selection', 'internal_error', 'research_unavailable', 'research_deadline', 'research_busy', 'dossier_unavailable', 'dossier_deadline', 'dossier_busy'])
 export function localOrigin(value) {
@@ -535,7 +537,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       const sourcePaths = { sourceReview: 'review-pdf', sourceList: 'library', sourceGet: 'item', sourceRetain: 'retain', sourceRetainOriginal: 'retain-original', sourceOriginalMetadata: 'original-metadata', sourceOriginalRead: 'original', sourceOntologyLoad: 'ontology', sourceOntologySave: 'ontology' }
       const ingestionPaths = { ingestionPlan: 'plan', ingestionExecute: 'execute', ingestionStatus: 'operation' }
       const path = controlled ? `/api/native-launch/experiments/${current.graph}`
-        : checkpointRoute ? `/api/native-launch/${checkpointRoute}/${current.graph}` : native ? `/api/native-launch/${{ nativeLaunchPlan: 'plan', nativeLaunchForkPreview: 'fork-preview', nativeLaunchStart: 'start', nativeLaunchStatus: 'status', nativeLaunchCancel: 'cancel' }[method]}/${current.graph}` : preparation ? `/api/preparation/${current.graph}/${{ preparationPlan: 'plan', preparationStart: 'start', preparationStatus: 'status', preparationProfiles: 'profiles', preparationConfiguration: 'configuration' }[method]}` : population ? `/api/graph/population/${current.graph}/${method === 'populationPreview' ? 'preview' : 'export'}` : experiment ? `/api/experiments/${method === 'experimentCatalog' ? 'catalog' : 'compare'}` : ingestion ? `/api/source/ingestion/${ingestionPaths[method]}/${current.graph}${method === 'ingestionStatus' ? '/' + payload.operation_id : ''}` : source ? `/api/source/${sourcePaths[method]}/${current.graph}${['sourceGet', 'sourceOriginalMetadata', 'sourceOriginalRead'].includes(method) ? '/' + sourceRequest.source_revision : ''}` : `/api/graph/${paths[method]}/${current.graph}`
+        : checkpointRoute ? `/api/native-launch/${checkpointRoute}/${current.graph}` : native ? `/api/native-launch/${{ nativeLaunchPlan: 'plan', nativeLaunchForkPreview: 'fork-preview', nativeLaunchStart: 'start', nativeLaunchStatus: 'status', nativeLaunchCancel: 'cancel' }[method]}/${current.graph}` : preparation ? `/api/preparation/${current.graph}/${{ preparationPlan: 'plan', preparationStart: 'start', preparationStatus: 'status', preparationProfiles: 'profiles', preparationConfiguration: 'configuration' }[method]}` : population ? `/api/graph/population/${current.graph}/${method === 'populationPreview' ? 'preview' : 'export'}` : experiment ? `/api/experiments/${method === 'experimentStatus' ? 'status' : method === 'experimentCatalog' ? 'catalog' : 'compare'}` : ingestion ? `/api/source/ingestion/${ingestionPaths[method]}/${current.graph}${method === 'ingestionStatus' ? '/' + payload.operation_id : ''}` : source ? `/api/source/${sourcePaths[method]}/${current.graph}${['sourceGet', 'sourceOriginalMetadata', 'sourceOriginalRead'].includes(method) ? '/' + sourceRequest.source_revision : ''}` : `/api/graph/${paths[method]}/${current.graph}`
       // Fence before invoking fetch, including synchronous throws and lost replies.
       if (method === 'preparationStart') preparationStarted.add(payload.operation_id)
       if (method === 'nativeLaunchStart' || method === 'nativeLaunchCancel') nativeStarted.add(payload.launch_id)
@@ -554,7 +556,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       if (method === 'populationExport' && response.ok && !exportOk || comparisonExport && response.ok && !reportOk) fail()
       if (response.redirected || response.type === 'opaqueredirect' || (!exportOk && !reportOk && !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '')) || !response.body?.getReader) fail()
       const cap = controlled ? 2097152
-        : comparisonExport ? comparisonReportBytes : checkpointRoute ? 409600 : native ? 65664 : preparation ? 263168 : population ? 2097152 + (method === 'populationPreview' ? 1024 : 0) : experiment ? (method === 'experimentCatalog' ? 32768 : 524288) + 16384 : ingestion ? 263168 : (source || method === 'dossier' ? 4194304 : 2097152) + 1024
+        : comparisonExport ? comparisonReportBytes : checkpointRoute ? 409600 : native ? 65664 : preparation ? 263168 : population ? 2097152 + (method === 'populationPreview' ? 1024 : 0) : method === 'experimentStatus' ? 2048 : experiment ? (method === 'experimentCatalog' ? 32768 : 524288) + 16384 : ingestion ? 263168 : (source || method === 'dossier' ? 4194304 : 2097152) + 1024
       const length = response.headers.get('content-length')
       if (length && (!/^\d+$/.test(length) || Number(length) > cap)) fail('result_too_large')
       reader = response.body.getReader()
@@ -592,6 +594,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
       if (!obj(value) || typeof value.success !== 'boolean') fail()
       if (!response.ok || !value.success) {
         shape(value, 'success error'); shape(value.error, 'code')
+        if (experiment && typeof value.error.code !== 'string') fail()
         if (controlled && !value.success && !response.ok && NATIVE_LAUNCH_CODES.has(value.error.code) &&
             response.status === NATIVE_ERROR_STATUS[value.error.code]) fail(value.error.code)
         // Batch execution may only dispatch after a definitive missing status.
@@ -601,7 +604,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
               payload.schema_version !== 4 || !['ingestionPlan', 'ingestionExecute'].includes(method)) fail()
           fail('ontology_ineligible')
         }
-        if (value.success !== false || !(ontology ? Object.hasOwn(REVIEWED_ONTOLOGY_ERROR_STATUS, value.error.code) && response.status === REVIEWED_ONTOLOGY_ERROR_STATUS[value.error.code] : native ? NATIVE_LAUNCH_CODES.has(value.error.code) && response.status === NATIVE_ERROR_STATUS[value.error.code] : preparation ? PREPARATION_CODES.has(value.error.code) : SERVER_CODES.has(value.error.code) || experiment && response.status === 503 && value.error.code === 'experiment_unavailable' || (source || ingestion) && ['source_unavailable', 'source_denied', 'outcome_unknown', 'cancelled', 'uncertain', 'model_calls_disabled', 'budget_denied'].includes(value.error.code))) fail()
+        if (value.success !== false || !(ontology ? Object.hasOwn(REVIEWED_ONTOLOGY_ERROR_STATUS, value.error.code) && response.status === REVIEWED_ONTOLOGY_ERROR_STATUS[value.error.code] : native ? NATIVE_LAUNCH_CODES.has(value.error.code) && response.status === NATIVE_ERROR_STATUS[value.error.code] : preparation ? PREPARATION_CODES.has(value.error.code) : SERVER_CODES.has(value.error.code) || experiment && Object.hasOwn(experimentErrors, value.error.code) && response.status === experimentErrors[value.error.code] || (source || ingestion) && ['source_unavailable', 'source_denied', 'outcome_unknown', 'cancelled', 'uncertain', 'model_calls_disabled', 'budget_denied'].includes(value.error.code))) fail()
         if (['unauthorized', 'origin_denied'].includes(value.error.code)) disconnect()
         fail(value.error.code)
       }
@@ -640,6 +643,10 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
         result = await guarded(validateRestoredPreparationResult(value.data, { graph: current.graph, payload, ...preparationContext }))
       } else if (preparation) {
         result = await guarded(validatePreparationResult(value.data, { graph: current.graph, payload, ...preparationContext, planning: method === 'preparationPlan' }))
+      } else if (method === 'experimentStatus') {
+        shape(value.data, 'configured')
+        if (response.status !== 200 || typeof value.data.configured !== 'boolean') fail()
+        result = value.data
       } else if (experiment) {
         try { result = method === 'experimentCatalog' ? validateExperimentCatalog(value.data) : validateExperimentComparison(value.data, experimentRequest.catalog, experimentRequest.payload) } catch { fail('invalid_reply') }
       } else if (population) {
@@ -729,7 +736,8 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     sourceOriginalRead: (payload, options) => request('sourceOriginalRead', payload, undefined, options),
     sourceOntologyLoad: (known, project) => request('sourceOntologyLoad', undefined, { known, project }),
     sourceOntologySave: (payload, known, project) => request('sourceOntologySave', payload, { known, project }),
-    experimentCatalog: () => request('experimentCatalog'),
+    experimentStatus: signal => request('experimentStatus', undefined, undefined, { signal, monitor: true }),
+    experimentCatalog: signal => request('experimentCatalog', undefined, undefined, { signal }),
     experimentCompare: (payload, catalog) => request('experimentCompare', payload, catalog),
     experimentDownload: (payload, catalog, known, signal) => request('experimentDownload', payload, { catalog, known }, { signal }),
     experimentCitedReport: (payload, catalog, known, signal) => request('experimentCitedReport', payload, { catalog, known }, { signal }),

@@ -6,10 +6,14 @@ import { citedComparisonAttachment, citedComparisonReportFilename, citedComparis
 import { copyFor } from '../../i18n/workbench.js'
 import { experimentPairwiseCopyFor } from '../../i18n/experimentPairwise.js'
 import { mayDeliver } from '../../api/access14.js'
-const props = defineProps({ methods: { type: Object, required: true }, connected: Boolean, busy: Boolean, resetVersion: Number, cancelVersion: Number, locale: { type: String, default: 'en' } })
+const props = defineProps({ methods: { type: Object, required: true }, connected: Boolean, busy: Boolean,
+  active: { type: Boolean, default: undefined }, resetVersion: Number, cancelVersion: Number,
+  locale: { type: String, default: 'en' } })
+defineEmits(['open-controlled'])
 const copy = computed(() => copyFor(props.locale).experiments)
 const exportCopy = computed(() => copyFor(props.locale).exports)
 const pairCopy = computed(() => experimentPairwiseCopyFor(props.locale))
+const errorText = key => pairCopy.value[key] || copy.value[key] || copy.value.failed
 const catalog = ref(null), selected = ref([]), title = ref(''), result = ref(null), pending = ref(false), message = ref(''), error = ref('')
 const pairIndex = ref(0)
 const feedback = ref(null), resultsPanel = ref(null)
@@ -19,7 +23,10 @@ const downloadPending = computed(() => ['download', 'downloadCited'].includes(re
 const conclusion = computed(() => citedReport.value?.pairs[pairIndex.value]?.conclusion)
 let comparisonRequest = null, downloadOwner = null, ownedUrl = null, cleanupTimer = null
 let generation = 0
-const disabled = computed(() => !props.connected || props.busy || pending.value || reportPending.value !== '')
+const setup = ref('unchecked')
+let readOwner = null
+const configured = computed(() => setup.value === 'ready' || !props.methods.status)
+const disabled = computed(() => !props.connected || props.active === false || props.busy || pending.value || reportPending.value !== '')
 const bytes = computed(() => new TextEncoder().encode(title.value).length)
 const titleInvalid = computed(() => title.value !== '' && (bytes.value > 160 || !title.value.trim() || /[\u0000-\u001f\u007f]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(title.value)))
 const ordered = computed(() => catalog.value?.members.filter(m => selected.value.includes(m.member_id)).map(m => m.member_id) || [])
@@ -27,7 +34,13 @@ const comparisonPlatforms = computed(() => ['twitter', 'reddit'].filter(platform
   result.value?.members.every(member => member.platforms.includes(platform))
 ))
 const valid = computed(() => { try { experimentSelection({ version: 1, title: title.value, member_ids: ordered.value }, catalog.value); return true } catch { return false } })
-const statusText = computed(() => pending.value ? copy.value.working : error.value ? copy.value[error.value] || copy.value.failed : copy.value[message.value] || copy.value.idle)
+const statusText = computed(() => {
+  if (pending.value) return setup.value === 'checking' ? pairCopy.value.checking : copy.value.working
+  if (error.value) return errorText(error.value)
+  if (message.value === 'loaded' && !catalog.value.members.some(member => member.state === 'completed')) return pairCopy.value.empty
+  if (message.value) return copy.value[message.value]
+  return props.connected && props.methods.status ? pairCopy.value[setup.value] : copy.value.idle
+})
 const metricText = value => value === null ? copy.value.unavailable : String(value)
 const stateText = state => copy.value.states[state] || copy.value.unavailable
 const membersById = computed(() => new Map(result.value?.members.map(member => [member.member_id, member])))
@@ -67,8 +80,24 @@ function clearDownload() {
   revokeDownload()
 }
 function clearResult() { clearDownload(); comparisonRequest = null; result.value = null; citedReport.value = null; pairIndex.value = 0 }
-function clear() { generation++; clearResult(); catalog.value = null; selected.value = []; title.value = ''; pending.value = false; message.value = ''; error.value = '' }
-watch(() => [props.connected, props.resetVersion], clear, { flush: 'sync' })
+function clear() {
+  generation++
+  readOwner?.abort()
+  readOwner = null
+  clearResult()
+  catalog.value = null
+  selected.value = []
+  title.value = ''
+  pending.value = false
+  message.value = error.value = ''
+}
+// The journey has a distinct Compare screen. The legacy all-panels view
+// keeps the setup check explicit so connecting never starts unrelated reads.
+watch(() => [props.connected, props.resetVersion, props.active], () => {
+  clear()
+  setup.value = 'unchecked'
+  if (props.active && props.connected && props.methods.status && !props.busy) checkSetup()
+}, { immediate: true })
 watch([title, selected], () => { generation++; clearResult(); error.value = ''; message.value = catalog.value ? 'loaded' : ''; pending.value = false }, { deep: true, flush: 'sync' })
 watch(() => props.cancelVersion, () => {
   const previous = reportPending.value
@@ -84,21 +113,53 @@ function errorKey(code) {
   if (['invalid_reply', 'result_too_large'].includes(code)) return 'invalidReply'
   if (['unauthorized', 'origin_denied', 'source_denied', 'tombstoned'].includes(code)) return 'denied'
   if (code === 'cancelled') return 'cancelled'
-  if (code === 'experiment_unavailable') return 'unavailableHost'
+  if (code === 'experiment_not_configured') return 'missing'
+  if (code === 'experiment_binding_rejected') return 'rejected'
+  if (code === 'experiment_access_denied') return 'restricted'
+  if (['experiment_unavailable', 'busy', 'deadline', 'timeout', 'transport_failure', 'evidence_unavailable'].includes(code)) return 'temporary'
   return 'failed'
 }
+function lostAccess(code) {
+  const key = errorKey(code)
+  if (!['missing', 'rejected', 'restricted', 'denied'].includes(key)) return false
+  clear()
+  setup.value = 'unchecked'
+  error.value = key
+  return true
+}
+async function checkSetup() {
+  if (disabled.value || !props.methods.status) return
+  clear()
+  const epoch = ++generation
+  const owner = readOwner = new AbortController()
+  pending.value = true
+  setup.value = 'checking'
+  try {
+    const answer = await props.methods.status(owner.signal)
+    if (epoch !== generation || !props.connected) return
+    setup.value = answer.configured ? 'ready' : 'missing'
+  } catch (e) {
+    if (epoch === generation && props.connected) {
+      setup.value = 'unchecked'
+      error.value = errorKey(e.code)
+    }
+  } finally {
+    if (epoch === generation) { readOwner = null; pending.value = false }
+  }
+}
 async function load() {
-  if (disabled.value) return
+  if (disabled.value || !configured.value) return
   // Clear the old window before refresh; no stale result or selection survives.
   clear()
   const epoch = ++generation
+  const owner = readOwner = new AbortController()
   pending.value = true
   try {
-    const admitted = validateExperimentCatalog(await props.methods.catalog())
+    const admitted = validateExperimentCatalog(await props.methods.catalog(owner.signal))
     if (epoch !== generation || !props.connected) return
     catalog.value = JSON.parse(JSON.stringify(admitted)); message.value = 'loaded'
-  } catch (e) { if (epoch === generation && props.connected) error.value = errorKey(e.code) }
-  finally { if (epoch === generation) pending.value = false }
+  } catch (e) { if (epoch === generation && props.connected && !lostAccess(e.code)) error.value = errorKey(e.code) }
+  finally { if (epoch === generation) { readOwner = null; pending.value = false } }
 }
 async function compare() {
   if (disabled.value || !catalog.value) return
@@ -115,7 +176,11 @@ async function compare() {
     result.value = JSON.parse(JSON.stringify(admitted)); message.value = 'completed'
     await nextTick(); if (epoch === generation) resultsPanel.value?.focus()
   } catch (e) {
-    if (epoch === generation && props.connected) { error.value = errorKey(e.code); await nextTick(); feedback.value?.focus() }
+    if (epoch === generation && props.connected) {
+      if (!lostAccess(e.code)) error.value = errorKey(e.code)
+      await nextTick()
+      if (props.active !== false && props.connected) feedback.value?.focus()
+    }
   } finally { if (epoch === generation) pending.value = false }
 }
 async function requestReport(kind) {
@@ -160,6 +225,7 @@ async function requestReport(kind) {
     cleanupTimer = setTimeout(revokeDownload, 1000)
   } catch (e) {
     if (current()) {
+      if (lostAccess(e?.code)) return
       revokeDownload()
       const status = showCitations ? citationFeedback : downloadFeedback
       status.value = errorKey(e?.code)
@@ -177,9 +243,17 @@ async function requestReport(kind) {
 </script>
 <template>
   <section class="experiment-comparison" aria-labelledby="experiment-title">
-    <div class="section-heading"><div><h2 id="experiment-title">{{ copy.title }}</h2><p>{{ copy.intro }}</p></div><button type="button" class="catalog-load" :disabled="disabled" @click="load">{{ copy.load }}</button></div>
-    <p class="help">{{ copy.authority }}</p>
+    <div class="section-heading">
+      <div><h2 id="experiment-title">{{ copy.title }}</h2><p v-if="configured">{{ copy.intro }}</p></div>
+      <button v-if="configured" type="button" class="catalog-load" :disabled="disabled" @click="load">{{ copy.load }}</button>
+      <button v-else-if="setup !== 'missing'" type="button" class="catalog-check" :disabled="disabled" @click="checkSetup">{{ pairCopy.check }}</button>
+    </div>
+    <p v-if="configured" class="help">{{ copy.authority }}</p>
     <p ref="feedback" class="feedback" tabindex="-1" role="status" aria-live="polite" aria-atomic="true">{{ statusText }}</p>
+    <div v-if="connected">
+      <button type="button" class="controlled-history" :disabled="disabled" @click="$emit('open-controlled')">{{ pairCopy.saved }}</button>
+      <p class="help">{{ pairCopy.hintSaved }}</p>
+    </div>
     <template v-if="catalog">
       <dl class="catalog-identity"><div><dt>{{ copy.project }}</dt><dd class="mono">{{ catalog.project_id }}</dd></div><div><dt>{{ copy.revision }}</dt><dd>{{ catalog.project_revision }}</dd></div></dl>
       <details class="catalog-provenance"><summary>{{ copy.cohort }}</summary><dl><dt>{{ copy.cohortDigest }}</dt><dd class="mono">{{ catalog.cohort_manifest_digest }}</dd><dt>{{ copy.publicDigest }}</dt><dd class="mono">{{ catalog.public_projection_digest }}</dd></dl><p>{{ copy.fingerprints }}</p></details>
@@ -253,7 +327,7 @@ async function requestReport(kind) {
           </select>
         </label>
         <button v-if="methods.citations" ref="citationButton" class="citation-request" type="button" :disabled="disabled" @click="requestReport('citations')">{{ pairCopy.loadCitations }}</button>
-        <p v-if="reportPending === 'citations' || citationFeedback" class="citation-feedback" role="status" aria-live="polite">{{ reportPending === 'citations' ? copy.working : copy[citationFeedback] }}</p>
+        <p v-if="reportPending === 'citations' || citationFeedback" class="citation-feedback" role="status" aria-live="polite">{{ reportPending === 'citations' ? copy.working : errorText(citationFeedback) }}</p>
         <section v-if="conclusion" class="cited-conclusion" aria-labelledby="experiment-cited-conclusion">
           <h5 id="experiment-cited-conclusion">{{ pairCopy.conclusion }}</h5>
           <p class="citation-direction">{{ pairCopy.directions[conclusion.direction] }}</p>
@@ -299,7 +373,7 @@ async function requestReport(kind) {
       <footer v-if="methods.download || methods.citations" class="comparison-download">
         <button v-if="methods.download" ref="downloadButton" type="button" :disabled="disabled" @click="requestReport('download')">{{ exportCopy.json }}</button>
         <button v-if="methods.citations" ref="citedDownloadButton" class="cited-download" type="button" :disabled="disabled" @click="requestReport('downloadCited')">{{ pairCopy.downloadCitedJson }}</button>
-        <p role="status" aria-live="polite">{{ downloadPending ? copy.working : downloadFeedback && (downloadFeedback === 'requested' || downloadFeedback === 'failed' ? exportCopy[downloadFeedback] : copy[downloadFeedback]) }}</p>
+        <p role="status" aria-live="polite">{{ downloadPending ? copy.working : downloadFeedback && (downloadFeedback === 'requested' || downloadFeedback === 'failed' ? exportCopy[downloadFeedback] : errorText(downloadFeedback)) }}</p>
       </footer>
     </section>
   </section>

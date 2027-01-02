@@ -6,7 +6,7 @@ import math
 import statistics
 import time
 
-from nexaweave_execution.native_run_contracts import NativeRunReceipt, RunState
+from nexaweave_execution.native_run_contracts import NativeRunDenied, NativeRunReceipt, RunState
 from nexaweave_execution.native_run_store import NativeRunStore
 
 try:
@@ -40,12 +40,19 @@ def _record_value(record):
         "receipt": None if record.receipt is None else record.receipt.to_wire()}
 
 
+class ExperimentAccessDenied(ExperimentError):
+    """Keep the CLI error contract while distinguishing denial from store outages."""
+
+    def __init__(self):
+        super().__init__("authority_unavailable")
+
+
 def _authorized(store, principal, member):
     try:
         record = store.get(principal, member.request.run_id)
         if (record.request != member.request or record.fingerprint != member.request.fingerprint
                 or record.state not in tuple(RunState)):
-            raise ExperimentError("authority_unavailable")
+            raise ExperimentAccessDenied()
         terminal = record.state in (RunState.completed, RunState.failed, RunState.cancelled)
         if terminal:
             receipt = NativeRunReceipt.from_wire(record.receipt)
@@ -58,6 +65,8 @@ def _authorized(store, principal, member):
         elif record.receipt is not None:
             raise ExperimentError("authority_unavailable")
         return record
+    except (NativeRunDenied, ExperimentAccessDenied):
+        raise ExperimentAccessDenied() from None
     except Exception:
         raise ExperimentError("authority_unavailable") from None
 

@@ -48,6 +48,9 @@ def host(monkeypatch, tmp_path):
 
 def test_catalog_comparison_and_health(host):
     app, client, facade, auth, _, _ = host
+    response = client.get('/api/experiments/status', headers=auth)
+    assert response.status_code == 200 and response.json == {'success': True, 'data': {'configured': True}}
+    assert response.headers['Cache-Control'] == 'no-store' and not facade.calls
     response = client.get('/api/experiments/catalog', headers=auth)
     assert response.status_code == 200
     assert response.json['data']['project_id'] == PROJECT
@@ -60,6 +63,12 @@ def test_catalog_comparison_and_health(host):
 
 
 @pytest.mark.parametrize('method,path,options,status', [
+    ('GET', '/api/experiments/status', {'headers': {}}, 401),
+    ('GET', '/api/experiments/status', {'headers': {'Origin': 'https://foreign.example'}}, 403),
+    ('POST', '/api/experiments/status', {}, 405),
+    ('HEAD', '/api/experiments/status', {}, 400),
+    ('GET', '/api/experiments/status?project=other', {}, 400),
+    ('GET', '/api/experiments/status', {'data': b'{}'}, 400),
     ('GET', '/api/experiments/catalog', {'headers': {}}, 401),
     ('GET', '/api/experiments/catalog', {'headers': {'Origin': 'https://foreign.example'}}, 403),
     ('POST', '/api/experiments/catalog', {}, 405),
@@ -123,11 +132,22 @@ def test_bad_optional_config_only_disables_experiments(host, monkeypatch, config
         monkeypatch.setenv('KNOWLEDGE_EXPERIMENT_MANIFEST_SHA256', PIN.upper())
     else:
         monkeypatch.setenv('KNOWLEDGE_EXPERIMENT_MANIFEST', 'relative.json')
-    app = create_app(config_class)
+    app = create_app(config_class, experiment_facade=facade)
     client = app.test_client()
     assert client.get('/health').status_code == 200
-    assert client.get('/api/experiments/catalog', headers=auth).json == {'success': False, 'error': {'code': 'experiment_unavailable'}}
-    assert client.get('/api/experiments/catalog', headers=auth).status_code == 503
+    # A later environment change cannot activate or replace a captured binding.
+    monkeypatch.setenv('KNOWLEDGE_EXPERIMENT_MANIFEST_SHA256', PIN)
+    monkeypatch.setenv('KNOWLEDGE_EXPERIMENT_MANIFEST', str(Path.cwd()/'foreign.json'))
+    code = 'experiment_not_configured' if config == 'absent' else 'experiment_binding_rejected'
+    failure = {'success': False, 'error': {'code': code}}
+    status = client.get('/api/experiments/status', headers=auth)
+    if config == 'absent':
+        assert status.status_code == 200 and status.json == {'success': True, 'data': {'configured': False}}
+    else:
+        assert status.status_code == 409 and status.json == failure
+    for response in (client.get('/api/experiments/catalog', headers=auth),
+                     client.post('/api/experiments/compare', headers=auth, json=selector())):
+        assert response.status_code == 409 and response.json == failure
     assert not facade.calls
 
 
@@ -136,6 +156,7 @@ def test_nonresearch_modes_omit_experiment_routes(host, monkeypatch):
     monkeypatch.setenv('NEXAWEAVE_APP_MODE', 'graphiti_readonly')
     app = create_app(config_class, experiment_facade=facade)
     assert app.test_client().get('/api/experiments/catalog', headers=auth).status_code == 404
+    assert app.test_client().get('/api/experiments/status', headers=auth).status_code == 404
     assert not facade.calls
 
 

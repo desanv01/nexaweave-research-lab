@@ -145,7 +145,7 @@ async function run(query, context = {}, format) {
         declaration = null
       }
     }
-    notice.value = format ? 'verified' : 'loaded'
+    notice.value = format ? 'verified' : query.action === 'list' && !saved.value.plans.length ? 'noPlans' : 'loaded'
   } catch (error) {
     if (owner !== pending.value) return
     clearPlan()
@@ -267,6 +267,7 @@ async function verify() {
       </template>
       <template v-else>
         <h3>{{ plan.title }} · {{ t[plan.factor] }}</h3>
+        <p v-if="!plan.members.some(member => member.state === 'completed')">{{ t.noRuns }}</p>
         <p>{{ plan.platforms.join(' + ') }} · {{ t.native.revision }} {{ plan.project_revision }}</p>
         <p>{{ t.planRevision }} <code>{{ plan.revision }}</code></p>
         <strong>{{ t.native.ceiling }} · {{ plan.ceiling_microusd }}</strong>
@@ -327,6 +328,7 @@ async function verify() {
           <button type="button" class="cx-swap" :disabled="locked" @click="swap">{{ t.swap }}</button>
           <button type="button" class="cx-compare primary" :disabled="locked || !compatible" @click="compare()">{{ t.compare }}</button>
         </div>
+        <p v-if="!plan.reports.length">{{ t.noReports }}</p>
         <section v-if="plan.reports.length">
           <h4>{{ t.historyReports }}</h4>
           <div v-if="plan.more_reports">

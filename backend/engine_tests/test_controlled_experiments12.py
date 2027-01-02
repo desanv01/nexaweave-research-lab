@@ -71,12 +71,15 @@ async def _browser(app, token, site, graph, key, phase, digest):
     proof = json.loads(result.stdout)
     assert proof['phase'] == phase and proof['closed'] is True and proof['digest'] == digest
     print('controlled-browser', json.dumps(proof), flush=True)
+    return proof['swap']
 
 
 @pytest.mark.parametrize('case', ['twitter', 'reddit', 'paired', 'live', 'seeds', 'horizon'])
 async def test_controlled_experiment(factory, tmp_path, monkeypatch, case):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv('NEXAWEAVE_APP_MODE', 'research_local')
+    monkeypatch.delenv('KNOWLEDGE_EXPERIMENT_MANIFEST', raising=False)
+    monkeypatch.delenv('KNOWLEDGE_EXPERIMENT_MANIFEST_SHA256', raising=False)
     migrate_all(factory)
     for _ in range(2):
         with factory() as db:
@@ -225,7 +228,7 @@ async def test_controlled_experiment(factory, tmp_path, monkeypatch, case):
                 follow = await action('report', **dict(query, question='followup', parent_revision=report['digest']))
                 assert follow['parent_revision'] == report['digest']
                 if browser:
-                    await _browser(app, token, site, graph, key, 'compare', report['digest'])
+                    reversed_digest = await _browser(app, token, site, graph, key, 'compare', report['digest'])
                 if case == 'twitter':
                     cancelled = await post(dict(request, experiment_id=str(uuid4())))
                     stopped = await post(dict(action='cancel', experiment_id=cancelled['experiment_id'],
@@ -241,7 +244,7 @@ async def test_controlled_experiment(factory, tmp_path, monkeypatch, case):
         assert (await action('read', digest=report['digest'])) == report
         assert (await action('read', digest=follow['digest'])) == follow
         if browser:
-            await _browser(app, token, site, graph, key, 'restart', report['digest'])
+            assert await _browser(app, token, site, graph, key, 'restart', report['digest']) == reversed_digest
         assert cold.budget.status('owner', prep.account_id) == balance
         if case == 'twitter':
             # The final slot was still omitted in the first report. Even a

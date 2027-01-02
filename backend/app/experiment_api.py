@@ -6,6 +6,7 @@ from flask import Response, jsonify, request
 from .services.native_experiment_http_client import (MAX_REQUEST, MAX_RESULT, OVERHEAD,
     encoded, digest, payload, catalog, comparison, _json_object)
 from .services.native_experiment_http_facade import ExperimentSettings, NativeExperimentFacade
+from .services.knowledge_reader import KnowledgeReadError
 
 
 _REPORT_MEDIA_TYPE = 'application/vnd.nexaweave.comparison-report+json'
@@ -84,6 +85,7 @@ def _comparison_report(comp, cat, *, version=1):
 
 def register_experiment_routes(app, settings, *, experiment_facade=None):
     binding = ExperimentSettings.capture(settings)
+    specified = ExperimentSettings.specified()
     facade = experiment_facade
     lock = threading.Lock()
 
@@ -100,7 +102,7 @@ def register_experiment_routes(app, settings, *, experiment_facade=None):
     def call(method):
         nonlocal facade
         try:
-            if (request.method != ('GET' if method == 'catalog' else 'POST') or request.query_string
+            if (request.method != ('POST' if method == 'compare' else 'GET') or request.query_string
                     or request.headers.get('Transfer-Encoding') is not None
                     or request.headers.get('Content-Encoding') is not None):
                 raise ValueError
@@ -109,7 +111,7 @@ def register_experiment_routes(app, settings, *, experiment_facade=None):
                     not lengths[0].isascii() or not lengths[0].isdecimal()
                     or str(int(lengths[0])) != lengths[0])):
                 raise ValueError
-            if method == 'catalog':
+            if method != 'compare':
                 if request.content_length not in (None, 0) or request.stream.read(1):
                     raise ValueError
                 value = {}
@@ -121,9 +123,18 @@ def register_experiment_routes(app, settings, *, experiment_facade=None):
                 if len(raw) != request.content_length:
                     raise ValueError
                 value = _json_object(raw)
-            payload(method, value)
+            if method != 'status':
+                payload(method, value)
         except Exception:
             return failure('invalid_request', 400)
+        # This protected hint checks only the settings frozen at registration.
+        # Never read a manifest or enumerate a run to answer a setup question.
+        if binding is None and specified:
+            return failure('experiment_binding_rejected', 409)
+        if method == 'status':
+            return jsonify({'success': True, 'data': {'configured': binding is not None}})
+        if binding is None:
+            return failure('experiment_not_configured', 409)
         try:
             with lock:
                 if facade is None:
@@ -149,8 +160,15 @@ def register_experiment_routes(app, settings, *, experiment_facade=None):
             if len(raw) > MAX_RESULT+OVERHEAD:
                 raise ValueError
             return Response(raw, content_type='application/json')
+        except KnowledgeReadError as error:
+            if error.code == 'experiment_access_denied':
+                return failure('experiment_access_denied', 404)
+            if error.code == 'experiment_binding_rejected':
+                return failure('experiment_binding_rejected', 409)
+            return failure('experiment_unavailable', 503)
         except Exception:
             return failure('experiment_unavailable', 503)
 
+    app.add_url_rule('/api/experiments/status', 'experiment_status', lambda: call('status'), methods=['GET'])
     app.add_url_rule('/api/experiments/catalog', 'experiment_catalog', lambda: call('catalog'), methods=['GET'])
     app.add_url_rule('/api/experiments/compare', 'experiment_compare', lambda: call('compare'), methods=['POST'])

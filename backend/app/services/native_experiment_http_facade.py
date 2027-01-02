@@ -19,6 +19,11 @@ class ExperimentSettings:
     manifest_sha256: str
     environment: tuple
 
+    @staticmethod
+    def specified():
+        return any(name in os.environ for name in (
+            'KNOWLEDGE_EXPERIMENT_MANIFEST', 'KNOWLEDGE_EXPERIMENT_MANIFEST_SHA256'))
+
     @classmethod
     def capture(cls, settings):
         try:
@@ -59,10 +64,10 @@ class NativeExperimentFacade:
                 b.python, str(Path(__file__).with_name('native_experiment_http_child.py')),
                 timeout_seconds=90, child_environment=dict(b.environment)))
             response = reply(client.call(encoded(envelope)), envelope)
-            if not response['ok']:
-                raise ValueError
-            return response['result']
         except Exception:
             raise KnowledgeReadError('experiment_unavailable') from None
         finally:
             self._lock.release()
+        if not response['ok']:
+            raise KnowledgeReadError(response['error']['code'])
+        return response['result']

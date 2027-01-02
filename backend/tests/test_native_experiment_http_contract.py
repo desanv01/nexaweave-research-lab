@@ -12,6 +12,7 @@ from app.services.native_experiment_http_client import (CAT_MEMBER, FLAGS,
     TABLES, MAX_REQUEST, NativeExperimentProcessClient, aggregates, catalog,
     comparison, digest, encoded, payload, project_native, reply, request_value, seed)
 from app.services.native_experiment_http_facade import ExperimentSettings, NativeExperimentFacade
+from app.services.knowledge_reader import KnowledgeReadError
 from app.services.knowledge_transport import KnowledgeInvalidRequest, KnowledgeTransportFailure
 
 PROJECT = str(UUID(int=11))
@@ -187,6 +188,25 @@ def test_literal_config_capture_and_allowlisted_environment(monkeypatch, tmp_pat
     f = NativeExperimentFacade(settings, binding=binding, client_factory=Client)
     assert f.execute('compare', selector())['comparison']['title'] == selector()['title']
     assert len(calls) == 1 and calls[0]['scope']['manifest_sha256'] == PIN
+
+
+@pytest.mark.parametrize('code', ['experiment_binding_rejected', 'experiment_access_denied',
+                                  'experiment_unavailable', 'private_error'])
+def test_child_failure_is_allowlisted_and_bound_to_request(code):
+    calls = []
+    binding = ExperimentSettings('python', PROJECT, PIN, ())
+
+    class Client:
+        def call(self, raw):
+            request = request_value(raw)
+            calls.append(request['request_id'])
+            return encoded({'version': 1, 'request_id': request['request_id'], 'ok': False, 'error': {'code': code}})
+
+    facade = NativeExperimentFacade(None, binding=binding, client_factory=Client)
+    with pytest.raises(KnowledgeReadError) as error:
+        facade.execute('catalog', {})
+    assert error.value.code == ('experiment_unavailable' if code == 'private_error' else code)
+    assert len(calls) == 1
 
 
 def test_redacted_failure_no_retry(monkeypatch):

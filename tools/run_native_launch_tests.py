@@ -249,6 +249,16 @@ def main() -> int:
                 parser.error('explicit disposable Neo4j fixture required')
             env.update(KNOWLEDGE_INTEGRATION='1', KNOWLEDGE_TEST_PASSWORD=os.environ['KNOWLEDGE_TEST_PASSWORD'],
                        KNOWLEDGE_NEO4J_URI='bolt://127.0.0.1:17687', KNOWLEDGE_NEO4J_USER='neo4j')
+            if mode == 'controlled' and os.environ.get('NEXAWEAVE_CONTROLLED_BROWSER') == '1':
+                build = ROOT / 'frontend' / 'dist'
+                if not (build / 'index.html').is_file() or build.resolve() != build:
+                    parser.error('build the local Workbench before the controlled browser case')
+                env.update(NEXAWEAVE_CONTROLLED_BROWSER='1', NEXAWEAVE_EXPERIMENT_BUILD=str(build))
+                browser = os.environ.get('NEXAWEAVE_EXPERIMENT_CHROMIUM')
+                if browser:
+                    if not Path(browser).is_absolute() or not Path(browser).is_file():
+                        parser.error('expected the absolute path to Chromium')
+                    env['NEXAWEAVE_EXPERIMENT_CHROMIUM'] = browser
         if mode not in ('unit', 'fixture'):
             from psycopg.conninfo import make_conninfo
             env.update(PROJECT_STORE_POSTGRES_INTEGRATION='1', KNOWLEDGE_POSTGRES_INTEGRATION='1',

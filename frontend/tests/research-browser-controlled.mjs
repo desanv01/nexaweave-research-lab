@@ -60,7 +60,19 @@ async function connect() {
   await page.locator('#bearer-token').press('Enter')
   await page.locator('.graph-overview').waitFor()
   assert.equal(await page.locator('#bearer-token').inputValue(), '')
-  await panel.locator(':scope > summary').press('Enter')
+  step = 'comparison setup'
+  const comparePanel = page.locator('.experiment-comparison')
+  const [status] = await Promise.all([
+    page.waitForResponse(r => r.url() === origin + '/api/experiments/status' && r.request().method() === 'GET'),
+    comparePanel.locator('.catalog-check').press('Enter'),
+  ])
+  assert.equal(status.status(), 200)
+  assert.equal(status.headers()['cache-control'], 'no-store')
+  assert.deepEqual(await status.json(), { success: true, data: { configured: false } })
+  await comparePanel.getByRole('status').filter({ hasText: 'No configured experiment collection' }).waitFor()
+  assert.equal(await comparePanel.locator('.catalog-load').count(), 0)
+  await comparePanel.locator('.controlled-history').press('Enter')
+  await cx('list:enabled').waitFor()
 }
 
 async function invoke(control, query) {
@@ -287,8 +299,20 @@ try {
   step = 'saved summary'
   const saved = plan.reports.find(r => r.digest === digest)
   assert(saved && saved.left === 1 && saved.right === 2 && saved.question === 'summary' && saved.language === 'en')
+  step = 'saved reverse comparison'
+  const reverse = plan.reports.find(r => r.left === 2 && r.right === 1 && r.question === 'summary' && r.language === 'en')
+  assert(reverse && reverse.digest !== digest)
+  if (created) assert.equal(reverse.digest, created.links.swap)
+  const swapped = await invoke(cx('read[data-digest="' + reverse.digest + '"]'),
+    { action: 'read', experiment_id, digest: reverse.digest })
+  assert.equal(swapped.digest, reverse.digest)
+  await displayed(swapped, plan, 2, 1)
+  await table(swapped, false)
+  step = 'saved forward comparison'
   const summary = await reopen()
   assert.equal(summary.digest, digest)
+  assert.deepEqual(swapped.metrics.map(r => [r.platform, r.metric, r.left, r.right, r.delta]),
+    summary.metrics.map(r => [r.platform, r.metric, r.right, r.left, r.delta == null ? null : -r.delta || 0]))
   if (created) assert.deepEqual(summary, created.summary)
   await displayed(summary, plan, 1, 2)
   assert.equal(summary.counts.completed, 2)
@@ -300,7 +324,7 @@ try {
   await context.close()
   await browser.close()
   assert(!browser.isConnected())
-  process.stdout.write(JSON.stringify({ phase, closed: true, digest, ...files, ...created?.links, citations }))
+  process.stdout.write(JSON.stringify({ phase, closed: true, digest, swap: reverse.digest, ...files, ...created?.links, citations }))
 } catch (error) {
   // Do not include bearer tokens, raw assertions or report contents in diagnostics.
   const frames = [...String(error.stack).matchAll(/research-browser-controlled\.mjs:(\d+:\d+)/g)].slice(0, 4).map(m => m[1])
