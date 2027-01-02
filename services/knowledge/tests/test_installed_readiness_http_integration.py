@@ -715,6 +715,19 @@ def owned_listener(host, port, *args, **kwargs):
 
     if shutdown_peer is not None or observe_report:
         shutdown_server, close_server = server.shutdown, server.server_close
+        serve = server.serve_forever
+        serve_context = threading.local()
+
+        def observed_serve(*args, **kwargs):
+            # Werkzeug also calls server_close inside serve_forever. That
+            # close races the return of shutdown on a separate pool thread.
+            # Scope this flag to the call, since the pool can reuse the same
+            # thread for the launcher's subsequent explicit close.
+            serve_context.active = True
+            try:
+                return serve(*args, **kwargs)
+            finally:
+                serve_context.active = False
 
         def observed_shutdown():
             result = shutdown_server()
@@ -723,12 +736,14 @@ def owned_listener(host, port, *args, **kwargs):
 
         def observed_close():
             result = close_server()
-            # The managed drain runs via to_thread; fixture fallback runs here
-            # in the launcher's main thread after runpy unwinds.
-            if threading.current_thread() is not threading.main_thread():
+            # Only the explicit managed close records the drain. The fixture
+            # fallback runs in the main thread after runpy unwinds.
+            if (threading.current_thread() is not threading.main_thread()
+                    and not getattr(serve_context, "active", False)):
                 mark_shutdown(b"http_drained")
             return result
 
+        server.serve_forever = observed_serve
         server.shutdown, server.server_close = observed_shutdown, observed_close
 
     managed_stop = signal.getsignal(signal.SIGTERM) if managed else None
