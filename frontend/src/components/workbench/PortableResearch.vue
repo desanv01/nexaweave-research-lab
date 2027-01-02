@@ -32,7 +32,13 @@ const omittedRows = computed(() => {
   return rows
 })
 const matching = computed(() => inspected.value && inspected.value.sha256 === expected.value)
-const allowed = computed(() => matching.value && confirmed.value && !unresolved.value && !pending.value)
+const existing = computed(() => inspected.value && receipts.value.find(row =>
+  row.sha256 === inspected.value.sha256 && row.state !== 'cancelled'))
+const needsProgress = computed(() => unresolved.value || (props.connected && !catalog.value))
+const allowed = computed(() => matching.value && confirmed.value && !needsProgress.value && !existing.value && !pending.value)
+watch([needsProgress, existing], () => { confirmed.value = false }, { flush: 'sync' })
+const inspectionError = ref('')
+let selectionVersion = 0
 const number = n => n.toLocaleString(props.locale)
 let mounted = true
 onMounted(() => {
@@ -45,6 +51,9 @@ watch([mode, selection], () => { reviewing.value = false; download.value = null 
 watch(expected, () => { confirmed.value = false })
 
 function choose(event) {
+  if (pending.value && pending.value !== 'inspect') return
+  selectionVersion++
+  inspectionError.value = ''
   file.value = event.target.files[0] || null
   inspected.value = null
   expected.value = ''
@@ -96,6 +105,9 @@ function showCatalog(value) {
 }
 async function perform(action, input = {}) {
   if (pending.value || !mounted) return
+  if (action === 'restore' && !allowed.value) return
+  const selectionAtStart = selectionVersion
+  const current = () => mounted && (action !== 'inspect' || selectionAtStart === selectionVersion && file.value === input.file)
   pending.value = action
   notice.value = error.value = ''
   if (!['original', 'archive', 'citation', 'search', 'replay'].includes(action)) {
@@ -103,13 +115,16 @@ async function perform(action, input = {}) {
     download.value = null
   }
   if (action === 'inspect' || action === 'restore') confirmed.value = false
-  if (action === 'inspect') inspected.value = null
+  if (action === 'inspect') {
+    inspected.value = null
+    inspectionError.value = ''
+  }
   if (action === 'catalog') { catalog.value = null; receipts.value = [] }
   try {
     const data = await props.request(action === 'citation' ? 'open' : action, input)
-    if (!mounted) return
+    if (!current()) return
     if (action === 'catalog') showCatalog(data)
-    else if (action === 'inspect') { inspected.value = data; expected.value = '' }
+    else if (action === 'inspect') inspected.value = data
     else if (action === 'export' || action === 'reexport') {
       // Retain the preview identity only. Save obtains fresh authorized bytes.
       const request = action === 'export'
@@ -133,28 +148,32 @@ async function perform(action, input = {}) {
       const extensions = { 'application/pdf': 'pdf', 'text/plain': 'txt', 'text/markdown': 'md',
         'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx' }
       const ext = action === 'original' ? extensions[input.document.original.media_type] : input.archive.name.match(/\.(json|md|txt|pdf)$/i)?.[1]
-      save(data.blob, data.digest + '.' + (typeof ext === 'string' ? ext : 'bin'))
+      await save(data.blob, data.digest + '.' + (typeof ext === 'string' ? ext : 'bin'))
     } else {
       if (action === 'restore') inspected.value = null
       publish(data)
     }
   } catch (e) {
-    if (!mounted) return
+    if (!current()) return
     project.value = null
     download.value = null
-    if (e?.code === 'not_found') {
+    if (action === 'inspect') {
+      inspectionError.value = ['inspection_unavailable', 'transport_failure', 'deadline', 'busy'].includes(e?.code)
+        ? 'inspectionUnavailable' : e?.code === 'invalid_request' ? 'inspectionRefused'
+        : e?.code === 'result_too_large' ? 'large' : 'failed'
+    } else if (e?.code === 'not_found') {
       catalog.value = inspected.value = null
       receipts.value = []
       error.value = 'stale'
     } else if (['restore', 'resume', 'cancel'].includes(action)) {
       // Only reconcile with a read. Never replay a write after an uncertain reply.
+      if (action === 'restore') inspected.value = null
       unresolved.value = true
       pending.value = 'catalog'
       try {
         const updated = await props.request('catalog')
         if (!mounted) return
         showCatalog(updated)
-        if (action === 'restore') inspected.value = null
       } catch { catalog.value = null; receipts.value = [] }
       error.value = e?.code === 'conflict' ? 'stale' : e?.code === 'invalid_request' ? 'failed' : 'lost'
     } else {
@@ -193,7 +212,9 @@ async function perform(action, input = {}) {
               <span><bdi>{{ s.name }}</bdi> <code>{{ s.source_revision }}</code></span>
             </label>
           </div>
-          <button type="button" class="review-export" :disabled="mode === 'limited' && !selection.length" @click="reviewing = true">{{ c.review }}</button>
+          <p v-if="mode === 'limited' && !selection.length" id="select-documents">{{ c.chooseSources }}</p>
+          <button type="button" class="review-export" :disabled="mode === 'limited' && !selection.length"
+            :aria-describedby="mode === 'limited' && !selection.length ? 'select-documents' : undefined" @click="reviewing = true">{{ c.review }}</button>
           <div v-if="reviewing" class="review">
             <strong>{{ c[mode] }} · {{ c.documents }} {{ number(selected.length) }}</strong>
             <ul><li v-for="s in selected" :key="s.source_revision"><bdi>{{ s.name }}</bdi></li></ul>
@@ -207,7 +228,11 @@ async function perform(action, input = {}) {
         <p>{{ c.inspectLocal }}</p>
         <label>{{ c.choose }}<input type="file" id="transfer-package" accept=".zip,application/zip" :disabled="!!pending" @change="choose"></label>
         <p v-if="file"><bdi>{{ file.name }}</bdi> · {{ c.bytes }} {{ number(file.size) }}</p>
-        <button type="button" class="inspect-zip" :disabled="!!pending || !file?.size || file.size > archiveLimit" @click="perform('inspect', {file})">{{ c.inspect }}</button>
+        <p v-if="inspectionError" role="alert" class="warning" id="inspection-error">{{ c[inspectionError] }}</p>
+        <button type="button" class="inspect-zip" :disabled="!!pending || !file?.size || file.size > archiveLimit"
+          :aria-describedby="inspectionError ? 'inspection-error' : undefined" @click="perform('inspect', {file})">
+          {{ inspectionError === 'inspectionUnavailable' ? c.retryInspect : c.inspect }}
+        </button>
         <div v-if="inspected" class="review">
           <table>
             <caption>{{ c[inspected.scope] }} · v{{ inspected.version }}</caption>
@@ -243,8 +268,15 @@ async function perform(action, input = {}) {
             :disabled="!!pending" :aria-invalid="!!expected && !matching" aria-describedby="transfer-hash-error"></label>
           <p role="alert" id="transfer-hash-error">{{ expected && !matching ? c.mismatch : '' }}</p>
           <p>{{ c.required }}</p>
-          <label class="choice"><input type="checkbox" id="transfer-consent" v-model="confirmed" :disabled="!!pending || !matching">{{ c.confirm }}</label>
+          <p v-if="existing || needsProgress" role="status" id="recovery-required">
+            {{ existing ? c.existingRecovery : c.progressRequired }}
+            <button v-if="existing" type="button" @click="receiptTitle?.focus()">{{ c.saved }}</button>
+            <button v-else type="button" :disabled="!!pending" @click="perform('catalog')">{{ c.refresh }}</button>
+          </p>
+          <label class="choice" id="transfer-permission"><input type="checkbox" id="transfer-consent" v-model="confirmed"
+            :disabled="!!pending || !matching || !!existing || needsProgress">{{ c.confirm }}</label>
           <button type="button" class="primary restore-package" :disabled="!allowed"
+            :aria-describedby="existing || needsProgress ? 'recovery-required' : 'transfer-hash-error transfer-permission'"
             @click="perform('restore',{ file, expected, summary:inspected, after:receipts.find(r => r.sha256 === expected && r.state === 'cancelled')?.operation_id })">{{ c.restore }}</button>
         </div>
       </section>

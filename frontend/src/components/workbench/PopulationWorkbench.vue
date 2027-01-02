@@ -3,15 +3,21 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { populationOptions, populationTypeLabels, validatePopulationPreview, validatePopulationExport } from '../../api/populationWorkbench.js'
 import { populationCopyFor, populationErrorKey } from '../../i18n/populationWorkbench.js'
 import { mayDeliver, saveBytes } from '../../api/access14.js'
-const props = defineProps({ methods: { type: Object, required: true }, connected: Boolean, busy: Boolean, resetVersion: Number, locale: { type: String, default: 'en' }, typeLabels: { type: Array, default: () => [] } })
+const props = defineProps({ methods: { type: Object, required: true }, connected: Boolean, busy: Boolean, resetVersion: Number, locale: { type: String, default: 'en' }, typeLabels: { type: Array, default: () => [] },
+  active: { type: Boolean, default: true }, localStatus: Boolean })
 const copy = computed(() => populationCopyFor(props.locale))
 const types = computed(() => populationTypeLabels(props.typeLabels))
 const selectedTypes = ref([]), maximum = ref('10'), seed = ref('0'), preview = ref(null), submitted = ref(null), pending = ref(false), feedback = ref(''), page = ref(0), selected = ref(null)
 const inspector = ref(null), feedbackNode = ref(null)
 const prepared = ref(null)
 let generation = 0, returnFocus = null
-const disabled = computed(() => !props.connected || props.busy || pending.value)
-const message = computed(() => pending.value ? copy.value.working : feedback.value ? copy.value[feedback.value] : props.connected ? copy.value.empty : copy.value.disconnected)
+const disabled = computed(() => !props.active || !props.connected || props.busy || pending.value)
+const message = computed(() => {
+  if (!props.connected) return copy.value.disconnected
+  if (pending.value) return copy.value.working
+  if (!types.value.length && ['', 'changed', 'emptySelection'].includes(feedback.value)) return copy.value.noTypes
+  return copy.value[feedback.value] || copy.value.empty
+})
 const whole = (value, min, max) => typeof value === 'string' && /^(0|[1-9][0-9]*)$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) >= min && Number(value) <= max
 const maximumInvalid = computed(() => !whole(maximum.value, 1, 100))
 const seedInvalid = computed(() => !whole(seed.value, 0, 4294967295))
@@ -21,6 +27,15 @@ function cleanup() {
 }
 function invalidate(changed = false) { generation++; cleanup(); preview.value = null; submitted.value = null; selected.value = null; returnFocus = null; page.value = 0; pending.value = false; feedback.value = changed ? 'changed' : '' }
 watch(() => [props.connected, props.resetVersion], () => invalidate(), { flush: 'sync' })
+watch(() => props.active, active => {
+  if (!active && pending.value) {
+    // Only retire the pending read. An admitted preview survives navigation.
+    generation++
+    pending.value = false
+    cleanup()
+    feedback.value = preview.value ? 'ready' : ''
+  }
+}, { flush: 'sync' })
 watch([maximum, seed, selectedTypes], () => invalidate(props.connected), { deep: true, flush: 'sync' })
 watch(types, () => { selectedTypes.value = selectedTypes.value.filter(type => types.value.includes(type)); invalidate(props.connected) }, { flush: 'sync' })
 watch(feedback, value => props.methods.feedback?.(value), { flush: 'sync' })
@@ -41,7 +56,14 @@ async function showPreview() {
     const admitted = validatePopulationPreview(result, result?.graph_id, snapshot)
     preview.value = admitted; submitted.value = populationOptions(snapshot); feedback.value = 'ready'
   } catch (error) {
-    if (epoch === generation && props.connected) { const code = populationErrorKey(error.code); if (code === 'denied') invalidate(); feedback.value = code; await nextTick(); feedbackNode.value?.focus() }
+    if (epoch === generation && props.connected) {
+      const code = populationErrorKey(error.code)
+      if (code === 'denied') invalidate()
+      feedback.value = code
+      pending.value = false
+      await nextTick()
+      if (props.active && feedback.value === code) feedbackNode.value?.focus()
+    }
   } finally { if (epoch === generation) pending.value = false }
 }
 async function inspect(profile, event) { selected.value = profile; returnFocus = event.currentTarget; await nextTick(); inspector.value?.focus() }
@@ -66,7 +88,7 @@ function exportError(error, epoch) {
   const code = populationErrorKey(error?.code || 'invalid_reply')
   if (code === 'denied') invalidate()
   feedback.value = code
-  nextTick(() => { if (feedback.value === code) feedbackNode.value?.focus() })
+  nextTick(() => { if (props.active && feedback.value === code) feedbackNode.value?.focus() })
 }
 async function prepareExport(platform) {
   if (disabled.value || !preview.value || !submitted.value) return
@@ -109,10 +131,10 @@ async function savePrepared() {
       <fieldset :disabled="disabled"><legend>{{ copy.selection }}</legend>
         <div class="options"><label for="population-maximum">{{ copy.maximum }}<input id="population-maximum" v-model="maximum" type="text" inputmode="numeric" :aria-invalid="maximumInvalid" :aria-describedby="maximumInvalid ? 'population-maximum-error' : undefined"><span v-if="maximumInvalid" id="population-maximum-error" class="error">{{ copy.integerError }}</span></label><label for="population-seed">{{ copy.seed }}<input id="population-seed" v-model="seed" type="text" inputmode="numeric" :aria-invalid="seedInvalid" :aria-describedby="seedInvalid ? 'population-seed-error' : undefined"><span v-if="seedInvalid" id="population-seed-error" class="error">{{ copy.integerError }}</span></label></div>
         <details><summary>{{ copy.types }}</summary><p id="population-types-help">{{ copy.allTypes }}</p><div class="type-choices"><label v-for="(type, index) in types" :key="type" :for="`population-type-${index}`"><input :id="`population-type-${index}`" v-model="selectedTypes" type="checkbox" :value="type" aria-describedby="population-types-help">{{ type }}</label></div></details>
-        <button class="primary preview" type="submit">{{ copy.preview }}</button>
+        <button class="primary preview" type="submit" aria-describedby="population-feedback">{{ copy.preview }}</button>
       </fieldset>
     </form>
-    <p ref="feedbackNode" class="feedback" tabindex="-1">{{ message }}</p>
+    <p ref="feedbackNode" id="population-feedback" class="feedback" tabindex="-1" :role="localStatus ? 'status' : undefined">{{ message }}</p>
     <template v-if="preview">
       <p>{{ copy.counts }}: {{ preview.selected_count }} / {{ preview.eligible_count }} · {{ copy.date }}: {{ preview.profile_date }}</p>
       <ul class="profiles"><li v-for="profile in preview.profiles.slice(page * 10, (page + 1) * 10)" :key="profile.source_entity_uuid"><p><strong>{{ profile.name }}</strong> · {{ profile.source_entity_type }} · {{ category(profile.source_entity_type) }}</p><button type="button" :aria-expanded="selected?.source_entity_uuid === profile.source_entity_uuid" aria-controls="population-inspector" @click="inspect(profile, $event)">{{ copy.inspect }} — {{ profile.user_name }}</button></li></ul>

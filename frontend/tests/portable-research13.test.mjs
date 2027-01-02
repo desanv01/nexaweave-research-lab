@@ -98,6 +98,22 @@ test('a stale reply cannot cross a transfer connection change', async () => {
   channel.clear()
 })
 
+test('inspection availability faults stay separate from uncertain writes and access refusal', async () => {
+  const actions = []
+  let status = 503
+  const channel = createTransferChannel({ fetchImpl: async url => {
+    actions.push(url.split('/').at(-2))
+    return Response.json({ success: false, error: { code: 'inspection_unavailable' } }, { status })
+  } })
+  channel.bind(credentials)
+  await assert.rejects(channel.request('inspect', { file }), { code: 'inspection_unavailable' })
+  await assert.rejects(channel.request('resume', { known: { ...known, state: 'staged' } }), { code: 'transport_failure' })
+  status = 403
+  await assert.rejects(channel.request('inspect', { file }), { code: 'origin_denied' })
+  await assert.rejects(channel.request('inspect', { file }), { code: 'disconnected' })
+  assert.deepEqual(actions, ['inspect', 'resume', 'inspect'])
+})
+
 const dom = new JSDOM('<!doctype html><body></body>')
 for (const name of ['window','document','Element','HTMLElement','SVGElement','Node','Document','ShadowRoot']) globalThis[name] = dom.window[name]
 const { createApp, nextTick } = await import('vue')
@@ -208,6 +224,68 @@ test('a lost resume reply reconciles through the catalog without a second write'
     assert.deepEqual(calls,['catalog','resume','catalog'])
     assert.equal(m.find('.receipt strong').textContent,transferCopy('en').graph)
     assert.equal(m.find('.open-recovered'),null)
+  } finally { m.cleanup() }
+})
+
+for (const locale of ['en', 'zh', 'ms']) {
+  test(locale + ' retries inspection only by explicit request and points to an existing recovery', async () => {
+    const calls = [], copy = transferCopy(locale)
+    const m = mount(locale, async (action, input) => {
+      calls.push(action)
+      if (action === 'catalog') return catalog
+      assert.equal(action, 'inspect')
+      assert.equal(input.file, file)
+      if (calls.length === 2) throw { code: 'inspection_unavailable', message: 'private reason' }
+      return summary
+    })
+    try {
+      await settle()
+      const field = m.find('#transfer-package')
+      Object.defineProperty(field, 'files', { value: [file] })
+      field.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+      await settle()
+      m.find('.inspect-zip').click()
+      await settle()
+      assert.deepEqual(calls, ['catalog', 'inspect'])
+      assert.equal(m.find('#inspection-error').textContent, copy.inspectionUnavailable)
+      assert.equal(m.find('.inspect-zip').textContent.trim(), copy.retryInspect)
+      assert.equal(m.find('.restore-package'), null)
+      m.find('.inspect-zip').click()
+      await settle()
+      assert.equal(m.find('#inspection-error'), null)
+      assert.ok(m.find('#recovery-required').textContent.includes(copy.existingRecovery))
+      const hash = m.find('#transfer-sha256')
+      hash.value = summary.sha256
+      hash.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+      await settle()
+      assert.equal(m.find('#transfer-consent').disabled, true)
+      assert.equal(m.find('.restore-package').disabled, true)
+      m.find('#recovery-required button').click()
+      assert.equal(document.activeElement, m.find('#transfer-saved'))
+      assert.deepEqual(calls, ['catalog', 'inspect', 'inspect'])
+    } finally { m.cleanup() }
+  })
+}
+
+test('late inspection cannot enable restoration for a replacement selection', async () => {
+  let release
+  const m = mount('en', () => new Promise(resolve => { release = resolve }), false)
+  try {
+    const field = m.find('#transfer-package')
+    const select = value => {
+      Object.defineProperty(field, 'files', { configurable: true, value: [value] })
+      field.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+    }
+    select(file)
+    await settle()
+    m.find('.inspect-zip').click()
+    await settle()
+    select(new Blob([zip]))
+    release(summary)
+    await settle()
+    assert.equal(m.find('.restore-package'), null)
+    assert.equal(m.find('#transfer-sha256'), null)
+    assert.equal(m.find('.inspect-zip').disabled, false)
   } finally { m.cleanup() }
 })
 
