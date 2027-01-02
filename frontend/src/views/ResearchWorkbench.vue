@@ -792,7 +792,10 @@ async function operation(action, connecting = false, source = false, options = {
     if (graphRefresh) { graphData.value = data; graphPage.value = 0; result.value = null; status.value = 'connected' }
     else if (connecting) { graphData.value = data; connected.value = true; status.value = 'connected' }
     else if (!source) {
-      if (view === viewVersion) { result.value = data; status.value = 'success' }
+      // A layout change or a visit to History retires notices only. The
+      // epoch above still fences cancelled, replaced and disconnected work.
+      result.value = data
+      status.value = view === viewVersion ? 'success' : 'connected'
     } else status.value = 'connected'
     return data
   } catch (e) {

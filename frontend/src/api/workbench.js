@@ -368,7 +368,7 @@ export function createWorkbenchClient({ fetchImpl = globalThis.fetch, deadlineMs
     } else if (background) {
       if (active || monitor) fail('busy')
     } else if (preparationInspection) cancelShared(true)
-    else if (twoHop || ontology || ['sourceOriginalMetadata', 'sourceOriginalRead'].includes(method) ||
+    else if (twoHop || ontology || method.startsWith('experiment') || ['sourceOriginalMetadata', 'sourceOriginalRead'].includes(method) ||
       (method === 'sourceGet' && options.dossierReview)) cancelShared()
     else cancel(method === 'populationExport')
     const source = method.startsWith('source'), ingestion = method.startsWith('ingestion'), experiment = method.startsWith('experiment')
