@@ -97,7 +97,6 @@ def child(mode: str) -> int:
             passed = 0
             skipped = 0
             node_paths = {}
-            targets = {p.name: 0 for p in (*NEW_TARGETS, SIBLING_TARGET, FORK_TARGET, ENGINE_TARGET, ENSEMBLE_TARGET, REDDIT_CHECKPOINT_TARGET, PAIRED_CHECKPOINT_TARGET)}
             passed_nodes = set()
             verified_inventory = False
 
@@ -138,7 +137,6 @@ def child(mode: str) -> int:
                     if name in self.targets:
                         self.targets[name] += 1
 
-        proof = Qualification()
         if mode == 'fixture':
             targets = (NEW_TARGETS[1], NEW_TARGETS[3])
             selection = 'spawn_gate_module_import_is_lightweight or gate_failure_diagnostics_do_not_refresh_authority_or_leak_exception_text'
@@ -173,6 +171,13 @@ def child(mode: str) -> int:
                         'test_native_launch_budget.py')
         if not all(path.is_file() for path in targets):
             print('native_launch_fixture_missing', file=sys.stderr)
+            return 1
+        # Count the selected files directly so a new mode cannot silently
+        # omit its own target from the result ledger.
+        proof = Qualification()
+        proof.targets = {path.name: 0 for path in targets}
+        if len(proof.targets) != len(targets) or not set(required) <= proof.targets.keys():
+            print('native_launch_fixture_inventory_mismatch', file=sys.stderr)
             return 1
         result = int(pytest.main([
             '-q', '--rootdir', str(ROOT), '-p', 'pytest_asyncio.plugin',
