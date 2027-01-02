@@ -185,6 +185,31 @@ def test_temporal_quantity_requires_eligible_clocks_and_preserves_disagreement()
     assert not investigate("Orchard capacity recorded 20 May", left)["hits"]
 
 
+def test_dated_proposals_and_old_measurements_cannot_answer_current_questions():
+    current = cited_relevance("What is the current approved Orchard budget?")
+    approved = "The approved Orchard budget is USD 17."
+    assert current(approved, approved, dated=True)
+    for prefix in ("Proposed", "Original approved", "Unapproved", "Pending", "Rejected", "Draft approved", ""):
+        text = f"{prefix} Orchard budget is USD 17."
+        assert not current(text, approved, dated=True)
+        assert not current(approved, text, dated=True)
+    for prefix in ("Original", "Previously", "Former", "Proposed", "Superseded"):
+        text = f"{prefix} Orchard capacity is 73 seats."
+        assert not cited_relevance("What is the current Orchard capacity?")(text, text, dated=True)
+    original = "Original Orchard capacity is 73 seats."
+    assert cited_relevance("Original Orchard capacity")(original, original, dated=True)
+
+
+def test_flattened_capacity_uses_the_complete_location_name():
+    table = "Matinee seats by location\nLocation\nMatinee\nBay\n73\nNorth Bay\n81"
+    for label, value, wrong in (("Bay", 73, 81), ("North Bay", 81, 73)):
+        paired = cited_relevance(f"{label} Matinee seats")
+        assert paired(f"{label} Matinee capacity is {value} seats.", table)
+        assert not paired(f"{label} Matinee capacity is {wrong} seats.", table)
+    assert not cited_relevance("Bay Matinee seats")(
+        "Bay Matinee capacity is 81 seats.", table.replace("Bay\n73\n", ""))
+
+
 def test_flattened_capacity_requires_a_complete_header_and_matching_row_in_one_excerpt():
     title = "Revised Matinee seats by location"
     cells = "\n\nLocation\nMatinee\n\nBay\n73\n\nPark\n81\n"

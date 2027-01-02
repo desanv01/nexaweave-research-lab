@@ -382,7 +382,7 @@ def _measurements(text, kind, *, seats=False, table=False):
     return {(amount[1], amount[2].replace(",", ""))}
 
 
-def _capacity_rows(text):
+def _capacity_rows(text, required):
     """Recognize a two-column table flattened to one cell per line.
 
     Require both column names to repeat the title's axes in the same
@@ -410,6 +410,11 @@ def _capacity_rows(text):
         if (len(name) > 128 or not re.fullmatch(r"[^\W\d_]+(?: [^\W\d_]+)*", name)
                 or not re.fullmatch(_NUMBER, number)):
             return ()
+        # Matching a subset of the name is not evidence for a different
+        # location. Keep the full key separate from the column and measure.
+        row_key = _quantity_labels(name)
+        if not row_key or not row_key <= required:
+            continue
         # Comparison only. Return the unmodified excerpt and locator to callers.
         unit = "capacity" if heading[2] == "capacity" else "seats"
         rows.append(f"{heading[1] or ''} {name} {column} {unit} {number}")
@@ -419,6 +424,8 @@ def _capacity_rows(text):
 def _quantity_screen(question, kind):
     seats = bool(re.search(_SEATS, question, re.I))
     labels = _quantity_labels(question)
+    wants_current = bool(labels & {"current", "currently", "now"})
+    wants_approved = bool(re.search(r"\bapproved\b", question, re.I))
     normalized = question.casefold().strip(" ?？.")
     requested = _measurements(normalized, kind, seats=seats)
     # A requested amount we cannot parse must not become an open-ended query.
@@ -436,9 +443,19 @@ def _quantity_screen(question, kind):
         text = text.casefold()
         clauses = _CLAUSES.split(text)
         if table and kind == "capacity" and required and "\n" in text:
-            clauses.extend(_capacity_rows(text))
+            clauses.extend(_capacity_rows(text, required))
         for clause in clauses:
             if not clause.strip():
+                continue
+            # Visibility at a cutoff cannot turn a proposal into approval
+            # or an explicitly historical measurement into a current one.
+            if wants_approved and not re.search(r"\bapproved\b", clause):
+                continue
+            if (wants_current or wants_approved) and re.search(
+                    r"\b(?:proposed|proposal|pending|draft|unapproved|rejected|awaiting|tentative)\b", clause):
+                continue
+            if wants_current and re.search(
+                    r"\b(?:old|original|previous|previously|earlier|former|formerly|superseded|outdated)\b", clause):
                 continue
             row = table and kind == "capacity" and required and "|" in clause
             if not row and kind not in _relationship_terms(clause):
