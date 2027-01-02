@@ -30,23 +30,37 @@ const panel = page.locator('#controlled-experiments')
 const cx = name => panel.locator('.cx-' + name)
 const report = cx('report')
 const faults = [], replies = []
-let step = 'connect', expected = null
+let step = 'connect', expected = null, observed = null
 
 async function connect() {
   page.on('pageerror', () => faults.push('pageerror'))
   // All actions share one endpoint. Admit each exact expected request once,
   // before dispatch, including for downloads. Never admit a launch or cancel.
-  await context.route('**/*', route => {
+  await context.route('**/*', async route => {
     const req = route.request(), url = new URL(req.url())
     if (req.method() === 'GET' && url.origin === site) return route.continue()
     if (req.method() === 'GET' && url.origin === 'https://fonts.googleapis.com' &&
         req.resourceType() === 'stylesheet') return route.abort()
     if (url.origin === origin && url.pathname.startsWith('/api/') && !url.search) {
       if (['GET', 'OPTIONS'].includes(req.method())) return route.continue()
+      // The Workbench checks the project's allowance on connect and refresh.
+      // Only the empty read is permitted alongside the planned experiment calls.
+      if (req.method() === 'POST' && url.href === origin + '/api/operations/' + graph + '/allowance' &&
+          req.postData() === '{}') return route.continue()
       if (url.href === endpoint && req.method() === 'POST' && expected &&
           isDeepStrictEqual(req.postDataJSON(), expected)) {
         expected = null
-        return route.continue()
+        // The client releases its reader after consuming the stream. Keep the
+        // single upstream response before Chromium retires its network handle.
+        const upstream = await route.fetch({ maxRedirects: 0, maxRetries: 0, timeout: 120000 })
+        try {
+          assert.equal(upstream.status(), 200)
+          assert.equal(upstream.headers()['cache-control'], 'no-store')
+          observed = await upstream.body()
+          assert(observed.length <= limit)
+          await route.fulfill({ response: upstream })
+        } finally { await upstream.dispose() }
+        return
       }
     }
     faults.push('unexpected ' + req.resourceType())
@@ -80,6 +94,7 @@ async function invoke(control, query) {
   assert.equal(expected, null)
   await control.waitFor()
   assert(await control.isEnabled())
+  assert.equal(observed, null)
   expected = query
   const [response] = await Promise.all([
     page.waitForResponse(r => r.url() === endpoint && r.request().method() === 'POST', { timeout: 120000 }),
@@ -89,7 +104,9 @@ async function invoke(control, query) {
   assert.equal(expected, null)
   assert.equal(response.status(), 200)
   assert.equal(response.headers()['cache-control'], 'no-store')
-  const bytes = await response.body()
+  const bytes = observed
+  observed = null
+  assert(Buffer.isBuffer(bytes))
   assert(bytes.length <= limit)
   const { success, data } = JSON.parse(bytes.toString('utf8'))
   assert.equal(success, true)
@@ -239,10 +256,13 @@ async function layout(summary) {
 
 async function download(name, extension, summary) {
   step = 'download ' + extension
-  const [file, fresh] = await Promise.all([
+  const [file, fresh, binding] = await Promise.all([
     page.waitForEvent('download', { timeout: 120000 }), invoke(cx(name), readQuery),
+    page.waitForResponse(r => r.url() === origin + '/api/projects/binding' && r.request().method() === 'GET'),
   ])
   try {
+    assert.equal(binding.status(), 200)
+    assert.match(binding.headers()['x-project-revision'], sha)
     assert.deepEqual(fresh, summary)
     assert.equal(file.suggestedFilename(), 'experiment-' + digest + '.' + extension)
     const chunks = []
@@ -270,7 +290,9 @@ async function exportsAndOffline(summary) {
   step = 'offline'
   let traffic = 0
   context.on('request', () => traffic++)
-  await context.setOffline(true)
+  // Deny all traffic during local file checks. A browser offline event
+  // separately conceals the protected workspace, including these controls.
+  await context.route('**/*', route => route.abort())
   await cx('file > summary').press('Enter')
   await cx('trusted').fill(digest)
   const status = cx('file').getByRole('status')
@@ -284,6 +306,8 @@ async function exportsAndOffline(summary) {
   await check(Buffer.from(json.replace('"markdown":"', '"markdown":"Changed ')), /^File verification failed/)
   await check(bytes.subarray(0, -1), /^File verification failed/)
   assert.equal(traffic, 0)
+  await context.setOffline(true)
+  await panel.waitFor({ state: 'hidden' })
   return { json: hash(bytes), markdown: hash(md) }
 }
 

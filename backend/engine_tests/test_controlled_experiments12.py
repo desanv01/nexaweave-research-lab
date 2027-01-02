@@ -2,6 +2,7 @@
 import asyncio
 import csv
 from contextlib import ExitStack, closing
+from dataclasses import replace
 from functools import partial
 from http.server import ThreadingHTTPServer
 import json
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -21,6 +23,7 @@ from nexaweave_execution.controlled_store import migrate
 from nexaweave_execution.preparation_store import migrate as preparations_migrate
 from nexaweave_execution.temporal_native_host import NativeWorkflowRef, TemporalNativeHost
 from nexaweave_execution.temporal_preparation_host import TemporalPreparationHost
+from nexaweave_knowledge.project_access import resolve
 from nexaweave_knowledge.contracts import Layer
 from test_connected_experiment11_browser import _api, _serving, _riverside, Assets, Quiet
 from test_connected_preparation_native_launch import _interview_twitter_backends
@@ -142,6 +145,16 @@ async def test_controlled_experiment(factory, tmp_path, monkeypatch, case):
         browser = case == 'paired' and os.getenv('NEXAWEAVE_CONTROLLED_BROWSER') == '1'
         site = 'http://127.0.0.1:3000'
         if browser:
+            # Browser delivery requires a fresh lookup against the original
+            # project binding. The injected facades have no reader by default.
+            def project_access(settings, mode, initialize):
+                assert initialize is None and settings.scope == scope.model_dump(mode='json')
+                source = SimpleNamespace(principal=settings.principal,
+                                         display_graph_id=settings.display_graph_id,
+                                         scope=scope, connection=factory)
+                return resolve(source, mode)
+
+            prep.settings = replace(prep.settings, access_reader=project_access)
             site = stack.enter_context(_serving(ThreadingHTTPServer(('127.0.0.1', 0),
                 partial(Assets, directory=os.environ['NEXAWEAVE_EXPERIMENT_BUILD']))))
         app, token = _api(host, site, monkeypatch)
