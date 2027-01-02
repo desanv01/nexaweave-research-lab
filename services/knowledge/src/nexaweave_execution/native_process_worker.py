@@ -78,7 +78,11 @@ def traced_child(target, cells, origin, args):
 
 
 class _RecommenderFinder:
-    """One shot, after GO and behind the worker's existing import boundary."""
+    """One shot, inside an isolated native owner after admission."""
+
+    def install(self):
+        if PathFinder in sys.meta_path and "oasis.social_platform.recsys" not in sys.modules:
+            sys.meta_path.insert(sys.meta_path.index(PathFinder), self)
 
     def remove(self):
         if self in sys.meta_path:
@@ -288,8 +292,7 @@ def child_main(connection, request_bytes: bytes, attempt_text: str,
         try:
             stage = 'create'
             trace_stage(stage)
-            if PathFinder in sys.meta_path and "oasis.social_platform.recsys" not in sys.modules:
-                sys.meta_path.insert(sys.meta_path.index(PathFinder), finder)
+            finder.install()
             session = factory.create_session(request)
             stage = 'validate'
             trace_stage(stage)

@@ -1,6 +1,8 @@
 """Offline restored review. No engine, launch, budget reservation or provider."""
 from contextlib import contextmanager
+from importlib.machinery import PathFinder
 from multiprocessing import Pipe
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
@@ -8,13 +10,50 @@ from uuid import uuid4
 import pytest
 
 from app.services.actor_operations import ActorOperations
-from app.services.actor_owner import Endpoint, _finish_restored, _review
+from app.services.actor_owner import Endpoint, _finish_restored, _restore, _review
 from app.services.native_actor_boundary import _Boundary
 from app.services.native_launch_client import NativeLaunchError
 
 
 def _slot(platform):
     return dict(platform=platform, agent_id=0, entity_id=str(uuid4()), name='A')
+
+
+@pytest.mark.parametrize('recipients', [(), None])
+@pytest.mark.parametrize('failed', [False, True])
+def test_restore_defers_recommender_only_inside_isolated_rebuild(monkeypatch, recipients, failed):
+    from app.services import actor_owner, native_actor_boundary
+    from nexaweave_execution import native_isolation, native_process_worker as worker
+
+    # Exercise the child entry point without changing this interpreter's
+    # environment, starting an engine or opening a provider channel.
+    monkeypatch.delitem(sys.modules, 'oasis.social_platform.recsys', raising=False)
+    before = list(sys.meta_path)
+    monkeypatch.setattr(sys, 'meta_path', before.copy())
+    events = []
+    monkeypatch.setattr(worker, 'scrub_child_environment', lambda: events.append('scrub'))
+    monkeypatch.setattr(native_isolation, 'restrict_engine', lambda: events.append('isolate'))
+
+    def rebuild(*args, **kwargs):
+        assert events == ['scrub', 'isolate']
+        assert isinstance(sys.meta_path[sys.meta_path.index(PathFinder) - 1], worker._RecommenderFinder)
+        events.append('restore')
+        if failed:
+            raise ValueError
+        return object()
+
+    def serve(*args):
+        assert sys.meta_path == before
+        events.append('serve')
+
+    monkeypatch.setattr(native_actor_boundary, 'restored_boundary', rebuild)
+    monkeypatch.setattr(actor_owner, '_review' if recipients is not None else '_serve', serve)
+    pipe = Mock()
+    _restore(pipe, None, None, {}, recipients)
+    assert events == ['scrub', 'isolate', 'restore'] + ([] if failed else ['serve'])
+    assert sys.meta_path == before
+    assert pipe.send_bytes.called == failed
+    pipe.close.assert_called_once()
 
 
 def _review_copy(slots, recipients):
