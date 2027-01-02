@@ -20,6 +20,31 @@ def failure(status, code, revision=REVISION):
     return status, revision, dict(success=False, error=dict(code=code))
 
 
+class ServiceOrder(unittest.TestCase):
+    def test_overlap_broker_imports_but_gate_backend_on_both_listeners(self):
+        for failed in (None, "graph", "transfer"):
+            instance = object.__new__(runtime.Runtime)
+            instance.backend, instance.knowledge, instance.app = "web", "graph", Path("app")
+            order = []
+
+            def begin(role, args, env, port):
+                order.append(("begin", role))
+                return role, port, env
+
+            def wait(role, port, env):
+                order.append(("wait", role))
+                self.assertEqual(port, env["port"])
+                if role == failed:
+                    raise RuntimeError("not ready")
+
+            instance._begin_launch, instance._await_listener = begin, wait
+            with self.assertRaisesRegex(RuntimeError, "not ready") if failed else nullcontext():
+                instance._services(*[(port, {"port": port}) for port in (1, 2, 3)])
+            all_events = [("begin", "graph"), ("begin", "transfer"), ("wait", "graph"),
+                          ("wait", "transfer"), ("begin", "backend"), ("wait", "backend")]
+            self.assertEqual(order, all_events[:{"graph": 3, "transfer": 4, None: 6}[failed]])
+
+
 class Readiness(unittest.TestCase):
     def setUp(self):
         self.revalidate = Mock()
