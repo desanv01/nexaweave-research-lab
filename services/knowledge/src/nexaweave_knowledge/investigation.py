@@ -291,9 +291,10 @@ def _result(settings, project, req, stamp, effective, known, snapshot, deadline,
             relevant.append({**edge, "evidence_ids": sorted(shared[edge["provider_id"]])})
         elif require_pair:
             keys = []
+            dated = bool(edge.get("valid_at") and edge.get("created_at"))
             for key in edge["evidence_ids"]:
                 check()
-                if paired(edge["fact"], citations[key]["excerpt"]):
+                if paired(edge["fact"], citations[key]["excerpt"], dated=dated):
                     keys.append(key)
             if keys:
                 # These are ranking inputs only. A passage supporting a

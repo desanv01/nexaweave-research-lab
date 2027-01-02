@@ -217,7 +217,9 @@ async def test_reindexing_a_passage_cannot_revive_a_known_supersession(case, mon
                  str(corrected_id): dict(evidence_id=str(corrected_id), excerpt=revision.fact + " " + west.fact)}
     snapshot = (edges, [current["coverage"]], [], citations)
     before = service.digest(snapshot)
-    for question, expected in (("East capacity", revision), ("West capacity", west)):
+    for question, expected in (("East capacity", revision), ("West capacity", west),
+                               ("What is the current East capacity?", revision),
+                               ("How many seats are available in East now?", revision)):
         req = Investigation(schema_version=4, operation="investigate", display_graph_id="archive",
                             displays=("archive",), operation_id=uuid4(), project_revision=1,
                             recorded_before=CORRECTION, valid_at=T, text=question, method="graph")

@@ -158,6 +158,7 @@ async def test_standalone_screen_preserves_retrieval_without_budget_support(disp
 
     assert await lookup("What is the approved renovation budget?") == []
     assert await lookup("Corrected East Evening 32 seats?") == [h.text]
+    assert await lookup("How many seats are currently available in East Evening?") == [h.text]
     assert await lookup("Original East Evening 32 seats?") == []
 
 
