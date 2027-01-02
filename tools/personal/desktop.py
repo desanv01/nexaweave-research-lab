@@ -250,6 +250,7 @@ STAGES = {
     "launch_graph": ("Starting graph service", "启动图谱服务", "Memulakan perkhidmatan graf"),
     "launch_transfer": ("Starting transfer service", "启动传输服务", "Memulakan perkhidmatan pemindahan"),
     "launch_backend": ("Starting Workbench", "启动工作台", "Memulakan ruang kerja"),
+    "brokers": ("Checking graph and transfer services", "检查图谱和传输服务", "Menyemak perkhidmatan graf dan pemindahan"),
     "backend": ("Waiting for Workbench", "等待工作台就绪", "Menunggu ruang kerja"),
     "health": ("Service health", "服务状态", "Status perkhidmatan"),
     "binding": ("Project identity", "项目身份", "Identiti projek"),

@@ -528,18 +528,28 @@ class Runtime:
         progress.event(role, "owned", pid=proc.pid, port=port)
         return role, owner, proc, port, time.monotonic() + 120
 
-    def _await_listener(self, role, owner, proc, port, end):
-        while time.monotonic() < end:
-            require(proc.poll() is None, role + "_exited")
-            if _listener(owner, port):
-                if self.track_children:
-                    self.track_children(owner.job, owner.job._process_ids(time.monotonic() + 3))
-                return
+    def _await_listeners(self, *children):
+        ready = set()
+        while True:
+            for role, owner, proc, port, end in children:
+                require(proc.poll() is None, role + "_exited")
+                if role in ready:
+                    continue
+                if time.monotonic() >= end:
+                    raise RuntimeError(role + "_not_listening")
+                if _listener(owner, port):
+                    ready.add(role)
+            if len(ready) == len(children):
+                break
             time.sleep(.2)
-        raise RuntimeError(role + "_not_listening")
+        # Never let durable journaling for one broker consume the other's
+        # readiness budget. Both process roots are owned before this wait.
+        if self.track_children:
+            for role, owner, proc, port, end in children:
+                self.track_children(owner.job, owner.job._process_ids(time.monotonic() + 3))
 
     def _spawn(self, role, args, env, port):
-        self._await_listener(*self._begin_launch(role, args, env, port))
+        self._await_listeners(self._begin_launch(role, args, env, port))
 
     def _services(self, graph, transfer, backend):
         # Graph and transfer are independent loopback brokers. Overlap their
@@ -552,15 +562,13 @@ class Runtime:
             with progress.stage("launch_" + name):
                 return self._begin_launch(name, args, env, port)
 
-        def ready(child):
-            with progress.stage(child[0]):
-                self._await_listener(*child)
-
         graph_child = begin("graph", graph)
         transfer_child = begin("transfer", transfer)
-        ready(graph_child)
-        ready(transfer_child)
-        ready(begin("backend", backend))
+        with progress.stage("brokers"):
+            self._await_listeners(graph_child, transfer_child)
+        backend_child = begin("backend", backend)
+        with progress.stage("backend"):
+            self._await_listeners(backend_child)
 
     def _temporal(self, port, http, metrics):
         source = _local_file(self.assets["temporal"])
