@@ -471,10 +471,10 @@
     {
       "imported_path": "frontend/src/router/index.js",
       "original_sha256": "f97c15b4318d0b2b765ebd66e7adfbef91c13023add038cabaed4f2461506d93",
-      "current_sha256": "d59d5d15551f3c5b752b5e833f3c6ea3a569cbf1507b2bc552285384f1b8ef6a",
-      "reason": "Offer the protected project journey from Home, retain the inherited interface at /original and keep the /research entry.",
-      "phase": "Group 14",
-      "review_status": "Main reviewed the change against the accepted Group 13 revision."
+      "current_sha256": "a03240ac40a381f73ca1d1b5c4225e368c42e2ba8d87cd1cb0efd0b126a9b387",
+      "reason": "Offer the protected project journey from Home, retain the inherited interface at /original and keep the /research entry. Load original view components when their routes are visited.",
+      "phase": "Windows reliability",
+      "review_status": "Reviewed against the merged source and verified in the production build."
     },
     {
       "imported_path": "frontend/src/views/Home.vue",
@@ -535,9 +535,10 @@
     {
       "imported_path": "frontend/vite.config.js",
       "original_sha256": "ad56bf0e786150e8842adcb71456962d527f15fbb0aaff265e9b310ddd4532bb",
-      "current_sha256": "972adf6998fa5c5179b103543a966fcc0df36c870a456eafb89add5d2db50d1f",
-      "reason": "Disable automatic browser opening by default; Main still requires quiet frontend environment and isolated headless controlled Chrome for unattended qualification.",
-      "phase": "Shared EN/ZH/MS locale foundation and unattended browser operation"
+      "current_sha256": "99c5ddb84272bb4077bea7494c3fb1548ab76d46c561354f12a0faa445fe0e99",
+      "reason": "Disable automatic browser opening by default; Main still requires quiet frontend environment and isolated headless controlled Chrome for unattended qualification. Keep Workbench language resources in a separate cacheable chunk.",
+      "phase": "Windows reliability",
+      "review_status": "Reviewed against the merged source and verified in the production build."
     },
     {
       "imported_path": "locales/en.json",
