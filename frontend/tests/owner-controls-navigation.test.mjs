@@ -43,7 +43,7 @@ test('local population guidance, late errors and focus stay scoped across journe
   const root = document.body.appendChild(document.createElement('div'))
   const app = createApp(workbench)
   t.after(() => { globalThis.fetch = original; app.unmount(); root.remove(); uiLocale.value = 'en' })
-  let delayed = false, release, previews = 0
+  let delayed = false, release, previews = 0, questions = 0
   const response = (payload, status = 200) => Response.json(payload, {
     status, headers: { 'X-Project-Revision': revision },
   })
@@ -51,6 +51,10 @@ test('local population guidance, late errors and focus stay scoped across journe
     if (url.endsWith('/api/projects/binding')) return bindingReply(url, options, 'local-fixture', '00000000-0000-4000-8000-000000000002')
     if (url.endsWith('/api/graph/data/graph_1')) return response({ success: true,
       data: { graph_id: 'graph_1', nodes: [], edges: [], node_count: 0, edge_count: 0 } })
+    if (url.endsWith('/research/graph_1')) {
+      if (++questions === 2) await new Promise(resolve => { release = resolve })
+      return response({ success: false, error: { code: 'research_busy' } }, 503)
+    }
     assert.ok(url.endsWith('/population/graph_1/preview'))
     previews++
     if (delayed) await new Promise(resolve => { release = resolve })
@@ -82,7 +86,7 @@ test('local population guidance, late errors and focus stay scoped across journe
     await nextTick()
     await click('.population-workbench .preview')
     await until(() => !find('.population-workbench fieldset').disabled)
-    assert.equal(find('#population-feedback').textContent, populationCopyFor(locale).noTypes)
+    assert.equal(find('#population-feedback').textContent, populationCopyFor(locale).emptyGraph)
     assert.equal(find('#population-feedback').getAttribute('role'), 'status')
     assert.equal(find('#connection-status').textContent.trim(), copyFor(locale).status.connected)
     assert.ok(!find('#connection-status').classList.contains('problem'))
@@ -97,6 +101,28 @@ test('local population guidance, late errors and focus stay scoped across journe
   assert.equal(document.activeElement, find('#stage-title'))
   assert.equal(find('#connection-status').textContent.trim(), copyFor('ms').status.connected)
   assert.equal(previews, 4)
+  const ask = async () => {
+    await click('.rail [data-stage="1"]')
+    await click('[data-panel="question"]')
+    const field = find('#question')
+    field.value = 'Which edition applies?'
+    field.dispatchEvent(new window.Event('input', { bubbles: true }))
+    await click('.query-section[aria-labelledby="query-title"] button[type=submit]')
+  }
+  await ask()
+  await until(() => find('#connection-status.problem'))
+  await click('.rail [data-stage="5"]')
+  assert.equal(find('#connection-status.problem'), null)
+  release = null
+  await ask()
+  await until(() => release)
+  await click('.rail [data-stage="5"]')
+  await click('.rail [data-stage="1"]')
+  release()
+  await until(() => !find('.connection > button'))
+  assert.equal(questions, 2)
+  assert.equal(find('#connection-status').textContent.trim(), copyFor('ms').status.connected)
+  assert.equal(document.activeElement, find('#stage-title'))
 })
 
 test('Prepare en — open the exact third-party notice, navigate to Simulation and return without launching', async t => {

@@ -15,7 +15,8 @@ const disabled = computed(() => !props.active || !props.connected || props.busy 
 const message = computed(() => {
   if (!props.connected) return copy.value.disconnected
   if (pending.value) return copy.value.working
-  if (!types.value.length && ['', 'changed', 'emptySelection'].includes(feedback.value)) return copy.value.noTypes
+  if (feedback.value === 'emptySelection' && !selectedTypes.value.length) return copy.value.emptyGraph
+  if (!types.value.length && ['', 'changed'].includes(feedback.value)) return copy.value.noTypes
   return copy.value[feedback.value] || copy.value.empty
 })
 const whole = (value, min, max) => typeof value === 'string' && /^(0|[1-9][0-9]*)$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) >= min && Number(value) <= max
