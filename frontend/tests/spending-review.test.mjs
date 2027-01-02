@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
 import { reviewState, validateAllowance } from '../src/api/allowance.js'
 import { createRecentOperationsChannel } from '../src/api/recentOperations.js'
+import { allowanceCopy } from '../src/i18n/allowance.js'
 
 const revision = 'a'.repeat(64)
 const project = '11111111-1111-4111-8111-111111111111'
@@ -92,8 +93,15 @@ test('review refresh is read-only, gated on live routing and clears after access
     assert.equal(await gate.verify(), false)
     assert.equal(count, 2)
     assert.equal(gate.ready.value, false)
+    assert.equal(owner.notice.value, allowanceCopy('en').disabled)
+    respond = () => ({ ...fixture(), observed_at: '2000-01-01T00:00:00Z' })
+    await gate.refresh()
+    assert.equal(owner.notice.value, allowanceCopy('en').lastDisabled)
+    assert.equal(await gate.verify(), false)
+    assert.equal(count, 3)
     respond = () => ({ ...active(), observed_at: '2000-01-01T00:00:00Z' })
     await gate.refresh()
+    assert.equal(owner.notice.value, allowanceCopy('en').stale)
     assert.equal(gate.ready.value, false)
     respond = active
     await gate.refresh()

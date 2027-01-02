@@ -246,8 +246,10 @@ def test_actual_separate_http_cited_attachment_and_restart(protected_fixture, co
 def test_actual_separate_http_optional_unavailable(protected_fixture,tmp_path):
     settings,_,_,_,manifest,raw=protected_fixture
     with server(settings,manifest,raw,tmp_path,bound=False) as (port,log):
+        status,_,body=exchange(port,'GET','/api/experiments/status',token=settings.token)
+        assert status==200 and body=={'success':True,'data':{'configured':False}}
         status,_,body=exchange(port,'GET','/api/experiments/catalog',token=settings.token)
-        assert status==503 and body=={'success':False,'error':{'code':'experiment_unavailable'}}
+        assert status==409 and body=={'success':False,'error':{'code':'experiment_not_configured'}}
         status,_,body=exchange(port,'GET','/health')
         assert status==200 and not any('experiment' in c for c in body['capabilities'])
         assert not [v for v in events(log) if v.get('event')=='spawn']

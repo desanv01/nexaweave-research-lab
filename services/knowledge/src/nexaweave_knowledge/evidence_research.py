@@ -137,7 +137,9 @@ def screen_read(request, result):
         shared = shared_links(request.text, rows, citations)
     indices = tuple(i for i, fact in enumerate(result.source_claims)
                     if fact.episode_ids and not fact.unavailable_evidence_ids
-                    and (i in shared if shared is not None else any(matches(fact.fact, c.excerpt) for c in fact.citations)))
+                    and (i in shared if shared is not None else any(
+                        matches(fact.fact, c.excerpt, dated=bool(fact.valid_at and fact.created_at))
+                        for c in fact.citations)))
     return ScreenedResearchResult(**result.model_dump(), query=request.text, matching_source_indices=indices)
 
 

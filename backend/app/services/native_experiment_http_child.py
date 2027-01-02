@@ -25,7 +25,7 @@ def operation(request):
     if (request['scope']['project_id'] != os.environ['KNOWLEDGE_EXPERIMENT_PROJECT_ID']
             or request['scope']['manifest_sha256'] != os.environ['KNOWLEDGE_EXPERIMENT_MANIFEST_SHA256']):
         raise ValueError
-    from native_experiment_contracts import read_manifest, cohort_from_manifest, canonical
+    from native_experiment_contracts import read_manifest, cohort_from_manifest, canonical, ExperimentError
     from native_experiments import NativeExperimentComparator, _authorized
     from nexaweave_execution.native_run_store import NativeRunStore
     import psycopg
@@ -33,7 +33,7 @@ def operation(request):
     cohort = cohort_from_manifest(read_manifest(os.environ['KNOWLEDGE_EXPERIMENT_MANIFEST'],
         os.environ['KNOWLEDGE_EXPERIMENT_MANIFEST_SHA256']), principal)
     if any(str(m.request.project_id) != request['scope']['project_id'] or m.request.principal != principal for m in cohort.members):
-        raise ValueError
+        raise ExperimentError('invalid_binding')
     def connect():
         return psycopg.connect(host=os.environ['KNOWLEDGE_PG_HOST'], port=os.environ['KNOWLEDGE_PG_PORT'],
             dbname=os.environ['KNOWLEDGE_PG_DATABASE'], user=os.environ['KNOWLEDGE_PG_USER'],
@@ -78,8 +78,22 @@ def main():
             raise ValueError
         request = request_value(raw)
         request_id = request['request_id']
-        result = operation(request)
-        response = {'version': 1, 'request_id': request_id, 'ok': True, 'result': result}
+        from native_experiment_contracts import ExperimentError
+        from native_experiments import ExperimentAccessDenied
+        try:
+            result = operation(request)
+        except ExperimentAccessDenied:
+            code = 'experiment_access_denied'
+        except ExperimentError as error:
+            if error.code not in ('invalid_binding', 'invalid_recording'):
+                raise
+            code = 'experiment_binding_rejected'
+        else:
+            code = None
+        if code:
+            response = {'version': 1, 'request_id': request_id, 'ok': False, 'error': {'code': code}}
+        else:
+            response = {'version': 1, 'request_id': request_id, 'ok': True, 'result': result}
     except Exception:
         response = {'version': 1, 'request_id': request_id, 'ok': False,
                     'error': {'code': 'experiment_unavailable'}}

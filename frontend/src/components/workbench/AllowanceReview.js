@@ -125,8 +125,8 @@ export function provideAllowance(locale, denied, fetchImpl) {
     const c = allowanceCopy(locale.value)
     if (pending.value) return c.waiting
     if (error.value) return c[error.value]
-    if (stale.value) return c.stale
     const routes = Object.values(project.value?.data.capabilities || {})
+    if (stale.value) return routes.length && routes.every(entry => entry.state === 'disabled') ? c.lastDisabled : c.stale
     if (!routes.length) return c.unverified
     if (routes.every(entry => entry.state === 'disabled')) return c.disabled
     return routes.some(entry => entry.state === 'verified') ? '' : c.unverified

@@ -135,6 +135,14 @@ test('mounted Workbench reopens without a donor, restores focus, preserves actor
   let downloads = 0
   dom.window.HTMLAnchorElement.prototype.click = () => { downloads++ }
   for (const locale of ['en', 'zh', 'ms']) {
+    const noPlans = createApp({ render: () => h(Panel, { locale, connected: true,
+      request: async () => ({ models: [], plans: [] }) }) })
+    noPlans.mount(root)
+    try {
+      await click('.cx-list')
+      assert.equal(root.querySelector('.cx-status').textContent, controlledCopy(locale).noPlans)
+      assert.equal(root.querySelector('.cx-open'), null)
+    } finally { noPlans.unmount() }
     const calls = []
     let release
     const request = async (q, context, signal) => {

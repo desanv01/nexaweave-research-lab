@@ -14,7 +14,7 @@ _FIELDS = {"catalog": set(), "export": {"revision", "selection"},
            "archive":{"operation_id","sha256"},
            **{key:{"operation_id"} for key in ("status","cancel","resume","open","reexport")}}
 _STATUS = {"unauthorized":401, "forbidden":403, "not_found":404, "conflict":409, "invalid_request":400,
-           "invalid_bundle":400, "result_too_large":413, "unavailable":503}
+           "invalid_bundle":400, "result_too_large":413, "unavailable":503, "inspection_unavailable":503}
 
 
 def _failure(code):
@@ -44,7 +44,14 @@ def register_transfer_routes(app, settings):
             raw = request.stream.read(limit+1)
             require(len(raw) == request.content_length)
             if action == "inspect":
-                result = unpack(raw)[2]
+                try:
+                    result = unpack(raw)[2]
+                except ValueError:
+                    return _failure("invalid_bundle")
+                except Exception:
+                    # A local reader failure says nothing about archive validity.
+                    # Inspection is inert. No restore intent or receipt exists here.
+                    return _failure("inspection_unavailable")
             else:
                 with (service(settings, recovery_read=True) if reader else service(settings)) as ops:
                     if action == "restore":

@@ -100,6 +100,8 @@ TEXT = {
     "return": ("Back to tasks", "返回任务列表", "Kembali ke tugas"),
     "working": ("Working… Keep this window open.", "处理中…请勿关闭此窗口。", "Sedang diproses… Biarkan tetingkap ini terbuka."),
     "starting": ("Starting local services…", "正在启动本地服务…", "Memulakan perkhidmatan setempat…"),
+    "wait_one": ("Still waiting. Keep this window open. Do not start a second copy.",
+                 "仍在等待。请保持此窗口打开，不要再次启动。", "Masih menunggu. Biarkan tetingkap ini terbuka. Jangan buka salinan kedua."),
     "installing": ("Building a separate copy…", "正在构建独立副本…", "Membina salinan berasingan…"),
     "verifying": ("Checking integrity…", "正在检查完整性…", "Menyemak integriti…"),
     "backing_up": ("Creating the backup…", "正在创建备份…", "Membuat sandaran…"),
@@ -245,7 +247,11 @@ STAGES = {
     "embedding": ("Local embeddings", "本地嵌入", "Pembenaman setempat"),
     "graph": ("Graph service", "图谱服务", "Perkhidmatan graf"),
     "transfer": ("Transfer service", "传输服务", "Perkhidmatan pemindahan"),
-    "backend": ("Flask",) * 3,
+    "launch_graph": ("Starting graph service", "启动图谱服务", "Memulakan perkhidmatan graf"),
+    "launch_transfer": ("Starting transfer service", "启动传输服务", "Memulakan perkhidmatan pemindahan"),
+    "launch_backend": ("Starting Workbench", "启动工作台", "Memulakan ruang kerja"),
+    "brokers": ("Checking graph and transfer services", "检查图谱和传输服务", "Menyemak perkhidmatan graf dan pemindahan"),
+    "backend": ("Waiting for Workbench", "等待工作台就绪", "Menunggu ruang kerja"),
     "health": ("Service health", "服务状态", "Status perkhidmatan"),
     "binding": ("Project identity", "项目身份", "Identiti projek"),
     "authorized_reads": ("Project data", "项目数据", "Data projek"),
@@ -718,7 +724,10 @@ class _Desktop:
                     label, started, previous = self.timer
                     elapsed = int(time.monotonic() - started)
                     if elapsed > previous:
-                        self.status.configure(text=f"{label} · {elapsed} {self._t('seconds')}")
+                        hint = ""
+                        if time.monotonic() - getattr(self, "phase_started", started) >= 30:
+                            hint = "\n" + self._t("wait_one")
+                        self.status.configure(text=f"{label} · {elapsed} {self._t('seconds')}{hint}")
                         self.timer = label, started, elapsed
                 self.window.after(80, self._poll)
                 return
@@ -749,7 +758,8 @@ class _Desktop:
                     continue
                 self.last_phase = stage
                 prefix = self._t("retrying") + " · " if state == "retry" else ""
-                self.timer = prefix + self._t(stage), time.monotonic() - elapsed, elapsed
+                self.phase_started = time.monotonic()
+                self.timer = prefix + self._t(stage), self.phase_started - elapsed, elapsed
                 self.status.configure(text=f"{prefix}{self._t(stage)} · {elapsed} {self._t('seconds')}")
                 self._layout()
                 continue

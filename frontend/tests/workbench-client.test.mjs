@@ -165,6 +165,7 @@ test('connected native monitor preserves follow-up ownership and fences cancelle
     if (url.endsWith('/api/connected-followup/history/graph_1')) {
       return new Promise(resolve => { history = { resolve, signal: opts.signal } })
     }
+    if (url.endsWith('/api/experiments/catalog')) return denial(409, 'experiment_not_configured')
     assert.equal(url, credentials.origin + '/api/native-launch/status/graph_1')
     assert.equal(opts.headers.Authorization, 'Bearer ' + credentials.token)
     assert.equal(opts.method, 'POST')
@@ -182,6 +183,8 @@ test('connected native monitor preserves follow-up ownership and fences cancelle
 
     const followup = assert.rejects(client.connectedFollowupHistory({ schema_version: 1,
       report_id: scope.workspace_id, report_plan_sha256: hash, before_ordinal: null }), code('not_found'))
+    await assert.rejects(client.experimentCatalog(), code('experiment_not_configured'))
+    assert.equal(history.signal.aborted, false)
     const controller = new AbortController()
     const read = assert.rejects(client.nativeLaunchMonitorStatus(selector, { signal: controller.signal }), code('cancelled'))
     const beforeBusy = calls.length

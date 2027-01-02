@@ -16,9 +16,15 @@ export const populationCopy = {
   }
 }
 export const populationCopyFor = locale => populationCopy[locale] || populationCopy.en
-populationCopy.en.emptySelection = 'No typed actors match this selection. Choose other types and preview again.'
-populationCopy.zh.emptySelection = '没有类型化参与者符合此选择。请选择其他类型并重新预览。'
-populationCopy.ms.emptySelection = 'Tiada pelaku berjenis sepadan dengan pilihan ini. Pilih jenis lain dan pratonton semula.'
+populationCopy.en.emptySelection = 'No typed actors match. Clear the type filters to include all eligible actors, then preview again.'
+populationCopy.zh.emptySelection = '没有匹配的参与者。请清除类型筛选以纳入所有符合条件的参与者，然后重新预览。'
+populationCopy.ms.emptySelection = 'Tiada pelaku sepadan. Kosongkan penapis jenis untuk menyertakan semua pelaku yang layak, kemudian pratonton semula.'
+populationCopy.en.noTypes = 'This graph shows no actor types. Check the indexed sources and refresh the graph before previewing again.'
+populationCopy.zh.noTypes = '此图谱未显示参与者类型。请检查已编入索引的来源并刷新图谱，然后重新预览。'
+populationCopy.ms.noTypes = 'Graf ini tidak menunjukkan jenis pelaku. Semak sumber yang diindeks dan muat semula graf sebelum pratonton semula.'
+populationCopy.en.emptyGraph = 'No eligible typed actors were found across all types. Check the indexed sources and refresh the graph.'
+populationCopy.zh.emptyGraph = '所有类型中均未找到符合条件的参与者。请检查已编入索引的来源并刷新图谱。'
+populationCopy.ms.emptyGraph = 'Tiada pelaku yang layak ditemui dalam semua jenis. Semak sumber yang diindeks dan muat semula graf.'
 export function populationErrorKey(code) {
   if (['unauthorized', 'origin_denied', 'source_denied', 'tombstoned'].includes(code)) return 'denied'
   if (['invalid_request', 'limit_exceeded'].includes(code)) return 'invalid'

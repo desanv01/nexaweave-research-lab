@@ -505,7 +505,7 @@ class Runtime:
         record(self.secret, {"password": password})
         return result
 
-    def _spawn(self, role, args, env, port):
+    def _begin_launch(self, role, args, env, port):
         owner = self.owner_type()
         options = {}
         if role == "temporal":
@@ -526,19 +526,49 @@ class Runtime:
         if self.track_children:
             self.track_children(owner.job, [proc.pid])
         progress.event(role, "owned", pid=proc.pid, port=port)
-        end = time.monotonic() + 120
-        while time.monotonic() < end:
-            require(proc.poll() is None, role + "_exited")
-            if _listener(owner, port):
-                if self.track_children:
-                    self.track_children(owner.job, owner.job._process_ids(time.monotonic() + 3))
-                return
-            time.sleep(.2)
-        raise RuntimeError(role + "_not_listening")
+        return role, owner, proc, port, time.monotonic() + 120
 
-    def _service(self, role, port, env):
-        binary = self.knowledge if role == "graph" else self.backend
-        self._spawn(role, [binary, "-IB", Path(__file__).resolve(), role, self.app / "backend", str(port)], env, port)
+    def _await_listeners(self, *children):
+        ready = set()
+        while True:
+            for role, owner, proc, port, end in children:
+                require(proc.poll() is None, role + "_exited")
+                if role in ready:
+                    continue
+                if time.monotonic() >= end:
+                    raise RuntimeError(role + "_not_listening")
+                if _listener(owner, port):
+                    ready.add(role)
+            if len(ready) == len(children):
+                break
+            time.sleep(.2)
+        # Never let durable journaling for one broker consume the other's
+        # readiness budget. Both process roots are owned before this wait.
+        if self.track_children:
+            for role, owner, proc, port, end in children:
+                self.track_children(owner.job, owner.job._process_ids(time.monotonic() + 3))
+
+    def _spawn(self, role, args, env, port):
+        self._await_listeners(self._begin_launch(role, args, env, port))
+
+    def _services(self, graph, transfer, backend):
+        # Graph and transfer are independent loopback brokers. Overlap their
+        # interpreter imports only. One thread still owns the journal, process
+        # handles and reverse shutdown order, even if the second launch fails.
+        def begin(name, settings):
+            port, env = settings
+            binary = self.knowledge if name == "graph" else self.backend
+            args = [binary, "-IB", Path(__file__).resolve(), name, self.app / "backend", str(port)]
+            with progress.stage("launch_" + name):
+                return self._begin_launch(name, args, env, port)
+
+        graph_child = begin("graph", graph)
+        transfer_child = begin("transfer", transfer)
+        with progress.stage("brokers"):
+            self._await_listeners(graph_child, transfer_child)
+        backend_child = begin("backend", backend)
+        with progress.stage("backend"):
+            self._await_listeners(backend_child)
 
     def _temporal(self, port, http, metrics):
         source = _local_file(self.assets["temporal"])
@@ -678,10 +708,7 @@ class Runtime:
                 embedding = self._embed(embed)
             graph_env, transfer_env, backend_env = self._settings(
                 identity, state, backend=backend, graph=graph, transfer=transfer, address=address, embedding=embedding)
-            for role, port, env in (("graph", graph, graph_env), ("transfer", transfer, transfer_env),
-                                    ("backend", backend, backend_env)):
-                with progress.stage(role):
-                    self._service(role, port, env)
+            self._services((graph, graph_env), (transfer, transfer_env), (backend, backend_env))
             token, display = backend_env["KNOWLEDGE_READ_TOKEN"], state["display_graph"]
             library = "/api/source/library/" + display
             owner = self.children[-1][1]

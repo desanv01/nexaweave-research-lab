@@ -246,6 +246,16 @@ function closeAllowance() {
 }
 const ControlledExperiments = defineAsyncComponent(() => import('../components/workbench/ControlledExperiments.vue'))
 const experimentsOpened = ref(false)
+async function openControlled() {
+  if (!connected.value || hidden.value || readOnly.value) return
+  goTo('experiments', false)
+  await nextTick()
+  if (!workspaceOpen.value || !visible('experiments') || hidden.value) return
+  const details = document.getElementById('controlled-experiments')
+  if (!details) return
+  details.open = true
+  details.querySelector('summary')?.focus()
+}
 const controlled = (payload, context, signal) => ensembleRequest(() => client.controlled(payload, context, signal))
 const copy = computed(() => copyFor(locale.value))
 const NativeEnsemble = defineAsyncComponent(() => import('../components/workbench/NativeEnsemble.vue'))
@@ -325,15 +335,16 @@ function reviewRecord(review) {
 }
 async function reviewOriginal(item) {
   const current = graphData.value
+  const view = viewVersion
   try {
     const data = await client.sourceOriginalRead({ source_revision: item.source_revision })
-    if (!connected.value || current !== graphData.value || !reviewOpen.value) return
+    if (!connected.value || current !== graphData.value || !reviewOpen.value || view !== viewVersion) return
     if (data.source.source_revision !== item.source_revision ||
         (item.source_sha256 && data.source.text_sha256 !== item.source_sha256) ||
         (item.project_id && data.source.project_id !== item.project_id)) throw new WorkbenchError('invalid_reply')
     const type = data.binary.media_type
     const bytes = Uint8Array.from(atob(data.content_base64), c => c.charCodeAt(0))
-    if (!await mayDeliver() || !connected.value || current !== graphData.value || !reviewOpen.value) return
+    if (!await mayDeliver() || !connected.value || current !== graphData.value || !reviewOpen.value || view !== viewVersion) return
     const url = URL.createObjectURL(new Blob([bytes], { type }))
     try {
       const a = document.createElement('a')
@@ -344,7 +355,7 @@ async function reviewOriginal(item) {
   } catch (error) {
     if (current !== graphData.value) return
     if (['unauthorized', 'origin_denied', 'source_denied', 'tombstoned'].includes(error?.code)) disconnect()
-    else errorCode.value = 'evidence_unavailable'
+    else if (view === viewVersion && reviewOpen.value) errorCode.value = 'evidence_unavailable'
   }
 }
 const RecentOperations = defineAsyncComponent(() => import('../components/workbench/RecentOperations.vue'))
@@ -353,6 +364,18 @@ const recentOpen = ref(false), sourcePane = ref(null), recentToggle = ref(null),
 let recentTrigger = null
 watch(recentOpen, open => { if (open) historyMounted.value = true }, { flush: 'sync' })
 const workspaceOpen = computed(() => !journey.value || !(recentOpen.value || transferOpen.value || qualityOpen.value || allowanceOpen.value))
+// Navigation retires screen notices, even on a round trip to the same panel.
+// Keep the actual request, its receipt and access checks independent of this view.
+let viewVersion = 0
+watch([panel, layout, recentOpen, transferOpen, qualityOpen, allowanceOpen, showSaved, reviewOpen], () => {
+  if (!journey.value || !connected.value) return
+  viewVersion++
+  errorCode.value = ingestionRequest.value = ''
+  status.value = 'connected'
+}, { flush: 'sync' })
+// Delay the graph chunk and its node list until the first graph view.
+const graphMounted = ref(false)
+watch(layout, value => { if (value !== 'work') graphMounted.value = true }, { flush: 'sync' })
 const elapsed = ref(0)
 watch(busy, (working, _, cleanup) => {
   elapsed.value = 0
@@ -464,12 +487,15 @@ const recentMethods = Object.freeze({
     return result
   },
   cancelNative: recent.cancelNative,
-  async visit(row, action, current, selection, signal) {
-    if (!connected.value || busy.value || !current()) return false
+  async visit(row, action, stillSelected, selection, signal) {
+    if (!connected.value || busy.value || !stillSelected()) return false
     const targetPanel = { source: 'library', ingestion: 'indexing', native: 'events', report: 'report', followup: 'followup' }[row.kind]
+    let view = viewVersion
+    const current = () => stillSelected() && view === viewVersion
     if (!journey.value || !targetPanel) return deliver()
     if (!recentOpen.value) return false
     goTo(targetPanel, false)
+    view = viewVersion
     let visited = false
     try {
       await nextTick()
@@ -599,7 +625,7 @@ const nativeMethods = Object.freeze({
   clear: () => client.clearNativeLaunch()
 })
 const preparationMethods = Object.freeze({
-  sourceGet: payload => operation(() => client.sourceReadForDossierReview(payload), false, true, '', false, true),
+  sourceGet: payload => operation(() => client.sourceReadForDossierReview(payload), false, true, { preserveProtected: true }),
   plan: (payload, source) => operation(() => client.preparationPlan(payload, source), false, true),
   start: payload => operation(() => client.preparationStart(payload), false, true),
   status: payload => operation(() => client.preparationStatus(payload), false, true),
@@ -626,8 +652,8 @@ const preparationMethods = Object.freeze({
       throw error
     }
   },
-  profiles: (payload, ready, options) => operation(() => client.preparationProfiles(payload, ready, options), false, true, '', false, true),
-  configuration: (payload, ready, options) => operation(() => client.preparationConfiguration(payload, ready, options), false, true, '', false, true)
+  profiles: (payload, ready, options) => operation(() => client.preparationProfiles(payload, ready, options), false, true, { preserveProtected: true }),
+  configuration: (payload, ready, options) => operation(() => client.preparationConfiguration(payload, ready, options), false, true, { preserveProtected: true })
 })
 const ensembleMethods = Object.freeze({
   declare: (seeds, ready) => ensembleRequest(() => client.ensemble.declare(seeds, ready)),
@@ -646,32 +672,36 @@ async function ensembleRequest(action) {
   }
 }
 const ingestionMethods = Object.freeze({
-  plan: (payload, inspected, saved) => operation(() => client.ingestionPlan(payload, inspected, saved?.scope, saved), false, true, 'plan'),
-  execute: (payload, known) => operation(() => client.ingestionExecute(payload, known), false, true, 'execute'),
-  status: (payload, known) => operation(() => client.ingestionStatus(payload, known, undefined, inspectedSource.value?.source.project_id), false, true, 'status'),
-  loadOntology: known => operation(() => client.sourceOntologyLoad(known, inspectedSource.value?.source.project_id), false, true, '', false, true),
-  saveOntology: (payload, known) => operation(() => client.sourceOntologySave(payload, known, inspectedSource.value?.source.project_id), false, true, '', false, true)
+  plan: (payload, inspected, saved) => operation(() => client.ingestionPlan(payload, inspected, saved?.scope, saved), false, true, { ingestion: 'plan' }),
+  execute: (payload, known) => operation(() => client.ingestionExecute(payload, known), false, true, { ingestion: 'execute' }),
+  status: (payload, known) => operation(() => client.ingestionStatus(payload, known, undefined, inspectedSource.value?.source.project_id), false, true, { ingestion: 'status' }),
+  loadOntology: known => operation(() => client.sourceOntologyLoad(known, inspectedSource.value?.source.project_id), false, true, { preserveProtected: true }),
+  saveOntology: (payload, known) => operation(() => client.sourceOntologySave(payload, known, inspectedSource.value?.source.project_id), false, true, { preserveProtected: true })
 })
 // Methods capture the single private client. Neither token nor origin is a prop.
 const sourceMethods = Object.freeze({
-  review: payload => operation(() => client.sourceReview(payload), false, true, '', false, true),
-  find: payload => operation(() => client.research(payload), false, true, '', false, true),
+  review: payload => operation(() => client.sourceReview(payload), false, true, { preserveProtected: true }),
+  find: payload => operation(() => client.research(payload), false, true, { preserveProtected: true }),
   list: () => operation(() => client.sourceList(), false, true),
   get: payload => operation(() => client.sourceGet(payload), false, true),
   retain: payload => operation(() => client.sourceRetain(payload), false, true),
   retainOriginal: (payload, options) => operation(() => client.sourceRetainOriginal(payload, options), false, true),
-  originalMetadata: (payload, options) => operation(() => client.sourceOriginalMetadata(payload, options), false, true, '', false, true),
-  originalRead: (payload, options) => operation(() => client.sourceOriginalRead(payload, options), false, true, '', false, true)
+  originalMetadata: (payload, options) => operation(() => client.sourceOriginalMetadata(payload, options), false, true, { preserveProtected: true }),
+  originalRead: (payload, options) => operation(() => client.sourceOriginalRead(payload, options), false, true, { preserveProtected: true })
 })
 const experimentMethods = Object.freeze({
-  catalog: () => operation(() => client.experimentCatalog(), false, true),
-  compare: (payload, catalog) => operation(() => client.experimentCompare(payload, catalog), false, true),
-  download: (payload, catalog, known, signal) => operation(() => client.experimentDownload(payload, catalog, known, signal), false, true),
-  citations: (payload, catalog, known, signal) => operation(() => client.experimentCitedReport(payload, catalog, known, signal), false, true)
+  status: protectedLabRead(signal => client.experimentStatus(signal)),
+  catalog: signal => comparisonRequest(() => client.experimentCatalog(signal)),
+  compare: (payload, catalog) => comparisonRequest(() => client.experimentCompare(payload, catalog)),
+  download: (payload, catalog, known, signal) => comparisonRequest(() => client.experimentDownload(payload, catalog, known, signal)),
+  citations: (payload, catalog, known, signal) => comparisonRequest(() => client.experimentCitedReport(payload, catalog, known, signal))
 })
+function comparisonRequest(action) {
+  return operation(action, false, true, { localFeedback: true, preserveProtected: true })
+}
 const populationMethods = Object.freeze({
-  preview: options => operation(() => client.populationPreview(options), false, true, '', true),
-  export: (platform, options, preview) => operation(() => client.populationExport(platform, options, preview), false, true, '', true),
+  preview: options => operation(() => client.populationPreview(options), false, true, { population: true }),
+  export: (platform, options, preview) => operation(() => client.populationExport(platform, options, preview), false, true, { population: true }),
   feedback: code => { populationFeedback.value = ['ready', 'changed', 'prepared', 'requested', 'invalid', 'invalidReply', 'denied', 'cancelled', 'unavailable', 'emptySelection', 'failed'].includes(code) ? code : '' }
 })
 let generation = 0
@@ -691,6 +721,7 @@ const selectionDetails = computed(() => {
   ].filter(([, value]) => value != null && value !== '')
 })
 function clearProtected() {
+  graphMounted.value = false
   historyMounted.value = showSaved.value = displayTools.value = settingsOpen.value = false
   savedPreparation.value = lastRecord.value = null
   qualityOpen.value = false
@@ -746,8 +777,10 @@ function cancel() {
   status.value = 'cancelled'
   errorCode.value = ''
 }
-async function operation(action, connecting = false, source = false, ingestion = '', population = false, preserveProtected = false, graphRefresh = false) {
+async function operation(action, connecting = false, source = false, options = {}) {
+  const { ingestion = '', population = false, preserveProtected = false, graphRefresh = false, localFeedback = population } = options
   const epoch = ++generation
+  const view = viewVersion
   if (!population) populationReset.value++
   if (preserveProtected) client.cancelShared(population)
   else client.cancel(population)
@@ -757,13 +790,26 @@ async function operation(action, connecting = false, source = false, ingestion =
     const data = await action()
     if (epoch !== generation) { if (source && !graphRefresh) throw new WorkbenchError('cancelled'); return }
     if (graphRefresh) { graphData.value = data; graphPage.value = 0; result.value = null; status.value = 'connected' }
-    else if (connecting) { graphData.value = data; connected.value = true; status.value = 'connected' } else if (!source) { result.value = data; status.value = 'success' } else status.value = 'connected'
+    else if (connecting) { graphData.value = data; connected.value = true; status.value = 'connected' }
+    else if (!source) {
+      // A layout change or a visit to History retires notices only. The
+      // epoch above still fences cancelled, replaced and disconnected work.
+      result.value = data
+      status.value = view === viewVersion ? 'success' : 'connected'
+    } else status.value = 'connected'
     return data
   } catch (e) {
     if (epoch !== generation) { if (source && !graphRefresh) throw e; return }
-    errorCode.value = e instanceof WorkbenchError ? e.code : 'invalid_request'
-    status.value = errorCode.value === 'cancelled' ? 'cancelled' : ['unauthorized', 'origin_denied', 'source_denied', 'tombstoned'].includes(errorCode.value) ? 'denied' : 'error'
-    if (connecting || ['unauthorized', 'origin_denied', 'source_denied', 'tombstoned'].includes(errorCode.value) || graphRefresh && errorCode.value === 'disconnected') {
+    const code = e instanceof WorkbenchError ? e.code : 'invalid_request'
+    const refused = ['unauthorized', 'origin_denied', 'source_denied', 'tombstoned'].includes(code)
+    if (!connecting && !refused && code !== 'disconnected' && (localFeedback || view !== viewVersion)) {
+      status.value = 'connected'
+      if (source && !graphRefresh) throw e
+      return
+    }
+    errorCode.value = code
+    status.value = code === 'cancelled' ? 'cancelled' : refused ? 'denied' : 'error'
+    if (connecting || refused || graphRefresh && code === 'disconnected') {
       releaseAccess()
       client.disconnect()
       connected.value = false; token.value = ''; reveal.value = false
@@ -883,10 +929,10 @@ async function readProject(credentials) {
 function refreshGraph() {
   if (!connected.value || busy.value) return
   twoHopReset.value++
-  return operation(() => client.refreshGraph(), false, true, '', false, true, true)
+  return operation(() => client.refreshGraph(), false, true, { preserveProtected: true, graphRefresh: true })
 }
 function readTwoHop(payload, signal) {
-  return operation(() => client.twoHop(payload, { signal }), false, true, '', false, true)
+  return operation(() => client.twoHop(payload, { signal }), false, true, { preserveProtected: true })
 }
 function verifyDossierSource(payload, dossier) {
   const graphId = graphData.value?.graph_id
@@ -895,7 +941,7 @@ function verifyDossierSource(payload, dossier) {
     throw new WorkbenchError('invalid_request')
   }
   if (busy.value) throw new WorkbenchError('busy')
-  return operation(() => client.sourceReadForDossierReview(payload), false, true, '', false, true)
+  return operation(() => client.sourceReadForDossierReview(payload), false, true, { preserveProtected: true })
 }
 function submit() {
   return operation(() => {
@@ -926,7 +972,7 @@ onBeforeUnmount(disconnect)
       <details v-if="journey && connected && !hidden" class="project" @keydown.esc="collapseProject">
         <summary :title="ui.details">
           <span class="project-name">{{ labels.project }}</span>
-          <span class="project-state" v-if="status === 'connected'">{{ ui.connected }}</span>
+          <span class="project-state">{{ ui.connected }}</span>
         </summary>
         <dl class="selection" :aria-label="ui.details">
           <div v-for="[key, value] in selectionDetails" :key="key"><dt>{{ key }}</dt><dd><bdi>{{ value }}</bdi></dd></div>
@@ -996,9 +1042,9 @@ onBeforeUnmount(disconnect)
           </form>
           <p id="connection-help" class="help">{{ personal ? pairHelp : copy.privacy }}</p>
         </template>
-        <p id="connection-status" class="status" :class="{ problem: bannerError || accessMessage, 'quiet-status': journey && connected && status === 'connected' && !bannerError && !accessMessage && !(populationStatus && visible('population')) }" role="status" aria-live="polite" aria-atomic="true">
+        <p id="connection-status" class="status" :class="{ problem: bannerError || accessMessage, 'quiet-status': journey && connected && status === 'connected' && !bannerError && !accessMessage }" role="status" aria-live="polite" aria-atomic="true">
           {{ accessMessage ? (connectionHint[accessMessage] ?? labels[accessMessage]) : journey && status === 'connecting' ? labels.checking : copy.status[status] }}
-          <span v-if="bannerError && !accessMessage"> · {{ bannerError }}</span><span v-if="populationStatus && (!journey || visible('population'))"> · {{ populationStatus }}</span>
+          <span v-if="bannerError && !accessMessage"> · {{ bannerError }}</span><span v-if="!journey && populationStatus && !bannerError"> · {{ populationStatus }}</span>
         </p>
         <button v-if="busy" type="button" @click="cancel">{{ journey ? labels.waitOnly : copy.cancel }}</button>
         <p v-if="journey && busy && connected" class="help">{{ labels.waitingHint }} <span v-if="elapsed >= 10">{{ ui.waiting }}</span></p>
@@ -1133,7 +1179,7 @@ onBeforeUnmount(disconnect)
           @report="selectReport({ launch: recovered.launch, preparation: recovered.preparation, activity: $event })" @invalidated="clearReports" />
       </section>
       <div v-if="!journey || connected" class="panes" :class="{ split: journey && layout === 'split' }">
-      <section v-if="graphData" v-show="!journey || layout !== 'work'" class="graph-overview">
+      <section v-if="graphData && (!journey || graphMounted)" v-show="!journey || layout !== 'work'" class="graph-overview">
         <h2>{{ copy.graphOverview }} <span v-if="!journey" class="mono">{{ graphData.graph_id }}</span></h2>
         <p class="graph-counts">{{ copy.nodes }}: {{ graphData.node_count }} · {{ copy.edges }}: {{ graphData.edge_count }}</p>
         <button class="graph-refresh" type="button" :disabled="!connected || busy" aria-describedby="graph-refresh-help" @click="refreshGraph">{{ copy.refreshGraph }}</button><p id="graph-refresh-help" class="help">{{ copy.refreshGraphHint }}</p>
@@ -1175,17 +1221,20 @@ onBeforeUnmount(disconnect)
         :aria-label="journey ? labels.panels[panel] : undefined">
       <template v-if="!readOnly">
       <div v-show="visible('library')">
-      <SourceLibrary ref="sourcePane" :methods="sourceMethods" :connected="connected" :busy="busy" :reset-version="sourceReset" :locale="locale" @inspected="inspectedSource = $event" @catalog="sourceCatalog = $event" />
+      <SourceLibrary ref="sourcePane" :methods="sourceMethods" :connected="connected" :busy="busy" :reset-version="sourceReset" :locale="locale"
+        :active="workspaceOpen && visible('library')" @inspected="inspectedSource = $event" @catalog="sourceCatalog = $event" />
       </div>
       <div v-show="visible('indexing')">
       <SourceIngestion ref="ingestionPane" :methods="ingestionMethods" :inspected="inspectedSource" :connected="connected" :busy="busy" :reset-version="sourceReset" :locale="locale" />
       </div>
       <div v-show="visible('comparisons')">
-      <ExperimentComparison :methods="experimentMethods" :connected="connected" :busy="busy" :reset-version="sourceReset" :cancel-version="experimentCancel" :locale="locale" />
+      <ExperimentComparison :methods="experimentMethods" :connected="connected" :busy="busy" :reset-version="sourceReset" :cancel-version="experimentCancel" :locale="locale"
+        :active="journey ? workspaceOpen && visible('comparisons') : undefined" @open-controlled="openControlled" />
       </div>
       </template>
       <div v-show="visible('population')">
-      <PopulationWorkbench :methods="populationMethods" :connected="connected" :busy="busy" :reset-version="populationReset" :locale="locale" :type-labels="populationTypes" />
+      <PopulationWorkbench :methods="populationMethods" :connected="connected" :busy="busy" :reset-version="populationReset" :locale="locale" :type-labels="populationTypes"
+        :active="workspaceOpen && visible('population')" :local-status="journey" />
       </div>
       <template v-if="!readOnly">
       <div v-show="visible('prepare')">

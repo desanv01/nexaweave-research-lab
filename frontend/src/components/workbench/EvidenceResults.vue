@@ -71,6 +71,9 @@ function close() { reviewOpen.value = false; selectedClaim.value = null; selecte
           <p v-if="screened" :class="{ subtle: !row.match }">{{ row.match ? decision.matches : decision.unmatched }}</p>
           <h3>{{ row.section.heading ? `${row.section.ordinal}. ${row.section.heading} · ` : '' }}{{ copy[row.label] }}</h3>
           <p class="claim-text">{{ row.fact.text || row.fact.fact }}</p><p class="subtle">{{ copy.support }}</p>
+          <p v-if="row.label === 'source'" class="validity" :class="{ limited: row.fact.invalid_at || row.fact.expired_at }">
+            {{ row.fact.invalid_at || row.fact.expired_at ? timeCopy.limited : timeCopy.unknown }}
+          </p>
           <dl v-if="claimTimes.some(key => row.fact[key])" class="claim-times">
             <template v-for="key in claimTimes" :key="key">
               <template v-if="row.fact[key]">
@@ -116,6 +119,8 @@ function close() { reviewOpen.value = false; selectedClaim.value = null; selecte
   </section>
 </template>
 <style scoped>
+.validity { color:var(--muted);font-size:.925rem;line-height:1.5 }
+.validity.limited { padding:8px 12px;border-inline-start:3px solid var(--accent);background:var(--canvas);color:var(--ink) }
 .evidence *{box-sizing:border-box}
 .relevance{padding:16px;margin-bottom:12px;background:var(--surface);border-inline-start:4px solid var(--primary)}
 .references button{text-align:start}

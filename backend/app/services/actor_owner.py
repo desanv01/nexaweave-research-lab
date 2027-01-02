@@ -94,12 +94,19 @@ def _review(pipe, boundary, owner, recipients):
 
 def _restore(pipe, factory, request, owner, recipients):
     from nexaweave_execution.native_isolation import restrict_engine
-    from nexaweave_execution.native_process_worker import scrub_child_environment
+    from nexaweave_execution.native_process_worker import _RecommenderFinder, scrub_child_environment
     try:
         scrub_child_environment()
         restrict_engine()
-        from .native_actor_boundary import restored_boundary
-        boundary = restored_boundary(factory, request, owner=owner)
+        # Every review and start owns a new interpreter. Use the same pinned
+        # lazy recommender as a launch while rebuilding its OASIS graph.
+        finder = _RecommenderFinder()
+        try:
+            finder.install()
+            from .native_actor_boundary import restored_boundary
+            boundary = restored_boundary(factory, request, owner=owner)
+        finally:
+            finder.remove()
         if recipients is None:
             _serve(pipe, boundary, owner, lambda: False)
         else:

@@ -45,6 +45,47 @@ def service(request, monkeypatch):
     return app, state, current
 
 
+@pytest.mark.parametrize("outcome,status", [
+    ("success", 200), ("denied", 403), ("busy", 503), ("changed", 403),
+])
+def test_inspect_rechecks_a_locked_grant_without_retrying_the_operation(outcome, status):
+    from flask import Flask
+    from app.services.project_access import register_project_access
+
+    class Busy(Exception):
+        sqlstate = "55P03"
+
+    calls = []
+    def lookup(*args):
+        calls.append("read")
+        if calls.count("read") == 1 or outcome == "busy":
+            raise Busy()
+        if outcome == "denied":
+            return "source_denied"
+        revision = "b" if outcome == "changed" and "inspect" in calls else "a"
+        return dict(revision=revision, mode="research_local", can_initialize=False)
+
+    app = Flask(__name__)
+    register_project_access(app, SimpleNamespace(access_reader=lookup), "research_local",
+                            lambda code, status: (code, status))
+
+    @app.post("/api/transfer/<action>", endpoint="research_transfer")
+    def transfer(action):
+        calls.append(action)
+        return MARKER
+
+    client = app.test_client()
+    for action in ("restore", "inspect"):
+        calls.clear()
+        response = client.post("/api/transfer/" + action, headers={"X-Project-Revision": "a"})
+        if action == "restore":
+            assert response.status_code == 503 and calls == ["read"]
+            continue
+        assert response.status_code == status
+        assert (MARKER.encode() in response.data) == (status == 200)
+        assert calls == ["read", "read"] + (["inspect", "read"] if outcome in ("success", "changed") else [])
+
+
 def test_binding_and_revalidation(service):
     app, state, current = service
     client = app.test_client()

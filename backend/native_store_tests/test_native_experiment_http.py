@@ -279,8 +279,14 @@ def test_actual_failed_closed_catalog_and_compare(protected_fixture, monkeypatch
     auth = {'Authorization': 'Bearer '+settings.token}
     for response in (client.get('/api/experiments/catalog', headers=auth),
             client.post('/api/experiments/compare', headers=auth, json={'version': 1, 'title': 'Denied', 'member_ids': [cohort.members[0].member_id]})):
-        assert response.status_code == 503
-        assert response.json == {'success': False, 'error': {'code': 'experiment_unavailable'}}
+        if kind == 'pg':
+            expected = (503, 'experiment_unavailable')
+        elif kind in {'changed', 'missing', 'foreign'}:
+            expected = (409, 'experiment_binding_rejected')
+        else:
+            expected = (404, 'experiment_access_denied')
+        assert response.status_code == expected[0]
+        assert response.json == {'success': False, 'error': {'code': expected[1]}}
         assert str(tmp_path).encode() not in response.data
         assert settings.child_environment['KNOWLEDGE_PG_PASSWORD'].encode() not in response.data
 
@@ -325,7 +331,8 @@ def test_catalog_never_opens_recording_and_comparison_rejects_changed_bundle(pro
     assert response.status_code == 200, f'first catalog GET child outcome: {child_outcome}'
     response = client.post('/api/experiments/compare', headers=auth,
         json={'version': 1, 'title': 'Pinned missing recording', 'member_ids': [member.member_id]})
-    assert response.status_code == 503 and not (tmp_path/'absent-bundle').exists()
+    assert response.status_code == 409 and not (tmp_path/'absent-bundle').exists()
+    assert response.json == {'success': False, 'error': {'code': 'experiment_binding_rejected'}}
     # A wrong revision against the real admitted bundle is also rejected.
     wrong = ExperimentCohort('owner', (replace(member, recording=replace(member.recording, revision='0'*64)),))
     raw = canonical(wrong.wire()); manifest.write_bytes(raw)
@@ -334,7 +341,7 @@ def test_catalog_never_opens_recording_and_comparison_rejects_changed_bundle(pro
     client = lean_client(monkeypatch, settings, facade)
     assert client.get('/api/experiments/catalog', headers=auth).status_code == 200
     assert client.post('/api/experiments/compare', headers=auth,
-        json={'version': 1, 'title': 'Altered recording pin', 'member_ids': [member.member_id]}).status_code == 503
+        json={'version': 1, 'title': 'Altered recording pin', 'member_ids': [member.member_id]}).status_code == 409
 
 
 def test_unselected_missing_authority_fails_entire_operation(protected_fixture, monkeypatch, tmp_path):
@@ -353,7 +360,7 @@ def test_unselected_missing_authority_fails_entire_operation(protected_fixture, 
     facade = NativeExperimentFacade(settings, binding=ExperimentSettings.capture(settings))
     client = lean_client(monkeypatch, settings, facade)
     auth = {'Authorization': 'Bearer '+settings.token}
-    assert client.get('/api/experiments/catalog', headers=auth).status_code == 503
+    assert client.get('/api/experiments/catalog', headers=auth).status_code == 404
     assert client.post('/api/experiments/compare', headers=auth,
-        json={'version': 1, 'title': 'Unknown unselected authority', 'member_ids': [valid.member_id]}).status_code == 503
+        json={'version': 1, 'title': 'Unknown unselected authority', 'member_ids': [valid.member_id]}).status_code == 404
     assert not (tmp_path/'not-opened').exists()

@@ -77,6 +77,46 @@ test('private transport rejects duplicate keys, oversized replies, malformed UTF
   const cases = [() => new Response('{"success":true,"success":true,"data":{}}', { headers: { 'Content-Type': 'application/json' } }), () => new Response('x', { headers: { 'Content-Type': 'application/json', 'Content-Length': '600000' } }), () => new Response(new Uint8Array([0xff]), { headers: { 'Content-Type': 'application/json' } }), () => new Response(JSON.stringify({ success: false, error: { code: 'experiment_unavailable', cause: 'secret' } }), { status: 503, headers: { 'Content-Type': 'application/json' } })]
   for (const reply of cases) { let n = 0; const client = createWorkbenchClient({ fetchImpl: async () => ++n === 1 ? response(graph) : reply() }); try { await connect(client); await assert.rejects(client.experimentCatalog(), e => ['invalid_reply', 'result_too_large'].includes(e.code)); assert.equal(n, 2) } finally { client.disconnect() } }
 })
+test('setup is a bounded protected read, and it cannot cancel an active user request', async () => {
+  let finish, signal, calls = 0
+  const client = createWorkbenchClient({ fetchImpl: async (url, options) => {
+    if (++calls === 1) return response(graph)
+    if (url.endsWith('/catalog')) return new Promise(resolve => { finish = resolve; signal = options.signal })
+    assert.equal(url, 'http://127.0.0.1:5001/api/experiments/status')
+    assert.equal(options.method, 'GET')
+    assert.equal(options.body, undefined)
+    assert.equal(options.headers.Authorization, 'Bearer secret')
+    assert.equal(options.cache, 'no-store')
+    return response({ configured: false })
+  } })
+  try {
+    await connect(client)
+    const catalogRead = client.experimentCatalog()
+    await assert.rejects(client.experimentStatus(), { code: 'busy' })
+    assert.equal(signal.aborted, false)
+    finish(response(catalog()))
+    await catalogRead
+    assert.deepEqual(await client.experimentStatus(), { configured: false })
+    assert.equal(calls, 3)
+  } finally { client.disconnect() }
+})
+test('setup rejects extras, non-booleans and mismatched public failure statuses', async () => {
+  for (const [reply, code] of [
+    [response({ configured: 'false' }), 'invalid_reply'],
+    [response({ configured: true, path: 'private' }), 'invalid_reply'],
+    ...[['experiment_access_denied', 404], ['experiment_binding_rejected', 409], ['experiment_not_configured', 409]]
+      .flatMap(([code, status]) => [status, 503].map(s => [
+        Response.json({ success: false, error: { code } }, { status: s }), s === status ? code : 'invalid_reply']))
+  ]) {
+    let calls = 0
+    const client = createWorkbenchClient({ fetchImpl: async () => ++calls === 1 ? response(graph) : reply })
+    try {
+      await connect(client)
+      await assert.rejects(client.experimentStatus(), { code })
+      assert.equal(calls, 2)
+    } finally { client.disconnect() }
+  }
+})
 test('optional unavailable has one explicit manual recovery and wrong-status code is rejected', async () => {
   for (const status of [503, 400]) {
     let calls = 0; const client = createWorkbenchClient({ fetchImpl: async () => ++calls === 1 ? response(graph) : calls === 2 ? new Response('{"success":false,"error":{"code":"experiment_unavailable"}}', { status, headers: { 'Content-Type': 'application/json' } }) : response(catalog()) })

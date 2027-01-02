@@ -6,6 +6,8 @@ import { readFileSync } from 'node:fs'
 import { JSDOM } from 'jsdom'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import { bindingReply, revision } from './workbench-reader-fixture.mjs'
+import { populationCopyFor } from '../src/i18n/populationWorkbench.js'
+import { copyFor } from '../src/i18n/workbench.js'
 
 const { window } = new JSDOM('<!doctype html><body></body>', {
   url: 'http://127.0.0.1:5173/research?entry=open', pretendToBeVisual: true,
@@ -30,10 +32,98 @@ function compile(path, views = {}) {
   const code = script.content.replace(/(from |import\()(['"])([^'"]+)\2/g, (_, prefix, q, name) => prefix + JSON.stringify(resolve(name)))
   return dataModule(code + '\nexport default __component')
 }
-const views = Object.fromEntries(['JourneyRail', 'SimulationPreparation', 'NativeLaunch'].map(name =>
+const views = Object.fromEntries(['JourneyRail', 'SimulationPreparation', 'NativeLaunch', 'PopulationWorkbench'].map(name =>
   [name + '.vue', compile('components/workbench/' + name)]))
 const workbench = (await import(compile('views/ResearchWorkbench', views))).default
 const shell = (await import(compile('App'))).default
+
+test('local population guidance, late errors and focus stay scoped across journey navigation', async t => {
+  const original = globalThis.fetch
+  const { uiLocale } = await import(locale)
+  const root = document.body.appendChild(document.createElement('div'))
+  const app = createApp(workbench)
+  t.after(() => { globalThis.fetch = original; app.unmount(); root.remove(); uiLocale.value = 'en' })
+  let delayed = false, release, previews = 0, questions = 0
+  const response = (payload, status = 200) => Response.json(payload, {
+    status, headers: { 'X-Project-Revision': revision },
+  })
+  globalThis.fetch = async (url, options) => {
+    if (url.endsWith('/api/projects/binding')) return bindingReply(url, options, 'local-fixture', '00000000-0000-4000-8000-000000000002')
+    if (url.endsWith('/api/graph/data/graph_1')) return response({ success: true,
+      data: { graph_id: 'graph_1', nodes: [], edges: [], node_count: 0, edge_count: 0 } })
+    if (url.endsWith('/research/graph_1')) {
+      if (++questions === 2) await new Promise(resolve => { release = resolve })
+      return response({ success: false, error: { code: 'research_busy' } }, 503)
+    }
+    assert.ok(url.endsWith('/population/graph_1/preview'))
+    previews++
+    if (delayed) await new Promise(resolve => { release = resolve })
+    return response({ success: false, error: { code: 'empty_selection' } }, 422)
+  }
+  app.component('RouterLink', { render() { return h('a', this.$slots.default?.()) } })
+  app.mount(root)
+  const find = selector => root.querySelector(selector)
+  const click = async selector => { find(selector).click(); await nextTick() }
+  const until = async predicate => {
+    const end = Date.now() + 3000
+    while (!predicate() && Date.now() < end) await new Promise(resolve => setImmediate(resolve))
+    assert.ok(predicate())
+  }
+  find('#bearer-token').value = 'local-fixture'
+  find('#bearer-token').dispatchEvent(new window.Event('input', { bubbles: true }))
+  await click('.connection-form button[type=submit]')
+  await until(() => find('.rail [data-stage="2"]'))
+  await click('.rail [data-stage="2"]')
+  const topic = find('[data-panel="prepare"]')
+  topic.focus()
+  topic.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+  assert.equal(document.activeElement, find('[data-panel="population"]'))
+  await click('[data-panel="population"]')
+  for (const locale of ['en', 'zh', 'ms']) {
+    const picker = find('#workbench-language')
+    picker.value = locale
+    picker.dispatchEvent(new window.Event('change', { bubbles: true }))
+    await nextTick()
+    await click('.population-workbench .preview')
+    await until(() => !find('.population-workbench fieldset').disabled)
+    assert.equal(find('#population-feedback').textContent, populationCopyFor(locale).emptyGraph)
+    assert.equal(find('#population-feedback').getAttribute('role'), 'status')
+    assert.equal(find('#connection-status').textContent.trim(), copyFor(locale).status.connected)
+    assert.ok(!find('#connection-status').classList.contains('problem'))
+  }
+  delayed = true
+  await click('.population-workbench .preview')
+  await until(() => release)
+  await click('.rail [data-stage="5"]')
+  assert.equal(document.activeElement, find('#stage-title'))
+  release()
+  await until(() => !find('.connection > button'))
+  assert.equal(document.activeElement, find('#stage-title'))
+  assert.equal(find('#connection-status').textContent.trim(), copyFor('ms').status.connected)
+  assert.equal(previews, 4)
+  const ask = async () => {
+    await click('.rail [data-stage="1"]')
+    await click('[data-panel="question"]')
+    const field = find('#question')
+    field.value = 'Which edition applies?'
+    field.dispatchEvent(new window.Event('input', { bubbles: true }))
+    await click('.query-section[aria-labelledby="query-title"] button[type=submit]')
+  }
+  await ask()
+  await until(() => find('#connection-status.problem'))
+  await click('.rail [data-stage="5"]')
+  assert.equal(find('#connection-status.problem'), null)
+  release = null
+  await ask()
+  await until(() => release)
+  await click('.rail [data-stage="5"]')
+  await click('.rail [data-stage="1"]')
+  release()
+  await until(() => !find('.connection > button'))
+  assert.equal(questions, 2)
+  assert.equal(find('#connection-status').textContent.trim(), copyFor('ms').status.connected)
+  assert.equal(document.activeElement, find('#stage-title'))
+})
 
 test('Prepare en — open the exact third-party notice, navigate to Simulation and return without launching', async t => {
   const requests = [], original = globalThis.fetch

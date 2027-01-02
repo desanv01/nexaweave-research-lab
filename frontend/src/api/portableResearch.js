@@ -277,6 +277,7 @@ export function createTransferChannel({ fetchImpl = globalThis.fetch, denied, de
         fields(result.error, 'code')
         if (response.ok || result.success !== false) fail()
         if (response.status === 413) fail('result_too_large')
+        if (action === 'inspect' && response.status === 503) fail('inspection_unavailable')
         if ([400, 409, 422].includes(response.status)) fail(response.status === 409 ? 'conflict' : 'invalid_request')
         if (response.status === 404) fail('not_found')
         fail('transport_failure')

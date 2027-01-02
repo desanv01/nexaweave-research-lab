@@ -20,6 +20,44 @@ def failure(status, code, revision=REVISION):
     return status, revision, dict(success=False, error=dict(code=code))
 
 
+class ServiceOrder(unittest.TestCase):
+    def test_overlap_broker_imports_but_gate_backend_on_both_listeners(self):
+        for failed in (None, "graph", "transfer"):
+            instance = object.__new__(runtime.Runtime)
+            instance.backend, instance.knowledge, instance.app = "web", "graph", Path("app")
+            order = []
+
+            def begin(role, args, env, port):
+                order.append(("begin", role))
+                return role, port, env
+
+            def wait(*children):
+                for role, port, env in children:
+                    order.append(("wait", role))
+                    self.assertEqual(port, env["port"])
+                    if role == failed:
+                        raise RuntimeError("not ready")
+
+            instance._begin_launch, instance._await_listeners = begin, wait
+            with self.assertRaisesRegex(RuntimeError, "not ready") if failed else nullcontext():
+                instance._services(*[(port, {"port": port}) for port in (1, 2, 3)])
+            all_events = [("begin", "graph"), ("begin", "transfer"), ("wait", "graph"),
+                          ("wait", "transfer"), ("begin", "backend"), ("wait", "backend")]
+            self.assertEqual(order, all_events[:{"graph": 3, "transfer": 4, None: 6}[failed]])
+
+
+    def test_notice_failed_transfer_while_graph_is_starting(self):
+        instance = object.__new__(runtime.Runtime)
+        graph, transfer = Mock(), Mock()
+        graph.poll.return_value = None
+        transfer.poll.return_value = 1
+        with patch.object(runtime, "_listener", return_value=False), patch.object(runtime.time, "sleep") as sleep, \
+                self.assertRaisesRegex(ValueError, "transfer_exited"):
+            end = runtime.time.monotonic() + 120
+            instance._await_listeners(("graph", Mock(), graph, 1, end), ("transfer", Mock(), transfer, 2, end))
+        sleep.assert_not_called()
+
+
 class Readiness(unittest.TestCase):
     def setUp(self):
         self.revalidate = Mock()

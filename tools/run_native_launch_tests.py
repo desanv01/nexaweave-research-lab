@@ -97,7 +97,6 @@ def child(mode: str) -> int:
             passed = 0
             skipped = 0
             node_paths = {}
-            targets = {p.name: 0 for p in (*NEW_TARGETS, SIBLING_TARGET, FORK_TARGET, ENGINE_TARGET, ENSEMBLE_TARGET, REDDIT_CHECKPOINT_TARGET, PAIRED_CHECKPOINT_TARGET)}
             passed_nodes = set()
             verified_inventory = False
 
@@ -138,7 +137,6 @@ def child(mode: str) -> int:
                     if name in self.targets:
                         self.targets[name] += 1
 
-        proof = Qualification()
         if mode == 'fixture':
             targets = (NEW_TARGETS[1], NEW_TARGETS[3])
             selection = 'spawn_gate_module_import_is_lightweight or gate_failure_diagnostics_do_not_refresh_authority_or_leak_exception_text'
@@ -173,6 +171,13 @@ def child(mode: str) -> int:
                         'test_native_launch_budget.py')
         if not all(path.is_file() for path in targets):
             print('native_launch_fixture_missing', file=sys.stderr)
+            return 1
+        # Count the selected files directly so a new mode cannot silently
+        # omit its own target from the result ledger.
+        proof = Qualification()
+        proof.targets = {path.name: 0 for path in targets}
+        if len(proof.targets) != len(targets) or not set(required) <= proof.targets.keys():
+            print('native_launch_fixture_inventory_mismatch', file=sys.stderr)
             return 1
         result = int(pytest.main([
             '-q', '--rootdir', str(ROOT), '-p', 'pytest_asyncio.plugin',
@@ -249,6 +254,16 @@ def main() -> int:
                 parser.error('explicit disposable Neo4j fixture required')
             env.update(KNOWLEDGE_INTEGRATION='1', KNOWLEDGE_TEST_PASSWORD=os.environ['KNOWLEDGE_TEST_PASSWORD'],
                        KNOWLEDGE_NEO4J_URI='bolt://127.0.0.1:17687', KNOWLEDGE_NEO4J_USER='neo4j')
+            if mode == 'controlled' and os.environ.get('NEXAWEAVE_CONTROLLED_BROWSER') == '1':
+                build = ROOT / 'frontend' / 'dist'
+                if not (build / 'index.html').is_file() or build.resolve() != build:
+                    parser.error('build the local Workbench before the controlled browser case')
+                env.update(NEXAWEAVE_CONTROLLED_BROWSER='1', NEXAWEAVE_EXPERIMENT_BUILD=str(build))
+                browser = os.environ.get('NEXAWEAVE_EXPERIMENT_CHROMIUM')
+                if browser:
+                    if not Path(browser).is_absolute() or not Path(browser).is_file():
+                        parser.error('expected the absolute path to Chromium')
+                    env['NEXAWEAVE_EXPERIMENT_CHROMIUM'] = browser
         if mode not in ('unit', 'fixture'):
             from psycopg.conninfo import make_conninfo
             env.update(PROJECT_STORE_POSTGRES_INTEGRATION='1', KNOWLEDGE_POSTGRES_INTEGRATION='1',

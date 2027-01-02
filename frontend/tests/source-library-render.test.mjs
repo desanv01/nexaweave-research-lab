@@ -6,6 +6,7 @@ import { webcrypto } from 'node:crypto'
 import { JSDOM } from 'jsdom'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import { copyFor, workbenchCopy } from '../src/i18n/workbench.js'
+import { sourceRevisionRecoveryCopyFor } from '../src/i18n/sourceRevisionRecovery.js'
 import { sha256 } from '../src/api/sourceLibrary.js'
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true })
 // Track actual WebCrypto work; a fixed sleep cannot prove async admission ended.
@@ -122,15 +123,16 @@ test('original-PDF controls are explicit and localized without replacing V1 reta
 })
 test('edition selection stays in the reader and moves to the original field without dispatching a request', async () => {
   const data = await item()
+  const later = { ...data.source, source_revision: 'aaaa1111-1111-4111-8111-111111111111', recorded_at: '2030-01-01T00:00:00Z' }
   const calls = []
   const mounted = mount(sources.component, { connected: true, resetVersion: 0, locale: 'en', methods: {
-    list: async () => library([data.source]), get: async () => data,
+    list: async () => library([later, data.source]), get: async () => data,
     originalMetadata: request => calls.push(request),
   } })
   const find = selector => mounted.root.querySelector(selector)
   try {
     button(mounted.root, cp.load).click(); await settle()
-    const trigger = find('.source-list button')
+    const trigger = find('.source-list li:last-child button')
     trigger.click(); await settle()
     const reader = find('.source-reader')
     assert.equal(reader.querySelector('.source-window + #source-inspector'), find('#source-inspector'))
@@ -139,10 +141,15 @@ test('edition selection stays in the reader and moves to the original field with
     assert.equal(reader.querySelector('.source-form,.prepared'), null)
     const original = find('#source-original-revision')
     assert.equal(original.closest('.source-form').parentElement, reader.parentElement)
+    assert.equal(reader.nextElementSibling, original.closest('.original-file'))
+    assert.equal(find('.edition-line time').dateTime, data.source.recorded_at)
+    assert.equal(find('.edition-details').open, false)
+    assert.ok(find('.edition-details').textContent.includes(data.source.text_sha256))
     for (const locale of ['en', 'zh', 'ms']) {
       mounted.props.locale = locale
       await settle()
       const shortcut = find('.edition-actions button')
+      assert.equal(find('.edition-warning').textContent, sourceRevisionRecoveryCopyFor(locale).newerName)
       assert.ok(shortcut.textContent.trim())
       shortcut.click()
       await settle()
@@ -188,7 +195,7 @@ test('prepared UUID is reviewed once; uncertain retention is never retried and e
   const mounted = mount(sources.component, { connected: true, resetVersion: 0, locale: 'en', methods })
   try {
     input(mounted.root, '#source-name', 'Exact 中'); input(mounted.root, '#source-text', '\uFEFF中😀'); await settle()
-    mounted.root.querySelector('.source-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })); await cryptoSettle()
+    mounted.root.querySelector('form.source-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })); await cryptoSettle()
     assert.equal(posts, 0)
     const reviewed = mounted.root.querySelector('.prepared').textContent
     button(mounted.root, cp.retain).click(); await cryptoSettle()
@@ -225,7 +232,7 @@ for (const mode of ['matching', 'empty', 'denied', 'late', 'offline', 'foreign']
       button(root, cp.load).click(); await settle()
       assert.ok(root.textContent.includes(cp.empty))
       input(root, '#source-name', 'Corrected'); input(root, '#source-text', 'exact'); await settle()
-      root.querySelector('.source-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })); await cryptoSettle()
+      root.querySelector('form.source-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })); await cryptoSettle()
       button(root, cp.retain).click(); await settle()
       assert.ok(root.querySelector('.saved-edition').textContent.includes('Corrected'))
       assert.ok(!root.textContent.includes(cp.empty))
@@ -245,7 +252,7 @@ test('successful receipt is distinct from graph evidence and never starts any ex
   const mounted = mount(sources.component, { connected: true, resetVersion: 0, locale: 'en', methods })
   try {
     input(mounted.root, '#source-name', 'Name'); input(mounted.root, '#source-text', 'exact'); await settle()
-    mounted.root.querySelector('.source-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })); await cryptoSettle()
+    mounted.root.querySelector('form.source-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })); await cryptoSettle()
     button(mounted.root, cp.retain).click(); await settle()
     assert.equal(posts, 1); assert.ok(mounted.root.querySelector('.receipt').textContent.includes(cp.flags)); assert.ok(mounted.root.textContent.includes(cp.noGraph))
     assert.ok(mounted.root.textContent.includes(cp.textExtraction)); assert.equal(mounted.root.querySelector('.source-inspector'), null)
@@ -320,7 +327,7 @@ test('P04 real SFC PDF chooser prepares locally, retains once, then explicitly i
     assert.equal(chooser.accept, '.txt,.md,.docx,.pdf')
     Object.defineProperty(chooser, 'files', { configurable: true, value: [{ name: '<img src=x>.pdf', size: bytes.length, arrayBuffer: async () => bytes.buffer }] })
     chooser.dispatchEvent(new dom.window.Event('change', { bubbles: true })); await settle()
-    mounted.root.querySelector('.source-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })); await cryptoSettle()
+    mounted.root.querySelector('form.source-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })); await cryptoSettle()
     assert.equal(posts, 0); assert.equal(gets, 0); assert.equal(seen.length, 0)
     assert.ok(mounted.root.querySelector('.prepared').textContent.includes(cp.pdfPrepare)); assert.ok(mounted.root.querySelector('.prepared').textContent.includes('<img src=x>.pdf'))
     button(mounted.root, cp.retain).click(); await cryptoSettle()
@@ -344,7 +351,7 @@ test('P05 late PDF preparation after auth-reset cannot restore private selection
     const chooser = mounted.root.querySelector('#source-file'), bytes = enc.encode('%PDF-1.7\n%%EOF')
     Object.defineProperty(chooser, 'files', { configurable: true, value: [{ name: 'private.pdf', size: bytes.length, arrayBuffer: () => new Promise(r => { resolve = r }) }] })
     chooser.dispatchEvent(new dom.window.Event('change', { bubbles: true })); await settle()
-    mounted.root.querySelector('.source-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })); await settle()
+    mounted.root.querySelector('form.source-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })); await settle()
     mounted.props.connected = false; await settle(); resolve(bytes.buffer); await cryptoSettle()
     assert.equal(mounted.root.querySelector('.prepared'), null); assert.equal(mounted.root.querySelector('#source-name').value, ''); assert.equal(posts, 0)
   } finally { mounted.cleanup() }
@@ -359,7 +366,7 @@ test('P08 PDF prepared review is invalidated by edits and discard before submiss
     const chooser = mounted.root.querySelector('#source-file'), bytes = enc.encode('%PDF-1.7\n%%EOF')
     Object.defineProperty(chooser, 'files', { configurable: true, value: [{ name: 'x.pdf', size: bytes.length, arrayBuffer: async () => bytes.buffer }] })
     chooser.dispatchEvent(new dom.window.Event('change', { bubbles: true })); await settle()
-    const prepareForm = () => mounted.root.querySelector('.source-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
+    const prepareForm = () => mounted.root.querySelector('form.source-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
     prepareForm(); await cryptoSettle(); assert.ok(mounted.root.querySelector('.prepared'))
     input(mounted.root, '#source-name', 'Edited'); await settle(); assert.equal(mounted.root.querySelector('.prepared'), null)
     prepareForm(); await cryptoSettle(); assert.ok(mounted.root.querySelector('.prepared'))

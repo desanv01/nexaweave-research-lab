@@ -382,9 +382,50 @@ def _measurements(text, kind, *, seats=False, table=False):
     return {(amount[1], amount[2].replace(",", ""))}
 
 
+def _capacity_rows(text, required):
+    """Recognize a two-column table flattened to one cell per line.
+
+    Require both column names to repeat the title's axes in the same
+    authorized excerpt. Never borrow a title or unit from another page.
+    """
+    cells = [" ".join(line.split()) for line in text.splitlines() if line.strip()]
+    if len(cells) < 5 or len(cells) % 2 != 1:
+        return ()
+    title, axis, column = cells[:3]
+    if not all(len(name) <= 128 and re.fullmatch(r"[^\W\d_]+(?: [^\W\d_]+)*", name)
+               for name in (axis, column)):
+        return ()
+    if axis == column or _relationship_terms(title) & {"budget", "price"}:
+        return ()
+    heading = re.fullmatch(
+        rf"(?:(corrected|revised|original) )?{re.escape(column)} "
+        rf"(capacity|seats|capacity \(seats\)) by {re.escape(axis)}", title)
+    if not heading:
+        return ()
+    names = cells[3::2]
+    if len(set(names)) != len(names):
+        return ()
+    rows = []
+    for name, number in zip(names, cells[4::2], strict=True):
+        if (len(name) > 128 or not re.fullmatch(r"[^\W\d_]+(?: [^\W\d_]+)*", name)
+                or not re.fullmatch(_NUMBER, number)):
+            return ()
+        # Matching a subset of the name is not evidence for a different
+        # location. Keep the full key separate from the column and measure.
+        row_key = _quantity_labels(name)
+        if not row_key or not row_key <= required:
+            continue
+        # Comparison only. Return the unmodified excerpt and locator to callers.
+        unit = "capacity" if heading[2] == "capacity" else "seats"
+        rows.append(f"{heading[1] or ''} {name} {column} {unit} {number}")
+    return rows
+
+
 def _quantity_screen(question, kind):
     seats = bool(re.search(_SEATS, question, re.I))
     labels = _quantity_labels(question)
+    wants_current = bool(labels & {"current", "currently", "now"})
+    wants_approved = bool(re.search(r"\bapproved\b", question, re.I))
     normalized = question.casefold().strip(" ?？.")
     requested = _measurements(normalized, kind, seats=seats)
     # A requested amount we cannot parse must not become an open-ended query.
@@ -392,17 +433,34 @@ def _quantity_screen(question, kind):
                    not requested and re.search(rf"{_MONEY}\s*[+\-−]?\d", normalized))
 
     @lru_cache(maxsize=128)
-    def values(text, *, table=False):
+    def values(text, *, table=False, dated=False):
         if unsupported:
             return frozenset()
+        # Only an admitted dated graph assertion can supply the temporal
+        # context. A retained original by itself cannot establish currency.
+        required = labels - {"current", "currently", "now"} if dated else labels
         result = set()
-        for clause in _CLAUSES.split(text.casefold()):
+        text = text.casefold()
+        clauses = _CLAUSES.split(text)
+        if table and kind == "capacity" and required and "\n" in text:
+            clauses.extend(_capacity_rows(text, required))
+        for clause in clauses:
             if not clause.strip():
                 continue
-            row = table and kind == "capacity" and labels and "|" in clause
+            # Visibility at a cutoff cannot turn a proposal into approval
+            # or an explicitly historical measurement into a current one.
+            if wants_approved and not re.search(r"\bapproved\b", clause):
+                continue
+            if (wants_current or wants_approved) and re.search(
+                    r"\b(?:proposed|proposal|pending|draft|unapproved|rejected|awaiting|tentative)\b", clause):
+                continue
+            if wants_current and re.search(
+                    r"\b(?:old|original|previous|previously|earlier|former|formerly|superseded|outdated)\b", clause):
+                continue
+            row = table and kind == "capacity" and required and "|" in clause
             if not row and kind not in _relationship_terms(clause):
                 continue
-            if not labels <= _quantity_labels(clause):
+            if not required <= _quantity_labels(clause):
                 continue
             numbers = _measurements(clause, kind, seats=seats, table=row)
             if len(numbers) == 1 and (not requested or numbers == requested):
@@ -445,9 +503,10 @@ def cited_relevance(question):
     matches = relevance(question)
     employment = direct_employment(question)
 
-    def paired(fact, excerpt):
+    def paired(fact, excerpt, *, dated=False):
         if screens:
-            return all(screen(fact) & screen(excerpt, table=True) for screen in screens)
+            return all(screen(fact, dated=dated) & screen(excerpt, table=True, dated=dated)
+                       for screen in screens)
         if employment:
             return any(map(employment, _employment_assertions(fact) & _employment_assertions(excerpt)))
         return matches(fact) and matches(excerpt)

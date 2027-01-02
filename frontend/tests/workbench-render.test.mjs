@@ -340,6 +340,7 @@ test('actual nested experiment section uses manual catalog only and clears on 40
     const previousFetch = globalThis.fetch, calls = []
     let mounted
     globalThis.fetch = async (url, options) => {
+      if (url.endsWith('/api/experiments/status')) return response({ configured: true })
       calls.push({ url, options })
       if (url.includes('/api/graph/data/')) return response(graphResult)
       assert.equal(url, 'http://127.0.0.1:5001/api/experiments/catalog'); assert.equal(options.method, 'GET'); assert.equal(options.body, undefined)
@@ -348,10 +349,11 @@ test('actual nested experiment section uses manual catalog only and clears on 40
     }
     try {
       mounted = mount(workbench.component); await settle(); assert.equal(calls.length, 0)
-      assert.equal(mounted.root.querySelector('.experiment-comparison .catalog-load').disabled, true)
+      assert.equal(mounted.root.querySelector('.experiment-comparison .catalog-check').disabled, true)
       input(mounted.root, '#graph-id', 'graph_1'); input(mounted.root, '#bearer-token', 'secret')
       mounted.root.querySelector('.connection-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })); await settle(); assert.equal(calls.length, 1)
       input(mounted.root, '#workbench-language', 'zh'); await settle(); assert.equal(calls.length, 1)
+      mounted.root.querySelector('.catalog-check').click(); await settle()
       mounted.root.querySelector('.catalog-load').click(); await settle(); assert.equal(calls.length, 2)
       assert.ok(mounted.root.querySelector('.catalog-member').textContent.includes('9223372036854775807'))
       assert.ok(mounted.root.querySelector('.catalog-member').textContent.includes(malicious)); assert.equal(mounted.root.querySelector('.experiment-comparison img, .experiment-comparison script, .experiment-comparison a'), null)
@@ -359,7 +361,7 @@ test('actual nested experiment section uses manual catalog only and clears on 40
       else if (action === 'disconnect') { clickText(mounted.root, copyFor('zh').disconnect); await settle() }
       else { mounted.cleanup(); mounted = mount(workbench.component); await settle() }
       assert.equal(mounted.root.querySelector('.catalog-member'), null); assert.equal(mounted.root.querySelector('.comparison-result'), null)
-      assert.equal(mounted.root.querySelector('#bearer-token').value, ''); assert.equal(mounted.root.querySelector('.catalog-load').disabled, true)
+      assert.equal(mounted.root.querySelector('#bearer-token').value, ''); assert.equal(mounted.root.querySelector('.catalog-check').disabled, true)
       assert.ok(!mounted.root.textContent.includes('private server secret'))
       assert.equal(calls.filter(c => c.options.method === 'POST').length, 0)
     } finally { mounted?.cleanup(); globalThis.fetch = previousFetch }
@@ -367,11 +369,13 @@ test('actual nested experiment section uses manual catalog only and clears on 40
 })
 test('shared parent cancellation aborts the pending experiment read and late catalog cannot populate UI', async () => {
   const previousFetch = globalThis.fetch; let resolve, signal, calls = 0
-  globalThis.fetch = async (_url, options) => ++calls === 1 ? response(graphResult) : new Promise(r => { resolve = r; signal = options.signal })
+  globalThis.fetch = async (url, options) => url.endsWith('/api/experiments/status') ? response({ configured: true })
+    : ++calls === 1 ? response(graphResult) : new Promise(r => { resolve = r; signal = options.signal })
   const mounted = mount(workbench.component)
   try {
     input(mounted.root, '#graph-id', 'graph_1'); input(mounted.root, '#bearer-token', 'secret')
     mounted.root.querySelector('.connection-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })); await settle()
+    mounted.root.querySelector('.catalog-check').click(); await settle()
     mounted.root.querySelector('.catalog-load').click(); await settle()
     assert.equal(mounted.root.querySelector('.query-section fieldset').disabled, true)
     clickText(mounted.root, copyFor('en').cancel); await settle(); assert.equal(signal.aborted, true)
@@ -499,6 +503,7 @@ test('actual nested experiment comparison downloads one bounded current protecte
       checks.push(calls.length)
       return bindingReply(url, options, 'secret', uuid)
     }
+    if (url.endsWith('/api/experiments/status')) return response({ configured: true })
     const headers = new Headers(options.headers)
     calls.push({ url, options, headers })
     if (url.endsWith('/api/graph/data/graph_1')) return response(graphResult)
@@ -542,7 +547,9 @@ test('actual nested experiment comparison downloads one bounded current protecte
     assert.equal(calls.length, 0)
     input(root, '#graph-id', 'graph_1'); input(root, '#bearer-token', 'secret')
     root.querySelector('.connection-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
-    await waitFor(() => !root.querySelector('.catalog-load').disabled)
+    await waitFor(() => !root.querySelector('.catalog-check').disabled)
+    root.querySelector('.catalog-check').click()
+    await waitFor(() => root.querySelector('.catalog-load:enabled'))
     root.querySelector('.catalog-load').click()
     await waitFor(() => root.querySelector('#experiment-member-1'))
     root.querySelector('#experiment-member-1').click()

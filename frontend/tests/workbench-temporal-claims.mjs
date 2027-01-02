@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { temporalClaimCopy } from '../src/i18n/temporalClaims.js'
 
 export function registerTemporalClaimsTest({ dom, workbench, mount, settle, input, researchResult, graphResult, response }) {
   test('actual route displays only admitted claim timestamps across historical and current reads', async () => {
@@ -31,6 +32,7 @@ export function registerTemporalClaimsTest({ dom, workbench, mount, settle, inpu
       assert.equal(JSON.parse(calls[1].options.body).recorded_before, laterRecordingCutoff)
       assert.equal(mounted.root.querySelector('.historical-result').textContent, 'Historical view of retained evidence')
       assert.deepEqual(labels(), ['Recorded at', 'Valid from', 'Valid until', 'Invalidation recorded at'])
+      assert.equal(mounted.root.querySelector('.validity.limited').textContent.trim(), temporalClaimCopy('en').limited)
       assert.deepEqual(timestamps(), [[created, created], [valid, valid], [invalid, invalid], [expired, expired]])
 
       input(mounted.root, '#workbench-language', 'zh'); await settle()
@@ -43,6 +45,8 @@ export function registerTemporalClaimsTest({ dom, workbench, mount, settle, inpu
       submit(); await settle()
       assert.equal(JSON.parse(calls[2].options.body).recorded_before, earlierRecordingCutoff)
       assert.deepEqual(timestamps(), [[created, created], [valid, valid]])
+      assert.equal(mounted.root.querySelector('.validity.limited'), null)
+      assert.equal(mounted.root.querySelector('.validity').textContent.trim(), temporalClaimCopy('ms').unknown)
       assert.equal(mounted.root.querySelector('.historical-result').textContent, 'Paparan sejarah bukti tersimpan')
 
       input(mounted.root, '#valid-at', ''); input(mounted.root, '#recorded-before', '')

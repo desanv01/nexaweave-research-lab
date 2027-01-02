@@ -9,7 +9,7 @@ import { outputCopy } from '../../i18n/outputLanguage.js'
 import { originalExtension, originalRequest, prepareSource, sourceRevision, validateSourceResult, validateSourceOriginalResult } from '../../api/sourceLibrary.js'
 import { copyFor } from '../../i18n/workbench.js'
 import { sourceRevisionRecoveryCopyFor } from '../../i18n/sourceRevisionRecovery.js'
-const props = defineProps({ methods: { type: Object, required: true }, connected: Boolean, busy: Boolean, resetVersion: Number, locale: { type: String, default: 'en' } })
+const props = defineProps({ methods: { type: Object, required: true }, connected: Boolean, busy: Boolean, resetVersion: Number, locale: { type: String, default: 'en' }, active: { type: Boolean, default: true } })
 const emit = defineEmits(['inspected', 'catalog'])
 const reader = computed(() => readerCopy(props.locale))
 const fileJob = useDelivery()
@@ -19,6 +19,11 @@ const catalogStatus = ref('')
 const savedInWindow = computed(() => windowData.value?.sources.some(item =>
   item.source_revision === receipt.value?.source.source_revision))
 const windowData = ref(null), loadedAt = ref(''), inspected = ref(null), receipt = ref(null)
+const newerNamesake = computed(() => {
+  const source = inspected.value?.source
+  return source && windowData.value?.sources.some(row => row.source_name === source.source_name &&
+    row.source_revision !== source.source_revision && Date.parse(row.recorded_at) > Date.parse(source.recorded_at))
+})
 const dateFormat = computed(() => new Intl.DateTimeFormat(props.locale, {
   day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
 }))
@@ -64,6 +69,10 @@ async function useEdition() {
 }
 let originalUrl = null, originalAbort = null, originalOperation = null
 let generation = 0, inspectorReturnFocus = null, passageReturnFocus = null
+let readVersion = 0
+watch(() => props.active, active => {
+  if (!active) readVersion++
+}, { flush: 'sync' })
 const disabled = computed(() => !props.connected || props.busy || preparing.value || pending.value)
 const points = computed(() => inspected.value ? Array.from(inspected.value.text) : [])
 const excerpt = computed(() => activePassage.value ? points.value.slice(activePassage.value.start, activePassage.value.end).join('') : '')
@@ -132,12 +141,14 @@ async function prepare() {
 async function read(action, apply, notFoundCode = 'not_found') {
   if (disabled.value) return
   const epoch = ++generation
+  const view = readVersion
+  const current = () => epoch === generation && props.connected && view === readVersion
   pending.value = true; message.value = ''; error.value = ''
   try {
     const data = await action()
-    if (epoch !== generation || !props.connected) return
-    await apply(data, () => epoch === generation && props.connected)
-  } catch (e) { if (epoch === generation && props.connected) error.value = e?.code === 'not_found' ? notFoundCode : e?.code || 'invalid_reply' }
+    if (!current()) return
+    await apply(data, current)
+  } catch (e) { if (current()) error.value = e?.code === 'not_found' ? notFoundCode : e?.code || 'invalid_reply' }
   finally { if (epoch === generation) pending.value = false }
 }
 async function publishWindow(data, current) {
@@ -359,6 +370,9 @@ function originalRead() {
 function discard() { if (disabled.value) return; generation++; clearDraft(); message.value = ''; error.value = '' }
 const search = ref(''), selectedOnly = ref(false), chosen = ref([]), matches = ref(null)
 watch(inspected, () => {
+  if (inspected.value && originalRevision.value.trim() !== inspected.value.source.source_revision) {
+    originalRevision.value = ''
+  }
   search.value = ''; chosen.value = []; selectedOnly.value = false; matches.value = null
 }, { flush: 'sync' })
 watch([search, selectedOnly, chosen], () => { matches.value = null }, { flush: 'sync', deep: true })
@@ -431,9 +445,15 @@ async function closeInspection() {
       </div>
       <article v-if="inspected" id="source-inspector" ref="inspector" class="source-inspector" tabindex="-1" aria-labelledby="source-inspector-title" @keydown.esc.stop.prevent="closeInspection">
         <h3 id="source-inspector-title"><bdi>{{ inspected.source.source_name }}</bdi></h3>
-        <p class="edition-line">{{ reader.edition }} · <time :datetime="inspected.source.recorded_at">{{ localTime(inspected.source.recorded_at) }}</time></p>
-        <details class="edition-details"><summary>{{ copy.revision }} · {{ inspected.source.source_revision.slice(0, 8) }}</summary>
+        <p class="edition-line">{{ reader.edition }} <bdi>{{ inspected.source.source_revision.slice(0, 8) }}</bdi> · {{ copy.recorded }}
+          <time :datetime="inspected.source.recorded_at" :title="inspected.source.recorded_at">{{ localTime(inspected.source.recorded_at) }}</time>
+        </p>
+        <p v-if="newerNamesake" class="edition-warning">{{ recoveryCopy.newerName }}</p>
+        <p class="help">{{ recoveryCopy.editionDates }}</p>
+        <details :key="inspected.source.source_revision" class="edition-details"><summary>{{ copy.revision }} · {{ inspected.source.source_revision.slice(0, 8) }}</summary>
           <p class="mono">{{ inspected.source.source_revision }}</p><p class="notice">{{ copy.v1ViewNotice }}</p><p>{{ copy.noGraph }}</p>
+          <dl><dt>{{ copy.digest }}</dt><dd class="mono">{{ inspected.source.text_sha256 }}</dd>
+            <dt>{{ copy.recorded }}</dt><dd>{{ inspected.source.recorded_at }}</dd></dl>
         </details>
         <div v-if="methods.originalMetadata" class="edition-actions">
           <button type="button" :disabled="disabled" aria-controls="source-original-revision" @click="useEdition">{{ reader.useEdition }}</button>
@@ -452,7 +472,9 @@ async function closeInspection() {
                 {{ p.page ? copy.page + ' ' + p.page : '#' + (i + 1) }} · {{ p.start }}–{{ p.end }}
               </label>
             </div>
-            <button type="submit" :disabled="!search.trim() || (selectedOnly && !chosen.length)">{{ docs.run }}</button>
+            <p v-if="selectedOnly && !chosen.length" id="passage-selection-help" class="help">{{ recoveryCopy.choosePassages }}</p>
+            <button type="submit" :disabled="!search.trim() || (selectedOnly && !chosen.length)"
+              :aria-describedby="selectedOnly && !chosen.length ? 'passage-selection-help' : undefined">{{ docs.run }}</button>
           </fieldset>
           <div role="status" aria-live="polite">
             <p v-if="matches">{{ docs.results }} {{ docs.count }} {{ matches.scan.admitted_passages }} / {{ matches.scan.retained_passages }} ·
@@ -485,6 +507,29 @@ async function closeInspection() {
         <button type="button" @click="closeInspection">{{ copy.close }}</button>
       </article>
     </div>
+    <div class="source-form original-file" role="group" aria-labelledby="source-original-title">
+      <h3 id="source-original-title">{{ copy.originalTitle }}</h3>
+      <p id="source-original-help" class="help">{{ copy.originalNotice }}</p>
+      <p v-if="inspected && originalRevision.trim() === inspected.source.source_revision" class="edition-line">
+        <bdi>{{ inspected.source.source_name }}</bdi> · {{ reader.edition }} {{ inspected.source.source_revision.slice(0, 8) }}
+      </p>
+      <label for="source-original-revision">{{ copy.revision }}
+        <input id="source-original-revision" ref="originalField" v-model="originalRevision"
+          autocomplete="off" spellcheck="false" aria-describedby="source-original-help source-feedback">
+      </label>
+      <div class="source-actions">
+        <button type="button" :disabled="disabled || !methods.originalMetadata" @click="originalMetadata">{{ copy.originalLookup }}</button>
+        <button v-if="originalInfo" class="primary" type="button" :disabled="disabled || !methods.originalRead"
+          @click="originalRead">{{ copy.originalDownload }}</button>
+      </div>
+      <dl v-if="originalInfo" aria-live="polite">
+        <dt>{{ copy.name }}</dt><dd><bdi>{{ originalInfo.source.source_name }}</bdi></dd>
+        <dt>{{ copy.recorded }}</dt><dd><time :datetime="originalInfo.source.recorded_at">{{ localTime(originalInfo.source.recorded_at) }}</time></dd>
+        <dt>{{ copy.inputDigest }}</dt><dd class="mono"><details><summary>SHA-256 · {{ originalInfo.binary.sha256.slice(0, 12) }}…</summary>{{ originalInfo.binary.sha256 }}</details></dd>
+        <dt>{{ copy.bytes }}</dt><dd>{{ originalInfo.binary.byte_length }}</dd>
+      </dl>
+    </div>
+    <FileReceipt :row="fileJob.receipt.value" :locale="locale" />
     <form class="source-form" @submit.prevent="prepare">
       <fieldset aria-describedby="source-feedback source-file-help" :disabled="disabled || !!attempt?.uncertain"><legend>{{ copy.input }}</legend>
         <label for="source-name">{{ copy.name }}<input id="source-name" v-model="name" required autocomplete="off" spellcheck="false"></label>
@@ -527,7 +572,8 @@ async function closeInspection() {
     </div>
     <p v-if="attempt?.uncertain && attempt.original" role="status">{{ docs.unknown }} {{ attempt.source_revision }}</p>
     <details v-if="pageAnalysis?.page_analysis?.length || originalInfo?.blocks?.length" class="analysis">
-      <summary>{{ docs.review }} · {{ originalInfo.source.source_name }} · {{ originalInfo.source.source_revision }}</summary>
+      <summary>{{ docs.review }} · {{ originalInfo.source.source_name }} · {{ originalInfo.source.source_revision.slice(0, 8) }}</summary>
+      <p class="mono">{{ originalInfo.source.source_revision }}</p>
       <p v-if="pageAnalysis?.ocr_profile">{{ outputCopy(locale)[ocrNames[pageAnalysis.ocr_profile.language]] ?? pageAnalysis.ocr_profile.language }} · {{ pageAnalysis.ocr_profile.engine }} · {{ pageAnalysis.ocr_profile.dpi }} DPI</p>
       <p v-if="pageAnalysis?.ocr_profile" class="help">{{ docs.verifyScan }}</p>
       <ol v-if="pageAnalysis?.page_analysis">
@@ -541,25 +587,6 @@ async function closeInspection() {
         <span v-if="b.kind === 'table_cell'">{{ docs.cells }} · {{ b.table + 1 }} / {{ b.row + 1 }} / {{ b.cell + 1 }}</span>
       </li></ol>
     </details>
-    <div class="source-form original-file" role="group" aria-labelledby="source-original-title">
-      <h3 id="source-original-title">{{ copy.originalTitle }}</h3>
-      <p id="source-original-help" class="help">{{ copy.originalNotice }}</p>
-      <label for="source-original-revision">{{ copy.revision }}
-        <input id="source-original-revision" ref="originalField" v-model="originalRevision"
-          autocomplete="off" spellcheck="false" aria-describedby="source-original-help source-feedback">
-      </label>
-      <div class="source-actions">
-        <button type="button" :disabled="disabled || !methods.originalMetadata" @click="originalMetadata">{{ copy.originalLookup }}</button>
-        <button v-if="originalInfo" class="primary" type="button" :disabled="disabled || !methods.originalRead"
-          @click="originalRead">{{ copy.originalDownload }}</button>
-      </div>
-      <dl v-if="originalInfo" aria-live="polite">
-        <dt>{{ copy.name }}</dt><dd><bdi>{{ originalInfo.source.source_name }}</bdi></dd>
-        <dt>{{ copy.inputDigest }}</dt><dd class="mono">{{ originalInfo.binary.sha256 }}</dd>
-        <dt>{{ copy.bytes }}</dt><dd>{{ originalInfo.binary.byte_length }}</dd>
-      </dl>
-    </div>
-    <FileReceipt :row="fileJob.receipt.value" :locale="locale" />
     <div class="source-actions"><button type="button" :disabled="disabled" @click="discard">{{ copy.discard }}</button></div>
     <div v-if="attempt" class="attempt"><h3>{{ attempt.uncertain ? copy.uncertain : copy.revision }}</h3><p>{{ attempt.source_name }}</p><dl><dt>{{ copy.revision }}</dt><dd class="mono">{{ attempt.source_revision }}</dd><dt>{{ copy.inputDigest }}</dt><dd class="mono">{{ attempt.input_sha256 }}</dd></dl><button type="button" :disabled="disabled" @click="inspect(attempt, $event)">{{ copy.inspectAttempt }}</button></div>
     <article v-if="receipt" class="receipt"><h3>{{ copy.receipt }}</h3><p>{{ receipt.source.source_name }}</p><dl><dt>{{ copy.revision }}</dt><dd class="mono">{{ receipt.source.source_revision }}</dd><dt>{{ copy.digest }}</dt><dd class="mono">{{ receipt.source.text_sha256 }}</dd><dt>{{ copy.bytes }}</dt><dd>{{ receipt.source.byte_length }}</dd><dt>{{ copy.codepoints }}</dt><dd>{{ receipt.source.codepoint_length }}</dd><dt>{{ copy.recorded }}</dt><dd><time>{{ receipt.source.recorded_at }}</time></dd></dl><p class="notice">{{ receipt.binary_retained ? docs.saved : copy.flags }}</p><p>{{ copy.noGraph }}</p><h4>{{ copy.extraction }}</h4><p>{{ receipt.binary_retained && receipt.extraction.format === 'pdf' ? (receipt.extraction.ocr_performed ? copy.originalOcrExtraction : copy.originalExtraction) : receipt.extraction.format === 'pdf' ? copy.pdfExtraction : receipt.extraction.format === 'docx' ? copy.docxExtraction : copy.textExtraction }}</p><dl><dt>{{ copy.format }}</dt><dd>{{ receipt.extraction.format }}</dd><dt>{{ copy.inputDigest }}</dt><dd class="mono">{{ receipt.extraction.input_sha256 }}</dd></dl>
@@ -592,6 +619,8 @@ async function closeInspection() {
 .saved-edition button {margin-inline-start:auto}
 .source-inspector .edition-line,.search-boundary {font-size:.925rem;line-height:1.5;color:var(--muted);margin:.25rem 0 .65rem}
 .source-inspector .edition-details summary {font-size:.9rem;color:var(--primary)}
+.edition-warning {padding:.6rem .8rem;border-inline-start:3px solid var(--accent);background:var(--canvas);font-size:.95rem}
+.original-file {scroll-margin-block:1rem}
 .source-window .source-list {gap:.5rem;grid-template-columns:minmax(0,1fr)}
 .source-window .source-list li {margin:0;padding:.4rem .6rem;border-radius:10px}
 .source-window .source-list li:has([aria-current="true"]) {border-color:var(--primary);box-shadow:inset 3px 0 var(--primary)}

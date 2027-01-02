@@ -172,6 +172,96 @@ def test_capacity_table_inference_never_borrows_another_numeric_column():
         assert not investigate("East capacity", originals=rows)["source_history"]
 
 
+def test_temporal_quantity_requires_eligible_clocks_and_preserves_disagreement():
+    question = "What is the current Orchard capacity?"
+    left = claim("a", "Orchard capacity is 73 seats.")
+    right = claim("b", "Orchard capacity is 81 seats.")
+    result = investigate(question, left, right)
+    assert result["status"] == "competing" and result["conflicts"] == [["a", "b"]]
+    for field in ("valid_at", "created_at"):
+        assert not investigate(question, dict(left, **{field: None}))["hits"]
+    assert not investigate("Original Orchard capacity", left)["hits"]
+    assert not investigate("Revised Orchard capacity", left)["hits"]
+    assert not investigate("Orchard capacity recorded 20 May", left)["hits"]
+
+
+def test_dated_proposals_and_old_measurements_cannot_answer_current_questions():
+    current = cited_relevance("What is the current approved Orchard budget?")
+    approved = "The approved Orchard budget is USD 17."
+    assert current(approved, approved, dated=True)
+    for prefix in ("Proposed", "Original approved", "Unapproved", "Pending", "Rejected", "Draft approved", ""):
+        text = f"{prefix} Orchard budget is USD 17."
+        assert not current(text, approved, dated=True)
+        assert not current(approved, text, dated=True)
+    for prefix in ("Original", "Previously", "Former", "Proposed", "Superseded"):
+        text = f"{prefix} Orchard capacity is 73 seats."
+        assert not cited_relevance("What is the current Orchard capacity?")(text, text, dated=True)
+    original = "Original Orchard capacity is 73 seats."
+    assert cited_relevance("Original Orchard capacity")(original, original, dated=True)
+
+
+def test_flattened_capacity_uses_the_complete_location_name():
+    table = "Matinee seats by location\nLocation\nMatinee\nBay\n73\nNorth Bay\n81"
+    for label, value, wrong in (("Bay", 73, 81), ("North Bay", 81, 73)):
+        paired = cited_relevance(f"{label} Matinee seats")
+        assert paired(f"{label} Matinee capacity is {value} seats.", table)
+        assert not paired(f"{label} Matinee capacity is {wrong} seats.", table)
+    assert not cited_relevance("Bay Matinee seats")(
+        "Bay Matinee capacity is 81 seats.", table.replace("Bay\n73\n", ""))
+
+
+def test_flattened_capacity_requires_a_complete_header_and_matching_row_in_one_excerpt():
+    title = "Revised Matinee seats by location"
+    cells = "\n\nLocation\nMatinee\n\nBay\n73\n\nPark\n81\n"
+    table = title + cells
+    fact = "Corrected Bay Matinee capacity is 73 seats."
+    for query in ("How many Bay Matinee seats are in the correction?",
+                  "What is the revised Matinee capacity at Bay?"):
+        paired = cited_relevance(query)
+        assert paired(fact, table)
+        assert not paired(fact.replace("73", "81"), table)
+        assert not paired(fact, title) and not paired(fact, cells)
+        assert not paired(fact, table.replace("Revised ", ""))
+        assert not paired(fact, table.replace("Location", "Budget"))
+        assert not paired(fact, table.replace("Park", "Bay"))
+        assert not paired(fact, table + "99\n")
+    bare = table.replace("seats", "capacity")
+    assert cited_relevance("Bay Matinee capacity")(fact, bare)
+    assert not cited_relevance("Bay Matinee seats")(fact, bare)
+    assert not cited_relevance("Bay Matinee budget")(fact, table)
+    assert not cited_relevance("How big is the revised space in the Bay wing?")(fact, table)
+
+
+def test_corrected_table_is_screened_before_embedding_without_altering_scores(monkeypatch):
+    question = "How many Matinee seats are currently available at Bay?"
+    table = "Matinee seats by location\nLocation\nMatinee\nBay\n73\nPark\n81"
+    older = "Bay Matinee 81 seats."
+    edge = claim("fresh", "Bay Matinee capacity is 73 seats.", evidence_ids=["a", "b"])
+    citations = {key: dict(evidence_id=key, excerpt=text, page=page)
+                 for key, text, page in (("a", older, 1), ("b", table, 2))}
+    req = Investigation(schema_version=4, operation="investigate", display_graph_id="archive",
+                        displays=("archive",), operation_id=uuid4(), project_revision=1,
+                        text=question, method="embedding")
+    inputs = []
+
+    def embed(texts):
+        inputs.append(texts)
+        return [[1, 0] if text != table else [0, 1] for text in texts]
+
+    monkeypatch.setattr(service, "LocalModels", lambda _: SimpleNamespace(
+        config={"EMBEDDING": ("", "offline")}, embed=embed, rerank=pytest.fail, usage={}))
+    coverage = [dict(unknown=0, pending=0, truncated=False)]
+    result = service._result(SOURCE, PROJECT, req, NOW, NOW, NOW, ([edge], coverage, [], citations),
+                             0, lambda: None)
+    assert inputs == [[question, table]]
+    hit, = result["hits"]
+    assert hit["citation"] == citations["b"] and hit["score"] == 0
+    restricted = ([dict(edge, evidence_ids=["a"])], coverage, [], {"a": citations["a"]})
+    excluded = service._result(SOURCE, PROJECT, req, NOW, NOW, NOW, restricted, 0, lambda: None)
+    assert excluded["status"] == "insufficient_evidence" and not excluded["hits"]
+    assert len(inputs) == 1
+
+
 @pytest.mark.parametrize("amount", [
     "USD 12 million", "USD 12m", "USD 12 billion", "USD 12 juta", "USD 12万",
     "USD 12–15", "USD 12-USD 15", "USD 12 to USD 15", "10 to USD 12",

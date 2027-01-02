@@ -310,7 +310,8 @@ def reply(raw, request):
     if not value['ok']:
         keys(value, common | {'error'})
         keys(value['error'], {'code'})
-        if value['error']['code'] != 'experiment_unavailable':
+        if value['error']['code'] not in ('experiment_unavailable', 'experiment_binding_rejected',
+                                          'experiment_access_denied'):
             raise ValueError
         return value
     keys(value, common | {'result'})
