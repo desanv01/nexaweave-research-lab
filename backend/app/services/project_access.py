@@ -56,12 +56,19 @@ def live_access(settings, mode, initialize=None, *, in_process=False):
 
 def register_project_access(app, settings, mode, failure, *, in_process=False):
     def read(initialize=None):
-        try:
-            if settings.access_reader is live_access:
-                return live_access(settings, mode, initialize, in_process=in_process)
-            return settings.access_reader(settings, mode, initialize)
-        except Exception:
-            return "evidence_unavailable"
+        # A concurrent writer can lock the project row. Only retry the
+        # read-only grant lookup for inert inspection, in a fresh transaction.
+        # No retry of the handler, project initialization or failed permissions.
+        inspection = (initialize is None and request.endpoint == "research_transfer"
+                      and request.view_args.get("action") == "inspect")
+        for attempt in range(2):
+            try:
+                if settings.access_reader is live_access:
+                    return live_access(settings, mode, initialize, in_process=in_process)
+                return settings.access_reader(settings, mode, initialize)
+            except Exception as exc:
+                if attempt or not inspection or getattr(exc, "sqlstate", None) != "55P03":
+                    return "evidence_unavailable"
 
     def refused(value):
         if value == "source_denied":

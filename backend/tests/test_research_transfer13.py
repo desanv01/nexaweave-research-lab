@@ -182,6 +182,25 @@ def test_wrong_anchor_bad_pins_and_forged_actions_never_dispatch(monkeypatch):
     assert not calls
 
 
+def test_inspection_not_confused_with_corruption_or_restore(monkeypatch):
+    app = Flask(__name__)
+    transfer_api.register_transfer_routes(app, SimpleNamespace(display_graph_id="owned"))
+    monkeypatch.setattr(transfer_api, "service", lambda *a, **k: pytest.fail("unexpected store"))
+    client = app.test_client()
+
+    def inspect():
+        return client.post("/api/transfer/inspect/owned", data=b"zip", content_type="application/zip")
+
+    assert inspect().json["error"]["code"] == "invalid_bundle"
+    def unavailable(raw):
+        raise OSError("private path")
+
+    monkeypatch.setattr(transfer_api, "unpack", unavailable)
+    result = inspect()
+    assert result.status_code == 503
+    assert result.json == {"success": False, "error": {"code": "inspection_unavailable"}}
+
+
 def test_inspection_projects_only_abbreviated_history_exclusions_without_store(components, monkeypatch):
     # V1 bytes are unchanged. This transport fixture isolates the response
     # contract from the history recomputation exercised in test_portable_history.
